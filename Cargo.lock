@@ -10034,8 +10034,10 @@ dependencies = [
  "tuile-core",
  "tuile-metrics",
  "tuile-native-fetchers",
+ "tuile-planetary",
  "tuile-tape",
  "tuile-telemetry",
+ "tuile-terrain",
  "tuile-viewer",
  "url",
 ]

@@ -21,6 +21,15 @@ CESIUM_ION_TOKEN=... cargo run -p tuile-wgpu-viewer -- \
     --lon 6.86 --lat 45.83 --altitude 6000 --heading 120 --pitch 25
 ```
 
+One layer is not ion's: `--imagery ortho-fr` drapes France's open
+orthophotography, fetched from a public URL template with no key (see
+`ORTHO_FR_TEMPLATE`). The terrain under it is still ion's.
+
+```text
+CESIUM_ION_TOKEN=... cargo run -p tuile-wgpu-viewer -- --imagery ortho-fr \
+    --lon 0.59 --lat 42.79 --altitude 2500 --heading 180 --pitch 30
+```
+
 The access token is read from the environment, or — for a session started
 from an icon — from one file the person owns:
 `~/Library/Application Support/Tuile/token` on macOS.
