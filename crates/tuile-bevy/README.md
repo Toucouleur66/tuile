@@ -45,6 +45,14 @@ App::new()
   [`ground`].
 - **Says what it will need** with [`PreloadViews`]: poses traversed this
   frame and never drawn.
+- **Sets the sky** with a [`TuileAtmosphere`]: on or off, where the light
+  comes from ([`Lights`]: the real sun and Moon, a world's own day, or
+  directions it sets), the air, the clock — and reads back where the sun
+  is for its own lights. See [`atmosphere`]. **One globe camera**: the sky
+  is written once per target layout (colour format, depth format, samples),
+  so a second camera of the same layout overwrites it; the sky and the sun
+  are worked out for the first active camera in entity order. There is no
+  per-view sky yet. Off (the default), the sun is not worked out each frame.
 - **Sizes the globe's share** of the device with a [`TuileBudget`], and
   chooses whether imagery is held compressed
   ([`ImageryCompression`], off unless asked).
