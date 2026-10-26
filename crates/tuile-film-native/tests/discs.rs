@@ -50,6 +50,18 @@ fn shoot_light(
     fovy: f64,
     supersample: u32,
 ) -> Option<(Vec<f32>, Vec<DiscLight>)> {
+    shoot_light_from(1000.0, sun, moon, at, fovy, supersample)
+}
+
+/// [`shoot_light`] from an eye `height` metres over null island.
+fn shoot_light_from(
+    height: f64,
+    sun: DVec3,
+    moon: Option<Moonlight>,
+    at: DVec3,
+    fovy: f64,
+    supersample: u32,
+) -> Option<(Vec<f32>, Vec<DiscLight>)> {
     let (device, queue) = device()?;
     let look = Look {
         to_sun: sun.as_vec3(),
@@ -71,7 +83,7 @@ fn shoot_light(
         light.illumination.moon = moon;
         film.set_light(light);
     }
-    let position = DVec3::new(A + 1000.0, 0.0, 0.0);
+    let position = DVec3::new(A + height, 0.0, 0.0);
     let up = (DVec3::X - at * at.x).normalize();
     let view = BakedView {
         position: position.to_array(),
@@ -318,4 +330,79 @@ fn the_suns_limb_darkens_by_colour() {
             );
         }
     }
+}
+
+/// The air lifts and flattens a sun on the horizon. From 10 m over the
+/// sea, a sun truly 0.4° up is seen some 26′ higher (Sæmundsson 1986,
+/// `R = 1.02 cot(h + 10.3/(h + 5.11))′`, at 10 °C and 101 kPa), and its
+/// lower limb lifted more than its upper: its height on the picture about
+/// 0.88 of its width. Today's rays are straight — the disc stands where it
+/// is, round.
+#[test]
+fn a_sun_on_the_horizon_is_lifted_and_flattened() {
+    let saemundsson = |h: f64| 1.02 / (h + 10.3 / (h + 5.11)).to_radians().tan() / 60.0;
+    let rho = tuile_atmosphere::hillaire::SUN_ANGULAR_RADIUS.to_degrees();
+    let e = 0.4;
+    let lifted = e + saemundsson(e);
+    let flattened =
+        ((e + rho + saemundsson(e + rho)) - (e - rho + saemundsson(e - rho))) / (2.0 * rho);
+    let sun = south_at(e);
+    // Aimed where Sæmundsson says it is seen.
+    let aim = south_at(lifted);
+    let fovy = fovy_for(40.0);
+    let Some((linear, _)) = shoot_light_from(10.0, sun, None, aim, fovy, 2) else {
+        return;
+    };
+    // The disc's pixels, in red — the channel the air dims least across
+    // it: brighter than a tenth of the brightest.
+    let red = |i: usize| f64::from(linear[i]);
+    let peak = (0..(W * H) as usize)
+        .map(|p| red(4 * p))
+        .fold(0.0, f64::max);
+    let lit = |x: u32, y: u32| red(((y * W + x) * 4) as usize) > 0.1 * peak;
+    let (mut rows, mut cols) = (Vec::new(), Vec::new());
+    for y in 0..H {
+        for x in 0..W {
+            if lit(x, y) {
+                rows.push(y);
+                cols.push(x);
+            }
+        }
+    }
+    assert!(!rows.is_empty(), "no disc on the picture");
+    let (top, bottom) = (
+        *rows.iter().min().expect("a row"),
+        *rows.iter().max().expect("a row"),
+    );
+    let (left, right) = (
+        *cols.iter().min().expect("a column"),
+        *cols.iter().max().expect("a column"),
+    );
+    assert!(
+        top > 0 && bottom < H - 1 && left > 0 && right < W - 1,
+        "the disc is cut by the picture"
+    );
+    let height = f64::from(bottom - top + 1);
+    let width = f64::from(right - left + 1);
+    // Where its middle row is seen, against the aim, in degrees.
+    let middle = 0.5 * f64::from(top + bottom) + 0.5;
+    let per_px = ((fovy / 2.0).tan() * (f64::from(H) / 2.0 - middle) / (f64::from(H) / 2.0))
+        .atan()
+        .to_degrees();
+    let seen = lifted + per_px;
+    println!(
+        "disc {width}×{height} px, oblateness {:.3} (Sæmundsson's {flattened:.3}); its middle seen {:.3}° up, {:.3}° by Sæmundsson",
+        height / width,
+        seen,
+        lifted
+    );
+    assert!(
+        (height / width - flattened).abs() < 0.05,
+        "oblateness {} against {flattened}",
+        height / width
+    );
+    assert!(
+        (seen - lifted).abs() < 0.05,
+        "seen {seen}° up, not {lifted}°"
+    );
 }
