@@ -43,13 +43,13 @@ fn south_at(elevation: f64) -> DVec3 {
 /// What a film draws of the sky about `at`, `across` disc diameters high,
 /// under the sun along `sun` and the Moon, if any: its light, and the
 /// discs measured in it.
-fn shoot(
+fn shoot_light(
     sun: DVec3,
     moon: Option<Moonlight>,
     at: DVec3,
     fovy: f64,
     supersample: u32,
-) -> Option<Vec<DiscLight>> {
+) -> Option<(Vec<f32>, Vec<DiscLight>)> {
     let (device, queue) = device()?;
     let look = Look {
         to_sun: sun.as_vec3(),
@@ -86,7 +86,7 @@ fn shoot(
     film.queue().submit([encoder.finish()]);
     let linear = read_floats(&film, &texture);
     let (uniform, model) = film.sky_seen().expect("an atmosphere");
-    Some(measure(
+    let rows = measure(
         0,
         &linear,
         W,
@@ -96,7 +96,19 @@ fn shoot(
             uniform: &uniform,
             model,
         },
-    ))
+    );
+    Some((linear, rows))
+}
+
+/// What a film draws of the sky about `at`: the discs measured in it.
+fn shoot(
+    sun: DVec3,
+    moon: Option<Moonlight>,
+    at: DVec3,
+    fovy: f64,
+    supersample: u32,
+) -> Option<Vec<DiscLight>> {
+    shoot_light(sun, moon, at, fovy, supersample).map(|(_, rows)| rows)
 }
 
 fn read_floats(film: &FilmGpu, texture: &wgpu::Texture) -> Vec<f32> {
@@ -258,4 +270,52 @@ fn the_moon_hides_the_sun_behind_it() {
         "the sun behind the Moon shows {} of its light",
         disc.ratio()
     );
+}
+
+/// The sun's limb darkens by colour: towards the limb the blue falls
+/// faster than the red, as Hestroffer & Magnan's power law has it —
+/// `I(μ)/I(1) = μ^α`, `α = −0.023 + 0.292/λ[µm]`, at the engine's 680, 550
+/// and 440 nm (A&A 333, 338, 1998; fitted on Neckel & Labs 1994). Drawn
+/// fifty pixels across, high, the disc's profile at a tenth and at nine
+/// tenths of its radius from the centre against its centre, channel by
+/// channel, within 2 %. Today's law is grey, `1 − 0.6 (1 − μ)`: red and blue
+/// fall alike.
+#[test]
+fn the_suns_limb_darkens_by_colour() {
+    let sun = south_at(30.0);
+    let Some((linear, _)) = shoot_light(sun, None, sun, fovy_for(50.0), 2) else {
+        return;
+    };
+    let alpha = [0.680, 0.550, 0.440].map(|l: f64| -0.023 + 0.292 / l);
+    // The disc's centre falls on the picture's middle, a pixel corner; its
+    // radius is 25 pixels. The mean of the two pixels astride the row
+    // through the centre, `dx` pixels from it.
+    let at = |dx: f64| -> [f64; 3] {
+        let x = (f64::from(W) / 2.0 + dx - 0.5).round() as u32;
+        let mut c = [0.0; 3];
+        for y in [H / 2 - 1, H / 2] {
+            let i = ((y * W + x) * 4) as usize;
+            for k in 0..3 {
+                c[k] += 0.5 * f64::from(linear[i + k]);
+            }
+        }
+        c
+    };
+    let centre = {
+        let (a, b) = (at(-0.5), at(0.5));
+        [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]))
+    };
+    for x in [0.5, 0.9] {
+        let px = at(x * 25.0);
+        let mu: f64 = (1.0 - x * x).sqrt();
+        for k in 0..3 {
+            let drawn = px[k] / centre[k];
+            let law = mu.powf(alpha[k]);
+            println!("x {x} channel {k}: drawn {drawn:.4}, law {law:.4}");
+            assert!(
+                (drawn / law - 1.0).abs() < 0.02,
+                "at {x} of the radius, channel {k}: {drawn} of the centre, not {law}"
+            );
+        }
+    }
 }
