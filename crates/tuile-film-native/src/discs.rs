@@ -183,10 +183,10 @@ fn below_horizon(n: DVec3, up: DVec3, height: f64) -> bool {
 /// summed over the disc. A quadrature of `n`×`n` points over the disc's
 /// square, in f64 over the model's tables.
 ///
-/// The sun's law is the linear limb darkening `1 − 0.6 (1 − μ)` over its
-/// mean `0.8`; the Moon's, Akimov's in its phase with its earthshine, over
-/// the mean the uniform carries ([`MoonDisc::law`]) — the laws the shader
-/// draws them by.
+/// The sun's law is its limb darkening by channel
+/// ([`tuile_atmosphere::LimbDarkening::sun`]) over its mean; the Moon's,
+/// Akimov's in its phase with its earthshine, over the mean the uniform
+/// carries ([`MoonDisc::law`]) — the laws the shader draws them by.
 pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usize) -> [f64; 3] {
     let Some((c, rho, true_rho)) = disc_of(u, body) else {
         return [0.0; 3];
@@ -208,6 +208,7 @@ pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usi
         variance: [f64::from(u.moon_light[1]), f64::from(u.moon_light[2])],
     };
     let step = 2.0 / n as f64;
+    let sun_limb = tuile_atmosphere::LimbDarkening::sun();
     let mut sum = [0.0; 3];
     for j in 0..n {
         for i in 0..n {
@@ -223,16 +224,16 @@ pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usi
             }
             let mu = (1.0 - x2).sqrt();
             let law = match body {
-                Body::Sun => (1.0 - 0.6 * (1.0 - mu)) / 0.8,
+                Body::Sun => sun_limb.normalised(mu),
                 Body::Moon => {
                     let p = a * x + b * y;
-                    moon.law(p.dot(side), p.dot(across)) * f64::from(u.moon[3])
+                    [moon.law(p.dot(side), p.dot(across)) * f64::from(u.moon[3]); 3]
                 }
             };
             let t = model.transmittance(r, dir.dot(up));
             let d_omega = rho * rho * step * step;
             for k in 0..3 {
-                sum[k] += law / solid * t[k] * d_omega;
+                sum[k] += law[k] / solid * t[k] * d_omega;
             }
         }
     }

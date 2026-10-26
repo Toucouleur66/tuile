@@ -140,10 +140,17 @@ pub struct AtmosphereUniform {
     pub planets: [[f32; 4]; 6],
     /// Their colours, in units of the sun's (rgb).
     pub planet_colours: [[f32; 4]; 6],
-    /// The sun's disc: x its true angular radius, y its solid angle — both
-    /// worked out in f64 here, never folded by a shader — z its linear limb
-    /// darkening's coefficient, w that law's mean over the disc.
+    /// The sun's disc: x its true angular radius, y its solid angle, z its
+    /// limb darkening's variance along any axis, in units of its radius
+    /// squared ([`crate::LimbDarkening::variance`], the green channel's) —
+    /// all worked out in f64 here, never folded by a shader; w: nothing.
     pub sun_disc: [f32; 4],
+    /// The sun's limb darkening ([`crate::LimbDarkening`]), lowered to
+    /// `(1 − u (1 − μ)) μ^α` a channel: xyz `u`, w nothing; xyz `α`, w
+    /// nothing; xyz the law's mean over the disc, w nothing.
+    pub sun_limb: [f32; 4],
+    pub sun_limb_power: [f32; 4],
+    pub sun_limb_mean: [f32; 4],
     /// x: the sun's distance from the eye, y: the Moon's — metres, 0 for
     /// none — what orders the discs near to far; z: the share of the air's
     /// grade the veil over the ground takes ([`SkyLook::air_veil`]); w:
@@ -282,6 +289,11 @@ impl AtmosphereUniform {
                 [[0.0; 4]; 3],
             ),
         };
+        let sun_limb = crate::LimbDarkening::sun();
+        let (u, alpha) = sun_limb.lowered();
+        let mean = sun_limb.mean();
+        let four = |v: [f64; 3]| [v[0], v[1], v[2], 0.0];
+        let (limb_u, limb_alpha, limb_mean) = (four(u), four(alpha), four(mean));
         let moon_distance = i.moon.map_or(0.0, |m| {
             crate::moon::MOON_RADIUS / f64::from(m.angular_radius).sin().max(1e-9)
         });
@@ -369,9 +381,12 @@ impl AtmosphereUniform {
             sun_disc: [
                 crate::hillaire::SUN_ANGULAR_RADIUS as f32,
                 disc_solid_angle(crate::hillaire::SUN_ANGULAR_RADIUS) as f32,
-                SUN_LIMB_DARKENING as f32,
-                (1.0 - SUN_LIMB_DARKENING / 3.0) as f32,
+                sun_limb.variance()[1] as f32,
+                0.0,
             ],
+            sun_limb: limb_u.map(|v| v as f32),
+            sun_limb_power: limb_alpha.map(|v| v as f32),
+            sun_limb_mean: limb_mean.map(|v| v as f32),
             bodies: [
                 crate::moon::ASTRONOMICAL_UNIT as f32,
                 moon_distance as f32,

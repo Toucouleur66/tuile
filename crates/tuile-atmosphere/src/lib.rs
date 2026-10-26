@@ -13,6 +13,7 @@ pub mod frame_light;
 pub mod gpu;
 pub mod hillaire;
 pub mod illumination;
+pub mod limb;
 pub mod look;
 pub mod moon;
 pub mod moon_light;
@@ -35,6 +36,7 @@ pub use illumination::{
     shown_ev, CameraResponse, Moonlight, ReferenceIllumination, DAYLIGHT_EV100, EXPOSURE_FOLLOWS,
     NIGHT_DEPTH_EV,
 };
+pub use limb::LimbDarkening;
 pub use look::SkyLook;
 pub use moon::{celestial_to_ecef, moon_irradiance, Moon, MoonSeen};
 pub use params::{AtmosphereFrame, AtmosphereParams};

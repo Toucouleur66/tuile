@@ -122,9 +122,15 @@ struct Atmosphere {
     planets: array<vec4f, 6>,
     planet_colours: array<vec4f, 6>,
     // The sun's disc: x its true angular radius, y its solid angle, z its
-    // linear limb darkening's coefficient, w that law's mean over the disc
-    // — all from the CPU, in f64.
+    // limb darkening's variance along any axis in units of its radius
+    // squared (`LimbDarkening::variance`) — all from the CPU, in f64; w:
+    // nothing.
     sun_disc: vec4f,
+    // The sun's limb darkening, `(1 − u (1 − μ)) μ^α` a channel: xyz `u`;
+    // xyz `α`; xyz the law's mean over the disc (`LimbDarkening`).
+    sun_limb: vec4f,
+    sun_limb_power: vec4f,
+    sun_limb_mean: vec4f,
     // x: the sun's distance from the eye, y: the Moon's, metres (0: none):
     // what orders the discs near to far; z: the share of the air's grade
     // the veil over the ground takes (`SkyLook::air_veil`); w: nothing.
