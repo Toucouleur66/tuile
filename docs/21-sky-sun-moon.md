@@ -83,6 +83,13 @@ the Moon from the frame's own eye.
   the Moon's discs that many times their size, each keeping its own
   radiance, limb and phase. 1 is the sky as it is (half a degree); the
   time-lapse films use 3 and 5.
+- **Refraction.** The air bends a line of sight through its own density
+  (`refraction.rs`: Bouguer's invariant traced in f64 for the eye's
+  height, tabulated by apparent elevation, held to Bennett and
+  Sæmundsson at sea level). The discs and the stars are drawn where their
+  light comes from: a disc at the horizon lifted about half a degree and
+  flattened, the glare about where it is seen. The light on the ground
+  and in the air keeps the sun's true direction.
 - **The Moon's disc.** Lit by Akimov's disk function in its phase (no
   limb darkening at full, a wide fade into the terminator), its light the
   published magnitude law spread by it; earthshine on its night side from
@@ -239,7 +246,8 @@ the limb want a camera held to the Earth.
 
 ## Not done
 
-- Refraction (the sun and Moon are geometric).
+- Refraction of the light on the ground and in the air (the sun lights
+  them from its true direction).
 - The Moon's surface finer than four cells a degree, and the shadows its
   relief casts along the terminator.
 - The Moon's colour: its light is the sun's colour, a little too blue

@@ -58,6 +58,10 @@ parameters; a backend draws with them.
   hour.
 - [`limb`] — a star's limb darkening by channel, the Sun's after
   Hestroffer & Magnan, and its mean over the disc ([`LimbDarkening`]).
+- [`refraction`] — astronomical refraction traced in f64 through the
+  medium's own density, tabulated for an eye height ([`refraction::RefractionTable`]):
+  what lifts and flattens a disc at the horizon, held to Bennett and
+  Sæmundsson at sea level.
 - [`scenes`] — the sun's and the Moon's discs' acceptance scenes: places,
   aims and instants worked out from the ephemeris, one description for a
   film's tape and a viewer's script.

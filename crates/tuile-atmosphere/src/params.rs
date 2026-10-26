@@ -65,6 +65,12 @@ pub struct AtmosphereParams {
     /// Where the air ends, over the ground, in metres.
     pub thickness: f64,
     pub ground_albedo: f64,
+    /// The air's refractivity `n − 1` at the ground, and the height it
+    /// falls by e over: what bends a line of sight
+    /// ([`crate::refraction`]). Nought for an airless world — or for a sky
+    /// drawn with straight rays.
+    pub refractivity: f64,
+    pub refractivity_scale_height: f64,
 }
 
 impl Default for AtmosphereParams {
@@ -83,6 +89,8 @@ impl Default for AtmosphereParams {
             ozone_half_width: OZONE_HALF_WIDTH,
             thickness: ATMOSPHERE_THICKNESS,
             ground_albedo: GROUND_ALBEDO,
+            refractivity: crate::refraction::AIR_REFRACTIVITY,
+            refractivity_scale_height: crate::refraction::AIR_REFRACTIVITY_SCALE_HEIGHT,
         }
         .with_turbidity(CLEAR_TURBIDITY)
     }

@@ -71,9 +71,12 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
     // Behind the air, unless the planet stands before it.
     if (grounded) { return sky; }
     var beyond = vec3f(0.0);
-    // The discs, the nearer in front of the farther.
-    let sun = disc_seen(n, pixel, body_of(0u));
-    let moon = disc_seen(n, pixel, body_of(1u));
+    // The discs, the nearer in front of the farther, where the light seen
+    // along `n` comes from — the medium's refraction lifts and flattens
+    // them — through the air along `n`.
+    let seen = refracted(n);
+    let sun = disc_seen(seen, n, pixel, body_of(0u));
+    let moon = disc_seen(seen, n, pixel, body_of(1u));
     var near = moon;
     var far = sun;
     if (atmosphere.bodies.x < atmosphere.bodies.y) {
@@ -81,7 +84,7 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
         far = moon;
     }
     beyond += near.radiance + far.radiance * (1.0 - near.cover);
-    beyond += stars_seen(n, 0.8 * pixel);
+    beyond += stars_seen(seen, 0.8 * pixel);
     return sky + beyond * atmosphere.illuminance.xyz;
 }
 
@@ -284,19 +287,19 @@ fn soft_image(a: f32, c: f32, va: f32, vc: f32) -> f32 {
     return (exp(-0.5 * m2) - edge) / whole;
 }
 
-// The disc of `b` along the unit `n` from the frame's eye, in the model's
-// units, drawn for a pixel `pixel` radians wide. Each of its points is
-// seen through the air along its own line of sight — the lower limb of a
-// setting sun redder and dimmer than its upper — and cut by the planet
-// where the sky is (`sky_seen` draws nothing behind it). Its edge is the
-// share of the pixel it covers, to first order a ramp a pixel wide,
-// scaled so the disc keeps its light whatever its size. A disc a few
-// pixels across is drawn as its light is laid on it: an image centred
-// where its light is — a crescent's on its sunward limb — as long and as
-// wide as that light, and as a star's image besides, carrying the disc's
-// light (`soft_image`). The two laws meet in a blend on the disc's size
-// against the pixel's — never a switch.
-fn disc_seen(n: vec3f, pixel: f32, b: Body) -> DiscSeen {
+// The disc of `b` along the unit `n` from the frame's eye — the direction
+// the light comes from — in the model's units, drawn for a pixel `pixel`
+// radians wide, through the air along the pixel's own line of sight
+// `sight`: the lower limb of a setting sun redder and dimmer than its
+// upper. Cut by the planet where the sky is (`sky_seen` draws nothing
+// behind it). Its edge is the share of the pixel it covers, to first
+// order a ramp a pixel wide, scaled so the disc keeps its light whatever
+// its size. A disc a few pixels across is drawn as its light is laid on
+// it: an image centred where its light is — a crescent's on its sunward
+// limb — as long and as wide as that light, and as a star's image
+// besides, carrying the disc's light (`soft_image`). The two laws meet in
+// a blend on the disc's size against the pixel's — never a switch.
+fn disc_seen(n: vec3f, sight: vec3f, pixel: f32, b: Body) -> DiscSeen {
     var out: DiscSeen;
     out.radiance = vec3f(0.0);
     out.cover = 0.0;
@@ -321,7 +324,6 @@ fn disc_seen(n: vec3f, pixel: f32, b: Body) -> DiscSeen {
     let texels = pixel / b.rho * f32(textureDimensions(moon_surface).y) / ATMOSPHERE_PI;
     let level = round(clamp(log2(max(texels, 1e-6)), 0.0, atmosphere.moon_body[2].w));
     let law = disc_law(b, p, mu, level);
-    let through = transmittance(atmosphere.sun.w, dot(atmosphere.up.xyz, n));
     let cover = clamp((b.rho - apart) / pixel + 0.5, 0.0, 1.0);
     // ∫ cover = π ρ² + π p²/12 for a disc wider than half a pixel.
     let sharp = b.weight * law.law / b.solid * cover
@@ -343,6 +345,7 @@ fn disc_seen(n: vec3f, pixel: f32, b: Body) -> DiscSeen {
     // law, per pixel, once it is longer, however thin.
     let spread = 2.0 * sqrt(max(b.variance.x, b.variance.y)) * b.rho;
     let k = clamp((spread / pixel - 2.5) / 2.5, 0.0, 1.0);
+    let through = transmittance(atmosphere.sun.w, dot(atmosphere.up.xyz, sight));
     out.radiance = through * mix(soft, sharp, k);
     out.cover = cover;
     return out;

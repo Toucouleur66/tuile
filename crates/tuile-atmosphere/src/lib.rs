@@ -20,6 +20,7 @@ pub mod moon_light;
 pub mod moon_surface;
 pub mod params;
 pub mod planets;
+pub mod refraction;
 pub mod scenes;
 pub mod sky;
 pub mod stars;

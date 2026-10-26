@@ -131,6 +131,12 @@ struct Atmosphere {
     sun_limb: vec4f,
     sun_limb_power: vec4f,
     sun_limb_mean: vec4f,
+    // The medium's refraction for the frame's eye, radians, by apparent
+    // elevation (`RefractionTable`): 256 values, four a row; and x the
+    // table's lowest elevation, y its span to the zenith, z 1 when any value
+    // is not nought.
+    refraction: array<vec4f, 64>,
+    refraction_range: vec4f,
     // x: the sun's distance from the eye, y: the Moon's, metres (0: none):
     // what orders the discs near to far; z: the share of the air's grade
     // the veil over the ground takes (`SkyLook::air_veil`); w: nothing.
@@ -296,6 +302,51 @@ fn air_entry(height: f32, mu: f32) -> f32 {
     let disc = (top - r) * (top + r) + r * r * mu * mu;
     if (mu >= 0.0 || disc < 0.0) { return -1.0; }
     return -r * mu - sqrt(disc);
+}
+
+// How much higher than it is a body is seen at apparent elevation `a`
+// (radians) from the frame's eye: the medium's refraction, between the
+// table's entries (`RefractionTable::at`).
+fn refraction_at(a: f32) -> f32 {
+    let lowest = atmosphere.refraction_range.x;
+    let u = sqrt(clamp((a - lowest) / atmosphere.refraction_range.y, 0.0, 1.0));
+    let x = u * 255.0;
+    let i = min(u32(floor(x)), 254u);
+    let f = x - f32(i);
+    let a0 = atmosphere.refraction[i / 4u][i % 4u];
+    let j = i + 1u;
+    let a1 = atmosphere.refraction[j / 4u][j % 4u];
+    return mix(a0, a1, f);
+}
+
+// Where the light seen along the unit `n` from the frame's eye comes from:
+// `n` turned down in its vertical plane by the refraction at its
+// elevation. `n` itself where nothing is bent.
+fn refracted(n: vec3f) -> vec3f {
+    if (atmosphere.refraction_range.z == 0.0) { return n; }
+    let up = atmosphere.up.xyz;
+    let s = clamp(dot(n, up), -1.0, 1.0);
+    let flat = n - up * s;
+    let l = length(flat);
+    if (l < 1e-6) { return n; }
+    let e = asin(s) - refraction_at(asin(s));
+    return flat / l * cos(e) + up * sin(e);
+}
+
+// Where a body truly along the unit `t` is seen from the frame's eye: `t`
+// lifted by the refraction at the elevation it is seen at — the inverse of
+// `refracted`, by a few fixed-point steps.
+fn seen_at(t: vec3f) -> vec3f {
+    if (atmosphere.refraction_range.z == 0.0) { return t; }
+    let up = atmosphere.up.xyz;
+    let s = clamp(dot(t, up), -1.0, 1.0);
+    let flat = t - up * s;
+    let l = length(flat);
+    if (l < 1e-6) { return t; }
+    let e = asin(s);
+    var a = e;
+    for (var k = 0; k < 6; k++) { a = e + refraction_at(a); }
+    return flat / l * cos(a) + up * sin(a);
 }
 
 // The share of light left along a ray to the top of the air; from above

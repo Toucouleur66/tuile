@@ -151,6 +151,14 @@ pub struct AtmosphereUniform {
     pub sun_limb: [f32; 4],
     pub sun_limb_power: [f32; 4],
     pub sun_limb_mean: [f32; 4],
+    /// The medium's refraction for the frame's eye
+    /// ([`crate::refraction::RefractionTable`]): its [`REFRACTION_SIZE`]
+    /// values, radians, four a row, by apparent elevation from `lowest`,
+    /// packed towards the horizon.
+    pub refraction: [[f32; 4]; REFRACTION_SIZE / 4],
+    /// x: the table's lowest apparent elevation, radians; y: its span to
+    /// the zenith; z: 1 when any value is not nought; w: nothing.
+    pub refraction_range: [f32; 4],
     /// x: the sun's distance from the eye, y: the Moon's — metres, 0 for
     /// none — what orders the discs near to far; z: the share of the air's
     /// grade the veil over the ground takes ([`SkyLook::air_veil`]); w:
@@ -190,6 +198,10 @@ pub struct AtmosphereUniform {
 // Where the disc is drawn on the CPU too (`crate::disc`), and read from
 // here as before.
 pub use crate::disc::{disc_solid_angle, SUN_LIMB_DARKENING};
+
+/// How many apparent elevations the uniform's refraction holds:
+/// [`crate::refraction::TABLE_SIZE`].
+pub const REFRACTION_SIZE: usize = crate::refraction::TABLE_SIZE;
 
 impl AtmosphereUniform {
     /// `params` as the shaders read them, lit by `light`, from the frame's
@@ -289,6 +301,19 @@ impl AtmosphereUniform {
                 [[0.0; 4]; 3],
             ),
         };
+        // The medium's refraction for the frame's eye, in f64, narrowed.
+        let table =
+            crate::refraction::RefractionTable::new(params, light.frame.height(frame_eye).max(0.0));
+        let mut refraction = [[0.0f32; 4]; REFRACTION_SIZE / 4];
+        for (i, v) in table.values.iter().enumerate() {
+            refraction[i / 4][i % 4] = *v as f32;
+        }
+        let refraction_range = [
+            table.lowest as f32,
+            (std::f64::consts::FRAC_PI_2 - table.lowest) as f32,
+            f32::from(u8::from(table.values.iter().any(|&v| v != 0.0))),
+            0.0,
+        ];
         let sun_limb = crate::LimbDarkening::sun();
         let (u, alpha) = sun_limb.lowered();
         let mean = sun_limb.mean();
@@ -387,6 +412,8 @@ impl AtmosphereUniform {
             sun_limb: limb_u.map(|v| v as f32),
             sun_limb_power: limb_alpha.map(|v| v as f32),
             sun_limb_mean: limb_mean.map(|v| v as f32),
+            refraction,
+            refraction_range,
             bodies: [
                 crate::moon::ASTRONOMICAL_UNIT as f32,
                 moon_distance as f32,
