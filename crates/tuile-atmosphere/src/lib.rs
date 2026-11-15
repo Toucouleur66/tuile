@@ -13,6 +13,7 @@ pub mod gpu;
 pub mod hillaire;
 pub mod illumination;
 pub mod look;
+pub mod mist;
 pub mod moon;
 pub mod moon_light;
 pub mod moon_surface;
