@@ -69,6 +69,15 @@ fn sea_vnoise_d(p: vec2f) -> vec3f {
 // The frame, and what a texel of the tile's sea texture says.
 // ---------------------------------------------------------------------------
 
+// The water colour a sea texel carries is display bytes (the derivation
+// keeps the imagery's own, which its colour tests are stated in); linear
+// for the lighting.
+fn sea_srgb_to_linear(c: vec3f) -> vec3f {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3f(2.4));
+    return select(hi, lo, c <= vec3f(0.04045));
+}
+
 // Metres east and north of the anchor, from an offset in render space.
 fn sea_enu(d: vec3f) -> vec2f {
     return vec2f(dot(d, sea.east.xyz), dot(d, sea.north.xyz));

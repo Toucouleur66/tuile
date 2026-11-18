@@ -71,9 +71,129 @@ pub struct PreparedMesh {
 
 /// One batch of imagery layers: as many as a single draw can bind, and the
 /// packed table that places them.
-struct ImageryPass {
-    textures: Vec<Arc<GpuImagery>>,
-    table: wgpu::Buffer,
+pub(crate) struct ImageryPass {
+    pub(crate) textures: Vec<Arc<GpuImagery>>,
+    pub(crate) table: wgpu::Buffer,
+}
+
+/// A tile's sea: its water mask as a texture, and the texture derived from
+/// the mask and the imagery the tile wears, which is what the ground binds
+/// once it exists (`tuile_sea::derive_wgsl`). Only for a tile whose source
+/// says there is water somewhere in it.
+pub(crate) struct SeaTile {
+    /// The mask, one texel a mask texel: one channel, the coverage, where
+    /// the device derives from it; RGBA with the coverage in alpha where it
+    /// cannot, bound as the sea texture then, which reads it as a depth.
+    mask: wgpu::TextureView,
+    mask_side: u32,
+    /// Whether the mask has a shoreline (a grid) or is all water.
+    shoreline: bool,
+    /// How far across the tile is, metres: what the derivation's bands and
+    /// blurs are stated in.
+    tile_metres: f32,
+    derived: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// What the derived texture is charged, bytes.
+    charged: usize,
+}
+
+impl SeaTile {
+    /// `None` for a mask that is all land: the land texel is bound then.
+    fn new(
+        gpu: &GpuContext,
+        mask: &tuile_core::ground::WaterMask,
+        tile_metres: f32,
+        gpu_bytes: &mut usize,
+    ) -> Option<Self> {
+        tuile_sea::SeaDeriveParams::side_for(mask, 0)?;
+        let (view, mask_side, bytes) = sea_texture(gpu, mask);
+        *gpu_bytes += bytes;
+        Some(Self {
+            mask: view,
+            mask_side,
+            shoreline: matches!(mask, tuile_core::ground::WaterMask::Grid { .. }),
+            tile_metres,
+            derived: None,
+            charged: 0,
+        })
+    }
+
+    /// What the ground binds: the derived texture, or the mask until then.
+    fn bound(&self) -> &wgpu::TextureView {
+        self.derived.as_ref().map_or(&self.mask, |(_, view)| view)
+    }
+
+    /// Derives the texture from the mask and what `passes` bind, on a
+    /// device that can, as many texels a side as the imagery earns
+    /// (`imagery_finer_by` levels finer than the tile); the charge follows.
+    fn derive(
+        &mut self,
+        gpu: &GpuContext,
+        passes: &[ImageryPass],
+        imagery_finer_by: u32,
+        gpu_bytes: &mut usize,
+    ) {
+        let Some(derive) = gpu.sea_derive.as_ref() else {
+            return;
+        };
+        let side = if self.shoreline {
+            if imagery_finer_by >= 1 {
+                tuile_sea::DERIVED_SIDE
+            } else {
+                tuile_sea::DERIVED_SIDE_COARSE
+            }
+        } else {
+            tuile_sea::DERIVED_SIDE_OPEN
+        };
+        let bytes = (side as usize) * (side as usize) * 4;
+        *gpu_bytes = gpu_bytes.saturating_sub(self.charged) + bytes;
+        self.charged = bytes;
+        self.derived = Some(derive.run(
+            gpu,
+            &self.mask,
+            self.mask_side,
+            passes,
+            side,
+            self.tile_metres,
+        ));
+    }
+}
+
+/// How many levels finer than the tile its sharpest imagery is: 0 when
+/// either is unknown.
+fn imagery_finer_by(sharpest_imagery_level: Option<u32>, cell: Option<(u32, u64, u64)>) -> u32 {
+    match (sharpest_imagery_level, cell) {
+        (Some(imagery), Some((level, _, _))) => imagery.saturating_sub(level),
+        _ => 0,
+    }
+}
+
+/// How far across a tile is, metres: the mean of its four sides as its mesh
+/// states them, or — content that is not a whole tile — its surface's
+/// extent, a square's diagonal over √2.
+fn tile_metres(edges: &tuile_core::stitch::Edges, meshes: &[DecodedMesh]) -> f32 {
+    let sides: Vec<f64> = edges
+        .sides
+        .iter()
+        .filter_map(|posts| {
+            let (first, last) = (posts.first()?, posts.last()?);
+            let span = (Vec3::from(last.local) - Vec3::from(first.local)).as_dvec3();
+            Some(span.length())
+        })
+        .filter(|m| *m > 0.0)
+        .collect();
+    if sides.len() == 4 {
+        return (sides.iter().sum::<f64>() / 4.0) as f32;
+    }
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    for p in meshes.iter().flat_map(|m| m.positions.iter()) {
+        lo = lo.min(Vec3::from(*p));
+        hi = hi.max(Vec3::from(*p));
+    }
+    if !lo.is_finite() || !hi.is_finite() {
+        return 1.0;
+    }
+    ((hi - lo).length() / std::f32::consts::SQRT_2).max(1e-3)
 }
 
 /// What one draw of one mesh is told about its material. Mirrors
@@ -215,10 +335,10 @@ pub struct PreparedTile {
     faded_at: Option<Fade>,
     /// The levels the tile was last told ([`Self::dress`]).
     levels: Levels,
-    /// The tile's sea texture, when its source says where it is water
-    /// (`DecodedTileContent::water`): alpha is the coverage, which the
-    /// shader reads as a depth. `None` binds the land texel.
-    sea: Option<wgpu::TextureView>,
+    /// The tile's sea, when its source says where it is water
+    /// (`DecodedTileContent::water`): its mask, and the texture derived
+    /// from it and the imagery worn. `None` binds the land texel.
+    sea: Option<SeaTile>,
     /// Approximate GPU memory of this tile, bytes — **excluding draped
     /// imagery**, which is its drapes' own (see [`PreparedDrape`]).
     pub gpu_bytes: usize,
@@ -474,7 +594,13 @@ impl PreparedTile {
             .filter_map(|(i, s)| s.map(|s| (i / slots, i % slots, s)))
             .filter(|(pass, _, _)| *pass < passes.len())
             .collect();
-        let sea = self.sea.as_ref().unwrap_or(&gpu.land_view);
+        // Dressed anew, the sea is derived anew: the waterline is the
+        // imagery's, and this is the imagery now worn.
+        if let Some(sea) = self.sea.as_mut() {
+            let finer_by = imagery_finer_by(self.sharpest_imagery_level, self.cell);
+            sea.derive(gpu, &passes, finer_by, &mut self.gpu_bytes);
+        }
+        let sea = self.sea.as_ref().map_or(&gpu.land_view, SeaTile::bound);
         for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
             let (bgs, bufs) = materials(gpu, mesh, &self._textures, &passes, levels, sea);
             prepared.material_bgs = bgs;
@@ -553,6 +679,17 @@ impl PreparedTile {
     /// switch, and most scenes are that scene.
     pub fn needs_more_passes(&self) -> bool {
         self.meshes.iter().any(|m| m.material_bgs.len() > 1)
+    }
+
+    /// The tile's derived sea texture, once the device has derived one
+    /// (`tuile_sea::derive_wgsl`): colour display bytes, alpha the depth
+    /// ladder, 0 land. `None` for a tile without water, or until a device
+    /// that cannot compute has nothing to derive with.
+    pub fn sea_texture(&self) -> Option<&wgpu::Texture> {
+        self.sea
+            .as_ref()
+            .and_then(|sea| sea.derived.as_ref())
+            .map(|(texture, _)| texture)
     }
 
     /// Recomputes the model matrix relative to a new render origin and rewrites
@@ -695,11 +832,16 @@ pub(crate) fn prepare_in(
             mesh
         })
         .collect();
-    let sea = content.water.as_ref().map(|mask| {
-        let (view, bytes) = sea_texture(gpu, mask);
-        gpu_bytes += bytes;
-        view
-    });
+    let edges = tuile_core::stitch::Edges::of(content);
+    let cell = edges.cell();
+    let mut sea = content
+        .water
+        .as_ref()
+        .and_then(|mask| SeaTile::new(gpu, mask, tile_metres(&edges, &source), &mut gpu_bytes));
+    if let Some(sea) = sea.as_mut() {
+        let finer_by = imagery_finer_by(sharpest_imagery_level, cell);
+        sea.derive(gpu, &passes, finer_by, &mut gpu_bytes);
+    }
     let meshes = source
         .iter()
         .map(|m| {
@@ -708,13 +850,11 @@ pub(crate) fn prepare_in(
                 m,
                 &textures,
                 &passes,
-                sea.as_ref().unwrap_or(&gpu.land_view),
+                sea.as_ref().map_or(&gpu.land_view, SeaTile::bound),
                 &mut gpu_bytes,
             )
         })
         .collect::<Vec<_>>();
-    let edges = tuile_core::stitch::Edges::of(content);
-    let cell = edges.cell();
 
     PreparedTile {
         sharpest_imagery_level,
@@ -747,20 +887,29 @@ pub(crate) fn prepare_in(
     }
 }
 
-/// The tile's sea texture out of its water mask, and its bytes: one texel
-/// a coverage, alpha the coverage itself — land 0, water 255, a coast
-/// between — and no colour yet (black: the shader then colours the water
-/// as deep). A uniform mask is one texel.
+/// The tile's water mask as a texture, its side and its bytes: one texel a
+/// coverage — land 0, water 255, a coast between. One channel where the
+/// device derives the sea texture from it; where it cannot, RGBA with the
+/// coverage in alpha and no colour, which the ground binds as the sea
+/// texture and reads as a depth (black: such water is coloured as deep).
+/// A uniform mask is one texel.
 fn sea_texture(
     gpu: &GpuContext,
     mask: &tuile_core::ground::WaterMask,
-) -> (wgpu::TextureView, usize) {
+) -> (wgpu::TextureView, u32, usize) {
     use tuile_core::ground::WaterMask;
+    let derived = gpu.sea_derive.is_some();
+    let texel = |c: u8| if derived { vec![c] } else { vec![0, 0, 0, c] };
     let (side, texels): (u32, Vec<u8>) = match mask {
-        WaterMask::Uniform(coverage) => (1, vec![0, 0, 0, *coverage]),
+        WaterMask::Uniform(coverage) => (1, texel(*coverage)),
         WaterMask::Grid { side, coverage } => {
-            (*side, coverage.iter().flat_map(|c| [0, 0, 0, *c]).collect())
+            (*side, coverage.iter().flat_map(|c| texel(*c)).collect())
         }
+    };
+    let format = if derived {
+        wgpu::TextureFormat::R8Unorm
+    } else {
+        crate::sea_derive::SEA_TEXTURE_FORMAT
     };
     let texture = gpu.device.create_texture_with_data(
         &gpu.queue,
@@ -774,7 +923,7 @@ fn sea_texture(
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: crate::context::TEXTURE_FORMAT,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         },
@@ -784,6 +933,7 @@ fn sea_texture(
     let bytes = texels.len();
     (
         texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        side,
         bytes,
     )
 }
