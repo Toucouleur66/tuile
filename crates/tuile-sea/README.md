@@ -28,3 +28,9 @@ wearing it: a source's picture changes between its levels (a coarser
 mosaic, darker, reads deeper), so a tile standing in for finer ones in an
 ancestor's drape wears that drape's sea through the same uv transform, and
 the sea is cut only where the picture is.
+
+The shore is looked for past the tile's edges too: the four neighbours
+lend their masks ([`SeaNeighbour`], the neighbour's own or its parent's
+quadrant standing in for it), so the sea bed leaves a beach just over the
+edge as gently as any other, and no seam in the depth follows a tile edge.
+A drape derived without a neighbour is derived again when it arrives.
