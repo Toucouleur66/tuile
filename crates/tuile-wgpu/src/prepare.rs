@@ -876,55 +876,18 @@ pub(crate) fn prepare_in(
     }
 }
 
-/// The tile's water mask as a texture, its side and its bytes: one texel a
-/// coverage — land 0, water 255, a coast between. One channel where the
-/// device derives the sea texture from it; where it cannot, RGBA with the
-/// coverage in alpha and no colour, which the ground binds as the sea
-/// texture and reads as a depth (black: such water is coloured as deep).
-/// A uniform mask is one texel.
+/// A tile's water mask as a texture ([`tuile_sea::gpu::mask_texture`]):
+/// one channel where the device derives the sea texture from it; where it
+/// cannot, RGBA with the coverage in alpha and no colour, which the ground
+/// binds as the sea texture and reads as a depth. Returns the view, the
+/// side and the bytes.
 fn sea_texture(
     gpu: &GpuContext,
     mask: &tuile_core::ground::WaterMask,
 ) -> (wgpu::TextureView, u32, usize) {
-    use tuile_core::ground::WaterMask;
-    let derived = gpu.sea_derive.is_some();
-    let texel = |c: u8| if derived { vec![c] } else { vec![0, 0, 0, c] };
-    let (side, texels): (u32, Vec<u8>) = match mask {
-        WaterMask::Uniform(coverage) => (1, texel(*coverage)),
-        WaterMask::Grid { side, coverage } => {
-            (*side, coverage.iter().flat_map(|c| texel(*c)).collect())
-        }
-    };
-    let format = if derived {
-        wgpu::TextureFormat::R8Unorm
-    } else {
-        crate::sea_derive::SEA_TEXTURE_FORMAT
-    };
-    let texture = gpu.device.create_texture_with_data(
-        &gpu.queue,
-        &wgpu::TextureDescriptor {
-            label: Some("tuile sea"),
-            size: wgpu::Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        &texels,
-    );
-    let bytes = texels.len();
-    (
-        texture.create_view(&wgpu::TextureViewDescriptor::default()),
-        side,
-        bytes,
-    )
+    let (_, view, side, bytes) =
+        tuile_sea::gpu::mask_texture(&gpu.device, &gpu.queue, mask, gpu.sea_derive.is_some());
+    (view, side, bytes)
 }
 
 /// One imagery tile of a drape on the GPU: where it sits in its tile, and
