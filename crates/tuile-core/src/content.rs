@@ -109,6 +109,12 @@ pub struct DecodedTileContent {
     /// charges it; a consumer that takes it charges the meshes it stands
     /// for itself ([`Self::shed`]).
     pub apart: Option<Apart>,
+    /// Where this tile's ground is water, as its source states it
+    /// ([`crate::ground::WaterMask`]) — a terrain tile's `watermask`
+    /// extension. `None` for content whose source says nothing of water,
+    /// which is everything but terrain. Carried, not interpreted: a renderer
+    /// that draws water reads it, one that does not ignores it.
+    pub water: Option<crate::ground::WaterMask>,
     /// The drape this tile would have carried, when its layers were
     /// deliberately **not** fetched because the consumer already holds the
     /// composed result.
@@ -238,7 +244,8 @@ impl DecodedTileContent {
             })
             .sum();
         let textures: usize = self.textures.iter().map(|t| t.texels.byte_len()).sum();
-        meshes + textures
+        let water = self.water.as_ref().map_or(0, |mask| mask.byte_len());
+        meshes + textures + water
     }
 
     /// Lets every mesh go, keeping what each was in [`Self::shed`], and
@@ -316,6 +323,13 @@ impl DecodedTileContent {
             owned.compressed = crate::budget::Bytes::ZERO;
             owned.compress_blocks = 0;
             cost = cost.plus(owned);
+        }
+        // A water grid is a texture a consumer that draws water uploads, one
+        // byte a texel; a uniform mask is a number and costs nothing.
+        if let Some(crate::ground::WaterMask::Grid { coverage, .. }) = &self.water {
+            let bytes = crate::budget::types::Bytes(coverage.len() as u64);
+            cost.gpu = cost.gpu.plus(bytes);
+            cost.staging = cost.staging.plus(bytes);
         }
         cost
     }
@@ -663,6 +677,7 @@ fn decode_glb(
     Ok(DecodedTileContent {
         shed: Vec::new(),
         apart: None,
+        water: None,
         withheld_drape: None,
         copyright,
         meshes,
@@ -1128,6 +1143,7 @@ pub(crate) mod tests {
             imagery: Vec::new(),
             shed: Vec::new(),
             apart: None,
+            water: None,
             withheld_drape: None,
             copyright: None,
             local_origin_ecef: DVec3::ZERO,

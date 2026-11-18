@@ -95,6 +95,7 @@ pub fn measured(coord: TileCoord, steps: usize) -> QuantizedMesh {
             line(&|k| (n - 1) * n + k),
         ],
         metadata_available: None,
+        watermask: None,
         cut: 0,
     }
 }

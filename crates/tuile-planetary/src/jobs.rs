@@ -28,6 +28,7 @@
 
 use bytes::Bytes;
 use tuile_core::content::DecodedTexture;
+use tuile_core::ground::WaterMask;
 use tuile_core::offload::{self, Portable};
 use tuile_core::raster::{self, ImageryCoord, Projection, TilingScheme};
 use tuile_core::texels::{
@@ -433,6 +434,19 @@ impl Portable for TerrainDecode {
             }
             None => w.0.push(0),
         }
+        match &mesh.watermask {
+            None => w.0.push(WATER_NONE),
+            Some(WaterMask::Uniform(coverage)) => {
+                w.0.push(WATER_UNIFORM);
+                w.0.push(*coverage);
+            }
+            Some(WaterMask::Grid { side, coverage }) => {
+                w.0.push(WATER_GRID);
+                w.0.extend_from_slice(&side.to_le_bytes());
+                w.len(coverage.len());
+                w.0.extend_from_slice(coverage);
+            }
+        }
         w.0.extend_from_slice(&mesh.cut.to_le_bytes());
         w.0.push(OK);
         w.0
@@ -496,6 +510,20 @@ impl Portable for TerrainDecode {
                 Some(out)
             }
         };
+        let watermask = match r.u8()? {
+            WATER_NONE => None,
+            WATER_UNIFORM => Some(WaterMask::Uniform(r.u8()?)),
+            WATER_GRID => {
+                let side = r.u32()?;
+                let count = r.len()?;
+                let coverage = r.bytes(count)?;
+                Some(
+                    WaterMask::grid(side, coverage)
+                        .ok_or_else(|| "a water grid of the wrong size".to_owned())?,
+                )
+            }
+            _ => return Err("a water mask of an unknown kind".into()),
+        };
         let cut = r.u32()?;
         if !r.rest().is_empty() {
             return Err(format!("{} bytes after a terrain answer", r.rest().len()));
@@ -509,6 +537,7 @@ impl Portable for TerrainDecode {
             normals,
             edges,
             metadata_available,
+            watermask,
             cut,
         }))
     }
@@ -517,6 +546,11 @@ impl Portable for TerrainDecode {
 /// The last byte of an answer: the job's own outcome.
 const OK: u8 = 1;
 const FAILED: u8 = 0;
+
+/// A mesh's water mask in a terrain answer: none, one coverage, or a grid.
+const WATER_NONE: u8 = 0;
+const WATER_UNIFORM: u8 = 1;
+const WATER_GRID: u8 = 2;
 
 /// A job's own failure, as an answer: the reason, then [`FAILED`].
 fn failed(why: String) -> Vec<u8> {
@@ -607,6 +641,15 @@ impl<'a> Reader<'a> {
     }
     fn f64s(&mut self, n: usize) -> Result<Vec<f64>, String> {
         (0..n).map(|_| self.f64()).collect()
+    }
+    /// `n` bytes, which [`Self::len`] has already checked are there.
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8], String> {
+        if self.bytes.len() < n {
+            return Err("a decode answer cut short".into());
+        }
+        let (head, rest) = self.bytes.split_at(n);
+        self.bytes = rest;
+        Ok(head)
     }
     fn u32s(&mut self, n: usize) -> Result<Vec<u32>, String> {
         (0..n).map(|_| self.u32()).collect()
@@ -971,6 +1014,7 @@ mod tests {
                     Vec::new(),
                 ]
             }),
+            watermask: None,
             cut: 2,
         }
     }
@@ -992,6 +1036,26 @@ mod tests {
             answer
         };
         assert!(TerrainDecode::decode_output(truncated).is_err());
+    }
+
+    /// The water mask crosses as it was: one coverage, or every texel of a
+    /// grid, in its order.
+    #[test]
+    fn a_water_mask_crosses_a_job_as_it_was() {
+        let mut coverage = vec![WaterMask::LAND; 256 * 256];
+        coverage[..3 * 256].fill(WaterMask::WATER);
+        coverage[1000] = 128;
+        for mask in [
+            WaterMask::Uniform(WaterMask::WATER),
+            WaterMask::grid(256, coverage).expect("a grid"),
+        ] {
+            let mut sent = mesh(true, true);
+            sent.watermask = Some(mask.clone());
+            let back = TerrainDecode::decode_output(TerrainDecode::encode_output(Ok(sent)))
+                .expect("readable")
+                .expect("a mesh");
+            assert_eq!(back.watermask, Some(mask));
+        }
     }
 
     /// A real tile, decoded on the far side, is the mesh decoding it here

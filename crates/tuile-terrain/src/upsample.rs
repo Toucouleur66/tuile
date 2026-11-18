@@ -282,6 +282,11 @@ pub fn upsample(
         edges,
         // Availability is the source's to state, and this tile is not from it.
         metadata_available: None,
+        // The quadrant of the ancestor's mask, as the surface is its quadrant.
+        watermask: ancestor
+            .watermask
+            .as_ref()
+            .map(|mask| mask.cut(u0, v0, step)),
         cut: ancestor.cut + (child.level - ancestor_coord.level),
     })
 }
@@ -327,6 +332,7 @@ mod tests {
             normals: None,
             edges: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
             metadata_available: None,
+            watermask: None,
             cut: 0,
         }
     }
@@ -531,6 +537,32 @@ mod tests {
                 assert_eq!(along[*edge.last().expect("checked") as usize], 1.0);
             }
         }
+    }
+
+    #[test]
+    fn a_cut_tile_keeps_the_quadrant_of_its_ancestors_watermask() {
+        use tuile_core::ground::WaterMask;
+        let mut parent = sloping_tile(4);
+        // Water over the north half of the parent: the first rows of a grid.
+        let mut coverage = vec![WaterMask::LAND; 256 * 256];
+        coverage[..128 * 256].fill(WaterMask::WATER);
+        parent.watermask = WaterMask::grid(256, coverage);
+        let at = TileCoord::new(5, 10, 7);
+        // TMS counts y northward: the child at 2y + 1 is the northern one.
+        let north_east = upsample(&parent, at, TileCoord::new(6, 21, 15)).expect("cut");
+        let south_west = upsample(&parent, at, TileCoord::new(6, 20, 14)).expect("cut");
+        assert_eq!(
+            north_east.watermask,
+            Some(WaterMask::Uniform(WaterMask::WATER))
+        );
+        assert_eq!(
+            south_west.watermask,
+            Some(WaterMask::Uniform(WaterMask::LAND))
+        );
+        // A tile with no mask cuts to a tile with no mask.
+        parent.watermask = None;
+        let bare = upsample(&parent, at, TileCoord::new(6, 21, 15)).expect("cut");
+        assert_eq!(bare.watermask, None);
     }
 
     #[test]

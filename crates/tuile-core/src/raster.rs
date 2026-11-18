@@ -2273,6 +2273,7 @@ mod tests {
         let mut content = DecodedTileContent {
             shed: Vec::new(),
             apart: None,
+            water: None,
             withheld_drape: None,
             copyright: None,
             meshes: vec![DecodedMesh {
@@ -3227,6 +3228,7 @@ mod tests {
         let mut content = DecodedTileContent {
             shed: Vec::new(),
             apart: None,
+            water: None,
             withheld_drape: None,
             copyright: None,
             meshes: vec![DecodedMesh {

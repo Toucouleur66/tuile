@@ -618,6 +618,7 @@ mod tests {
         DecodedTileContent {
             shed: Vec::new(),
             apart: None,
+            water: None,
             withheld_drape: None,
             copyright: None,
             meshes: vec![DecodedMesh {

@@ -44,6 +44,7 @@ fn quad() -> DecodedTileContent {
         apart: None,
         withheld_drape: None,
         copyright: None,
+        water: None,
         meshes: vec![DecodedMesh {
             positions: vec![
                 [-1.0, -1.0, 0.0],
