@@ -1,0 +1,470 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+#![doc = include_str!("../README.md")]
+//!
+//! # The field
+//!
+//! A host states a [`SeaField`]: an anchor the waves are laid about, a sea
+//! state (`swell`, 0 calm to 6 heavy), the bearing the waves travel towards,
+//! whether breaking crests foam, a time, and the colour of deep water. The
+//! waves are laid in the east-north-up frame at the anchor, so that they
+//! stay put in the world as the camera moves and never see a large
+//! coordinate; the anchor is a shot's, stated once for it, because moving it
+//! moves every crest.
+//!
+//! # The time
+//!
+//! `time` is seconds from an epoch of the host's choosing, small: a film's
+//! frame over its rate, a viewer's clock from when the sea was first shown.
+//! The dispersion of each train, `ω t`, is folded into its phase on the CPU
+//! in f64 ([`WaveTable::phases_at`]), so that the shader only ever adds
+//! `k · (dir · p)`; the slow drifts of the noise take the time itself, which
+//! f32 carries for hours.
+//!
+//! # What a renderer does with it
+//!
+//! Prepend [`wgsl_bindings`] (the `Sea` uniform at the group and binding of
+//! its choosing), then [`WGSL`]. For a fragment the mask says is water:
+//! `sea_enu(world − anchor)` is the metric position, `sea_surface` the
+//! normal, crests and foam at the pixel's footprint, `sea_reflection` the
+//! line of sight reflected and the Fresnel share — the renderer looks the
+//! sky up along it, its own way — and `sea_compose` the colour and its
+//! opacity over the imagery under it.
+
+use glam::DVec3;
+
+/// How many wave trains the table holds: what the uniform carries.
+pub const WAVES: usize = 16;
+/// The longest trains, which also break into foam and would displace a
+/// surface: the first ones of the table.
+pub const LONG_WAVES: usize = 10;
+
+/// A stated sea.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeaField {
+    /// The waves' origin, ECEF metres: the east-north-up frame there is
+    /// what the waves are laid in. A shot's own, stated once for it.
+    pub anchor: DVec3,
+    /// The sea state, 0 (calm) to 6 (heavy): mostly a longer and steeper
+    /// swell, the ripples on it growing much less.
+    pub swell: f64,
+    /// The bearing the waves travel towards, degrees clockwise from north.
+    pub wind_bearing_deg: f64,
+    /// Whether breaking crests leave foam.
+    pub lips: bool,
+    /// Seconds from the host's epoch; small.
+    pub time: f64,
+    /// Deep water's colour, display-linear: what the body hands over to
+    /// past a hundred metres of depth, and what stands in where the
+    /// imagery knows no colour.
+    pub deep: [f32; 3],
+}
+
+impl SeaField {
+    /// The colour of deep water the POC settled on.
+    pub const DEEP: [f32; 3] = [0.010, 0.075, 0.160];
+
+    /// A moderate sea about `anchor`: swell 1, travelling north, foaming,
+    /// at its epoch.
+    pub fn at(anchor: DVec3) -> Self {
+        Self {
+            anchor,
+            swell: 1.0,
+            wind_bearing_deg: 0.0,
+            lips: true,
+            time: 0.0,
+            deep: Self::DEEP,
+        }
+    }
+
+    /// Whether there is anything to draw: a sea of no state, or one that
+    /// cannot be placed, is nothing.
+    pub fn is_empty(&self) -> bool {
+        self.swell.is_nan()
+            || self.swell <= 0.0
+            || !self.swell.is_finite()
+            || !self.anchor.is_finite()
+    }
+
+    /// The field's frame: unit east, north and up at the anchor, ECEF.
+    /// The sphere's vertical, which stands a fraction of a degree from the
+    /// ellipsoid's — nothing a wave shows.
+    pub fn frame(&self) -> [DVec3; 3] {
+        let up = self.anchor.try_normalize().unwrap_or(DVec3::Z);
+        let east = DVec3::Z.cross(up).try_normalize().unwrap_or(DVec3::X);
+        let north = up.cross(east);
+        [east, north, up]
+    }
+}
+
+/// The wave trains of a sea state: what the surface is a sum of.
+///
+/// Built once per state from the swell and the bearing, the way the proof
+/// of concept built them: wavelengths on an uneven ladder from
+/// `80 √max(1, swell)` m down to 2.4 m, directions spread about the
+/// bearing, each train's steepness `a k` growing with the swell — the long
+/// ones more than the short — and from the whole a few numbers the shader
+/// normalises by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaveTable {
+    /// Per train: direction east, direction north, wavenumber `k`
+    /// (radians a metre), amplitude (metres).
+    pub waves: [[f32; 4]; WAVES],
+    /// Per train: its phase at the epoch, radians.
+    pub phases: [f64; WAVES],
+    /// The horizontal pinch of the crests, kept below where they would
+    /// fold.
+    pub chop: f32,
+    /// The summed steepness of the long trains: what the breaking measure
+    /// is normalised by.
+    pub foam_norm: f32,
+    /// The breaking threshold, lower on a heavier sea.
+    pub foam_th: f32,
+    /// How strong the wind chop riding on the swell is.
+    pub ripple: f32,
+    /// A typical crest height, metres: what the light through the crests
+    /// is scaled by.
+    pub crest_norm: f32,
+    /// How high over the mean level the crests reach, metres: what a
+    /// camera stays above.
+    pub clearance: f64,
+}
+
+impl WaveTable {
+    /// The table of a sea state travelling towards `wind_bearing_deg`.
+    pub fn build(swell: f64, wind_bearing_deg: f64) -> Self {
+        let wind = wind_bearing_deg.to_radians();
+        let s = swell.max(0.0);
+        let big = s.max(1.0);
+        let longest = 80.0 * big.sqrt();
+        let shortest = 2.4;
+        let mut waves = [[0.0f32; 4]; WAVES];
+        let mut phases = [0.0f64; WAVES];
+        let (mut long_steep, mut long_amp) = (0.0f64, 0.0f64);
+        for (i, wave) in waves.iter_mut().enumerate() {
+            let t = i as f64 / (WAVES - 1) as f64;
+            // Keeps the wavelengths off a regular ladder.
+            let uneven = ((i as f64 * 0.754_877_666_2) % 1.0) * 2.0 - 1.0;
+            let length = longest * (shortest / longest).powf(t) * (1.0 + 0.22 * uneven);
+            let k = std::f64::consts::TAU / length;
+            // The steepness `a k` of the calm sea, and how the state gains it.
+            let base = 0.026 + 0.030 * t;
+            let gain = if s <= 1.0 { s } else { s.powf(0.75 - 0.60 * t) };
+            let steep = base * gain;
+            // A low-discrepancy spread of directions about the bearing.
+            let jitter = ((i as f64 * 0.618_033_988_75) % 1.0) * 2.0 - 1.0;
+            let angle = wind + jitter * (0.38 + 0.80 * t);
+            // A bearing is clockwise from north: east is its sine.
+            *wave = [
+                angle.sin() as f32,
+                angle.cos() as f32,
+                k as f32,
+                (steep / k) as f32,
+            ];
+            phases[i] = i as f64 * 1.731;
+            if i < LONG_WAVES {
+                long_steep += steep;
+                long_amp += steep / k;
+            }
+        }
+        Self {
+            waves,
+            phases,
+            chop: (0.8 / long_steep.max(1e-6)).min(1.0) as f32,
+            foam_norm: long_steep.max(1e-6) as f32,
+            foam_th: if s < 1.0 {
+                0.56 + 0.4 * (1.0 - s)
+            } else {
+                0.56 - 0.20 * ((s - 1.0) / 4.0).min(1.0)
+            } as f32,
+            ripple: ((s * 2.0).min(1.0) * (1.0 + 0.12 * s.min(4.0))) as f32,
+            crest_norm: (0.45 * long_amp).max(0.4) as f32,
+            clearance: 2.0 + 0.7 * long_amp,
+        }
+    }
+
+    /// Each train's phase at `time`: its own at the epoch, less what its
+    /// dispersion `ω = √(g k)` has run through — in f64, wrapped, so that
+    /// an hour of sea costs the shader nothing in precision.
+    pub fn phases_at(&self, time: f64) -> [f32; WAVES] {
+        let mut out = [0.0f32; WAVES];
+        for (i, phase) in out.iter_mut().enumerate() {
+            let k = f64::from(self.waves[i][2]);
+            let omega = (9.81 * k).sqrt();
+            *phase = (self.phases[i] - omega * time).rem_euclid(std::f64::consts::TAU) as f32;
+        }
+        out
+    }
+}
+
+/// The view a sea is drawn from: what the renderer's f32 positions are
+/// from, and where the eye is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeaView {
+    /// The render origin, ECEF.
+    pub origin: DVec3,
+    /// The eye, ECEF.
+    pub eye: DVec3,
+}
+
+/// The field and its waves as a shader reads them: `Sea` in [`WGSL`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SeaUniform {
+    /// The field's frame, ECEF directions; w unused.
+    pub east: [f32; 4],
+    pub north: [f32; 4],
+    pub up: [f32; 4],
+    /// The anchor from the render origin; w: 1 when there is a sea to draw.
+    pub anchor: [f32; 4],
+    /// Time (seconds from the epoch), the swell's gain (1: the table
+    /// carries the state), the chop, whether crests foam.
+    pub params: [f32; 4],
+    /// The foam normalisation, the breaking threshold, the ripple, a
+    /// typical crest height.
+    pub foam: [f32; 4],
+    /// Deep water's colour; w: how many trains the shader sums.
+    pub look: [f32; 4],
+    pub waves: [[f32; 4]; WAVES],
+    /// The phases at the time, four a row.
+    pub phases: [[f32; 4]; WAVES / 4],
+}
+
+impl Default for SeaUniform {
+    /// No sea: `anchor.w` is 0 and a shader draws nothing of it.
+    fn default() -> Self {
+        Self {
+            east: [1.0, 0.0, 0.0, 0.0],
+            north: [0.0, 1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0, 0.0],
+            anchor: [0.0; 4],
+            params: [0.0, 1.0, 1.0, 0.0],
+            foam: [1.0, 1.0, 0.0, 1.0],
+            look: [
+                SeaField::DEEP[0],
+                SeaField::DEEP[1],
+                SeaField::DEEP[2],
+                WAVES as f32,
+            ],
+            waves: [[0.0; 4]; WAVES],
+            phases: [[0.0; 4]; WAVES / 4],
+        }
+    }
+}
+
+impl SeaUniform {
+    /// Packs `field` seen from `view`, summing `trains` of its table (at
+    /// most [`WAVES`]; fewer on a device where fragments are dear). The
+    /// anchor's offset is taken in f64 and only then narrowed. An empty
+    /// field packs as no sea.
+    pub fn of(field: &SeaField, view: &SeaView, trains: u32) -> Self {
+        if field.is_empty() {
+            return Self::default();
+        }
+        let table = WaveTable::build(field.swell, field.wind_bearing_deg);
+        let [east, north, up] = field.frame();
+        let v4 = |v: DVec3, w: f32| {
+            let v = v.as_vec3();
+            [v.x, v.y, v.z, w]
+        };
+        let phases = table.phases_at(field.time);
+        let mut rows = [[0.0f32; 4]; WAVES / 4];
+        for (row, chunk) in rows.iter_mut().zip(phases.as_chunks::<4>().0) {
+            *row = *chunk;
+        }
+        Self {
+            east: v4(east, 0.0),
+            north: v4(north, 0.0),
+            up: v4(up, 0.0),
+            anchor: v4(field.anchor - view.origin, 1.0),
+            params: [
+                field.time as f32,
+                1.0,
+                table.chop,
+                f32::from(u8::from(field.lips)),
+            ],
+            foam: [
+                table.foam_norm,
+                table.foam_th,
+                table.ripple,
+                table.crest_norm,
+            ],
+            look: [
+                field.deep[0],
+                field.deep[1],
+                field.deep[2],
+                trains.clamp(1, WAVES as u32) as f32,
+            ],
+            waves: table.waves,
+            phases: rows,
+        }
+    }
+
+    /// Whether this packs a sea at all.
+    pub fn is_on(&self) -> bool {
+        self.anchor[3] != 0.0
+    }
+}
+
+/// The uniform's declaration at `group` and `binding`: prepend it, then
+/// [`WGSL`], to a stage that draws the sea.
+pub fn wgsl_bindings(group: u32, binding: u32) -> String {
+    format!(
+        "struct Sea {{\n    east: vec4f,\n    north: vec4f,\n    up: vec4f,\n    anchor: vec4f,\n    params: vec4f,\n    foam: vec4f,\n    look: vec4f,\n    waves: array<vec4f, {WAVES}>,\n    phases: array<vec4f, {}>,\n}}\n\
+         @group({group}) @binding({binding}) var<uniform> sea: Sea;\n",
+        WAVES / 4
+    )
+}
+
+/// The surface: the noise, the trains summed at a footprint, the foam, the
+/// reflection and the colour. After [`wgsl_bindings`].
+pub const WGSL: &str = include_str!("sea.wgsl");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field() -> SeaField {
+        SeaField {
+            swell: 2.0,
+            wind_bearing_deg: 90.0,
+            time: 10.0,
+            ..SeaField::at(DVec3::new(4_500_000.0, 100_000.0, 4_450_000.0))
+        }
+    }
+
+    #[test]
+    fn the_frame_is_orthonormal_with_up_along_the_anchor() {
+        let f = field();
+        let [east, north, up] = f.frame();
+        assert!((up - f.anchor.normalize()).length() < 1e-12);
+        assert!(east.dot(up).abs() < 1e-12 && north.dot(up).abs() < 1e-12);
+        assert!(east.dot(north).abs() < 1e-12);
+        assert!(east.z.abs() < 1e-12, "east is level");
+        assert!(north.z > 0.0, "north climbs towards the pole");
+    }
+
+    #[test]
+    fn the_wave_table_is_a_ladder_of_sixteen_from_the_swells_longest_down_to_a_ripple() {
+        let table = WaveTable::build(4.0, 0.0);
+        let lengths: Vec<f64> = table
+            .waves
+            .iter()
+            .map(|w| std::f64::consts::TAU / f64::from(w[2]))
+            .collect();
+        // About 80 √4 = 160 m at the top, 2.4 m at the bottom, within the
+        // unevenness (±22 %) that keeps them off a regular ladder — so the
+        // ladder descends as a whole, not rung by rung.
+        assert!((110.0..200.0).contains(&lengths[0]), "{}", lengths[0]);
+        assert!(
+            (1.8..3.0).contains(&lengths[WAVES - 1]),
+            "{}",
+            lengths[WAVES - 1]
+        );
+        assert!(
+            lengths.iter().all(|l| (1.8..200.0).contains(l)),
+            "{lengths:?}"
+        );
+        for (i, l) in lengths.iter().enumerate().skip(3) {
+            assert!(
+                lengths[i - 3] > *l,
+                "three rungs down is shorter: {lengths:?}"
+            );
+        }
+        assert!(
+            table.waves.iter().all(|w| w[3] > 0.0),
+            "every train has a height"
+        );
+        assert!(table.chop > 0.0 && table.chop <= 1.0);
+        assert!(table.clearance > 2.0);
+        // A heavier sea foams more readily.
+        assert!(WaveTable::build(6.0, 0.0).foam_th < WaveTable::build(1.0, 0.0).foam_th);
+    }
+
+    #[test]
+    fn a_bearing_of_zero_travels_north_and_ninety_travels_east() {
+        let north = WaveTable::build(1.0, 0.0);
+        let east = WaveTable::build(1.0, 90.0);
+        // The spread about the bearing averages out over the trains.
+        let mean = |t: &WaveTable| {
+            let (x, y) = t
+                .waves
+                .iter()
+                .fold((0.0, 0.0), |(x, y), w| (x + w[0], y + w[1]));
+            (x / WAVES as f32, y / WAVES as f32)
+        };
+        let (nx, ny) = mean(&north);
+        let (ex, ey) = mean(&east);
+        assert!(ny > 0.5 && nx.abs() < 0.3, "north: ({nx}, {ny})");
+        assert!(ex > 0.5 && ey.abs() < 0.3, "east: ({ex}, {ey})");
+    }
+
+    #[test]
+    fn phases_fold_the_dispersion_in_f64_and_wrap() {
+        let table = WaveTable::build(1.0, 0.0);
+        let at_epoch = table.phases_at(0.0);
+        let later = table.phases_at(1.0e4);
+        for (i, phase) in later.iter().enumerate() {
+            assert!((0.0..std::f32::consts::TAU).contains(phase), "{i}: {phase}");
+        }
+        assert_ne!(at_epoch, later, "the sea moves");
+        // The same phase whatever epoch the time is counted from: wrapped,
+        // not accumulated.
+        let k = f64::from(table.waves[0][2]);
+        let period = std::f64::consts::TAU / (9.81 * k).sqrt();
+        let a_period_on = table.phases_at(period);
+        assert!(
+            (a_period_on[0] - at_epoch[0]).abs() < 1e-3,
+            "a period brings a train back"
+        );
+    }
+
+    #[test]
+    fn the_uniform_holds_the_field_from_the_render_origin() {
+        let f = field();
+        let view = SeaView {
+            origin: f.anchor + DVec3::new(0.0, 0.0, 5_000.0),
+            eye: f.anchor,
+        };
+        let u = SeaUniform::of(&f, &view, 16);
+        assert_eq!(u.anchor, [0.0, 0.0, -5_000.0, 1.0]);
+        assert_eq!(u.params[0], 10.0);
+        assert_eq!(u.params[3], 1.0, "lips on");
+        assert_eq!(u.look[3], 16.0);
+        assert!(u.is_on());
+        assert_eq!(SeaUniform::of(&f, &view, 8).look[3], 8.0);
+        assert_eq!(
+            std::mem::size_of::<SeaUniform>(),
+            7 * 16 + WAVES * 16 + (WAVES / 4) * 16
+        );
+    }
+
+    #[test]
+    fn an_empty_field_packs_as_no_sea() {
+        let mut f = field();
+        f.swell = 0.0;
+        assert!(f.is_empty());
+        let u = SeaUniform::of(
+            &f,
+            &SeaView {
+                origin: f.anchor,
+                eye: f.anchor,
+            },
+            16,
+        );
+        assert!(!u.is_on());
+        assert!(!SeaUniform::default().is_on());
+        assert!(!field().is_empty());
+    }
+
+    #[test]
+    fn the_bindings_declare_the_uniform_at_the_group_asked() {
+        let text = wgsl_bindings(0, 1);
+        assert!(text.contains("@group(0) @binding(1) var<uniform> sea: Sea;"));
+        assert!(text.contains("waves: array<vec4f, 16>"));
+        assert!(text.contains("phases: array<vec4f, 4>"));
+        assert!(WGSL.contains("fn sea_surface("));
+        assert!(WGSL.contains("fn sea_compose("));
+    }
+}

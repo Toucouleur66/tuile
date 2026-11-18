@@ -58,7 +58,9 @@ pub const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormS
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// Where the imagery slots start in the material bind group; slot `i` is at
 /// `IMAGERY_BINDING_0 + i`. Must match `shader.wgsl`.
-pub(crate) const IMAGERY_BINDING_0: u32 = 4;
+pub(crate) const IMAGERY_BINDING_0: u32 = 5;
+/// The tile's sea texture: its water mask, and what is derived from it.
+pub(crate) const SEA_BINDING: u32 = 4;
 
 /// An imagery texture on the GPU, held by every tile that drapes it.
 ///
@@ -195,6 +197,8 @@ pub struct GpuContext {
     pub(crate) sampler: wgpu::Sampler,
     /// 1×1 white texture for untextured materials and unused imagery slots.
     pub(crate) white_view: wgpu::TextureView,
+    /// 1×1 sea texel of land, for a tile whose source says nothing of water.
+    pub(crate) land_view: wgpu::TextureView,
     /// Shared imagery, behind a lock because `prepare` takes the context by
     /// shared reference from wherever the host drives it.
     pub imagery: Mutex<ImageryTextures>,
@@ -287,9 +291,10 @@ impl GpuContext {
             },
             count: None,
         };
+        // 0 the view, 1 the sea the frame states.
         let view_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tuile view"),
-            entries: &[uniform_entry(0)],
+            entries: &[uniform_entry(0), uniform_entry(1)],
         });
         let tile_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tuile tile"),
@@ -305,10 +310,11 @@ impl GpuContext {
             },
             count: None,
         };
-        // 0 material uniform, 1 base colour, 2 sampler, 3 imagery uniform, then
-        // one binding per imagery slot. Slots a tile does not use are bound to
-        // the white texture with an empty coverage rectangle — the shader has no
-        // count to test and stays branch-free.
+        // 0 material uniform, 1 base colour, 2 sampler, 3 imagery uniform, 4 the
+        // sea texture, then one binding per imagery slot. Slots a tile does not
+        // use are bound to the white texture with an empty coverage rectangle —
+        // the shader has no count to test and stays branch-free. A tile with no
+        // sea binds the land texel.
         let mut material_entries = vec![
             uniform_entry(0),
             texture_entry(1),
@@ -319,6 +325,7 @@ impl GpuContext {
                 count: None,
             },
             uniform_entry(3),
+            texture_entry(SEA_BINDING),
         ];
         material_entries.extend((0..imagery_slots).map(|i| texture_entry(IMAGERY_BINDING_0 + i)));
         let material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -369,6 +376,28 @@ impl GpuContext {
         );
         let white_view = white.create_view(&wgpu::TextureViewDescriptor::default());
         let uploads = crate::upload::Uploads::new(&device);
+        // A sea texel of land: alpha 0, which is what says "no water here".
+        // Never the white texture, which would read as two hundred metres of it.
+        let land = device.create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: Some("tuile land"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: TEXTURE_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &[0, 0, 0, 0],
+        );
+        let land_view = land.create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             device,
             queue,
@@ -377,6 +406,7 @@ impl GpuContext {
             material_bgl,
             sampler,
             white_view,
+            land_view,
             imagery: Mutex::new(ImageryTextures::default()),
             imagery_slots,
             imagery_plan: ImageryPlan::RGBA8,
@@ -778,11 +808,15 @@ mod tests {
     /// declares, or pipeline creation fails at run time rather than here.
     #[test]
     fn the_material_layout_reserves_the_bindings_the_shader_names() {
-        // 0 material, 1 base colour, 2 sampler, 3 the layer table, then slots.
+        // 0 material, 1 base colour, 2 sampler, 3 the layer table, 4 the sea
+        // texture, then slots.
+        assert_eq!(SEA_BINDING, 4, "the sea texture follows the layer table");
         assert_eq!(
-            IMAGERY_BINDING_0, 4,
-            "the imagery slots start after the layer table"
+            IMAGERY_BINDING_0, 5,
+            "the imagery slots start after the sea texture"
         );
+        assert!(ground(tuile_core::raster::MIN_IMAGERY_SLOTS)
+            .contains("@group(2) @binding(4) var sea_tex: texture_2d<f32>;"));
         let shader = ground(tuile_core::raster::MIN_IMAGERY_SLOTS);
         assert!(shader.contains("@group(2) @binding(3) var<uniform> imagery:"));
         assert!(shader.contains("@group(2) @binding(2) var base_samp: sampler;"));
