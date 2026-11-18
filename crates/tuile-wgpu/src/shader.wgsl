@@ -337,9 +337,11 @@ fn sea_here(uv: vec2f, world: vec3f, albedo: vec3f, eye: vec3f, sun: vec3f, fp: 
     let sun_col = sea_sun_colour(s.z);
     let reflection = sea_reflection(surface, v);
     let sky_r = sea_flat_sky(reflection.xyz, s, sun_col);
-    // The water colour the imagery has here, when the texture carries one.
+    // The water colour the imagery has here, when the texture carries one:
+    // display bytes, as the derivation keeps them.
     let has_local = step(1.0 / 255.0, max(texel.r, max(texel.g, texel.b)));
-    return sea_compose(p, depth, fp, surface, texel.rgb, has_local, v, s, sun_col, sky_r, reflection.w, reflection.xyz);
+    let local = sea_srgb_to_linear(texel.rgb);
+    return sea_compose(p, depth, fp, surface, local, has_local, v, s, sun_col, sky_r, reflection.w, reflection.xyz);
 }
 
 @fragment

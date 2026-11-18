@@ -17,6 +17,7 @@ mod pump;
 mod readback;
 mod renderer;
 mod scene_light;
+mod sea_derive;
 mod sky;
 mod surface;
 mod targets;

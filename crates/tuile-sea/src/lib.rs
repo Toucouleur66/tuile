@@ -321,9 +321,176 @@ pub fn wgsl_bindings(group: u32, binding: u32) -> String {
 /// reflection and the colour. After [`wgsl_bindings`].
 pub const WGSL: &str = include_str!("sea.wgsl");
 
+/// The side of the texture derived for a tile whose mask has a shoreline
+/// and wears imagery finer than itself: finer than the mask, because the
+/// imagery that decides the waterline is.
+pub const DERIVED_SIDE: u32 = 512;
+/// The side for a tile with a shoreline whose imagery is no finer than its
+/// own level: the mask's own texels, nothing finer to be had.
+pub const DERIVED_SIDE_COARSE: u32 = 256;
+/// The side of the texture derived for a tile that is all water: colour and
+/// depth from the imagery, smooth fields, no shoreline to resolve.
+pub const DERIVED_SIDE_OPEN: u32 = 64;
+/// In the derivation's bind group: the parameters, the sampler, the
+/// imagery's placement table, the tile's mask, the texture written, the
+/// baked texture read, then the imagery slots from [`DERIVE_IMAGERY_BINDING_0`].
+pub const DERIVE_PARAMS_BINDING: u32 = 0;
+pub const DERIVE_SAMPLER_BINDING: u32 = 1;
+pub const DERIVE_TABLE_BINDING: u32 = 2;
+pub const DERIVE_MASK_BINDING: u32 = 3;
+pub const DERIVE_OUT_BINDING: u32 = 4;
+pub const DERIVE_BAKED_BINDING: u32 = 5;
+pub const DERIVE_IMAGERY_BINDING_0: u32 = 6;
+
+/// What the derivation of one tile's sea texture is told. Mirrors
+/// `SeaDerive` in `derive.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SeaDeriveParams {
+    /// x the side of the texture derived, texels; y the metres a texel
+    /// covers; z the mask's side, texels (1 for a uniform mask); w 1 on the
+    /// first batch of imagery, 0 on the ones after.
+    pub size: [f32; 4],
+    /// x the band about the mask's shoreline the imagery decides in, mask
+    /// texels; y the stride of the wide blur, texels; z the farthest ring
+    /// looked at for the shore, texels; w unused.
+    pub reach: [f32; 4],
+}
+
+impl SeaDeriveParams {
+    /// The band about the mask's shoreline, mask texels either side.
+    pub const BAND: f32 = 2.0;
+    /// The blur's stride, metres: the proof of concept blurred at its
+    /// mosaic's thirty-six metre pixels.
+    pub const STRIDE_METRES: f32 = 40.0;
+    /// How far the shore is looked for, metres: past it the distance no
+    /// longer caps the depth.
+    pub const FAR_METRES: f32 = 600.0;
+
+    /// For a texture of `side` texels over a tile `tile_metres` across,
+    /// from a mask of `mask_side` texels; `first` on the first batch.
+    pub fn of(side: u32, tile_metres: f32, mask_side: u32, first: bool) -> Self {
+        let texel = (tile_metres / side as f32).max(1e-3);
+        Self {
+            size: [
+                side as f32,
+                texel,
+                mask_side as f32,
+                f32::from(u8::from(first)),
+            ],
+            reach: [
+                Self::BAND,
+                (Self::STRIDE_METRES / texel).round().clamp(1.0, 8.0),
+                (Self::FAR_METRES / texel).clamp(4.0, 160.0),
+                0.0,
+            ],
+        }
+    }
+
+    /// The side of the texture to derive for `mask`, on a tile wearing
+    /// imagery `imagery_finer_by` levels finer than itself: with a shoreline,
+    /// [`DERIVED_SIDE`] when the imagery is finer and [`DERIVED_SIDE_COARSE`]
+    /// when it is not; [`DERIVED_SIDE_OPEN`] where it is all water; none
+    /// where it is all land.
+    pub fn side_for(mask: &tuile_core::ground::WaterMask, imagery_finer_by: u32) -> Option<u32> {
+        use tuile_core::ground::WaterMask;
+        match mask {
+            WaterMask::Uniform(c) if *c == WaterMask::LAND => None,
+            WaterMask::Uniform(_) => Some(DERIVED_SIDE_OPEN),
+            WaterMask::Grid { .. } if imagery_finer_by >= 1 => Some(DERIVED_SIDE),
+            WaterMask::Grid { .. } => Some(DERIVED_SIDE_COARSE),
+        }
+    }
+}
+
+/// The derivation's shader: its bindings in `group`, with `slots` imagery
+/// textures, then its two entry points `sea_bake` and `sea_derive`
+/// (`derive.wgsl`). The placement table is packed as
+/// [`tuile_core::raster::placement_table`] does.
+pub fn derive_wgsl(group: u32, slots: u32) -> String {
+    let mut bindings = format!(
+        "struct SeaDerive {{\n    size: vec4f,\n    reach: vec4f,\n}}\n\
+         struct SeaDeriveImagery {{\n    layers: array<vec4f, {}>,\n}}\n\
+         @group({group}) @binding({DERIVE_PARAMS_BINDING}) var<uniform> derive: SeaDerive;\n\
+         @group({group}) @binding({DERIVE_SAMPLER_BINDING}) var derive_samp: sampler;\n\
+         @group({group}) @binding({DERIVE_TABLE_BINDING}) var<uniform> derive_imagery: SeaDeriveImagery;\n\
+         @group({group}) @binding({DERIVE_MASK_BINDING}) var derive_mask: texture_2d<f32>;\n\
+         @group({group}) @binding({DERIVE_OUT_BINDING}) var derive_out: texture_storage_2d<rgba8unorm, write>;\n\
+         @group({group}) @binding({DERIVE_BAKED_BINDING}) var derive_baked: texture_2d<f32>;\n",
+        2 * slots.max(1)
+    );
+    let mut samples = String::new();
+    for slot in 0..slots {
+        bindings.push_str(&format!(
+            "@group({group}) @binding({}) var derive_img{slot}: texture_2d<f32>;\n",
+            DERIVE_IMAGERY_BINDING_0 + slot
+        ));
+        samples.push_str(&format!(
+            "    ground = sea_bake_layer(ground, derive_img{slot}, uv, {slot}u, grad);\n"
+        ));
+    }
+    format!(
+        "{bindings}\n{}",
+        include_str!("derive.wgsl").replace("//#SEA_BAKE_SAMPLES", samples.trim_start())
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_derivation_shader_names_every_slot_and_both_passes() {
+        let wgsl = derive_wgsl(0, 3);
+        for slot in 0..3 {
+            assert!(wgsl.contains(&format!("var derive_img{slot}:")));
+            assert!(wgsl.contains(&format!("derive_img{slot}, uv, {slot}u")));
+        }
+        assert!(!wgsl.contains("derive_img3"));
+        assert!(wgsl.contains("fn sea_bake("));
+        assert!(wgsl.contains("fn sea_derive("));
+        assert!(!wgsl.contains("//#SEA_BAKE_SAMPLES"));
+    }
+
+    #[test]
+    fn the_parameters_follow_the_texel() {
+        use tuile_core::ground::WaterMask;
+        // Ten kilometres over 512 texels: twenty metres a texel.
+        let p = SeaDeriveParams::of(512, 10_000.0, 256, true);
+        assert_eq!(p.size, [512.0, 10_000.0 / 512.0, 256.0, 1.0]);
+        assert_eq!(
+            p.reach[1], 2.0,
+            "the blur strides two texels of twenty metres"
+        );
+        assert!((p.reach[2] - 600.0 / (10_000.0 / 512.0)).abs() < 1e-3);
+        // Fine texels: the stride and the reach are clamped.
+        let fine = SeaDeriveParams::of(512, 500.0, 256, false);
+        assert_eq!(fine.reach[1], 8.0);
+        assert_eq!(fine.reach[2], 160.0);
+        assert_eq!(fine.size[3], 0.0);
+        assert_eq!(
+            SeaDeriveParams::side_for(&WaterMask::Uniform(WaterMask::LAND), 2),
+            None
+        );
+        assert_eq!(
+            SeaDeriveParams::side_for(&WaterMask::Uniform(WaterMask::WATER), 2),
+            Some(DERIVED_SIDE_OPEN)
+        );
+        let grid = WaterMask::grid(
+            16,
+            vec![0; 128]
+                .into_iter()
+                .chain(vec![255; 128])
+                .collect::<Vec<u8>>(),
+        )
+        .expect("a grid");
+        assert_eq!(
+            SeaDeriveParams::side_for(&grid, 0),
+            Some(DERIVED_SIDE_COARSE)
+        );
+        assert_eq!(SeaDeriveParams::side_for(&grid, 1), Some(DERIVED_SIDE));
+        assert_eq!(SeaDeriveParams::side_for(&grid, 3), Some(DERIVED_SIDE));
+    }
 
     fn field() -> SeaField {
         SeaField {

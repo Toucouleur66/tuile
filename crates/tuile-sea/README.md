@@ -13,3 +13,12 @@ renderer concatenates, so that the viewer and a film draw the same sea.
 
 The surface is a pure function of a position and a time: no frame reads
 another, and frames rendered apart meet without a seam.
+
+What a tile's sea texture holds — the water colour the imagery has there
+and a depth, land where there is none — is **derived** on the GPU from the
+tile's water mask and the imagery it wears ([`derive_wgsl`], two compute
+passes, [`SeaDeriveParams`]): the mask decides, except within a band about
+its shoreline, where the imagery's colour does, so the waterline is the
+imagery's own; the depth follows the colour and leaves the beach gently
+with the distance to the shore. A device without compute binds the mask
+alone.
