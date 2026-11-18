@@ -17,7 +17,7 @@ pub mod tree;
 mod upsample;
 
 pub use availability::Availability;
-pub use decode::{decode, DecodeError, Header, QuantizedMesh};
+pub use decode::{decode, encode_with, DecodeError, Header, QuantizedMesh};
 pub use ellipsoid::{Ellipsoid, Nothing};
 pub use heightfield::{Grid, HeightfieldSource, Heights, Outside};
 pub use heights::TerrainHeights;

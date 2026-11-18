@@ -73,6 +73,131 @@ pub fn lift_above_ground(
     })
 }
 
+/// Where a tile's ground is water, as its terrain source states it.
+///
+/// A coverage is a byte: `0` is land, `255` is water, and a value between
+/// the two is a coast the source anti-aliased. The whole tile may be one
+/// coverage, or a square grid of them laid over the tile the way an image
+/// is: **row 0 is the north edge**, and each row runs west to east. That is
+/// the opposite way to a mesh's `v`, which counts northward, and
+/// [`WaterMask::coverage_at`] does the flip so that nobody else has to.
+///
+/// It is data a renderer reads — the quantized-mesh `watermask` extension
+/// decodes to it — and nothing here says what water looks like.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaterMask {
+    /// The whole tile at one coverage.
+    Uniform(u8),
+    /// A grid of `side × side` coverages, row 0 the north edge, west to east.
+    Grid {
+        side: u32,
+        coverage: std::sync::Arc<[u8]>,
+    },
+}
+
+impl WaterMask {
+    /// The coverage of land.
+    pub const LAND: u8 = 0;
+    /// The coverage of water.
+    pub const WATER: u8 = 255;
+    /// The smallest grid a cut makes: below this a coast is a few texels
+    /// anyway, and a tile cut many levels below its source keeps that much
+    /// rather than shrinking to nothing.
+    pub const SMALLEST_CUT: u32 = 16;
+
+    /// A grid of `side × side` coverages, or `None` when `coverage` is not
+    /// that many bytes. A grid of one value collapses to that value.
+    pub fn grid(side: u32, coverage: impl Into<std::sync::Arc<[u8]>>) -> Option<Self> {
+        let coverage = coverage.into();
+        if side == 0 || coverage.len() != (side as usize).checked_mul(side as usize)? {
+            return None;
+        }
+        Some(Self::Grid { side, coverage }.collapsed())
+    }
+
+    /// The one coverage of the whole tile, when it has one.
+    pub fn uniform(&self) -> Option<u8> {
+        match self {
+            Self::Uniform(c) => Some(*c),
+            Self::Grid { coverage, .. } => {
+                let first = *coverage.first()?;
+                coverage.iter().all(|c| *c == first).then_some(first)
+            }
+        }
+    }
+
+    /// Whether every texel is land.
+    pub fn is_all_land(&self) -> bool {
+        self.uniform() == Some(Self::LAND)
+    }
+
+    /// Whether every texel is water.
+    pub fn is_all_water(&self) -> bool {
+        self.uniform() == Some(Self::WATER)
+    }
+
+    /// The coverage at a place in the tile: `u` west to east, `v` south to
+    /// north, both in `0..=1` — the mesh's own coordinates. The nearest
+    /// texel, so that a mask reads the same here and in a shader that
+    /// samples it unfiltered.
+    pub fn coverage_at(&self, u: f64, v: f64) -> u8 {
+        match self {
+            Self::Uniform(c) => *c,
+            Self::Grid { side, coverage } => {
+                let last = side.saturating_sub(1) as f64;
+                let col = (u * f64::from(*side)).floor().clamp(0.0, last) as usize;
+                // Row 0 is the north edge, and `v` grows northward.
+                let row = ((1.0 - v) * f64::from(*side)).floor().clamp(0.0, last) as usize;
+                coverage[row * *side as usize + col]
+            }
+        }
+    }
+
+    /// The mask of the quadrant `step` wide whose south-west corner is at
+    /// `(u0, v0)` — what a tile cut out of this one holds. Nearest texels,
+    /// at a side that shrinks with the quadrant down to [`Self::SMALLEST_CUT`];
+    /// a quadrant of one coverage comes back as that coverage.
+    pub fn cut(&self, u0: f64, v0: f64, step: f64) -> Self {
+        let Self::Grid { side, .. } = self else {
+            return self.clone();
+        };
+        // Shrinks with the quadrant, to no less than the smallest cut, and
+        // never beyond the grid it is cut from.
+        let out = ((f64::from(*side) * step).round() as u32)
+            .max(Self::SMALLEST_CUT)
+            .min(*side);
+        let n = out as usize;
+        let mut coverage = Vec::with_capacity(n * n);
+        for row in 0..n {
+            let v = v0 + step * (1.0 - (row as f64 + 0.5) / n as f64);
+            for col in 0..n {
+                let u = u0 + step * (col as f64 + 0.5) / n as f64;
+                coverage.push(self.coverage_at(u, v));
+            }
+        }
+        Self::Grid {
+            side: out,
+            coverage: coverage.into(),
+        }
+        .collapsed()
+    }
+
+    /// The bytes it holds.
+    pub fn byte_len(&self) -> usize {
+        match self {
+            Self::Uniform(_) => 1,
+            Self::Grid { coverage, .. } => coverage.len(),
+        }
+    }
+
+    fn collapsed(self) -> Self {
+        match self.uniform() {
+            Some(c) => Self::Uniform(c),
+            None => self,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +246,65 @@ mod tests {
     fn unknown_ground_leaves_the_position_alone() {
         let start = at(-2000.0);
         assert_eq!(lift_above_ground(start, &NoIdea, 150.0), start);
+    }
+}
+
+#[cfg(test)]
+mod water_mask_tests {
+    use super::WaterMask;
+
+    /// A 32 × 32 grid whose north half is water: the first 16 rows, as an
+    /// image counts them.
+    fn north_half_water() -> WaterMask {
+        let mut coverage = vec![WaterMask::LAND; 32 * 32];
+        coverage[..16 * 32].fill(WaterMask::WATER);
+        WaterMask::grid(32, coverage).expect("1024 bytes make a 32 × 32 grid")
+    }
+
+    #[test]
+    fn the_first_row_is_the_north_edge_and_v_counts_northward() {
+        let mask = north_half_water();
+        assert_eq!(mask.coverage_at(0.5, 0.9), WaterMask::WATER);
+        assert_eq!(mask.coverage_at(0.5, 0.1), WaterMask::LAND);
+        // The edges themselves, which a clamp must keep inside the grid.
+        assert_eq!(mask.coverage_at(0.0, 1.0), WaterMask::WATER);
+        assert_eq!(mask.coverage_at(1.0, 0.0), WaterMask::LAND);
+    }
+
+    #[test]
+    fn a_cut_quadrant_keeps_its_own_corner_of_the_grid() {
+        let mask = north_half_water();
+        // The north-east quadrant is all water, the south-west all land, and
+        // a quadrant of one coverage is that coverage, not a grid of it.
+        assert_eq!(
+            mask.cut(0.5, 0.5, 0.5),
+            WaterMask::Uniform(WaterMask::WATER)
+        );
+        assert_eq!(mask.cut(0.0, 0.0, 0.5), WaterMask::Uniform(WaterMask::LAND));
+        // A quadrant that straddles the coast keeps it, at the smallest side.
+        let west = mask.cut(0.0, 0.25, 0.5);
+        assert!(matches!(west, WaterMask::Grid { side: 16, .. }), "{west:?}");
+        assert_eq!(west.coverage_at(0.5, 0.9), WaterMask::WATER);
+        assert_eq!(west.coverage_at(0.5, 0.1), WaterMask::LAND);
+        // A grid smaller than the smallest cut is cut no smaller than itself.
+        let small = WaterMask::grid(4, vec![0, 255, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            .expect("a 4 × 4 grid");
+        assert!(matches!(
+            small.cut(0.0, 0.5, 0.5),
+            WaterMask::Grid { side: 4, .. }
+        ));
+    }
+
+    #[test]
+    fn a_grid_of_one_value_is_that_value_and_a_wrong_length_is_refused() {
+        assert_eq!(
+            WaterMask::grid(2, vec![WaterMask::WATER; 4]),
+            Some(WaterMask::Uniform(WaterMask::WATER))
+        );
+        assert!(WaterMask::grid(2, vec![0u8; 5]).is_none());
+        assert!(WaterMask::grid(0, Vec::<u8>::new()).is_none());
+        assert!(WaterMask::Uniform(WaterMask::LAND).is_all_land());
+        assert!(!north_half_water().is_all_land());
+        assert_eq!(north_half_water().byte_len(), 32 * 32);
     }
 }

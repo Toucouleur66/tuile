@@ -184,6 +184,9 @@ pub fn encoded(mesh: &DecodedMesh, origin_ecef: [f64; 3], base_color_factor: [f3
         indices: mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect(),
         index_count: mesh.indices.len() as u32,
         base_color_factor,
+        // A decoded mesh says nothing of water: the caller that had the
+        // tile's mask puts it back.
+        water: None,
     }
 }
 

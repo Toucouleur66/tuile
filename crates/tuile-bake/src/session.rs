@@ -2254,6 +2254,7 @@ pub(crate) mod tests {
                 content: DecodedTileContent {
                     shed: Vec::new(),
                     apart: None,
+                    water: None,
                     withheld_drape: None,
                     copyright: None,
                     meshes: Vec::new(),
@@ -2561,6 +2562,7 @@ pub(crate) mod tests {
         DecodedTileContent {
             shed: Vec::new(),
             apart: None,
+            water: None,
             withheld_drape: None,
             copyright: None,
             meshes: vec![DecodedMesh {
@@ -2614,6 +2616,7 @@ pub(crate) mod tests {
         let decoded = DecodedTileContent {
             shed: Vec::new(),
             apart: None,
+            water: None,
             withheld_drape: None,
             copyright: None,
             meshes: vec![DecodedMesh {

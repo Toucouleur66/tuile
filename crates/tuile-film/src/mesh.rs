@@ -16,6 +16,10 @@ pub struct Mesh {
     pub indices: Vec<u8>,
     pub index_count: u32,
     pub base_color_factor: [f32; 4],
+    /// Where the tile is water, when it was built from a terrain tile that
+    /// says ([`crate::from_store::terrain_mesh`]). A pack stores no mask:
+    /// a mesh read out of one has `None`.
+    pub water: Option<tuile_core::ground::WaterMask>,
 }
 
 impl Mesh {
@@ -58,6 +62,7 @@ impl Mesh {
             indices: block(tile.indices(), "indices")?,
             index_count: tile.index_count(),
             base_color_factor,
+            water: None,
         })
     }
 }

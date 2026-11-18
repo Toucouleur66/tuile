@@ -45,6 +45,7 @@ fn built(tile: TileCoord, from: TileCoord, bytes: &[u8]) -> DecodedTileContent {
     DecodedTileContent {
         shed: Vec::new(),
         apart: None,
+        water: None,
         withheld_drape: None,
         copyright: None,
         meshes: vec![DecodedMesh {

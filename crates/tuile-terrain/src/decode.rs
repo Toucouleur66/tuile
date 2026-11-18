@@ -16,15 +16,22 @@
 //! - four edge-index arrays (west/south/east/north skirts), each a `u32`
 //!   count then that many direct indices
 //! - extension records until EOF: `id: u8`, `len: u32`, payload.
-//!   id 1 = oct-encoded normals (2 bytes/vertex)
+//!   id 1 = oct-encoded normals (2 bytes/vertex), id 2 = water mask (one
+//!   byte for the whole tile, or 256 × 256 from the north-west corner),
+//!   id 4 = metadata
 //!
 //! The decoder keeps u/v/height **normalized** (0..1) and the raw indices;
 //! turning them into ECEF positions needs the tile rectangle and lives in
 //! [`crate::mesh`].
 
+use tuile_core::ground::WaterMask;
+
 const SCALE: f64 = 32767.0;
 const EXT_OCT_NORMALS: u8 = 1;
+const EXT_WATERMASK: u8 = 2;
 const EXT_METADATA: u8 = 4;
+/// The side of a water mask that is a grid: the format states 256 × 256.
+const WATERMASK_SIDE: usize = 256;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
@@ -152,6 +159,11 @@ pub struct QuantizedMesh {
     /// `this_tile_level + offset + 1`. The driver of multi-level refinement on
     /// Cesium World Terrain.
     pub metadata_available: Option<Vec<Vec<crate::layer::AvailabilityRange>>>,
+    /// Where the tile is water, from the `watermask` extension: one byte for
+    /// the whole tile, or a 256 × 256 grid whose first byte is the
+    /// north-west corner. `None` when the tile carries none, or one of a
+    /// length the format does not state.
+    pub watermask: Option<WaterMask>,
     /// How many levels below the terrain tile its surface is from this mesh
     /// lies: 0 as decoded, and one more each time [`crate::upsample`] cuts a
     /// child out of it. The surface keeps its source's accuracy however small
@@ -277,6 +289,7 @@ pub fn decode(bytes: &[u8]) -> Result<QuantizedMesh, DecodeError> {
     // Extension records until EOF.
     let mut normals = None;
     let mut metadata_available = None;
+    let mut watermask = None;
     while r.remaining() > 0 {
         let id = r.u8("extId")?;
         let len = r.u32("extLen")? as usize;
@@ -285,8 +298,9 @@ pub fn decode(bytes: &[u8]) -> Result<QuantizedMesh, DecodeError> {
             normals = Some(decode_oct_normals(payload));
         } else if id == EXT_METADATA {
             metadata_available = decode_metadata_availability(payload);
+        } else if id == EXT_WATERMASK {
+            watermask = decode_watermask(payload);
         }
-        // Watermask (id 2) is skipped.
     }
 
     Ok(QuantizedMesh {
@@ -298,8 +312,23 @@ pub fn decode(bytes: &[u8]) -> Result<QuantizedMesh, DecodeError> {
         normals,
         edges,
         metadata_available,
+        watermask,
         cut: 0,
     })
+}
+
+/// The `watermask` extension payload: one byte when the whole tile is one
+/// coverage, else 256 × 256 bytes from the north-west corner, west to east
+/// then north to south — which is [`WaterMask`]'s own order. Any other
+/// length is non-fatal (`None`): it only costs the mask, not the tile.
+fn decode_watermask(payload: &[u8]) -> Option<WaterMask> {
+    match payload {
+        [coverage] => Some(WaterMask::Uniform(*coverage)),
+        grid if grid.len() == WATERMASK_SIDE * WATERMASK_SIDE => {
+            WaterMask::grid(WATERMASK_SIDE as u32, grid)
+        }
+        _ => None,
+    }
 }
 
 /// The `metadata` extension payload: `stringLength: u32` then a JSON document
@@ -416,6 +445,23 @@ pub fn encode(
     normals: Option<&[[f32; 3]]>,
     edges: &[Vec<u32>; 4],
 ) -> Vec<u8> {
+    encode_with(header, u, v, height, indices, normals, edges, None)
+}
+
+/// [`encode`], with a water mask written as the `watermask` extension. A
+/// uniform mask is its one byte; a grid is written only at the side the
+/// format states (256), and another side is left out.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_with(
+    header: &Header,
+    u: &[f64],
+    v: &[f64],
+    height: &[f64],
+    indices: &[u32],
+    normals: Option<&[[f32; 3]]>,
+    edges: &[Vec<u32>; 4],
+    watermask: Option<&WaterMask>,
+) -> Vec<u8> {
     let mut out = Vec::new();
     let push_f64 = |o: &mut Vec<u8>, x: f64| o.extend_from_slice(&x.to_le_bytes());
     let push_f32 = |o: &mut Vec<u8>, x: f32| o.extend_from_slice(&x.to_le_bytes());
@@ -464,6 +510,18 @@ pub fn encode(
         out.push(EXT_OCT_NORMALS);
         push_u32(&mut out, payload.len() as u32);
         out.extend_from_slice(&payload);
+    }
+    let watermask: Option<&[u8]> = match watermask {
+        Some(WaterMask::Uniform(coverage)) => Some(std::slice::from_ref(coverage)),
+        Some(WaterMask::Grid { side, coverage }) if *side as usize == WATERMASK_SIDE => {
+            Some(coverage)
+        }
+        _ => None,
+    };
+    if let Some(payload) = watermask {
+        out.push(EXT_WATERMASK);
+        push_u32(&mut out, payload.len() as u32);
+        out.extend_from_slice(payload);
     }
     out
 }
@@ -597,6 +655,53 @@ mod tests {
         assert!((ns[0][2] - 1.0).abs() < 1e-3);
         assert_eq!(m.edges[0], vec![0, 2]);
         assert_eq!(m.edges[3], vec![2, 3]);
+    }
+
+    /// The vertices of a tile with nothing remarkable about it.
+    fn plain_tile(watermask: Option<&WaterMask>) -> Vec<u8> {
+        encode_with(
+            &test_header(),
+            &[0.0, 1.0, 0.0],
+            &[0.0, 0.0, 1.0],
+            &[0.0, 0.5, 1.0],
+            &[0, 1, 2],
+            None,
+            &[vec![0, 2], vec![0, 1], vec![1], vec![2]],
+            watermask,
+        )
+    }
+
+    #[test]
+    fn a_single_byte_watermask_says_the_whole_tile_is_land_or_water() {
+        let land = decode(&plain_tile(Some(&WaterMask::Uniform(WaterMask::LAND)))).expect("tile");
+        assert_eq!(land.watermask, Some(WaterMask::Uniform(WaterMask::LAND)));
+        let water = decode(&plain_tile(Some(&WaterMask::Uniform(WaterMask::WATER)))).expect("tile");
+        assert_eq!(water.watermask, Some(WaterMask::Uniform(WaterMask::WATER)));
+        assert_eq!(decode(&plain_tile(None)).expect("tile").watermask, None);
+    }
+
+    #[test]
+    fn a_grid_watermask_is_256_by_256_with_its_first_row_the_north_edge() {
+        // Water over the north half: the first 128 rows of the payload.
+        let mut coverage = vec![WaterMask::LAND; 256 * 256];
+        coverage[..128 * 256].fill(WaterMask::WATER);
+        let grid = WaterMask::grid(256, coverage).expect("a 256 × 256 grid");
+        let mesh = decode(&plain_tile(Some(&grid))).expect("tile");
+        let mask = mesh.watermask.expect("the mask");
+        assert_eq!(mask, grid);
+        assert_eq!(mask.coverage_at(0.5, 0.75), WaterMask::WATER);
+        assert_eq!(mask.coverage_at(0.5, 0.25), WaterMask::LAND);
+    }
+
+    #[test]
+    fn a_watermask_of_another_length_is_ignored_not_fatal() {
+        let mut bytes = plain_tile(None);
+        bytes.push(EXT_WATERMASK);
+        bytes.extend_from_slice(&7u32.to_le_bytes());
+        bytes.extend_from_slice(&[WaterMask::WATER; 7]);
+        let mesh = decode(&bytes).expect("the tile is still a tile");
+        assert_eq!(mesh.watermask, None);
+        assert_eq!(mesh.vertex_count(), 3);
     }
 
     #[test]

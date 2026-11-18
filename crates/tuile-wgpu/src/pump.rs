@@ -1965,6 +1965,7 @@ mod tests {
                 imagery: Vec::new(),
                 shed: Vec::new(),
                 apart: None,
+                water: None,
                 withheld_drape: None,
                 copyright: None,
                 local_origin_ecef: DVec3::ZERO,

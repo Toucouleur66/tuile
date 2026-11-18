@@ -3629,6 +3629,7 @@ mod tests {
                 normals: None,
                 edges: [vec![], vec![], vec![], vec![]],
                 metadata_available: None,
+                watermask: None,
                 cut: 0,
             })
         };

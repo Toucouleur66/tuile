@@ -140,6 +140,7 @@ pub fn terrain_mesh(
         indices: built.indices.iter().flat_map(|i| i.to_le_bytes()).collect(),
         index_count: built.indices.len() as u32,
         base_color_factor,
+        water: content.water,
     })
 }
 

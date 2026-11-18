@@ -304,6 +304,7 @@ fn no_mesh() -> tuile_film::Mesh {
         indices: Vec::new(),
         index_count: 0,
         base_color_factor: [1.0; 4],
+        water: None,
     }
 }
 

@@ -61,6 +61,11 @@ use std::task::Poll;
 
 /// What a load produced: a tile's mesh (or the news that it grew the tree),
 /// or a tile's drape.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a fetched mesh is handed on whole and once; boxing it would add an allocation \
+              a tile for what a content carries beside its meshes"
+)]
 enum Fetched {
     Mesh(Loaded),
     Drape(DrapeContent),
@@ -1425,6 +1430,7 @@ impl State {
                             imagery: Vec::new(),
                             shed: Vec::new(),
                             apart: None,
+                            water: None,
                             withheld_drape: None,
                             copyright: None,
                             local_origin_ecef: glam::DVec3::ZERO,
@@ -2623,6 +2629,7 @@ mod tests {
             imagery: Vec::new(),
             shed: Vec::new(),
             apart: None,
+            water: None,
             withheld_drape: None,
             copyright: None,
             local_origin_ecef: origin,
@@ -3983,6 +3990,7 @@ mod tests {
             imagery: Vec::new(),
             shed: Vec::new(),
             apart: None,
+            water: None,
             withheld_drape: None,
             copyright: None,
             local_origin_ecef: glam::DVec3::new(0.0, 0.0, 6_371_000.0),

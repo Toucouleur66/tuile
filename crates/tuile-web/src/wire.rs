@@ -31,6 +31,7 @@ use tuile_core::budget::{
 use tuile_core::content::{
     DecodedMesh, DecodedTexture, DecodedTileContent, DrapeContent, MaterialDesc,
 };
+use tuile_core::ground::WaterMask;
 use tuile_core::protocol::{
     AheadView, Ancestry, ClientMessage, Priming, Reach, ResourceContent, ServerMessage,
 };
@@ -49,6 +50,8 @@ pub enum WireError {
     Trailing(usize),
     #[error("a message string is not UTF-8")]
     Utf8,
+    #[error("a water grid of side {side} with the wrong number of texels")]
+    WaterGrid { side: u32 },
 }
 
 /// Writes a message from the page to the worker.
@@ -857,6 +860,7 @@ impl Writer {
             // What a loader kept apart for a consumer in its own process:
             // never sent.
             apart: _,
+            water,
             withheld_drape,
             copyright,
             local_origin_ecef,
@@ -935,8 +939,26 @@ impl Writer {
         for f in transform_local.to_cols_array() {
             self.f32(f);
         }
+        // Where the tile is water, as its source stated it.
+        match water {
+            None => self.u8(WATER_NONE),
+            Some(WaterMask::Uniform(coverage)) => {
+                self.u8(WATER_UNIFORM);
+                self.u8(*coverage);
+            }
+            Some(WaterMask::Grid { side, coverage }) => {
+                self.u8(WATER_GRID);
+                self.u32(*side);
+                self.bytes(coverage);
+            }
+        }
     }
 }
+
+/// A tile's water mask on the wire: none, one coverage, or a grid.
+const WATER_NONE: u8 = 0;
+const WATER_UNIFORM: u8 = 1;
+const WATER_GRID: u8 = 2;
 
 /// A texture's texels on the wire: RGBA8, or blocks.
 const TEXELS_RGBA8: u8 = 0;
@@ -1300,6 +1322,21 @@ impl<'a> Reader<'a> {
             },
             local_origin_ecef: self.dvec3()?,
             transform_local: Mat4::from_cols_array(&self.f32s()?),
+            water: match self.u8()? {
+                WATER_NONE => None,
+                WATER_UNIFORM => Some(WaterMask::Uniform(self.u8()?)),
+                WATER_GRID => {
+                    let side = self.u32()?;
+                    let coverage = self.bytes()?;
+                    Some(WaterMask::grid(side, coverage).ok_or(WireError::WaterGrid { side })?)
+                }
+                tag => {
+                    return Err(WireError::Tag {
+                        what: "a water mask",
+                        tag,
+                    })
+                }
+            },
         })
     }
     fn finish(self) -> Result<(), WireError> {
@@ -1348,6 +1385,7 @@ mod tests {
                 steepest: Some(0.875),
             }],
             apart: None,
+            water: WaterMask::grid(2, vec![0, 255, 128, 0]),
             withheld_drape: Some(u64::MAX - 1),
             copyright: Some(Arc::from("Data © someone; Imagery © someone else")),
             // The anti-jitter origin: every bit of the f64 must survive.
@@ -1386,6 +1424,7 @@ mod tests {
         assert_eq!(a.shed, b.shed, "the shed meshes' sizes cross");
         assert_eq!(a.withheld_drape, b.withheld_drape);
         assert_eq!(a.copyright, b.copyright, "the credits cross");
+        assert_eq!(a.water, b.water, "the water mask crosses");
         assert_eq!(
             a.local_origin_ecef.to_array().map(f64::to_bits),
             b.local_origin_ecef.to_array().map(f64::to_bits)
