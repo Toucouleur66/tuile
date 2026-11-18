@@ -199,7 +199,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         let by = bary(ray(px + vec2f(0.0, 1.0)), a, e1, e2) - b;
         let fp = max(length(bx.x * e1 + bx.y * e2), length(by.x * e1 + by.y * e2));
         let water = sea_here(uv, hit, base, frame.to_sun.xyz, fp);
-        base = mix(base, water.rgb, water.a);
+        // The surface's colour is composed for the display; the ground's
+        // light and the picture's exposure are applied to linear light.
+        base = mix(base, sea_srgb_to_linear(water.rgb), water.a);
     }
     let cos = max(dot(normal, frame.to_sun.xyz), 0.0);
     // The sky's light on this facing: the look's dome, and under a physical
