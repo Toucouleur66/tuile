@@ -489,7 +489,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         // The sea as a reflectance the air then lights, over the imagery:
         // the physical sky's own reflection is a later refinement.
         let water = sea_here(in.uv, in.world, albedo.rgb, atmosphere.eye.xyz, atmosphere.sun.xyz, fp);
-        let base = mix(albedo.rgb, water.rgb, water.a);
+        // Composed for the display; the air lights linear reflectance.
+        let base = mix(albedo.rgb, sea_srgb_to_linear(water.rgb), water.a);
         var seen = graded(ground_seen_through(
             base, p, ground, facing, ambient, 1.0, air_graded(air.veil), air.through,
         ));
