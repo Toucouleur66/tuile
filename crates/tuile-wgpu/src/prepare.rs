@@ -533,7 +533,7 @@ impl PreparedTile {
         let worn: Option<(Arc<SeaDerived>, UvTransform)> = self.sea.as_ref().and_then(|_| {
             drapes
                 .iter()
-                .filter_map(|w| w.drape.sea().map(|s| (w.drape.layer, Arc::clone(s), w.uv)))
+                .filter_map(|w| w.drape.sea().map(|s| (w.drape.layer, s, w.uv)))
                 .min_by_key(|(layer, _, _)| *layer)
                 .map(|(_, s, uv)| (s, uv))
         });
@@ -956,7 +956,8 @@ pub struct PreparedDrape {
     /// The sea derived from this drape's imagery and the water mask of the
     /// tile it is of (`tuile_sea::derive_wgsl`), once [`Self::derive_sea`]
     /// has run: `None` inside for a tile that is all land, or a device that
-    /// cannot derive. Empty until then.
+    /// cannot derive. Empty until then; derived again when a neighbour it
+    /// lacked arrives (`sea_lacking`).
     ///
     /// The sea is the drape's rather than its wearer's because the picture
     /// decides the waterline and the depth the water's colour says, and
@@ -965,7 +966,54 @@ pub struct PreparedDrape {
     /// an ancestor's drape wears that drape's sea through the same uv
     /// transform, so the sea is cut where the picture is cut and nowhere
     /// else.
-    sea: std::cell::OnceCell<Option<Arc<SeaDerived>>>,
+    sea: std::cell::RefCell<Option<Option<Arc<SeaDerived>>>>,
+    /// Which of the four neighbours, west, east, north, south, were not
+    /// there to lend their mask when the sea was derived: a bit a side.
+    sea_lacking: std::cell::Cell<u8>,
+}
+
+/// The four neighbours of a terrain tile that lend their masks to the
+/// derivation of its sea, west, east, north, south: the neighbour at the
+/// tile's own level, or its parent's quadrant standing in for it, among
+/// the tiles `lookup` finds. `None` where there is neither — or nothing at
+/// all, past a pole. For a tile that is not of the terrain quadtree, none.
+pub fn sea_neighbours<'a>(
+    owner: tuile_core::budget::TileId,
+    lookup: impl Fn(tuile_core::budget::TileId) -> Option<&'a PreparedTile>,
+) -> [Option<(&'a PreparedTile, tuile_sea::SeaNeighbour)>; 4] {
+    use tuile_core::budget::TileId;
+    let (level, x, y) = owner.terrain_coord();
+    let across = 2u64 << level;
+    let down = 1u64 << level;
+    // West, east, north (y up in TMS rows), south.
+    let sides: [(u64, Option<u64>); 4] = [
+        ((x + across - 1) % across, Some(y)),
+        ((x + 1) % across, Some(y)),
+        (x, (y + 1 < down).then_some(y + 1)),
+        (x, y.checked_sub(1)),
+    ];
+    sides.map(|(nx, ny)| {
+        let ny = ny?;
+        if let Some(t) = lookup(TileId::from_terrain(level, nx, ny)) {
+            return Some((t, tuile_sea::SeaNeighbour::WHOLE));
+        }
+        if level > 0 {
+            if let Some(t) = lookup(TileId::from_terrain(level - 1, nx / 2, ny / 2)) {
+                return Some((t, tuile_sea::SeaNeighbour::quadrant_of_parent(nx, ny)));
+            }
+        }
+        None
+    })
+}
+
+/// The sides of `neighbours` with none, a bit a side: what a drape's sea
+/// was derived without (`PreparedDrape::sea_lacking`).
+pub fn sea_lacking_of(neighbours: &[Option<(&PreparedTile, tuile_sea::SeaNeighbour)>; 4]) -> u8 {
+    neighbours
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.is_none())
+        .fold(0u8, |bits, (side, _)| bits | (1 << side))
 }
 
 /// The next [`PreparedDrape::serial`].
@@ -976,12 +1024,27 @@ pub(crate) fn next_drape_serial() -> u64 {
 
 impl PreparedDrape {
     /// Derives this drape's sea over `tile` — the tile it was prepared for,
-    /// whose mask it is cut by — on a device that can, once; every call
-    /// after the first is free. Returns the bytes the derived texture is
-    /// charged, the first time only.
-    pub fn derive_sea(&self, gpu: &GpuContext, tile: &PreparedTile) -> usize {
-        if self.sea.get().is_some() {
-            return 0;
+    /// whose mask it is cut by — with the masks of the `neighbours` found
+    /// ([`sea_neighbours`]) lent past its edges, on a device that can.
+    /// Derived once; derived again only when asked with a neighbour it
+    /// lacked ([`Self::sea_lacking`]). Returns the change in the bytes
+    /// charged: the new texture's, less the one it replaces.
+    pub fn derive_sea(
+        &self,
+        gpu: &GpuContext,
+        tile: &PreparedTile,
+        neighbours: [Option<(&PreparedTile, tuile_sea::SeaNeighbour)>; 4],
+    ) -> isize {
+        let lacking = sea_lacking_of(&neighbours);
+        let lent = sea_neighbours_views(gpu, &neighbours);
+        if let Some(before) = self.sea.borrow().as_ref() {
+            // Derived already: again only for a neighbour lacked then.
+            if self.sea_lacking.get() & !lacking == 0 {
+                return 0;
+            }
+            if before.is_none() {
+                return 0;
+            }
         }
         let derived = match (tile.sea.as_ref(), gpu.sea_derive.as_ref()) {
             (Some(mask), Some(derive)) => {
@@ -1006,6 +1069,7 @@ impl PreparedDrape {
                     &mask.mask,
                     mask.mask_side,
                     &passes,
+                    lent,
                     side,
                     mask.tile_metres,
                 );
@@ -1018,26 +1082,51 @@ impl PreparedDrape {
             }
             _ => None,
         };
-        let bytes = derived.as_ref().map_or(0, |d| d.bytes);
-        // Set once, just above; a race here is impossible on one thread.
-        let _ = self.sea.set(derived);
-        bytes
+        let after = derived.as_ref().map_or(0, |d| d.bytes) as isize;
+        let before = self
+            .sea
+            .replace(Some(derived))
+            .flatten()
+            .map_or(0, |d| d.bytes) as isize;
+        self.sea_lacking.set(lacking);
+        after - before
     }
 
     /// Whether [`Self::derive_sea`] has yet to run.
     pub(crate) fn sea_pending(&self) -> bool {
-        self.sea.get().is_none()
+        self.sea.borrow().is_none()
+    }
+
+    /// The neighbours, a bit a side as [`sea_neighbours`] counts them,
+    /// that were not there when the sea was derived: when one is, the sea
+    /// is worth deriving again.
+    pub fn sea_lacking(&self) -> u8 {
+        self.sea_lacking.get()
     }
 
     /// The sea derived, when there is one.
-    fn sea(&self) -> Option<&Arc<SeaDerived>> {
-        self.sea.get().and_then(Option::as_ref)
+    fn sea(&self) -> Option<Arc<SeaDerived>> {
+        self.sea.borrow().as_ref().and_then(|s| s.clone())
     }
 
     /// What the derived sea is charged, bytes: 0 until derived.
     pub fn sea_bytes(&self) -> usize {
         self.sea().map_or(0, |s| s.bytes)
     }
+}
+
+/// The mask each neighbour lends: a tile that is all land lends the land
+/// texel, which says so.
+fn sea_neighbours_views<'a>(
+    gpu: &'a GpuContext,
+    neighbours: &[Option<(&'a PreparedTile, tuile_sea::SeaNeighbour)>; 4],
+) -> [Option<(&'a wgpu::TextureView, tuile_sea::SeaNeighbour)>; 4] {
+    neighbours.map(|n| {
+        n.map(|(tile, where_)| {
+            let view = tile.sea.as_ref().map_or(&gpu.land_view, |s| &s.mask);
+            (view, where_)
+        })
+    })
 }
 
 /// Uploads a drape: each of its imagery tiles once however many drapes name
@@ -1103,7 +1192,8 @@ pub(crate) fn prepare_drape_in(gpu: &GpuContext, drape: &DrapeContent) -> Prepar
         layers,
         gpu_bytes: charged.gpu.0,
         serial: next_drape_serial(),
-        sea: std::cell::OnceCell::new(),
+        sea: std::cell::RefCell::new(None),
+        sea_lacking: std::cell::Cell::new(0),
     }
 }
 

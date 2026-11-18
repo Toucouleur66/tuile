@@ -340,7 +340,39 @@ pub const DERIVE_TABLE_BINDING: u32 = 2;
 pub const DERIVE_MASK_BINDING: u32 = 3;
 pub const DERIVE_OUT_BINDING: u32 = 4;
 pub const DERIVE_BAKED_BINDING: u32 = 5;
-pub const DERIVE_IMAGERY_BINDING_0: u32 = 6;
+/// The four neighbours' masks, west, east, north, south: the first of four.
+pub const DERIVE_NEIGHBOUR_BINDING_0: u32 = 6;
+pub const DERIVE_IMAGERY_BINDING_0: u32 = 10;
+
+/// Where a neighbour's mask shows the ground past one edge of the tile:
+/// the neighbour's own texture whole (`offset` zero, `scale` one), or the
+/// quadrant of its parent's that stands in for it. In the mask's uv, v
+/// southward.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeaNeighbour {
+    pub offset: [f32; 2],
+    pub scale: f32,
+}
+
+impl SeaNeighbour {
+    /// The neighbour's own mask, whole.
+    pub const WHOLE: Self = Self {
+        offset: [0.0, 0.0],
+        scale: 1.0,
+    };
+
+    /// The quadrant of a parent's mask that holds the tile at `(x, y)` of
+    /// the level below it, y counted from the south as terrain tiles are.
+    pub fn quadrant_of_parent(x: u64, y: u64) -> Self {
+        Self {
+            offset: [
+                if x % 2 == 1 { 0.5 } else { 0.0 },
+                if y % 2 == 1 { 0.0 } else { 0.5 },
+            ],
+            scale: 0.5,
+        }
+    }
+}
 
 /// What the derivation of one tile's sea texture is told. Mirrors
 /// `SeaDerive` in `derive.wgsl`.
@@ -355,6 +387,12 @@ pub struct SeaDeriveParams {
     /// texels; y the stride of the wide blur, texels; z the farthest ring
     /// looked at for the shore, texels; w unused.
     pub reach: [f32; 4],
+    /// The four neighbours' masks, west, east, north, south — past the
+    /// tile's u < 0, u > 1, v < 0, v > 1 edges: `[offset.u, offset.v,
+    /// scale, present]`, where the mask bound for that side is read at
+    /// `uv * scale + offset`; `present` 0 where no neighbour was lent, and
+    /// the tile's own edge stands for what is past it.
+    pub neighbours: [[f32; 4]; 4],
 }
 
 impl SeaDeriveParams {
@@ -384,7 +422,19 @@ impl SeaDeriveParams {
                 (Self::FAR_METRES / texel).clamp(4.0, 160.0),
                 0.0,
             ],
+            neighbours: [[0.0; 4]; 4],
         }
+    }
+
+    /// With the neighbours' masks lent, west, east, north, south.
+    pub fn with_neighbours(mut self, neighbours: [Option<SeaNeighbour>; 4]) -> Self {
+        for (slot, n) in self.neighbours.iter_mut().zip(neighbours) {
+            *slot = match n {
+                Some(n) => [n.offset[0], n.offset[1], n.scale, 1.0],
+                None => [0.0; 4],
+            };
+        }
+        self
     }
 
     /// The side of the texture to derive for `mask`, on a tile wearing
@@ -409,7 +459,7 @@ impl SeaDeriveParams {
 /// [`tuile_core::raster::placement_table`] does.
 pub fn derive_wgsl(group: u32, slots: u32) -> String {
     let mut bindings = format!(
-        "struct SeaDerive {{\n    size: vec4f,\n    reach: vec4f,\n}}\n\
+        "struct SeaDerive {{\n    size: vec4f,\n    reach: vec4f,\n    neighbours: array<vec4f, 4>,\n}}\n\
          struct SeaDeriveImagery {{\n    layers: array<vec4f, {}>,\n}}\n\
          @group({group}) @binding({DERIVE_PARAMS_BINDING}) var<uniform> derive: SeaDerive;\n\
          @group({group}) @binding({DERIVE_SAMPLER_BINDING}) var derive_samp: sampler;\n\
@@ -419,6 +469,12 @@ pub fn derive_wgsl(group: u32, slots: u32) -> String {
          @group({group}) @binding({DERIVE_BAKED_BINDING}) var derive_baked: texture_2d<f32>;\n",
         2 * slots.max(1)
     );
+    for side in 0..4 {
+        bindings.push_str(&format!(
+            "@group({group}) @binding({}) var derive_near{side}: texture_2d<f32>;\n",
+            DERIVE_NEIGHBOUR_BINDING_0 + side
+        ));
+    }
     let mut samples = String::new();
     for slot in 0..slots {
         bindings.push_str(&format!(
@@ -449,6 +505,9 @@ mod tests {
         assert!(!wgsl.contains("derive_img3"));
         assert!(wgsl.contains("fn sea_bake("));
         assert!(wgsl.contains("fn sea_derive("));
+        for side in 0..4 {
+            assert!(wgsl.contains(&format!("var derive_near{side}:")));
+        }
         assert!(!wgsl.contains("//#SEA_BAKE_SAMPLES"));
     }
 
@@ -458,6 +517,19 @@ mod tests {
         // Ten kilometres over 512 texels: twenty metres a texel.
         let p = SeaDeriveParams::of(512, 10_000.0, 256, true);
         assert_eq!(p.size, [512.0, 10_000.0 / 512.0, 256.0, 1.0]);
+        assert_eq!(p.neighbours, [[0.0; 4]; 4], "no neighbour lent");
+        let p = p.with_neighbours([
+            Some(SeaNeighbour::WHOLE),
+            None,
+            Some(SeaNeighbour::quadrant_of_parent(7, 4)),
+            Some(SeaNeighbour::quadrant_of_parent(6, 5)),
+        ]);
+        assert_eq!(p.neighbours[0], [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(p.neighbours[1], [0.0; 4]);
+        // An odd x is the east half; an even y, counted from the south, is
+        // the south half, which is the lower half of a mask read v southward.
+        assert_eq!(p.neighbours[2], [0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(p.neighbours[3], [0.0, 0.0, 0.5, 1.0]);
         assert_eq!(
             p.reach[1], 2.0,
             "the blur strides two texels of twenty metres"

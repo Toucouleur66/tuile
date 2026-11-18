@@ -16,8 +16,9 @@ use support::{gpu, painted, whole_drape};
 use tuile_core::budget::{ResourceId, TileId, UvTransform};
 use tuile_core::content::{DecodedMesh, DecodedTileContent, MaterialDesc};
 use tuile_core::ground::WaterMask;
+use tuile_sea::SeaNeighbour;
 use tuile_sea::DERIVED_SIDE_COARSE as SIDE;
-use tuile_wgpu::{prepare, prepare_drape, GpuContext, PreparedDrape, PreparedTile};
+use tuile_wgpu::{prepare, prepare_drape, GpuContext, Levels, PreparedDrape, PreparedTile};
 
 /// Five kilometres across: a quad is no tile of the quadtree, so it derives
 /// at the coarse side, 256 texels, nineteen and a half metres each.
@@ -108,14 +109,18 @@ fn drape_of(gpu: &GpuContext, id: TileId, with_imagery: bool) -> (ResourceId, Pr
 fn derived(gpu: &GpuContext, with_imagery: bool) -> (PreparedTile, Vec<u8>) {
     let mut tile = prepare(gpu, &coast(), ORIGIN);
     let (resource, drape) = drape_of(gpu, TileId::from_terrain(5, 3, 7), with_imagery);
-    let charged = drape.derive_sea(gpu, &tile);
+    let charged = drape.derive_sea(gpu, &tile, [None; 4]);
     assert_eq!(
         charged,
-        (SIDE * SIDE * 4) as usize,
+        (SIDE * SIDE * 4) as isize,
         "charged once, at the coarse side"
     );
-    assert_eq!(drape.derive_sea(gpu, &tile), 0, "and never again");
-    tile.dress(gpu, &[(resource, &drape, UvTransform::IDENTITY)]);
+    assert_eq!(
+        drape.derive_sea(gpu, &tile, [None; 4]),
+        0,
+        "and never again"
+    );
+    tile.dress(gpu, &[(resource, &drape, UvTransform::IDENTITY)], Levels::default());
     let texture = tile
         .sea_texture()
         .expect("a derived sea texture on a device with compute");
@@ -279,8 +284,8 @@ fn a_tile_standing_in_wears_its_ancestors_sea_through_the_same_transform() {
     // The ancestor, its drape and the sea derived over it.
     let mut ancestor = prepare(&gpu, &coast(), ORIGIN);
     let (resource, drape) = drape_of(&gpu, TileId::from_terrain(5, 3, 7), true);
-    drape.derive_sea(&gpu, &ancestor);
-    ancestor.dress(&gpu, &[(resource, &drape, UvTransform::IDENTITY)]);
+    drape.derive_sea(&gpu, &ancestor, [None; 4]);
+    ancestor.dress(&gpu, &[(resource, &drape, UvTransform::IDENTITY)], Levels::default());
     // A finer tile with water of its own, dressed with the ancestor's drape
     // through the transform into its quadrant: it wears the ancestor's sea
     // — the very texture — not one of its own, and nothing more is charged.
@@ -289,7 +294,7 @@ fn a_tile_standing_in_wears_its_ancestors_sea_through_the_same_transform() {
         scale: [0.5, 0.5],
         offset: [0.5, 0.0],
     };
-    finer.dress(&gpu, &[(resource, &drape, quadrant)]);
+    finer.dress(&gpu, &[(resource, &drape, quadrant)], Levels::default());
     let (a, b) = (
         ancestor.sea_texture().expect("the ancestor's sea"),
         finer.sea_texture().expect("the stand-in's sea"),
@@ -308,8 +313,51 @@ fn a_drape_whose_tile_is_all_land_has_no_sea() {
     content.water = Some(WaterMask::Uniform(WaterMask::LAND));
     let mut tile = prepare(&gpu, &content, ORIGIN);
     let (resource, drape) = drape_of(&gpu, TileId::from_terrain(5, 3, 7), true);
-    assert_eq!(drape.derive_sea(&gpu, &tile), 0);
+    assert_eq!(drape.derive_sea(&gpu, &tile, [None; 4]), 0);
     assert_eq!(drape.sea_bytes(), 0);
-    tile.dress(&gpu, &[(resource, &drape, UvTransform::IDENTITY)]);
+    tile.dress(&gpu, &[(resource, &drape, UvTransform::IDENTITY)], Levels::default());
     assert!(tile.sea_texture().is_none());
+}
+
+#[test]
+fn a_shore_just_past_the_edge_is_seen_through_the_neighbours_mask() {
+    let Some(gpu) = gpu() else { return };
+    let id = TileId::from_terrain(5, 3, 7);
+    // Deep blue water to the tile's east edge; the tile past it all land.
+    let mut tile = prepare(&gpu, &coast(), ORIGIN);
+    let mut land = coast();
+    land.water = Some(WaterMask::Uniform(WaterMask::LAND));
+    let land = prepare(&gpu, &land, ORIGIN);
+    let (resource, drape) = drape_of(&gpu, id, true);
+    // Without the neighbour the water at the edge is as deep as its colour.
+    drape.derive_sea(&gpu, &tile, [None; 4]);
+    assert_eq!(drape.sea_lacking(), 0b1111);
+    tile.dress(&gpu, &[(resource, &drape, UvTransform::IDENTITY)], Levels::default());
+    let alone = read_back(&gpu, tile.sea_texture().expect("a sea"));
+    let at_edge = |bytes: &[u8]| depth_of(texel(bytes, 0.995)[3]);
+    assert!(
+        at_edge(&alone) > 20.0,
+        "deep to the edge, alone: {} m",
+        at_edge(&alone)
+    );
+    // With the east neighbour lent, the shore is a texel past the edge and
+    // the sea bed leaves it gently; the other sides are still lacking.
+    let east = [None, Some((&land, SeaNeighbour::WHOLE)), None, None];
+    let delta = drape.derive_sea(&gpu, &tile, east);
+    assert_eq!(
+        delta, 0,
+        "the same side derived again: nothing more charged"
+    );
+    assert_eq!(drape.sea_lacking(), 0b1101);
+    tile.dress(&gpu, &[(resource, &drape, UvTransform::IDENTITY)], Levels::default());
+    let lent = read_back(&gpu, tile.sea_texture().expect("a sea"));
+    assert!(
+        at_edge(&lent) > 0.0 && at_edge(&lent) < 3.0,
+        "shallow at the edge with the neighbour lent: {} m",
+        at_edge(&lent)
+    );
+    // Well inside, nothing changed.
+    assert_eq!(texel(&lent, 0.7), texel(&alone, 0.7));
+    // Asked again with the same neighbours, nothing is derived.
+    assert_eq!(drape.derive_sea(&gpu, &tile, east), 0);
 }

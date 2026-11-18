@@ -1247,12 +1247,12 @@ impl ContentPump {
                 let Some(drape) = self.drapes.get(&choice.resource) else {
                     continue;
                 };
-                if !drape.sea_pending() {
+                let owner_id = choice.resource.tile();
+                let Some(owner) = self.prepared.get(&owner_id) else {
                     continue;
-                }
-                if let Some(owner) = self.prepared.get(&choice.resource.tile()) {
-                    self.gpu_bytes += drape.derive_sea(gpu, owner);
-                }
+                };
+                self.gpu_bytes =
+                    sea_derived(gpu, self.gpu_bytes, drape, owner_id, owner, &self.prepared);
             }
         }
         for item in &self.draw.items {
@@ -1419,9 +1419,8 @@ impl ContentPump {
                             .collect();
                     if let Some(mesh) = self.prepared.get(&tile) {
                         for (_, drape, _) in &wear {
-                            if drape.sea_pending() {
-                                self.gpu_bytes += drape.derive_sea(gpu, mesh);
-                            }
+                            self.gpu_bytes =
+                                sea_derived(gpu, self.gpu_bytes, drape, tile, mesh, &self.prepared);
                         }
                     }
                     // The backdrop asks nothing: it wears what it holds.
@@ -1890,6 +1889,31 @@ impl Resolution {
         }
         line
     }
+}
+
+/// Derives `drape`'s sea over `owner`, the tile it is of, with the masks of
+/// the neighbours among `prepared` — the first time, and again when one it
+/// lacked has arrived — and returns `gpu_bytes` with the change charged.
+/// Nothing for a tile that is not of the terrain quadtree's water, or a
+/// sea already derived with every neighbour it could have.
+fn sea_derived(
+    gpu: &GpuContext,
+    gpu_bytes: usize,
+    drape: &PreparedDrape,
+    owner_id: TileId,
+    owner: &PreparedTile,
+    prepared: &HashMap<TileId, PreparedTile>,
+) -> usize {
+    if !drape.sea_pending() && drape.sea_lacking() == 0 {
+        return gpu_bytes;
+    }
+    let neighbours = crate::prepare::sea_neighbours(owner_id, |id| prepared.get(&id));
+    let lacking = crate::prepare::sea_lacking_of(&neighbours);
+    if !drape.sea_pending() && drape.sea_lacking() & !lacking == 0 {
+        return gpu_bytes;
+    }
+    let delta = drape.derive_sea(gpu, owner, neighbours);
+    gpu_bytes.saturating_add_signed(delta)
 }
 
 #[cfg(test)]
