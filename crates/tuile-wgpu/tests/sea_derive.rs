@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-//! The sea texture a tile derives from its water mask and the imagery it
-//! wears (`tuile_sea::derive_wgsl`): the waterline is the imagery's within
-//! a band about the mask's, the depth leaves the beach gently and follows
-//! the water's colour, land along the waterline borrows the sea's colour,
-//! and the same tile derives the same bytes twice.
+//! The sea texture a drape derives over its tile's water mask from the
+//! imagery it carries (`tuile_sea::derive_wgsl`), worn by the tile dressed
+//! with it: the waterline is the imagery's within a band about the mask's,
+//! the depth leaves the beach gently and follows the water's colour, land
+//! along the waterline borrows the sea's colour, the same drape derives the
+//! same bytes twice, and a tile standing in for finer ones in an ancestor's
+//! drape wears that drape's sea through the same uv transform.
 
 mod support;
 
@@ -15,7 +17,7 @@ use tuile_core::budget::{ResourceId, TileId, UvTransform};
 use tuile_core::content::{DecodedMesh, DecodedTileContent, MaterialDesc};
 use tuile_core::ground::WaterMask;
 use tuile_sea::DERIVED_SIDE_COARSE as SIDE;
-use tuile_wgpu::{prepare, prepare_drape, GpuContext, PreparedTile};
+use tuile_wgpu::{prepare, prepare_drape, GpuContext, PreparedDrape, PreparedTile};
 
 /// Five kilometres across: a quad is no tile of the quadtree, so it derives
 /// at the coarse side, 256 texels, nineteen and a half metres each.
@@ -86,21 +88,34 @@ fn imagery_at(u: f32) -> [u8; 3] {
     }
 }
 
-/// The tile, dressed with the imagery above, and its derived texture read
-/// back: RGBA8, `SIDE` square.
+/// A drape of the imagery above over `id`, or — `with_imagery` false — a
+/// drape carrying no imagery tile at all, which derives from the mask alone.
+fn drape_of(gpu: &GpuContext, id: TileId, with_imagery: bool) -> (ResourceId, PreparedDrape) {
+    let texture = painted(gpu, 256, 256, |x, _| {
+        let [r, g, b] = imagery_at((x as f32 + 0.5) / 256.0);
+        [r, g, b, 255]
+    });
+    let mut content = whole_drape(id, 5, texture);
+    if !with_imagery {
+        content.tiles.clear();
+    }
+    let resource = ResourceId::drape(id, content.layer, content.level);
+    (resource, prepare_drape(gpu, &content))
+}
+
+/// The tile, dressed with a drape of the imagery above whose sea was
+/// derived over it, and that sea read back: RGBA8, `SIDE` square.
 fn derived(gpu: &GpuContext, with_imagery: bool) -> (PreparedTile, Vec<u8>) {
     let mut tile = prepare(gpu, &coast(), ORIGIN);
-    if with_imagery {
-        let id = TileId::from_terrain(5, 3, 7);
-        let texture = painted(gpu, 256, 256, |x, _| {
-            let [r, g, b] = imagery_at((x as f32 + 0.5) / 256.0);
-            [r, g, b, 255]
-        });
-        let content = whole_drape(id, 5, texture);
-        let drape = prepare_drape(gpu, &content);
-        let resource = ResourceId::drape(id, content.layer, content.level);
-        tile.dress(gpu, &[(resource, &drape, UvTransform::IDENTITY)]);
-    }
+    let (resource, drape) = drape_of(gpu, TileId::from_terrain(5, 3, 7), with_imagery);
+    let charged = drape.derive_sea(gpu, &tile);
+    assert_eq!(
+        charged,
+        (SIDE * SIDE * 4) as usize,
+        "charged once, at the coarse side"
+    );
+    assert_eq!(drape.derive_sea(gpu, &tile), 0, "and never again");
+    tile.dress(gpu, &[(resource, &drape, UvTransform::IDENTITY)]);
     let texture = tile
         .sea_texture()
         .expect("a derived sea texture on a device with compute");
@@ -256,4 +271,45 @@ fn the_same_tile_derives_the_same_bytes() {
     let (_a, first) = derived(&gpu, true);
     let (_b, second) = derived(&gpu, true);
     assert_eq!(first, second);
+}
+
+#[test]
+fn a_tile_standing_in_wears_its_ancestors_sea_through_the_same_transform() {
+    let Some(gpu) = gpu() else { return };
+    // The ancestor, its drape and the sea derived over it.
+    let mut ancestor = prepare(&gpu, &coast(), ORIGIN);
+    let (resource, drape) = drape_of(&gpu, TileId::from_terrain(5, 3, 7), true);
+    drape.derive_sea(&gpu, &ancestor);
+    ancestor.dress(&gpu, &[(resource, &drape, UvTransform::IDENTITY)]);
+    // A finer tile with water of its own, dressed with the ancestor's drape
+    // through the transform into its quadrant: it wears the ancestor's sea
+    // — the very texture — not one of its own, and nothing more is charged.
+    let mut finer = prepare(&gpu, &coast(), ORIGIN);
+    let quadrant = UvTransform {
+        scale: [0.5, 0.5],
+        offset: [0.5, 0.0],
+    };
+    finer.dress(&gpu, &[(resource, &drape, quadrant)]);
+    let (a, b) = (
+        ancestor.sea_texture().expect("the ancestor's sea"),
+        finer.sea_texture().expect("the stand-in's sea"),
+    );
+    assert!(std::ptr::eq(a, b), "one texture, worn by both");
+    assert_eq!(drape.sea_bytes(), (SIDE * SIDE * 4) as usize);
+    // Undressed, it wears none.
+    finer.undress(&gpu);
+    assert!(finer.sea_texture().is_none());
+}
+
+#[test]
+fn a_drape_whose_tile_is_all_land_has_no_sea() {
+    let Some(gpu) = gpu() else { return };
+    let mut content = coast();
+    content.water = Some(WaterMask::Uniform(WaterMask::LAND));
+    let mut tile = prepare(&gpu, &content, ORIGIN);
+    let (resource, drape) = drape_of(&gpu, TileId::from_terrain(5, 3, 7), true);
+    assert_eq!(drape.derive_sea(&gpu, &tile), 0);
+    assert_eq!(drape.sea_bytes(), 0);
+    tile.dress(&gpu, &[(resource, &drape, UvTransform::IDENTITY)]);
+    assert!(tile.sea_texture().is_none());
 }

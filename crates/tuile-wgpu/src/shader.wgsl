@@ -127,6 +127,10 @@ struct MaterialUniform {
     // tile's own level, w = its role (0 itself, 1 held, 2 standing in) plus
     // four times the levels the terrain's level denied it.
     levels: vec4f,
+    // Where the sea texture sits in the tile's uv square — `offset.xy`,
+    // `scale.xy`: the uv transform the tile wears its sea's drape through,
+    // the identity for a drape of its own (see `sea_uv`).
+    sea_place: vec4f,
 }
 @group(2) @binding(0) var<uniform> material: MaterialUniform;
 @group(2) @binding(1) var base_tex: texture_2d<f32>;
@@ -315,8 +319,10 @@ fn outlined(colour: vec3f, uv: vec2f, d: vec2f) -> vec3f {
     return colour;
 }
 
-// The sea texture as it is: grey where the tile is land, blue by depth
-// where its mask says water. The instrument for a mask the wrong way up.
+// The sea texture as it is: grey where the tile is land, cyan to blue by
+// depth where it says water, red where that water has no colour of the
+// imagery. The instrument for a mask the wrong way up, or a derivation
+// that saw no imagery.
 const DIAGNOSTIC_SEA: f32 = 7.0;
 
 // The sea where the tile's sea texture says the ground is water: its
@@ -326,8 +332,14 @@ const DIAGNOSTIC_SEA: f32 = 7.0;
 // the direction towards the sun, both in render space; `fp` the footprint
 // a pixel covers, metres. Returns the sea's colour and its share of the
 // pixel — 0 wherever there is no sea to draw.
+// The tile's uv in its sea texture: the texture is the drape's, and a
+// tile wearing an ancestor's drape wears its sea cut the same way.
+fn sea_uv(uv: vec2f) -> vec2f {
+    return uv * material.sea_place.zw + material.sea_place.xy;
+}
+
 fn sea_here(uv: vec2f, world: vec3f, albedo: vec3f, eye: vec3f, sun: vec3f, fp: f32) -> vec4f {
-    let texel = textureSampleLevel(sea_tex, base_samp, uv, 0.0);
+    let texel = textureSampleLevel(sea_tex, base_samp, sea_uv(uv), 0.0);
     let depth = sea_depth_of(texel.a);
     if (sea.anchor.w == 0.0 || depth <= 0.0) { return vec4f(0.0); }
     let p = sea_enu(world - sea.anchor.xyz);
@@ -419,9 +431,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // uniform control flow, for the sea below.
     let fp = max(length(dpdx(in.world)), length(dpdy(in.world)));
     if (mode == DIAGNOSTIC_SEA) {
-        let texel = textureSampleLevel(sea_tex, base_samp, in.uv, 0.0);
+        let texel = textureSampleLevel(sea_tex, base_samp, sea_uv(in.uv), 0.0);
         if (texel.a <= 0.0) { return vec4f(0.3, 0.3, 0.3, first); }
-        return vec4f(0.0, 0.3 + 0.7 * (1.0 - texel.a), 1.0, 1.0);
+        let uncoloured = 1.0 - step(1.0 / 255.0, max(texel.r, max(texel.g, texel.b)));
+        return vec4f(uncoloured, 0.3 + 0.7 * (1.0 - texel.a), 1.0, 1.0);
     }
     // Geometry: a flat lit surface, imagery and air removed. Anything visible
     // here IS a mesh. Black here means nothing was drawn at all, which is a

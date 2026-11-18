@@ -76,10 +76,12 @@ pub(crate) struct ImageryPass {
     pub(crate) table: wgpu::Buffer,
 }
 
-/// A tile's sea: its water mask as a texture, and the texture derived from
-/// the mask and the imagery the tile wears, which is what the ground binds
-/// once it exists (`tuile_sea::derive_wgsl`). Only for a tile whose source
-/// says there is water somewhere in it.
+/// A tile's sea as its source states it: its water mask as a texture, and
+/// what the derivation needs to know about the tile. Only for a tile whose
+/// source says there is water somewhere in it. The texture the ground binds
+/// is derived from this mask and a drape — the drape's ([`PreparedDrape`]),
+/// since it is the picture that decides the waterline and the depth, and a
+/// tile wearing an ancestor's drape must wear the same sea.
 pub(crate) struct SeaTile {
     /// The mask, one texel a mask texel: one channel, the coverage, where
     /// the device derives from it; RGBA with the coverage in alpha where it
@@ -91,9 +93,6 @@ pub(crate) struct SeaTile {
     /// How far across the tile is, metres: what the derivation's bands and
     /// blurs are stated in.
     tile_metres: f32,
-    derived: Option<(wgpu::Texture, wgpu::TextureView)>,
-    /// What the derived texture is charged, bytes.
-    charged: usize,
 }
 
 impl SeaTile {
@@ -112,50 +111,18 @@ impl SeaTile {
             mask_side,
             shoreline: matches!(mask, tuile_core::ground::WaterMask::Grid { .. }),
             tile_metres,
-            derived: None,
-            charged: 0,
         })
     }
+}
 
-    /// What the ground binds: the derived texture, or the mask until then.
-    fn bound(&self) -> &wgpu::TextureView {
-        self.derived.as_ref().map_or(&self.mask, |(_, view)| view)
-    }
-
-    /// Derives the texture from the mask and what `passes` bind, on a
-    /// device that can, as many texels a side as the imagery earns
-    /// (`imagery_finer_by` levels finer than the tile); the charge follows.
-    fn derive(
-        &mut self,
-        gpu: &GpuContext,
-        passes: &[ImageryPass],
-        imagery_finer_by: u32,
-        gpu_bytes: &mut usize,
-    ) {
-        let Some(derive) = gpu.sea_derive.as_ref() else {
-            return;
-        };
-        let side = if self.shoreline {
-            if imagery_finer_by >= 1 {
-                tuile_sea::DERIVED_SIDE
-            } else {
-                tuile_sea::DERIVED_SIDE_COARSE
-            }
-        } else {
-            tuile_sea::DERIVED_SIDE_OPEN
-        };
-        let bytes = (side as usize) * (side as usize) * 4;
-        *gpu_bytes = gpu_bytes.saturating_sub(self.charged) + bytes;
-        self.charged = bytes;
-        self.derived = Some(derive.run(
-            gpu,
-            &self.mask,
-            self.mask_side,
-            passes,
-            side,
-            self.tile_metres,
-        ));
-    }
+/// A sea texture derived from a tile's mask and a drape's imagery
+/// (`tuile_sea::derive_wgsl`): colour display bytes, alpha the depth
+/// ladder. Shared between the drape's wearers.
+pub(crate) struct SeaDerived {
+    pub(crate) texture: wgpu::Texture,
+    pub(crate) view: wgpu::TextureView,
+    /// What it is charged, bytes.
+    pub(crate) bytes: usize,
 }
 
 /// How many levels finer than the tile its sharpest imagery is: 0 when
@@ -209,6 +176,10 @@ struct MaterialUniform {
     flags: [f32; 4],
     /// [`Levels::row`]: what the two level views colour the tile by.
     levels: [f32; 4],
+    /// Where the sea texture sits in the tile's uv square: `offset.xy`,
+    /// `scale.xy` — the uv transform the tile wears its sea's drape through,
+    /// the identity for its own.
+    sea_place: [f32; 4],
 }
 
 /// Where [`Levels::row`] sits in the material uniform: after the base
@@ -336,9 +307,13 @@ pub struct PreparedTile {
     /// The levels the tile was last told ([`Self::dress`]).
     levels: Levels,
     /// The tile's sea, when its source says where it is water
-    /// (`DecodedTileContent::water`): its mask, and the texture derived
-    /// from it and the imagery worn. `None` binds the land texel.
+    /// (`DecodedTileContent::water`): its mask. `None` binds the land texel.
     sea: Option<SeaTile>,
+    /// The sea texture the tile wears, and through which uv transform: the
+    /// one derived for the drape it is dressed with (`PreparedDrape::sea`),
+    /// so a tile wearing an ancestor's drape wears the same sea cut the
+    /// same way. `None` while it wears none.
+    sea_worn: Option<(Arc<SeaDerived>, UvTransform)>,
     /// Approximate GPU memory of this tile, bytes — **excluding draped
     /// imagery**, which is its drapes' own (see [`PreparedDrape`]).
     pub gpu_bytes: usize,
@@ -552,7 +527,22 @@ impl PreparedTile {
                     && self.dressed_in[i] == w.drape.serial
                     && self.fading_key[i] == w.fading_since
             });
-        if unchanged && !self._imagery.is_empty() {
+        // The sea worn is the lowest layer's drape's, once derived: the base
+        // imagery is the picture of the water. A sea derived since the last
+        // dressing is a new dressing.
+        let worn: Option<(Arc<SeaDerived>, UvTransform)> = self.sea.as_ref().and_then(|_| {
+            drapes
+                .iter()
+                .filter_map(|w| w.drape.sea().map(|s| (w.drape.layer, Arc::clone(s), w.uv)))
+                .min_by_key(|(layer, _, _)| *layer)
+                .map(|(_, s, uv)| (s, uv))
+        });
+        let same_sea = match (&worn, &self.sea_worn) {
+            (None, None) => true,
+            (Some((a, _)), Some((b, _))) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if unchanged && same_sea && !self._imagery.is_empty() {
             if levels != self.levels {
                 self.levels = levels;
                 let row = levels.row();
@@ -594,15 +584,18 @@ impl PreparedTile {
             .filter_map(|(i, s)| s.map(|s| (i / slots, i % slots, s)))
             .filter(|(pass, _, _)| *pass < passes.len())
             .collect();
-        // Dressed anew, the sea is derived anew: the waterline is the
-        // imagery's, and this is the imagery now worn.
-        if let Some(sea) = self.sea.as_mut() {
-            let finer_by = imagery_finer_by(self.sharpest_imagery_level, self.cell);
-            sea.derive(gpu, &passes, finer_by, &mut self.gpu_bytes);
-        }
-        let sea = self.sea.as_ref().map_or(&gpu.land_view, SeaTile::bound);
+        // What the ground binds as the sea: the drape's derived texture
+        // through the drape's transform; the mask alone on a bare tile, as
+        // the picture is bare too; and no sea at all under a drape whose
+        // sea is not derived yet — the imagery as it is, until it is.
+        let (sea, place) = match (&self.sea, &worn) {
+            (None, _) => (&gpu.land_view, UvTransform::IDENTITY),
+            (Some(_), Some((derived, uv))) => (&derived.view, *uv),
+            (Some(mask), None) if drapes.is_empty() => (&mask.mask, UvTransform::IDENTITY),
+            (Some(_), None) => (&gpu.land_view, UvTransform::IDENTITY),
+        };
         for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
-            let (bgs, bufs) = materials(gpu, mesh, &self._textures, &passes, levels, sea);
+            let (bgs, bufs) = materials(gpu, mesh, &self._textures, &passes, levels, sea, place);
             prepared.material_bgs = bgs;
             prepared._material_bufs = bufs;
         }
@@ -610,6 +603,7 @@ impl PreparedTile {
         self.dressing = drapes.iter().map(|w| (w.resource, uv_bits(w.uv))).collect();
         self.dressed_in = drapes.iter().map(|w| w.drape.serial).collect();
         self.fading_key = drapes.iter().map(|w| w.fading_since).collect();
+        self.sea_worn = worn;
         self.faded_at = None;
         self.fade_to(gpu, fade);
     }
@@ -681,15 +675,13 @@ impl PreparedTile {
         self.meshes.iter().any(|m| m.material_bgs.len() > 1)
     }
 
-    /// The tile's derived sea texture, once the device has derived one
-    /// (`tuile_sea::derive_wgsl`): colour display bytes, alpha the depth
-    /// ladder, 0 land. `None` for a tile without water, or until a device
-    /// that cannot compute has nothing to derive with.
+    /// The sea texture the tile wears, once it is dressed with a drape
+    /// whose sea the device has derived (`PreparedDrape::derive_sea`):
+    /// colour display bytes, alpha the depth ladder (`tuile_sea::derive_wgsl`).
+    /// `None` undressed, under a drape with no sea yet, on a tile that is
+    /// all land, and on a device that cannot compute.
     pub fn sea_texture(&self) -> Option<&wgpu::Texture> {
-        self.sea
-            .as_ref()
-            .and_then(|sea| sea.derived.as_ref())
-            .map(|(texture, _)| texture)
+        self.sea_worn.as_ref().map(|(s, _)| &s.texture)
     }
 
     /// Recomputes the model matrix relative to a new render origin and rewrites
@@ -834,14 +826,10 @@ pub(crate) fn prepare_in(
         .collect();
     let edges = tuile_core::stitch::Edges::of(content);
     let cell = edges.cell();
-    let mut sea = content
+    let sea = content
         .water
         .as_ref()
         .and_then(|mask| SeaTile::new(gpu, mask, tile_metres(&edges, &source), &mut gpu_bytes));
-    if let Some(sea) = sea.as_mut() {
-        let finer_by = imagery_finer_by(sharpest_imagery_level, cell);
-        sea.derive(gpu, &passes, finer_by, &mut gpu_bytes);
-    }
     let meshes = source
         .iter()
         .map(|m| {
@@ -850,7 +838,7 @@ pub(crate) fn prepare_in(
                 m,
                 &textures,
                 &passes,
-                sea.as_ref().map_or(&gpu.land_view, SeaTile::bound),
+                sea.as_ref().map_or(&gpu.land_view, |s| &s.mask),
                 &mut gpu_bytes,
             )
         })
@@ -883,6 +871,7 @@ pub(crate) fn prepare_in(
         faded_at: None,
         levels: Levels::default(),
         sea,
+        sea_worn: None,
         gpu_bytes,
     }
 }
@@ -964,12 +953,91 @@ pub struct PreparedDrape {
     /// This preparation, among every drape this process prepared: what tells
     /// a wearer that the drape under a resource it wears is a new one.
     pub(crate) serial: u64,
+    /// The sea derived from this drape's imagery and the water mask of the
+    /// tile it is of (`tuile_sea::derive_wgsl`), once [`Self::derive_sea`]
+    /// has run: `None` inside for a tile that is all land, or a device that
+    /// cannot derive. Empty until then.
+    ///
+    /// The sea is the drape's rather than its wearer's because the picture
+    /// decides the waterline and the depth the water's colour says, and
+    /// one imagery source changes picture between its levels — a coarser
+    /// mosaic, darker, reads deeper. A tile standing in for finer ones in
+    /// an ancestor's drape wears that drape's sea through the same uv
+    /// transform, so the sea is cut where the picture is cut and nowhere
+    /// else.
+    sea: std::cell::OnceCell<Option<Arc<SeaDerived>>>,
 }
 
 /// The next [`PreparedDrape::serial`].
 pub(crate) fn next_drape_serial() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl PreparedDrape {
+    /// Derives this drape's sea over `tile` — the tile it was prepared for,
+    /// whose mask it is cut by — on a device that can, once; every call
+    /// after the first is free. Returns the bytes the derived texture is
+    /// charged, the first time only.
+    pub fn derive_sea(&self, gpu: &GpuContext, tile: &PreparedTile) -> usize {
+        if self.sea.get().is_some() {
+            return 0;
+        }
+        let derived = match (tile.sea.as_ref(), gpu.sea_derive.as_ref()) {
+            (Some(mask), Some(derive)) => {
+                let sharpest = self.layers.iter().map(|l| l.coord.level).max();
+                let side = if mask.shoreline {
+                    if imagery_finer_by(sharpest, tile.cell) >= 1 {
+                        tuile_sea::DERIVED_SIDE
+                    } else {
+                        tuile_sea::DERIVED_SIDE_COARSE
+                    }
+                } else {
+                    tuile_sea::DERIVED_SIDE_OPEN
+                };
+                let worn: Vec<(Placement, &Arc<GpuImagery>, ImageryCoord, u32)> = self
+                    .layers
+                    .iter()
+                    .map(|l| (l.placement, &l.texture, l.coord, l.source))
+                    .collect();
+                let passes = passes(gpu, &worn);
+                let (texture, view) = derive.run(
+                    gpu,
+                    &mask.mask,
+                    mask.mask_side,
+                    &passes,
+                    side,
+                    mask.tile_metres,
+                );
+                let bytes = (side as usize) * (side as usize) * 4;
+                Some(Arc::new(SeaDerived {
+                    texture,
+                    view,
+                    bytes,
+                }))
+            }
+            _ => None,
+        };
+        let bytes = derived.as_ref().map_or(0, |d| d.bytes);
+        // Set once, just above; a race here is impossible on one thread.
+        let _ = self.sea.set(derived);
+        bytes
+    }
+
+    /// Whether [`Self::derive_sea`] has yet to run.
+    pub(crate) fn sea_pending(&self) -> bool {
+        self.sea.get().is_none()
+    }
+
+    /// The sea derived, when there is one.
+    fn sea(&self) -> Option<&Arc<SeaDerived>> {
+        self.sea.get().and_then(Option::as_ref)
+    }
+
+    /// What the derived sea is charged, bytes: 0 until derived.
+    pub fn sea_bytes(&self) -> usize {
+        self.sea().map_or(0, |s| s.bytes)
+    }
 }
 
 /// Uploads a drape: each of its imagery tiles once however many drapes name
@@ -1035,6 +1103,7 @@ pub(crate) fn prepare_drape_in(gpu: &GpuContext, drape: &DrapeContent) -> Prepar
         layers,
         gpu_bytes: charged.gpu.0,
         serial: next_drape_serial(),
+        sea: std::cell::OnceCell::new(),
     }
 }
 
@@ -1300,7 +1369,8 @@ fn prepare_mesh(
 ) -> PreparedMesh {
     let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, mesh);
     *gpu_bytes += bytes;
-    let (material_bgs, material_bufs) = materials(gpu, mesh, textures, passes, Levels::default(), sea);
+    let (material_bgs, material_bufs) =
+        materials(gpu, mesh, textures, passes, Levels::default(), sea, UvTransform::IDENTITY);
     PreparedMesh {
         vertex_buf,
         index_buf,
@@ -1321,6 +1391,7 @@ fn materials(
     passes: &[ImageryPass],
     levels: Levels,
     sea: &wgpu::TextureView,
+    sea_place: UvTransform,
 ) -> (Vec<wgpu::BindGroup>, Vec<wgpu::Buffer>) {
     let texture_view = mesh
         .material
@@ -1336,6 +1407,12 @@ fn materials(
             base_color: mesh.material.base_color_factor,
             flags: [first, f32::from(u8::from(mesh.material.unlit)), 0.0, 0.0],
             levels: levels.row(),
+            sea_place: [
+                sea_place.offset[0] as f32,
+                sea_place.offset[1] as f32,
+                sea_place.scale[0] as f32,
+                sea_place.scale[1] as f32,
+            ],
         };
         // Written to when the levels move under an unchanged dressing.
         crate::ops::OpCounters::add(&gpu.ops.bind_groups_created, 1);

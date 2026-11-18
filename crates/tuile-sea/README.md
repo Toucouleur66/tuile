@@ -22,3 +22,9 @@ its shoreline, where the imagery's colour does, so the waterline is the
 imagery's own; the depth follows the colour and leaves the beach gently
 with the distance to the shore. A device without compute binds the mask
 alone.
+
+The texture belongs to the **drape** — the imagery worn — not to the tile
+wearing it: a source's picture changes between its levels (a coarser
+mosaic, darker, reads deeper), so a tile standing in for finer ones in an
+ancestor's drape wears that drape's sea through the same uv transform, and
+the sea is cut only where the picture is.
