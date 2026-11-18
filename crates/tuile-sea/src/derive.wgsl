@@ -20,9 +20,11 @@
 //
 // Prepended are the bindings (`derive_wgsl`): `derive` the parameters,
 // `derive_samp`, `derive_imagery` the placement table, `derive_mask` (one
-// channel, the coverage),
-// `derive_out` the texture written, `derive_baked` the first pass's result
-// read by the second, and `derive_img{n}` the imagery slots.
+// channel, the coverage), `derive_out` the texture written, `derive_baked`
+// the first pass's result read by the second, `derive_near{0..3}` the
+// neighbours' masks past the west, east, north and south edges
+// (`derive.neighbours` says which were lent, and where in them), and
+// `derive_img{n}` the imagery slots.
 
 const SEA_DERIVE_RINGS: u32 = 14u;
 const SEA_DERIVE_DIRECTIONS: u32 = 16u;
@@ -65,6 +67,43 @@ fn sea_water_coloured(c: vec3f, mask_water: bool) -> bool {
     return c.b > c.r - 18.0 && c.g > c.r - 8.0 && c.b >= 0.78 * c.g;
 }
 
+// The mask's coverage at a place in the tile's uv square — or past one of
+// its edges, in the neighbour's mask lent for that side, so that a shore
+// just over the edge is seen and the sea bed leaves it as gently as any
+// other. Past an edge with no neighbour lent, the tile's own edge stands
+// for what is beyond it.
+fn sea_mask_at(uv: vec2f) -> f32 {
+    var side = -1;
+    var q = uv;
+    if (uv.x < 0.0) {
+        side = 0;
+        q.x += 1.0;
+    } else if (uv.x > 1.0) {
+        side = 1;
+        q.x -= 1.0;
+    } else if (uv.y < 0.0) {
+        side = 2;
+        q.y += 1.0;
+    } else if (uv.y > 1.0) {
+        side = 3;
+        q.y -= 1.0;
+    }
+    if (side < 0) {
+        return textureSampleLevel(derive_mask, derive_samp, uv, 0.0).r;
+    }
+    let lent = derive.neighbours[side];
+    if (lent.w < 0.5) {
+        return textureSampleLevel(derive_mask, derive_samp, clamp(uv, vec2f(0.0), vec2f(1.0)), 0.0).r;
+    }
+    let at = clamp(q, vec2f(0.0), vec2f(1.0)) * lent.z + lent.xy;
+    switch side {
+        case 0: { return textureSampleLevel(derive_near0, derive_samp, at, 0.0).r; }
+        case 1: { return textureSampleLevel(derive_near1, derive_samp, at, 0.0).r; }
+        case 2: { return textureSampleLevel(derive_near2, derive_samp, at, 0.0).r; }
+        default: { return textureSampleLevel(derive_near3, derive_samp, at, 0.0).r; }
+    }
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn sea_bake(@builtin(global_invocation_id) id: vec3u) {
     let side = u32(derive.size.x);
@@ -80,7 +119,7 @@ fn sea_bake(@builtin(global_invocation_id) id: vec3u) {
     if (!covered && derive.size.w == 0.0) {
         return;
     }
-    let m = textureSampleLevel(derive_mask, derive_samp, uv, 0.0).r;
+    let m = sea_mask_at(uv);
     var water = m >= 0.5;
     var colour = vec3f(0.0);
     if (covered) {
@@ -91,7 +130,7 @@ fn sea_bake(@builtin(global_invocation_id) id: vec3u) {
         var hi = m;
         for (var j = -1; j <= 1; j++) {
             for (var i = -1; i <= 1; i++) {
-                let s = textureSampleLevel(derive_mask, derive_samp, uv + vec2f(f32(i), f32(j)) * reach, 0.0).r;
+                let s = sea_mask_at(uv + vec2f(f32(i), f32(j)) * reach);
                 lo = min(lo, s);
                 hi = max(hi, s);
             }
@@ -106,6 +145,22 @@ fn sea_bake(@builtin(global_invocation_id) id: vec3u) {
 fn sea_baked(p: vec2i) -> vec4f {
     let last = i32(derive.size.x) - 1;
     return textureLoad(derive_baked, clamp(p, vec2i(0), vec2i(last)), 0);
+}
+
+// What is at a texel for the search for the shore: inside the tile what
+// the bake wrote, its colour and whether it is water; past an edge the
+// neighbour's mask, water or land, with no colour to lend.
+fn sea_about(p: vec2i) -> vec4f {
+    let side = i32(derive.size.x);
+    if (p.x >= 0 && p.y >= 0 && p.x < side && p.y < side) {
+        return sea_baked(p);
+    }
+    let uv = (vec2f(p) + 0.5) / f32(side);
+    let edge = select(select(select(3, 2, uv.y < 0.0), 1, uv.x > 1.0), 0, uv.x < 0.0);
+    if (derive.neighbours[edge].w < 0.5) {
+        return sea_baked(p);
+    }
+    return vec4f(0.0, 0.0, 0.0, select(0.0, 1.0, sea_mask_at(uv) >= 0.5));
 }
 
 // The depth the proof of concept reads off a water colour, display bytes:
@@ -147,10 +202,10 @@ fn sea_derive(@builtin(global_invocation_id) id: vec3u) {
             if (i == 0 && j == 0) {
                 continue;
             }
-            let s = sea_baked(p + vec2i(i, j));
+            let s = sea_about(p + vec2i(i, j));
             if ((s.a > 0.5) != water) {
                 d = min(d, length(vec2f(f32(i), f32(j))));
-                if (!lent_any) {
+                if (!lent_any && max(s.r, max(s.g, s.b)) > 0.0) {
                     lent = s.rgb;
                     lent_any = true;
                 }
@@ -167,10 +222,10 @@ fn sea_derive(@builtin(global_invocation_id) id: vec3u) {
         for (var a = 0u; a < SEA_DERIVE_DIRECTIONS; a++) {
             let ang = (f32(a) + 0.5 * f32(k % 2u)) * (6.2831853 / f32(SEA_DERIVE_DIRECTIONS));
             let q = p + vec2i(round(vec2f(cos(ang), sin(ang)) * r));
-            let s = sea_baked(q);
+            let s = sea_about(q);
             if ((s.a > 0.5) != water) {
                 d = min(d, r);
-                if (!lent_any) {
+                if (!lent_any && max(s.r, max(s.g, s.b)) > 0.0) {
                     lent = s.rgb;
                     lent_any = true;
                 }

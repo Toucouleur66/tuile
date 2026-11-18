@@ -15,8 +15,9 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 use tuile_sea::{
-    SeaDeriveParams, DERIVE_BAKED_BINDING, DERIVE_IMAGERY_BINDING_0, DERIVE_MASK_BINDING,
-    DERIVE_OUT_BINDING, DERIVE_PARAMS_BINDING, DERIVE_SAMPLER_BINDING, DERIVE_TABLE_BINDING,
+    SeaDeriveParams, SeaNeighbour, DERIVE_BAKED_BINDING, DERIVE_IMAGERY_BINDING_0,
+    DERIVE_MASK_BINDING, DERIVE_NEIGHBOUR_BINDING_0, DERIVE_OUT_BINDING, DERIVE_PARAMS_BINDING,
+    DERIVE_SAMPLER_BINDING, DERIVE_TABLE_BINDING,
 };
 
 use crate::context::{GpuContext, GpuImagery};
@@ -92,6 +93,7 @@ impl SeaDerive {
             },
             texture(DERIVE_BAKED_BINDING),
         ];
+        entries.extend((0..4).map(|side| texture(DERIVE_NEIGHBOUR_BINDING_0 + side)));
         entries.extend((0..slots).map(|slot| texture(DERIVE_IMAGERY_BINDING_0 + slot)));
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tuile sea derive"),
@@ -125,15 +127,17 @@ impl SeaDerive {
     }
 
     /// Derives the sea texture of a tile `tile_metres` across, `side`
-    /// texels a side, from its `mask` (`mask_side` texels a side) and the
-    /// imagery `passes` bind, and returns it with its view. Submitted
-    /// before this returns: what binds it next draws the result.
+    /// texels a side, from its `mask` (`mask_side` texels a side), the
+    /// imagery `passes` bind and the `neighbours`' masks lent past its
+    /// west, east, north and south edges, and returns it with its view.
+    /// Submitted before this returns: what binds it next draws the result.
     pub(crate) fn run(
         &self,
         gpu: &GpuContext,
         mask: &wgpu::TextureView,
         mask_side: u32,
         passes: &[ImageryPass],
+        neighbours: [Option<(&wgpu::TextureView, SeaNeighbour)>; 4],
         side: u32,
         tile_metres: f32,
     ) -> (wgpu::Texture, wgpu::TextureView) {
@@ -183,67 +187,77 @@ impl SeaDerive {
         } else {
             passes.iter().map(|p| (&p.table, &p.textures[..])).collect()
         };
+        let lent = neighbours.map(|n| n.map(|(_, where_)| where_));
         let params = |first: bool| {
             gpu.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("tuile sea derive"),
-                    contents: bytemuck::bytes_of(&SeaDeriveParams::of(
-                        side,
-                        tile_metres,
-                        mask_side,
-                        first,
-                    )),
+                    contents: bytemuck::bytes_of(
+                        &SeaDeriveParams::of(side, tile_metres, mask_side, first)
+                            .with_neighbours(lent),
+                    ),
                     usage: wgpu::BufferUsages::UNIFORM,
                 })
         };
-        let bind = |params: &wgpu::Buffer,
-                    table: &wgpu::Buffer,
-                    textures: &[Arc<GpuImagery>],
-                    out: &wgpu::TextureView,
-                    baked: &wgpu::TextureView| {
-            let mut entries = vec![
-                wgpu::BindGroupEntry {
-                    binding: DERIVE_PARAMS_BINDING,
-                    resource: params.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: DERIVE_SAMPLER_BINDING,
-                    resource: wgpu::BindingResource::Sampler(&gpu.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: DERIVE_TABLE_BINDING,
-                    resource: table.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: DERIVE_MASK_BINDING,
-                    resource: wgpu::BindingResource::TextureView(mask),
-                },
-                wgpu::BindGroupEntry {
-                    binding: DERIVE_OUT_BINDING,
-                    resource: wgpu::BindingResource::TextureView(out),
-                },
-                wgpu::BindGroupEntry {
-                    binding: DERIVE_BAKED_BINDING,
-                    resource: wgpu::BindingResource::TextureView(baked),
-                },
-            ];
-            entries.extend((0..self.slots).map(|slot| {
-                wgpu::BindGroupEntry {
-                    binding: DERIVE_IMAGERY_BINDING_0 + slot,
-                    resource: wgpu::BindingResource::TextureView(
-                        textures
-                            .get(slot as usize)
-                            .map(|t| &t.view)
-                            .unwrap_or(&gpu.white_view),
-                    ),
-                }
-            }));
-            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("tuile sea derive"),
-                layout: &self.bgl,
-                entries: &entries,
-            })
-        };
+        let bind =
+            |params: &wgpu::Buffer,
+             table: &wgpu::Buffer,
+             textures: &[Arc<GpuImagery>],
+             out: &wgpu::TextureView,
+             baked: &wgpu::TextureView| {
+                let mut entries = vec![
+                    wgpu::BindGroupEntry {
+                        binding: DERIVE_PARAMS_BINDING,
+                        resource: params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: DERIVE_SAMPLER_BINDING,
+                        resource: wgpu::BindingResource::Sampler(&gpu.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: DERIVE_TABLE_BINDING,
+                        resource: table.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: DERIVE_MASK_BINDING,
+                        resource: wgpu::BindingResource::TextureView(mask),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: DERIVE_OUT_BINDING,
+                        resource: wgpu::BindingResource::TextureView(out),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: DERIVE_BAKED_BINDING,
+                        resource: wgpu::BindingResource::TextureView(baked),
+                    },
+                ];
+                // A side with no neighbour binds the tile's own mask, unread:
+                // the parameters say it was not lent.
+                entries.extend(neighbours.iter().enumerate().map(|(side, n)| {
+                    wgpu::BindGroupEntry {
+                        binding: DERIVE_NEIGHBOUR_BINDING_0 + side as u32,
+                        resource: wgpu::BindingResource::TextureView(
+                            n.map(|(view, _)| view).unwrap_or(mask),
+                        ),
+                    }
+                }));
+                entries.extend((0..self.slots).map(|slot| {
+                    wgpu::BindGroupEntry {
+                        binding: DERIVE_IMAGERY_BINDING_0 + slot,
+                        resource: wgpu::BindingResource::TextureView(
+                            textures
+                                .get(slot as usize)
+                                .map(|t| &t.view)
+                                .unwrap_or(&gpu.white_view),
+                        ),
+                    }
+                }));
+                gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("tuile sea derive"),
+                    layout: &self.bgl,
+                    entries: &entries,
+                })
+            };
         let groups = side.div_ceil(WORKGROUP);
         let mut encoder = gpu
             .device
