@@ -624,6 +624,8 @@ impl App {
                 last_seconds: 0.0,
                 frames_at_last_log: 0,
                 last_heading: None,
+                last_camera: None,
+                last_stated: None,
             },
             watch: pacing::Watch {
                 had_holes: false,

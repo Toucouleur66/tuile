@@ -36,12 +36,16 @@ pub(super) const IDLE_WAKE: Duration = Duration::from_millis(250);
 /// What a frame saw that needs further frames.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Busy {
-    /// The eased camera has not reached where the gestures put it.
+    /// The eased camera has not reached where the gestures put it — or a
+    /// camera a host drives was drawn somewhere else a frame ago.
     pub moving: bool,
     /// A finger is on the glass.
     pub touching: bool,
     /// The loading indicator is on screen, and turning.
     pub indicator: bool,
+    /// Something the host states moves on a clock of its own — a sea — and
+    /// the picture changes with no camera or tile doing anything.
+    pub animating: bool,
     /// Tiles reached the GPU this frame.
     pub uploaded: usize,
     /// Tiles decoded and waiting for a frame's upload budget.
@@ -63,6 +67,7 @@ impl Busy {
         self.moving
             || self.touching
             || self.indicator
+            || self.animating
             || self.uploaded > 0
             || self.pending_uploads > 0
             || self.sliding > 0
@@ -332,6 +337,10 @@ mod tests {
             },
             Busy {
                 indicator: true,
+                ..Busy::default()
+            },
+            Busy {
+                animating: true,
                 ..Busy::default()
             },
             Busy {
