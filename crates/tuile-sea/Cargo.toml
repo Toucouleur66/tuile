@@ -1,0 +1,22 @@
+[package]
+name = "tuile-sea"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "A procedural sea surface for a rendered globe: the stated field, its waves and their shader — renderer-agnostic"
+
+[lints]
+workspace = true
+
+[dependencies]
+glam.workspace = true
+# Only so the uniform can cross to a GPU buffer without a backend restating
+# its layout — the drift the shared module exists to prevent.
+bytemuck.workspace = true
+tuile-core = { version = "0.19.0", path = "../tuile-core" }

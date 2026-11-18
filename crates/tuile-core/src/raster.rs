@@ -839,11 +839,12 @@ pub fn imagery_slots(max_sampled_textures_per_stage: u32) -> u32 {
 /// baseline, 128 on Metal. A `cap` below [`MIN_IMAGERY_SLOTS`] is the floor: no
 /// host can ask for a drape that disagrees with its neighbours.
 ///
-/// One texture unit is reserved for the tile's own base colour, which is bound
-/// alongside the imagery in the same group.
+/// Two texture units are reserved beside the imagery in the same group: the
+/// tile's own base colour, and its sea texture (the water mask and what a
+/// renderer derives from it).
 pub fn imagery_slots_capped(max_sampled_textures_per_stage: u32, cap: u32) -> u32 {
-    /// The tile's own base-colour texture shares the stage.
-    const RESERVED: u32 = 1;
+    /// The tile's own base-colour texture and its sea texture share the stage.
+    const RESERVED: u32 = 2;
     max_sampled_textures_per_stage
         .saturating_sub(RESERVED)
         .clamp(MIN_IMAGERY_SLOTS, cap.max(MIN_IMAGERY_SLOTS))

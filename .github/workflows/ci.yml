@@ -275,6 +275,7 @@ jobs:
           -p tuile-budget
           -p tuile-ground
           -p tuile-core
+          -p tuile-sea
           -p tuile-web
           -p tuile-wgpu
           -p tuile-planetary
