@@ -27,6 +27,36 @@ pub(super) struct Pacing {
     pub(super) frames_at_last_log: u64,
     /// Heading of the rendered camera last frame, for the sudden-turn watch.
     pub(super) last_heading: Option<f64>,
+    /// The rendered camera last frame. A camera a host drives is set with
+    /// its target, so it is never apart from it; it is moving when it is
+    /// apart from where it was drawn a frame ago.
+    pub(super) last_camera: Option<tuile_camera::GlobeCamera>,
+    /// The clocks of what the host stated last frame — its mist's time,
+    /// its sea's — so a frame that moves one of them counts as a change
+    /// on screen even with the eye and every tile still.
+    pub(super) last_stated: StatedClocks,
+}
+
+/// The times of the host's mist and sea, `None` where it states none.
+pub(super) type StatedClocks = (Option<f64>, Option<f64>);
+
+/// Whether two cameras differ by more than easing residue: a millimetre
+/// of position, or a direction or up that is not the same vector.
+pub(super) fn apart(a: &tuile_camera::GlobeCamera, b: &tuile_camera::GlobeCamera) -> bool {
+    (a.position - b.position).length() > 1e-3
+        || a.direction.dot(b.direction) < 1.0 - 1e-12
+        || a.up.dot(b.up) < 1.0 - 1e-12
+}
+
+/// Whether the eye is moving this frame: eased towards a target it has
+/// not reached, or — a driven camera, which has no such target — drawn
+/// somewhere else than it was a frame ago.
+pub(super) fn eye_moving(
+    camera: &tuile_camera::GlobeCamera,
+    target: &tuile_camera::GlobeCamera,
+    last: Option<&tuile_camera::GlobeCamera>,
+) -> bool {
+    apart(camera, target) || last.is_some_and(|last| apart(camera, last))
 }
 
 /// The watchdogs: things that are wrong rather than things that are slow.
@@ -107,5 +137,44 @@ impl App {
             }
         }
         self.pacing.last_heading = Some(heading);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tuile_camera::GlobeCamera;
+
+    fn camera(x: f64) -> GlobeCamera {
+        GlobeCamera::look_at(
+            DVec3::new(x, 0.0, 7_000_000.0),
+            DVec3::ZERO,
+            DVec3::Z,
+            60f64.to_radians(),
+        )
+    }
+
+    #[test]
+    fn a_driven_camera_is_moving_when_it_is_drawn_somewhere_else_than_last_frame() {
+        let here = camera(0.0);
+        // Driven: camera and target are one pose. Still, it moved since
+        // last frame.
+        assert!(eye_moving(&here, &here, Some(&camera(5.0))));
+        // Held on one pose frame after frame: at rest.
+        assert!(!eye_moving(&here, &here, Some(&here)));
+        // The first frame has nothing to compare against: at rest unless
+        // the easing says otherwise.
+        assert!(!eye_moving(&here, &here, None));
+        assert!(eye_moving(&here, &camera(5.0), None));
+    }
+
+    #[test]
+    fn apart_ignores_easing_residue() {
+        let a = camera(0.0);
+        let mut b = a;
+        b.position.x += 1e-4;
+        assert!(!apart(&a, &b));
+        b.position.x += 1e-2;
+        assert!(apart(&a, &b));
     }
 }
