@@ -35,6 +35,9 @@
 use glam::DVec3;
 
 /// How many wave trains the table holds: what the uniform carries.
+#[cfg(feature = "wgpu")]
+pub mod gpu;
+
 pub const WAVES: usize = 16;
 /// The longest trains, which also break into foam and would displace a
 /// surface: the first ones of the table.
