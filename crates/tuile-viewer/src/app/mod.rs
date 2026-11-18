@@ -274,7 +274,7 @@ struct Active {
 /// mesh drawn in another's place (held, standing in) is hatched. The log
 /// line gives the same numbers: how many meshes wear each level, how many
 /// wear less than they asked for, how many the terrain caps.
-pub(crate) const DIAGNOSTICS: [(&str, &str); 7] = [
+pub(crate) const DIAGNOSTICS: [(&str, &str); 8] = [
     ("normal", "the real picture"),
     ("unlit", "imagery only; sun and air off"),
     (
@@ -294,6 +294,10 @@ pub(crate) const DIAGNOSTICS: [(&str, &str); 7] = [
         "cap",
         "levels the terrain's level denies the imagery: green none, yellow 1, orange 2, red 3+",
     ),
+    (
+        "sea",
+        "the sea texture as it is: grey land, blue water lighter as it shallows",
+    ),
 ];
 
 pub struct App {
@@ -306,6 +310,8 @@ pub struct App {
     atmosphere: tuile_wgpu::Atmosphere,
     /// The mist a host states ([`crate::HostFrame::mist`]).
     mist: Option<tuile_atmosphere::mist::MistField>,
+    /// The sea a host states ([`crate::HostFrame::sea`]).
+    sea: Option<tuile_sea::SeaField>,
     /// The rate the clock ran at before it was paused: what `P` runs it at
     /// again.
     resume_rate: f64,
@@ -552,6 +558,7 @@ impl App {
             sun: tuile_atmosphere::Sun::at_unix_seconds(atmosphere.instant(wall)),
             atmosphere,
             mist: None,
+            sea: None,
             air: config.air.viewer,
             active: None,
             session: None,

@@ -225,6 +225,7 @@ impl App {
                 overlays: &mut overlays,
                 atmosphere: &mut self.atmosphere,
                 mist: &mut self.mist,
+                sea: &mut self.sea,
                 wall: super::wall_seconds(),
                 viewport: (w as u32, h as u32),
                 // The viewer's own relief, the one the controller keeps its
@@ -400,6 +401,14 @@ impl App {
         };
         if let Some(view) = views.first() {
             active.renderer.set_view(&active.gpu.queue, view);
+            // The sea a host stated, from this frame's render origin, the
+            // eye (`view_uniforms`).
+            let sea = self.sea.as_ref().map(|field| tuile_wgpu::SeaFrame {
+                field,
+                origin: eye,
+                eye,
+            });
+            active.renderer.set_sea(&active.gpu.queue, sea.as_ref());
             // The mist a host stated, seen from this frame's eye: the
             // render origin is the eye (`view_uniforms`).
             if let Some(mist) = active.mist.as_mut() {

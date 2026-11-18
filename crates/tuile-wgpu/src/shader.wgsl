@@ -315,6 +315,33 @@ fn outlined(colour: vec3f, uv: vec2f, d: vec2f) -> vec3f {
     return colour;
 }
 
+// The sea texture as it is: grey where the tile is land, blue by depth
+// where its mask says water. The instrument for a mask the wrong way up.
+const DIAGNOSTIC_SEA: f32 = 7.0;
+
+// The sea where the tile's sea texture says the ground is water: its
+// surface drawn in the imagery's place, by `tuile_sea`'s one
+// implementation, and no more than the imagery where the texture says
+// land. `albedo` is the imagery the sea is over; `eye` the eye and `sun`
+// the direction towards the sun, both in render space; `fp` the footprint
+// a pixel covers, metres. Returns the sea's colour and its share of the
+// pixel — 0 wherever there is no sea to draw.
+fn sea_here(uv: vec2f, world: vec3f, albedo: vec3f, eye: vec3f, sun: vec3f, fp: f32) -> vec4f {
+    let texel = textureSampleLevel(sea_tex, base_samp, uv, 0.0);
+    let depth = sea_depth_of(texel.a);
+    if (sea.anchor.w == 0.0 || depth <= 0.0) { return vec4f(0.0); }
+    let p = sea_enu(world - sea.anchor.xyz);
+    let surface = sea_surface(p, depth, fp);
+    let v = sea_to_enu(normalize(eye - world));
+    let s = sea_to_enu(normalize(sun));
+    let sun_col = sea_sun_colour(s.z);
+    let reflection = sea_reflection(surface, v);
+    let sky_r = sea_flat_sky(reflection.xyz, s, sun_col);
+    // The water colour the imagery has here, when the texture carries one.
+    let has_local = step(1.0 / 255.0, max(texel.r, max(texel.g, texel.b)));
+    return sea_compose(p, depth, fp, surface, texel.rgb, has_local, v, s, sun_col, sky_r, reflection.w, reflection.xyz);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     let first = material.flags.x;
@@ -386,6 +413,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         let c = cap_colour(material.levels.x, capped);
         return vec4f(tile_marks(c, in.uv, role, lambert, uv_d), first);
     }
+    // The footprint of the pixel on the ground, metres: taken here, in
+    // uniform control flow, for the sea below.
+    let fp = max(length(dpdx(in.world)), length(dpdy(in.world)));
+    if (mode == DIAGNOSTIC_SEA) {
+        let texel = textureSampleLevel(sea_tex, base_samp, in.uv, 0.0);
+        if (texel.a <= 0.0) { return vec4f(0.3, 0.3, 0.3, first); }
+        return vec4f(0.0, 0.3 + 0.7 * (1.0 - texel.a), 1.0, 1.0);
+    }
     // Geometry: a flat lit surface, imagery and air removed. Anything visible
     // here IS a mesh. Black here means nothing was drawn at all, which is a
     // traversal or upload fault and never a texture one.
@@ -436,13 +471,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             vec3f(0.0),
         );
         let air = air_seen(ground);
+        // The sea as a reflectance the air then lights, over the imagery:
+        // the physical sky's own reflection is a later refinement.
+        let water = sea_here(in.uv, in.world, albedo.rgb, atmosphere.eye.xyz, atmosphere.sun.xyz, fp);
+        let base = mix(albedo.rgb, water.rgb, water.a);
         var seen = graded(ground_seen_through(
-            albedo.rgb, p, ground, facing, ambient, 1.0, air.veil, air.through,
+            base, p, ground, facing, ambient, 1.0, air.veil, air.through,
         ));
         if (outlines) { seen = outlined(seen, in.uv, uv_d); }
         return vec4f(seen, albedo.a);
     }
-    var seen = aerial_perspective(lit, in.world, in.height, view.air);
+    // The sea, lit by its own light rather than the ground's lambert: a
+    // surface facing the sky reflects it, and the imagery's shading under
+    // it is what the surface replaces.
+    let water = sea_here(in.uv, in.world, albedo.rgb, view.air.eye.xyz, -view.sun_dir.xyz, fp);
+    let shown = mix(lit, water.rgb, water.a);
+    var seen = aerial_perspective(shown, in.world, in.height, view.air);
     if (outlines) { seen = outlined(seen, in.uv, uv_d); }
     return vec4f(seen, albedo.a);
 }

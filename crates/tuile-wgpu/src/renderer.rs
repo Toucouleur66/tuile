@@ -98,8 +98,21 @@ pub struct TileRenderer {
     sky_bg: wgpu::BindGroup,
     sky_air_bg: wgpu::BindGroup,
     view_buf: wgpu::Buffer,
+    /// The sea the frame states (`tuile_sea::SeaUniform`), beside the view
+    /// in group 0; no sea unless [`TileRenderer::set_sea`] says so.
+    sea_buf: wgpu::Buffer,
     view_bg: wgpu::BindGroup,
     line_buf: Option<(wgpu::Buffer, u32)>,
+}
+
+/// The sea a frame draws, seen from its render origin: what
+/// [`TileRenderer::set_sea`] packs.
+pub struct SeaFrame<'a> {
+    pub field: &'a tuile_sea::SeaField,
+    /// The render origin, ECEF: what the frame's f32 positions are from.
+    pub origin: glam::DVec3,
+    /// The eye, ECEF.
+    pub eye: glam::DVec3,
 }
 
 impl TileRenderer {
@@ -511,13 +524,26 @@ impl TileRenderer {
                 contents: bytemuck::bytes_of(&ViewUniform::default()),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
+        let sea_buf = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("tuile sea uniform"),
+                contents: bytemuck::bytes_of(&tuile_sea::SeaUniform::default()),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
         let view_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("tuile view"),
             layout: &gpu.view_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: view_buf.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: view_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: sea_buf.as_entire_binding(),
+                },
+            ],
         });
 
         Self {
@@ -536,9 +562,29 @@ impl TileRenderer {
             sky_bg,
             sky_air_bg,
             view_buf,
+            sea_buf,
             view_bg,
             line_buf: None,
         }
+    }
+
+    /// The sea this frame draws where a tile's mask says water — or none,
+    /// the default, which leaves the imagery as it is. The field is packed
+    /// from the frame's render origin, so call it with the frame's own
+    /// (`tuile_sea::SeaUniform::of`).
+    pub fn set_sea(&self, queue: &wgpu::Queue, sea: Option<&SeaFrame<'_>>) {
+        let uniform = match sea {
+            Some(frame) => tuile_sea::SeaUniform::of(
+                frame.field,
+                &tuile_sea::SeaView {
+                    origin: frame.origin,
+                    eye: frame.eye,
+                },
+                tuile_sea::WAVES as u32,
+            ),
+            None => tuile_sea::SeaUniform::default(),
+        };
+        queue.write_buffer(&self.sea_buf, 0, bytemuck::bytes_of(&uniform));
     }
 
     pub fn has_wireframe(&self) -> bool {
@@ -951,6 +997,10 @@ pub fn ground_wgsl(slots: u32) -> String {
         tuile_core::raster::opacity_lanes(slots)
     ));
     bindings.push_str("@group(2) @binding(3) var<uniform> imagery: ImageryUniform;\n");
+    bindings.push_str(&format!(
+        "@group(2) @binding({}) var sea_tex: texture_2d<f32>;\n",
+        crate::context::SEA_BINDING
+    ));
     let mut samples = String::new();
     for slot in 0..slots {
         bindings.push_str(&format!(
@@ -961,8 +1011,11 @@ pub fn ground_wgsl(slots: u32) -> String {
             "    ground = layer(ground, img{slot}, in.uv, {slot}u);\n"
         ));
     }
+    // The sea's uniform sits beside the view in group 0, its surface after
+    // the air: `fs_main` draws it where a tile's sea texture says water.
+    let sea = format!("{}{}", tuile_sea::wgsl_bindings(0, 1), tuile_sea::WGSL);
     format!(
-        "{}\n{}\n{air}\n{}",
+        "{}\n{}\n{air}\n{sea}\n{}",
         tuile_core::raster::WGSL,
         tuile_atmosphere::WGSL,
         include_str!("shader.wgsl")

@@ -215,6 +215,10 @@ pub struct PreparedTile {
     faded_at: Option<Fade>,
     /// The levels the tile was last told ([`Self::dress`]).
     levels: Levels,
+    /// The tile's sea texture, when its source says where it is water
+    /// (`DecodedTileContent::water`): alpha is the coverage, which the
+    /// shader reads as a depth. `None` binds the land texel.
+    sea: Option<wgpu::TextureView>,
     /// Approximate GPU memory of this tile, bytes — **excluding draped
     /// imagery**, which is its drapes' own (see [`PreparedDrape`]).
     pub gpu_bytes: usize,
@@ -470,8 +474,9 @@ impl PreparedTile {
             .filter_map(|(i, s)| s.map(|s| (i / slots, i % slots, s)))
             .filter(|(pass, _, _)| *pass < passes.len())
             .collect();
+        let sea = self.sea.as_ref().unwrap_or(&gpu.land_view);
         for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
-            let (bgs, bufs) = materials(gpu, mesh, &self._textures, &passes, levels);
+            let (bgs, bufs) = materials(gpu, mesh, &self._textures, &passes, levels, sea);
             prepared.material_bgs = bgs;
             prepared._material_bufs = bufs;
         }
@@ -690,9 +695,23 @@ pub(crate) fn prepare_in(
             mesh
         })
         .collect();
+    let sea = content.water.as_ref().map(|mask| {
+        let (view, bytes) = sea_texture(gpu, mask);
+        gpu_bytes += bytes;
+        view
+    });
     let meshes = source
         .iter()
-        .map(|m| prepare_mesh(gpu, m, &textures, &passes, &mut gpu_bytes))
+        .map(|m| {
+            prepare_mesh(
+                gpu,
+                m,
+                &textures,
+                &passes,
+                sea.as_ref().unwrap_or(&gpu.land_view),
+                &mut gpu_bytes,
+            )
+        })
         .collect::<Vec<_>>();
     let edges = tuile_core::stitch::Edges::of(content);
     let cell = edges.cell();
@@ -723,8 +742,50 @@ pub(crate) fn prepare_in(
         fades: Vec::new(),
         faded_at: None,
         levels: Levels::default(),
+        sea,
         gpu_bytes,
     }
+}
+
+/// The tile's sea texture out of its water mask, and its bytes: one texel
+/// a coverage, alpha the coverage itself — land 0, water 255, a coast
+/// between — and no colour yet (black: the shader then colours the water
+/// as deep). A uniform mask is one texel.
+fn sea_texture(
+    gpu: &GpuContext,
+    mask: &tuile_core::ground::WaterMask,
+) -> (wgpu::TextureView, usize) {
+    use tuile_core::ground::WaterMask;
+    let (side, texels): (u32, Vec<u8>) = match mask {
+        WaterMask::Uniform(coverage) => (1, vec![0, 0, 0, *coverage]),
+        WaterMask::Grid { side, coverage } => {
+            (*side, coverage.iter().flat_map(|c| [0, 0, 0, *c]).collect())
+        }
+    };
+    let texture = gpu.device.create_texture_with_data(
+        &gpu.queue,
+        &wgpu::TextureDescriptor {
+            label: Some("tuile sea"),
+            size: wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::context::TEXTURE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &texels,
+    );
+    let bytes = texels.len();
+    (
+        texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        bytes,
+    )
 }
 
 /// One imagery tile of a drape on the GPU: where it sits in its tile, and
@@ -1084,11 +1145,12 @@ fn prepare_mesh(
     mesh: &DecodedMesh,
     textures: &[GpuImagery],
     passes: &[ImageryPass],
+    sea: &wgpu::TextureView,
     gpu_bytes: &mut usize,
 ) -> PreparedMesh {
     let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, mesh);
     *gpu_bytes += bytes;
-    let (material_bgs, material_bufs) = materials(gpu, mesh, textures, passes, Levels::default());
+    let (material_bgs, material_bufs) = materials(gpu, mesh, textures, passes, Levels::default(), sea);
     PreparedMesh {
         vertex_buf,
         index_buf,
@@ -1108,6 +1170,7 @@ fn materials(
     textures: &[GpuImagery],
     passes: &[ImageryPass],
     levels: Levels,
+    sea: &wgpu::TextureView,
 ) -> (Vec<wgpu::BindGroup>, Vec<wgpu::Buffer>) {
     let texture_view = mesh
         .material
@@ -1150,6 +1213,10 @@ fn materials(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: imagery.table.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: crate::context::SEA_BINDING,
+                resource: wgpu::BindingResource::TextureView(sea),
             },
         ];
         entries.extend((0..gpu.imagery_slots).map(|slot| {

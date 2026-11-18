@@ -93,6 +93,15 @@ pub trait Overlays {
         let _ = frame;
         None
     }
+
+    /// The sea `frame` shows where the ground is water ([`tuile_sea`]): a
+    /// stated field, whose anchor is the shot's and whose time is the
+    /// frame's over the film's rate — so that two chunks rendered apart
+    /// meet without a seam. `None`, the default: the imagery as it is.
+    fn sea(&mut self, frame: u32) -> Option<tuile_sea::SeaField> {
+        let _ = frame;
+        None
+    }
 }
 
 /// No overlays.
