@@ -9381,6 +9381,7 @@ dependencies = [
  "tuile-core",
  "tuile-film",
  "tuile-overlay",
+ "tuile-sea",
  "tuile-tape",
  "tuile-terrain",
  "wgpu",

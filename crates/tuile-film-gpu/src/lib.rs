@@ -189,6 +189,35 @@ struct Resident {
     vertices: u32,
     view: Option<wgpu::TextureView>,
     _texture: Option<wgpu::Texture>,
+    /// The tile's water, when its source states it and the device derives.
+    sea: Option<ResidentSea>,
+    /// Whether the tile is all land: what it lends its neighbours.
+    land: bool,
+}
+
+/// A resident tile's water: its mask, what the derivation is told, and
+/// the texture derived — the sea the tile wears.
+struct ResidentSea {
+    _mask_texture: wgpu::Texture,
+    mask: wgpu::TextureView,
+    mask_side: u32,
+    shoreline: bool,
+    tile_metres: f32,
+    coord: Option<(u32, u64, u64)>,
+    derived: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// The neighbours, a bit a side west, east, north, south, that were
+    /// not resident when the sea was derived.
+    lacking: u8,
+}
+
+/// A tile's water as it enters ([`FilmGpu::enter_with_sea`]).
+#[derive(Debug, Clone, Copy)]
+pub struct SeaTileIn<'a> {
+    /// Where the tile is water, as its terrain source states it.
+    pub mask: &'a tuile_core::ground::WaterMask,
+    /// The tile's place in the terrain quadtree — level, x, y from the
+    /// south — when it is of one: what its neighbours are found by.
+    pub coord: Option<(u32, u64, u64)>,
 }
 
 struct Targets {
@@ -349,6 +378,21 @@ pub struct FilmGpu {
     /// and its uniform, written for every picture's eye.
     mist: Option<tuile_atmosphere::mist::MistField>,
     mist_buf: wgpu::Buffer,
+    /// The sea the frame being drawn shows where the ground is water
+    /// ([`Self::set_sea`]), and its uniform, written for every picture's
+    /// eye.
+    sea: Option<tuile_sea::SeaField>,
+    sea_buf: wgpu::Buffer,
+    /// The derivation of a tile's sea texture, on a device that can.
+    sea_derive: Option<tuile_sea::gpu::SeaDerive>,
+    /// The land texel a tile that is all land lends its neighbours.
+    land: wgpu::TextureView,
+    /// Resident tiles by their place in the terrain quadtree: the
+    /// neighbours a tile's sea is derived with.
+    sea_coords: HashMap<(u32, u64, u64), TileKey>,
+    /// Tiles whose sea is to be derived before the next frame is drawn —
+    /// after their drapes and mips, which it reads.
+    pending_seas: Vec<TileKey>,
     /// The physical atmosphere's tables, uniform and sky-view.
     atmosphere: atmosphere::AtmosphereGpu,
     /// The frame's light, made on the GPU — the viewer's own pass
@@ -580,6 +624,42 @@ fn inverse_in_f64(m: &Mat4) -> Mat4 {
     }
 }
 
+/// The tile frame's flag for a sea texture: bit 3, `HAS_SEA` in
+/// `common.wgsl`.
+const HAS_SEA: u32 = 8;
+
+/// A resident tile's sea texture, once derived.
+fn sea_view_of(r: &Resident) -> Option<&wgpu::TextureView> {
+    r.sea
+        .as_ref()
+        .and_then(|s| s.derived.as_ref())
+        .map(|d| &d.1)
+}
+
+/// A tile's bind group: its four buffers, its texture and its sea texture,
+/// `white` where it has neither.
+fn bind_tile(
+    device: &wgpu::Device,
+    tile_bgl: &wgpu::BindGroupLayout,
+    white: &wgpu::TextureView,
+    buffers: &[wgpu::Buffer; 4],
+    view: Option<&wgpu::TextureView>,
+    sea: Option<&wgpu::TextureView>,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("film tile"),
+        layout: tile_bgl,
+        entries: &[
+            entry(0, buffers[0].as_entire_binding()),
+            entry(1, buffers[1].as_entire_binding()),
+            entry(2, buffers[2].as_entire_binding()),
+            entry(3, buffers[3].as_entire_binding()),
+            entry(4, wgpu::BindingResource::TextureView(view.unwrap_or(white))),
+            entry(5, wgpu::BindingResource::TextureView(sea.unwrap_or(white))),
+        ],
+    })
+}
+
 fn shader(device: &wgpu::Device, name: &str, body: &str) -> wgpu::ShaderModule {
     let source = format!("{}\n{body}", include_str!("shaders/common.wgsl"));
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -672,6 +752,9 @@ impl FilmGpu {
                 storage(2, compute_only, true),
                 storage(3, vertex_compute, true),
                 texture(4, wgpu::TextureSampleType::Float { filterable: true }),
+                // The tile's sea texture (`tuile_sea`), the white texture
+                // where it has none.
+                texture(5, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let raster_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -721,6 +804,8 @@ impl FilmGpu {
                     count: None,
                 },
                 texture(10, wgpu::TextureSampleType::Float { filterable: false }),
+                // The sea the frame states (`tuile_sea::SeaUniform`).
+                uniform(11, compute_only, false),
             ],
         });
         let slot_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1100,12 +1185,16 @@ impl FilmGpu {
             &device,
             "film resolve",
             &format!(
-                "{}{}\n{}{}{}{}",
+                "{}{}\n{}{}{}{}{}{}",
                 atmosphere::declarations(3),
                 tuile_atmosphere::hillaire::WGSL,
                 tuile_atmosphere::gpu::SEEN_WGSL,
                 include_str!("shaders/air.wgsl"),
                 include_str!("shaders/sunlit.wgsl"),
+                // The sea a host states (`tuile_sea`): its field at group
+                // 0, binding 11, its surface the viewer's own.
+                tuile_sea::wgsl_bindings(0, 11),
+                tuile_sea::WGSL,
                 include_str!("shaders/resolve.wgsl")
             ),
         );
@@ -1203,6 +1292,38 @@ impl FilmGpu {
             contents: bytemuck::bytes_of(&tuile_atmosphere::mist::MistUniform::default()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        // No sea until a frame states a field: an anchor whose w is 0,
+        // which the shader reads as nothing to draw.
+        let sea_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("film sea"),
+            contents: bytemuck::bytes_of(&tuile_sea::SeaUniform::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        // A land texel, R8 zero: what a tile that is all land lends the
+        // derivation of its neighbours' seas.
+        let land = device.create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: Some("film land"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &[0u8],
+        );
+        let land = land.create_view(&wgpu::TextureViewDescriptor::default());
+        // The derivation of a tile's sea texture from its mask and its
+        // drape: one imagery slot, the drape composed whole.
+        let sea_derive = tuile_sea::gpu::SeaDerive::new(&device, 1);
         let tiles_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("film tiles"),
             size: u64::from(MAX_SLOTS) * std::mem::size_of::<TileFrame>() as u64,
@@ -1400,6 +1521,7 @@ impl FilmGpu {
             settings,
             &frame_buf,
             &mist_buf,
+            &sea_buf,
             &tiles_buf,
             &counts,
             &starts,
@@ -1432,6 +1554,12 @@ impl FilmGpu {
             lit: settings.look,
             mist: None,
             mist_buf,
+            sea: None,
+            sea_buf,
+            sea_derive,
+            land,
+            sea_coords: HashMap::new(),
+            pending_seas: Vec::new(),
             atmosphere,
             frame_light,
             light_pending: false,
@@ -1489,6 +1617,7 @@ impl FilmGpu {
         settings: Settings,
         frame_buf: &wgpu::Buffer,
         mist_buf: &wgpu::Buffer,
+        sea_buf: &wgpu::Buffer,
         tiles_buf: &wgpu::Buffer,
         counts: &wgpu::Buffer,
         starts: &wgpu::Buffer,
@@ -1620,6 +1749,7 @@ impl FilmGpu {
                     entry(8, wgpu::BindingResource::TextureView(shadow_map)),
                     entry(9, wgpu::BindingResource::Sampler(shadow_sampler)),
                     entry(10, wgpu::BindingResource::TextureView(&projected)),
+                    entry(11, sea_buf.as_entire_binding()),
                 ],
             }),
             present_bg: Self::present_bg(
@@ -2018,6 +2148,7 @@ impl FilmGpu {
             &self.pending_mips,
         );
         self.pending_mips.clear();
+        self.record_seas(encoder);
     }
 
     fn record_drapes(&mut self, encoder: &mut wgpu::CommandEncoder) {
@@ -2190,21 +2321,16 @@ impl FilmGpu {
         &self,
         buffers: &[wgpu::Buffer; 4],
         view: Option<&wgpu::TextureView>,
+        sea: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("film tile"),
-            layout: &self.tile_bgl,
-            entries: &[
-                entry(0, buffers[0].as_entire_binding()),
-                entry(1, buffers[1].as_entire_binding()),
-                entry(2, buffers[2].as_entire_binding()),
-                entry(3, buffers[3].as_entire_binding()),
-                entry(
-                    4,
-                    wgpu::BindingResource::TextureView(view.unwrap_or(&self.white)),
-                ),
-            ],
-        })
+        bind_tile(
+            &self.device,
+            &self.tile_bgl,
+            &self.white,
+            buffers,
+            view,
+            sea,
+        )
     }
 
     /// Stitches a resident tile to its neighbours, as
@@ -2278,7 +2404,7 @@ impl FilmGpu {
             ));
             buffers[0] = moved;
         }
-        let bind = self.bind_of(&buffers, r.view.as_ref());
+        let bind = self.bind_of(&buffers, r.view.as_ref(), sea_view_of(r));
         let Some(r) = self.resident.get_mut(key) else {
             return Err(FilmGpuError::NotResident(*key));
         };
@@ -2329,12 +2455,55 @@ impl FilmGpu {
         mesh: &TileMesh<'_>,
         albedo: Option<wgpu::Texture>,
     ) -> Result<(), FilmGpuError> {
+        self.enter_with_sea(key, mesh, albedo, None)
+    }
+
+    /// [`Self::enter`], with the tile's water when its source states it
+    /// (`tuile_core::ground::WaterMask`): on a device that can, the tile's
+    /// sea texture is derived from the mask and the tile's texture
+    /// (`tuile_sea::derive_wgsl`) before the next frame is drawn, with the
+    /// masks of the neighbours resident then lent past its edges, and the
+    /// sea a frame states ([`Self::set_sea`]) is drawn over the tile where
+    /// it says water. A tile that is all land is entered as without, and
+    /// lends that to its neighbours.
+    pub fn enter_with_sea(
+        &mut self,
+        key: TileKey,
+        mesh: &TileMesh<'_>,
+        albedo: Option<wgpu::Texture>,
+        sea: Option<SeaTileIn<'_>>,
+    ) -> Result<(), FilmGpuError> {
         if self.resident.contains_key(&key) {
             return Err(FilmGpuError::AlreadyResident(key));
         }
         let slot = self.free.pop().ok_or(FilmGpuError::OutOfSlots)?;
         let (buffers, flags, centre, radius) = self.buffers_of(mesh);
         let flags = flags | if albedo.is_some() { 4 } else { 0 };
+        let land = sea.is_some_and(|s| s.mask.is_all_land());
+        let water = match (sea, self.sea_derive.as_ref()) {
+            (Some(s), Some(_)) if !land => {
+                let (texture, view, side, _) =
+                    tuile_sea::gpu::mask_texture(&self.device, &self.queue, s.mask, true);
+                Some(ResidentSea {
+                    _mask_texture: texture,
+                    mask: view,
+                    mask_side: side,
+                    shoreline: !s.mask.is_all_water(),
+                    // A square's diagonal is its side times root two.
+                    tile_metres: (radius * std::f32::consts::SQRT_2).max(1e-3),
+                    coord: s.coord,
+                    derived: None,
+                    lacking: 0,
+                })
+            }
+            _ => None,
+        };
+        if let Some(coord) = sea.and_then(|s| s.coord) {
+            self.sea_coords.insert(coord, key);
+        }
+        if water.is_some() {
+            self.pending_seas.push(key);
+        }
         // Decoded by the sampler through an sRGB view, or read as it lies.
         let sampled_as = match self.settings.look.imagery {
             tuile_film::Imagery::Decoded => ALBEDO_VIEW,
@@ -2348,7 +2517,7 @@ impl FilmGpu {
                 ..Default::default()
             })
         });
-        let bind = self.bind_of(&buffers, view.as_ref());
+        let bind = self.bind_of(&buffers, view.as_ref(), None);
         if let Some(t) = &albedo {
             if t.mip_level_count() > 1 {
                 self.pending_mips.push(t.clone());
@@ -2375,6 +2544,8 @@ impl FilmGpu {
                 buffers,
                 view,
                 _texture: albedo,
+                sea: water,
+                land,
             },
         );
         Ok(())
@@ -2386,6 +2557,143 @@ impl FilmGpu {
         if let Some(r) = self.resident.remove(key) {
             self.tiles[r.slot as usize] = TileFrame::default();
             self.free.push(r.slot);
+            self.sea_coords.retain(|_, k| k != key);
+            self.pending_seas.retain(|k| k != key);
+        }
+    }
+
+    /// The sea what is drawn from now on shows where the ground is water
+    /// ([`tuile_sea`]): a stated field, its anchor the shot's and its time
+    /// the frame's, drawn in the imagery's place over every tile entered
+    /// with its water ([`Self::enter_with_sea`]). `None`, the default: no
+    /// sea, and the ground as it always was.
+    pub fn set_sea(&mut self, field: Option<tuile_sea::SeaField>) {
+        self.sea = field.filter(|f| !f.is_empty());
+    }
+
+    /// The neighbours of a tile at `coord` that lend their masks to the
+    /// derivation of its sea — west, east, north, south: the resident tile
+    /// at its own level, or its parent's quadrant standing in — and the
+    /// bits of the sides with neither.
+    fn sea_neighbours(
+        &self,
+        coord: (u32, u64, u64),
+    ) -> (
+        [Option<(&wgpu::TextureView, tuile_sea::SeaNeighbour)>; 4],
+        u8,
+    ) {
+        let (level, x, y) = coord;
+        let across = 2u64 << level;
+        let down = 1u64 << level;
+        let sides: [(u64, Option<u64>); 4] = [
+            ((x + across - 1) % across, Some(y)),
+            ((x + 1) % across, Some(y)),
+            (x, (y + 1 < down).then_some(y + 1)),
+            (x, y.checked_sub(1)),
+        ];
+        let lent = |at: (u32, u64, u64)| {
+            let r = self.resident.get(self.sea_coords.get(&at)?)?;
+            match (&r.sea, r.land) {
+                (Some(sea), _) => Some(&sea.mask),
+                (None, true) => Some(&self.land),
+                (None, false) => None,
+            }
+        };
+        let mut lacking = 0u8;
+        let found = std::array::from_fn(|side| {
+            let (nx, ny) = sides[side];
+            let ny = ny?;
+            if let Some(view) = lent((level, nx, ny)) {
+                return Some((view, tuile_sea::SeaNeighbour::WHOLE));
+            }
+            if level > 0 {
+                if let Some(view) = lent((level - 1, nx / 2, ny / 2)) {
+                    return Some((view, tuile_sea::SeaNeighbour::quadrant_of_parent(nx, ny)));
+                }
+            }
+            lacking |= 1 << side;
+            None
+        });
+        (found, lacking)
+    }
+
+    /// Records the derivation of every tile's sea that waits for it: the
+    /// tiles entered with their water since the last frame, and the tiles
+    /// derived without a neighbour that is resident now. After the drapes
+    /// and the mips, which the derivation samples.
+    fn record_seas(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(derive) = self.sea_derive.as_ref() else {
+            self.pending_seas.clear();
+            return;
+        };
+        let mut keys = std::mem::take(&mut self.pending_seas);
+        for (key, r) in &self.resident {
+            if let Some(sea) = &r.sea {
+                if sea.lacking != 0 && !keys.contains(key) {
+                    keys.push(*key);
+                }
+            }
+        }
+        for key in keys {
+            let Some(r) = self.resident.get(&key) else {
+                continue;
+            };
+            let Some(sea) = &r.sea else { continue };
+            let (neighbours, lacking) = sea
+                .coord
+                .map_or(([None; 4], 0), |coord| self.sea_neighbours(coord));
+            // Derived already, and no neighbour it lacked has come: as it is.
+            if sea.derived.is_some() && sea.lacking & !lacking == 0 {
+                continue;
+            }
+            let side = if sea.shoreline {
+                tuile_sea::DERIVED_SIDE_COARSE
+            } else {
+                tuile_sea::DERIVED_SIDE_OPEN
+            };
+            let whole = tuile_core::raster::Placement {
+                coverage: [0.0, 0.0, 1.0, 1.0],
+                translation: [0.0, 0.0],
+                scale: [1.0, 1.0],
+            };
+            let table = derive.table(&self.device, [whole]);
+            let textures: Vec<&wgpu::TextureView> = r.view.iter().collect();
+            let batches: Vec<(&wgpu::Buffer, &[&wgpu::TextureView])> = if textures.is_empty() {
+                Vec::new()
+            } else {
+                vec![(&table, &textures[..])]
+            };
+            let derived = derive.record(
+                &self.device,
+                encoder,
+                &tuile_sea::gpu::SeaDeriveJob {
+                    sampler: &self.sampler,
+                    placeholder: &self.white,
+                    mask: &sea.mask,
+                    mask_side: sea.mask_side,
+                    batches: &batches,
+                    neighbours,
+                    side,
+                    tile_metres: sea.tile_metres,
+                },
+            );
+            let bind = bind_tile(
+                &self.device,
+                &self.tile_bgl,
+                &self.white,
+                &r.buffers,
+                r.view.as_ref(),
+                Some(&derived.1),
+            );
+            let Some(r) = self.resident.get_mut(&key) else {
+                continue;
+            };
+            if let Some(sea) = r.sea.as_mut() {
+                sea.derived = Some(derived);
+                sea.lacking = lacking;
+            }
+            r.bind = bind;
+            r.flags |= HAS_SEA;
         }
     }
 
@@ -2703,6 +3011,21 @@ impl FilmGpu {
         };
         self.queue
             .write_buffer(&self.mist_buf, 0, bytemuck::bytes_of(&mist_uniform));
+        // The sea, from this picture's eye too: the anchor from the eye,
+        // the waves' phases folded for the frame's time on the CPU.
+        let sea_uniform = match &self.sea {
+            Some(field) => tuile_sea::SeaUniform::of(
+                field,
+                &tuile_sea::SeaView {
+                    origin: camera.eye,
+                    eye: camera.eye,
+                },
+                tuile_sea::WAVES as u32,
+            ),
+            None => tuile_sea::SeaUniform::default(),
+        };
+        self.queue
+            .write_buffer(&self.sea_buf, 0, bytemuck::bytes_of(&sea_uniform));
         // The air's sphere, placed for this picture's eye.
         if let Some(light) = &self.atmosphere.light {
             let placed = self.atmosphere.frame_uniform.seen_from(light, camera.eye);

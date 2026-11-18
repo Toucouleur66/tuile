@@ -49,7 +49,12 @@ impl SeaDerive {
     ) -> (wgpu::Texture, wgpu::TextureView) {
         let views: Vec<Vec<&wgpu::TextureView>> = passes
             .iter()
-            .map(|p| p.textures.iter().map(|t: &Arc<GpuImagery>| &t.view).collect())
+            .map(|p| {
+                p.textures
+                    .iter()
+                    .map(|t: &Arc<GpuImagery>| &t.view)
+                    .collect()
+            })
             .collect();
         let batches: Vec<(&wgpu::Buffer, &[&wgpu::TextureView])> = passes
             .iter()
