@@ -245,6 +245,7 @@ struct Active {
 /// | levels | never black: each tile coloured by the imagery level it wears |
 /// | lag | never black: each tile coloured by how far under the level it asked for it wears |
 /// | cap | never black: each tile coloured by the levels its terrain's level denies its imagery |
+/// | sea | the tile's sea texture as it is: grey = land, blue by depth, red = water the imagery gave no colour |
 ///
 /// So: black in *normal* that turns to picture in *unlit* is a lighting or
 /// atmosphere fault. Black that survives *unlit* and shows magenta in
@@ -292,7 +293,7 @@ pub(crate) const DIAGNOSTICS: [(&str, &str); 8] = [
     ),
     (
         "sea",
-        "the sea texture as it is: grey land, blue water lighter as it shallows",
+        "the sea texture: grey = land, cyan shallow to blue deep, red = water without a colour",
     ),
 ];
 

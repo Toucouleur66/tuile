@@ -1169,7 +1169,8 @@ impl ContentPump {
                             }
                         }
                         ResourceId::Drape { .. } => {
-                            if self.drapes.remove(r).is_some() {
+                            if let Some(drape) = self.drapes.remove(r) {
+                                self.gpu_bytes = self.gpu_bytes.saturating_sub(drape.sea_bytes());
                                 gone = true;
                                 drapes_gone.push(*r);
                             }
@@ -1237,6 +1238,23 @@ impl ContentPump {
         };
         let mut fade_seen: Vec<(TileId, LayerId, ResourceId)> = Vec::new();
         let mut fading = 0;
+        // Every drape about to be worn derives its sea first, over the tile
+        // it is of — which may be an ancestor of the wearer, standing in —
+        // while that tile is here to lend its mask; a drape whose tile is
+        // not is worn without a sea until it is.
+        for item in &self.draw.items {
+            for choice in &item.drapes {
+                let Some(drape) = self.drapes.get(&choice.resource) else {
+                    continue;
+                };
+                if !drape.sea_pending() {
+                    continue;
+                }
+                if let Some(owner) = self.prepared.get(&choice.resource.tile()) {
+                    self.gpu_bytes += drape.derive_sea(gpu, owner);
+                }
+            }
+        }
         for item in &self.draw.items {
             let tile = item.mesh.tile();
             if self.hidden_sources & (1 << (tile.tag() & 15)) != 0 {
@@ -1399,6 +1417,13 @@ impl ContentPump {
                         own.into_values()
                             .map(|(r, d)| (r, d, tuile_core::budget::UvTransform::IDENTITY))
                             .collect();
+                    if let Some(mesh) = self.prepared.get(&tile) {
+                        for (_, drape, _) in &wear {
+                            if drape.sea_pending() {
+                                self.gpu_bytes += drape.derive_sea(gpu, mesh);
+                            }
+                        }
+                    }
                     // The backdrop asks nothing: it wears what it holds.
                     let worn = wear.iter().map(|(_, d, _)| d.level).min().unwrap_or(0);
                     let levels = Levels {
