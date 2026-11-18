@@ -203,15 +203,19 @@ impl App {
     pub(super) fn note_what_needs_frames(&mut self, indicator: Option<tuile_ui::Spinner>) {
         let target = *self.controller.target();
         let camera = self.controller.camera;
-        let moving = (camera.position - target.position).length() > 1e-3
-            || camera.direction.dot(target.direction) < 1.0 - 1e-12
-            || camera.up.dot(target.up) < 1.0 - 1e-12;
+        let moving = super::pacing::eye_moving(&camera, &target, self.pacing.last_camera.as_ref());
+        self.pacing.last_camera = Some(camera);
+        // A sea the host clocks on: the picture moves on its own.
+        let stated: super::pacing::StatedClocks = self.sea.as_ref().map(|sea| sea.time);
+        let animating = stated != self.pacing.last_stated;
+        self.pacing.last_stated = stated;
         let busy = Busy {
             moving: moving || self.flight.is_some(),
             touching: self.touches.any(),
             // A snapshot on its way keeps the frames coming until it is
             // kept: it is read back over the next few.
             indicator: indicator.is_some() || self.shutter.busy(),
+            animating,
             uploaded: self.uploaded,
             pending_uploads: self.active.as_ref().map_or(0, |a| a.pump.pending_uploads()),
             sliding: self.active.as_ref().map_or(0, |a| a.pump.sliding()),
