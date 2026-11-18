@@ -199,6 +199,9 @@ pub struct GpuContext {
     pub(crate) white_view: wgpu::TextureView,
     /// 1×1 sea texel of land, for a tile whose source says nothing of water.
     pub(crate) land_view: wgpu::TextureView,
+    /// The sea texture derivation, where the device can compute it; a tile
+    /// binds its water mask as it is otherwise.
+    pub(crate) sea_derive: Option<crate::sea_derive::SeaDerive>,
     /// Shared imagery, behind a lock because `prepare` takes the context by
     /// shared reference from wherever the host drives it.
     pub imagery: Mutex<ImageryTextures>,
@@ -390,7 +393,7 @@ impl GpuContext {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: TEXTURE_FORMAT,
+                format: crate::sea_derive::SEA_TEXTURE_FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
@@ -398,6 +401,7 @@ impl GpuContext {
             &[0, 0, 0, 0],
         );
         let land_view = land.create_view(&wgpu::TextureViewDescriptor::default());
+        let sea_derive = crate::sea_derive::SeaDerive::new(&device, imagery_slots);
         Self {
             device,
             queue,
@@ -407,6 +411,7 @@ impl GpuContext {
             sampler,
             white_view,
             land_view,
+            sea_derive,
             imagery: Mutex::new(ImageryTextures::default()),
             imagery_slots,
             imagery_plan: ImageryPlan::RGBA8,

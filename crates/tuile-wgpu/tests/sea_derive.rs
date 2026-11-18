@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! The sea texture a tile derives from its water mask and the imagery it
+//! wears (`tuile_sea::derive_wgsl`): the waterline is the imagery's within
+//! a band about the mask's, the depth leaves the beach gently and follows
+//! the water's colour, land along the waterline borrows the sea's colour,
+//! and the same tile derives the same bytes twice.
+
+mod support;
+
+use glam::{DVec3, Mat4};
+use support::{gpu, painted, whole_drape};
+use tuile_core::budget::{ResourceId, TileId, UvTransform};
+use tuile_core::content::{DecodedMesh, DecodedTileContent, MaterialDesc};
+use tuile_core::ground::WaterMask;
+use tuile_sea::DERIVED_SIDE_COARSE as SIDE;
+use tuile_wgpu::{prepare, prepare_drape, GpuContext, PreparedTile};
+
+/// Five kilometres across: a quad is no tile of the quadtree, so it derives
+/// at the coarse side, 256 texels, nineteen and a half metres each.
+const HALF: f32 = 2_500.0;
+const ORIGIN: DVec3 = DVec3::new(0.0, 0.0, 6_400_000.0);
+const MASK_SIDE: u32 = 32;
+
+/// Where the imagery changes, as a share of the tile west to east: sand,
+/// then a lagoon the mask calls land, a strip of sand the mask calls water,
+/// the lagoon again, then deep water. The mask's shoreline is at a half.
+const LAGOON_FROM: f32 = 0.46;
+const SAND_STRIP: (f32, f32) = (0.50, 0.52);
+const DEEP_FROM: f32 = 0.60;
+const SAND: [u8; 3] = [210, 200, 170];
+/// Darker than a bright lagoon on purpose: five metres by its colour, so
+/// the shore's cap is seen to bite under it.
+const LAGOON: [u8; 3] = [80, 120, 160];
+const DEEP: [u8; 3] = [20, 60, 120];
+
+/// A flat quad in the local XY plane, u east, v south, west half land in
+/// its mask and east half water.
+fn coast() -> DecodedTileContent {
+    let coverage: Vec<u8> = (0..MASK_SIDE * MASK_SIDE)
+        .map(|i| {
+            if i % MASK_SIDE < MASK_SIDE / 2 {
+                WaterMask::LAND
+            } else {
+                WaterMask::WATER
+            }
+        })
+        .collect();
+    DecodedTileContent {
+        shed: Vec::new(),
+        apart: None,
+        water: Some(WaterMask::grid(MASK_SIDE, coverage).expect("a grid")),
+        withheld_drape: None,
+        copyright: None,
+        meshes: vec![DecodedMesh {
+            positions: vec![
+                [-HALF, HALF, 0.0],
+                [HALF, HALF, 0.0],
+                [-HALF, -HALF, 0.0],
+                [HALF, -HALF, 0.0],
+            ],
+            normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
+            uvs: Some(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]),
+            indices: vec![0, 2, 1, 1, 2, 3],
+            material: MaterialDesc {
+                base_color_factor: [1.0; 4],
+                base_color_texture: None,
+                unlit: false,
+            },
+        }],
+        textures: Vec::new(),
+        imagery: Vec::new(),
+        local_origin_ecef: ORIGIN,
+        transform_local: Mat4::IDENTITY,
+    }
+}
+
+fn imagery_at(u: f32) -> [u8; 3] {
+    if u < LAGOON_FROM || (u >= SAND_STRIP.0 && u < SAND_STRIP.1) {
+        SAND
+    } else if u < DEEP_FROM {
+        LAGOON
+    } else {
+        DEEP
+    }
+}
+
+/// The tile, dressed with the imagery above, and its derived texture read
+/// back: RGBA8, `SIDE` square.
+fn derived(gpu: &GpuContext, with_imagery: bool) -> (PreparedTile, Vec<u8>) {
+    let mut tile = prepare(gpu, &coast(), ORIGIN);
+    if with_imagery {
+        let id = TileId::from_terrain(5, 3, 7);
+        let texture = painted(gpu, 256, 256, |x, _| {
+            let [r, g, b] = imagery_at((x as f32 + 0.5) / 256.0);
+            [r, g, b, 255]
+        });
+        let content = whole_drape(id, 5, texture);
+        let drape = prepare_drape(gpu, &content);
+        let resource = ResourceId::drape(id, content.layer, content.level);
+        tile.dress(gpu, &[(resource, &drape, UvTransform::IDENTITY)]);
+    }
+    let texture = tile
+        .sea_texture()
+        .expect("a derived sea texture on a device with compute");
+    assert_eq!(texture.width(), SIDE, "a quad is no tile: the coarse side");
+    let bytes = read_back(gpu, texture);
+    (tile, bytes)
+}
+
+fn read_back(gpu: &GpuContext, texture: &wgpu::Texture) -> Vec<u8> {
+    let side = texture.width();
+    let bytes_per_row = side * 4;
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("sea derive readback"),
+        size: u64::from(bytes_per_row * side),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(side),
+            },
+        },
+        wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    slice.get_mapped_range().expect("map range").to_vec()
+}
+
+/// The texel at `u` across, on the middle row.
+fn texel(bytes: &[u8], u: f32) -> [u8; 4] {
+    let x = ((u * SIDE as f32) as u32).min(SIDE - 1);
+    let i = ((SIDE / 2 * SIDE + x) * 4) as usize;
+    [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
+}
+
+/// The depth a texel's alpha says, metres: `sea_depth_of` in sea.wgsl.
+fn depth_of(a: u8) -> f32 {
+    if a == 0 {
+        return -1.0;
+    }
+    0.1 * 2000f32.powf((f32::from(a) - 1.0) / 254.0)
+}
+
+fn close(c: [u8; 4], to: [u8; 3], tolerance: u8) -> bool {
+    c[0].abs_diff(to[0]) <= tolerance
+        && c[1].abs_diff(to[1]) <= tolerance
+        && c[2].abs_diff(to[2]) <= tolerance
+}
+
+#[test]
+fn the_waterline_is_the_imagerys_within_the_band_about_the_masks() {
+    let Some(gpu) = gpu() else { return };
+    let (_tile, bytes) = derived(&gpu, true);
+    // Well inside the mask's land: land, whatever the imagery.
+    assert_eq!(texel(&bytes, 0.20)[3], 0, "sand far from the shore is land");
+    // The lagoon the mask called land, within the band: water, shallow, the
+    // lagoon's own colour.
+    let lagoon = texel(&bytes, 0.48);
+    let d = depth_of(lagoon[3]);
+    assert!(
+        d > 0.0 && d < 8.0,
+        "the lagoon is shallow water: {lagoon:?} = {d} m"
+    );
+    assert!(
+        close(lagoon, LAGOON, 12),
+        "the lagoon keeps its colour: {lagoon:?}"
+    );
+    // The strip of sand the mask called water, within the band: land, and
+    // it borrows the water's colour so the filtered texture stays the sea's.
+    let strip = texel(&bytes, 0.51);
+    assert_eq!(strip[3], 0, "sand within the band is land: {strip:?}");
+    assert!(
+        close(strip, LAGOON, 30),
+        "land at the waterline borrows the water's colour: {strip:?}"
+    );
+    // Past the band the mask decides, and the colour says the depth: the
+    // deep blue reads deep.
+    let deep = texel(&bytes, 0.85);
+    let d = depth_of(deep[3]);
+    assert!(d > 20.0, "deep blue water is deep: {deep:?} = {d} m");
+    assert!(
+        close(deep, DEEP, 12),
+        "deep water keeps its colour: {deep:?}"
+    );
+}
+
+#[test]
+fn the_depth_leaves_the_beach_gently() {
+    let Some(gpu) = gpu() else { return };
+    let (_tile, bytes) = derived(&gpu, true);
+    // The first water texel east of the sand strip is less than a metre
+    // and a half deep whatever its colour says; a hundred metres on it is
+    // not, and it only gets deeper to the lagoon's edge.
+    let at = |x: u32| depth_of(texel(&bytes, (x as f32 + 0.5) / SIDE as f32)[3]);
+    let strip_end = (SAND_STRIP.1 * SIDE as f32) as u32;
+    let first = (strip_end - 2..strip_end + 3)
+        .find(|x| at(*x) > 0.0)
+        .expect("water east of the sand strip");
+    assert_eq!(at(first - 1), -1.0, "and sand west of it");
+    assert!(
+        at(first) > 0.0 && at(first) <= 1.3,
+        "a texel from the shore: {} m",
+        at(first)
+    );
+    assert!(
+        at(first + 5) > 2.0 * at(first),
+        "deeper five texels on: {} then {}",
+        at(first),
+        at(first + 5)
+    );
+}
+
+#[test]
+fn without_imagery_the_mask_alone_gives_a_shore_that_deepens_to_open_water() {
+    let Some(gpu) = gpu() else { return };
+    let (_tile, bytes) = derived(&gpu, false);
+    assert_eq!(texel(&bytes, 0.3)[3], 0);
+    let near = depth_of(texel(&bytes, 0.505)[3]);
+    let mid = depth_of(texel(&bytes, 0.53)[3]);
+    let far = depth_of(texel(&bytes, 0.95)[3]);
+    assert!(
+        near > 0.0 && near < mid && mid < far,
+        "deepening: {near} {mid} {far}"
+    );
+    assert!(far > 100.0, "open water without imagery is deep: {far}");
+    let c = texel(&bytes, 0.7);
+    assert_eq!([c[0], c[1], c[2]], [0, 0, 0], "no imagery, no local colour");
+}
+
+#[test]
+fn the_same_tile_derives_the_same_bytes() {
+    let Some(gpu) = gpu() else { return };
+    let (_a, first) = derived(&gpu, true);
+    let (_b, second) = derived(&gpu, true);
+    assert_eq!(first, second);
+}
