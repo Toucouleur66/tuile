@@ -36,7 +36,13 @@ pub fn mask_texture(
     one_channel: bool,
 ) -> (wgpu::Texture, wgpu::TextureView, u32, usize) {
     use tuile_core::ground::WaterMask;
-    let texel = |c: u8| if one_channel { vec![c] } else { vec![0, 0, 0, c] };
+    let texel = |c: u8| {
+        if one_channel {
+            vec![c]
+        } else {
+            vec![0, 0, 0, c]
+        }
+    };
     let (side, texels): (u32, Vec<u8>) = match mask {
         WaterMask::Uniform(coverage) => (1, texel(*coverage)),
         WaterMask::Grid { side, coverage } => {
@@ -320,14 +326,16 @@ impl SeaDerive {
                     ),
                 }
             }));
-            entries.extend((0..self.slots).map(|slot| wgpu::BindGroupEntry {
-                binding: DERIVE_IMAGERY_BINDING_0 + slot,
-                resource: wgpu::BindingResource::TextureView(
-                    textures
-                        .get(slot as usize)
-                        .copied()
-                        .unwrap_or(job.placeholder),
-                ),
+            entries.extend((0..self.slots).map(|slot| {
+                wgpu::BindGroupEntry {
+                    binding: DERIVE_IMAGERY_BINDING_0 + slot,
+                    resource: wgpu::BindingResource::TextureView(
+                        textures
+                            .get(slot as usize)
+                            .copied()
+                            .unwrap_or(job.placeholder),
+                    ),
+                }
             }));
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("tuile sea derive"),
