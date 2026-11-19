@@ -80,6 +80,14 @@ fn null_island() -> DVec3 {
 /// A flat tile about null island, two triangles, one colour, entered with
 /// `water` when given.
 fn tile(film: &mut FilmGpu, water: Option<&WaterMask>) -> TileKey {
+    let (key, _) = tile_and_mesh(film, water);
+    key
+}
+
+/// The tile's mesh as it was entered: positions, normals, uvs, indices.
+type Entered = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
+
+fn tile_and_mesh(film: &mut FilmGpu, water: Option<&WaterMask>) -> (TileKey, Entered) {
     let origin = null_island();
     let (mut p, mut n, mut uv) = (Vec::new(), Vec::new(), Vec::new());
     for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
@@ -96,14 +104,15 @@ fn tile(film: &mut FilmGpu, water: Option<&WaterMask>) -> TileKey {
     film.write_rgba(&texture, &[LAGOON[0], LAGOON[1], LAGOON[2], 255].repeat(16));
     let key = TileKey { id: 7, drape: 0 };
     let i: Vec<u32> = vec![0, 2, 1, 1, 2, 3];
+    let entered = (le(&p), le(&n), le(&uv), le(&i));
     film.enter_with_sea(
         key,
         &TileMesh {
             origin_ecef: origin.to_array(),
-            positions: &le(&p),
-            normals: &le(&n),
-            uvs: &le(&uv),
-            indices: &le(&i),
+            positions: &entered.0,
+            normals: &entered.1,
+            uvs: &entered.2,
+            indices: &entered.3,
             index_count: i.len() as u32,
             base_color_factor: [1.0; 4],
         },
@@ -111,7 +120,7 @@ fn tile(film: &mut FilmGpu, water: Option<&WaterMask>) -> TileKey {
         water.map(|mask| SeaTileIn { mask, coord: None }),
     )
     .expect("enter");
-    key
+    (key, entered)
 }
 
 /// Two kilometres over null island, looking straight down, the tile
@@ -252,4 +261,32 @@ fn a_tile_entered_without_its_water_ignores_a_stated_sea() {
     };
     let stated = picture(None, Some(sea_at(1.0))).expect("a device");
     assert_eq!(plain, stated);
+}
+
+#[test]
+fn a_tile_stitched_with_its_mesh_made_again_keeps_its_sea() {
+    let Some(mut film) = film() else { return };
+    let water = WaterMask::Uniform(WaterMask::WATER);
+    let (key, mesh) = tile_and_mesh(&mut film, Some(&water));
+    film.set_sea(Some(sea_at(1.0)));
+    let before = draw(&mut film, key);
+    // Stitched with a mesh of its own again, as a tile given vertices by the
+    // plan is: the sea it was derived is kept with its texture.
+    film.stitch(
+        &key,
+        Some(&TileMesh {
+            origin_ecef: null_island().to_array(),
+            positions: &mesh.0,
+            normals: &mesh.1,
+            uvs: &mesh.2,
+            indices: &mesh.3,
+            index_count: 6,
+            base_color_factor: [1.0; 4],
+        }),
+        &[],
+        0.0,
+    )
+    .expect("stitch");
+    let after = draw(&mut film, key);
+    assert_eq!(before, after, "the same sea after the stitch");
 }
