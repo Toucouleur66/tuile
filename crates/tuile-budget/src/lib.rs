@@ -414,6 +414,11 @@ pub struct Budget {
     scale_quiet: u8,
     /// The steps the need has stood at a scale that stood, saturating.
     need_quiet: u8,
+    /// The pressure the last relaxation step saw, and whether a pressure
+    /// was lifted since the scale last stood at one: the relaxation it drove
+    /// comes down fast ([`engine`]'s `relax`).
+    pressure_relaxed: Pressure,
+    relax_lifted: bool,
     ledger: Ledger,
     in_flight: PerClass<u32>,
     /// Per class, the network loads in flight for a moving pose's
@@ -508,6 +513,8 @@ impl Budget {
             scale_descended: false,
             scale_quiet: 0,
             need_quiet: 0,
+            pressure_relaxed: Pressure::Normal,
+            relax_lifted: false,
             ledger: Ledger::default(),
             in_flight: PerClass::splat(0),
             preloads_in_flight: PerClass::splat(0),
