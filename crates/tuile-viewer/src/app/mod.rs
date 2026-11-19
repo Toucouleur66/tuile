@@ -29,7 +29,6 @@ mod messages;
 #[cfg_attr(not(feature = "control"), allow(dead_code))]
 pub(crate) mod offscreen;
 mod pacing;
-#[cfg(not(target_arch = "wasm32"))]
 mod pictures;
 mod predicting;
 mod readout;
@@ -625,7 +624,6 @@ impl App {
                 wall,
                 replay: None,
                 settings: config.record.clone(),
-                #[cfg(not(target_arch = "wasm32"))]
                 pictures: None,
                 began: None,
             },
@@ -895,6 +893,9 @@ impl App {
         self.notice = Some((message.to_owned(), now));
         // Shown on the next turn of the loop, not a quarter of a second on.
         self.title_at = now - std::time::Duration::from_secs(1);
+        // And on the tape, when one is being written: what was said is part
+        // of what the session was.
+        self.note_on_the_tape(message);
     }
 
     /// Ends the session: says why, closes the tape, leaves the view for the
