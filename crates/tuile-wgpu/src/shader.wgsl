@@ -497,11 +497,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         if (outlines) { seen = outlined(seen, in.uv, uv_d); }
         return vec4f(seen, albedo.a);
     }
-    // The sea, lit by its own light rather than the ground's lambert: a
-    // surface facing the sky reflects it, and the imagery's shading under
-    // it is what the surface replaces.
+    // The sea as a reflectance in the imagery's place, lit as the ground is
+    // and seen through the air: the film's own composition (its resolve
+    // stage), so that what is seen here is what a film shows. Its colour is
+    // composed for the display; the ground is lit in linear light.
     let water = sea_here(in.uv, in.world, albedo.rgb, view.air.eye.xyz, -view.sun_dir.xyz, fp);
-    let shown = mix(lit, water.rgb, water.a);
+    let base = mix(albedo.rgb, sea_srgb_to_linear(water.rgb), water.a);
+    let shown = base * (ambient + (1.0 - ambient) * lambert);
     var seen = aerial_perspective(shown, in.world, in.height, view.air);
     if (outlines) { seen = outlined(seen, in.uv, uv_d); }
     return vec4f(seen, albedo.a);
