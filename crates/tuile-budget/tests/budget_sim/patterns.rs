@@ -992,7 +992,7 @@ impl P64 {
         self.decided =
             (d.start.len() + d.cancel.len() + d.deliver.len() + d.evict.len() + d.release.len())
                 as u64;
-        if sim.budget.steps.is_multiple_of(8) {
+        if sim.steps.is_multiple_of(8) {
             // The prune runs every eighth step (`Budget::prune`): it frees
             // the slots the events and decisions of the steps since the last
             // emptied, and its work is theirs; the slots it frees are

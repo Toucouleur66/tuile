@@ -52,6 +52,14 @@ fixed corpus of 128 property scripts (`tests/reference/recorded.txt`, 195 KB); t
 against that file, every 256 steps and at each run's end. Random property scripts are no longer compared with a
 reference.
 
+**2026-11-29: the references are gone.** `recorded.txt`, the goldens (`goldens.txt`, `pattern_goldens.txt`), the
+allocation ratchets (`alloc_ratchets.txt`), the `Lockstep` digests and the bless workflow were removed (Laurent: they
+cost more than they caught). What stays: the scenarios, their invariants checked at every step (`Sim::check`), the
+audit, each scenario's assertions, and the properties. What is lost, plainly: a change of decisions that keeps every
+invariant and assertion is no longer caught bit for bit, an allocation regression no longer fails a ratchet, and no
+claim of "identical decisions" (an optimisation, an `Off` path) is proven by a digest any more — it needs a test of
+its own.
+
 The baseline on an Apple M2 (16 GB), `cargo bench -p tuile-budget --bench budget_decide` and the release
 `budget_sim` ratchets:
 

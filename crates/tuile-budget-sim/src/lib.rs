@@ -32,8 +32,6 @@ mod detmath;
 mod gpu;
 #[path = "../../tuile-budget/tests/budget_sim/net.rs"]
 mod net;
-#[path = "../../tuile-budget/tests/reference/mod.rs"]
-mod reference;
 #[path = "../../tuile-budget/tests/budget_sim/rng.rs"]
 mod rng;
 #[path = "../../tuile-budget/tests/budget_sim/server.rs"]

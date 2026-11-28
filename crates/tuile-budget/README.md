@@ -93,9 +93,11 @@ None. Wasm-clean; its only dependency is `thiserror`.
 - `tests/budget_properties.rs` — properties over random needs and arrivals
   (proptest);
 - `tests/budget_sim/` — a simulated world, network and GPU driving the
-  budget through scenarios, with golden decision digests (`goldens.txt`,
-  `pattern_goldens.txt`) and allocation ratchets (`alloc_ratchets.txt`).
-  The scenarios run in release only:
+  budget through scenarios: the invariants checked at every step
+  (`Sim::check`), the audit, and each scenario's assertions. No recorded
+  digest, golden or ratchet: a change of decisions that keeps every
+  invariant and assertion is not caught bit for bit. The scenarios run in
+  release only:
   `cargo test --release -p tuile-budget --test budget_sim`;
 - `benches/budget_decide.rs` — what one `decide` costs:
   `cargo bench -p tuile-budget --bench budget_decide`.

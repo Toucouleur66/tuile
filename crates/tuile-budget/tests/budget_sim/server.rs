@@ -15,7 +15,6 @@ use tuile_budget::{
 
 use super::gpu::SimGpu;
 use super::net::{Arrival, NetProfile, SimNet};
-use super::reference::Lockstep;
 use super::world::{
     children, is_city, parent, sight, traverse, Camera, Lens, Residency, SimPlan, View,
 };
@@ -359,9 +358,10 @@ fn instructions_cycles() -> (u64, u64) {
 pub struct Sim {
     /// The profile.
     pub profile: Profile,
-    /// The budget under test, checked step by step against the reference
-    /// recorded from the engine before O1 (`tests/reference/`).
-    pub budget: Lockstep,
+    /// The budget under test.
+    pub budget: Budget,
+    /// Steps taken so far: `decide` calls.
+    pub steps: u64,
     /// The network.
     pub net: SimNet,
     /// The GPU.
@@ -461,24 +461,12 @@ pub struct Sim {
 }
 
 impl Sim {
-    /// A simulation on `profile`, seeded, its budget checked against the
-    /// recorded reference.
+    /// A simulation on `profile`, seeded.
     pub fn new(profile: Profile, seed: u64) -> Self {
-        let budget = Lockstep::new(profile.budget.clone()).expect("a valid profile");
-        Self::with(profile, seed, budget)
-    }
-
-    /// The same simulation, the real budget alone, the reference left out:
-    /// for the bench, whose timings must not include it.
-    #[allow(dead_code)] // The bench's only (`benches/budget_decide.rs`).
-    pub fn unchecked(profile: Profile, seed: u64) -> Self {
-        let budget = Lockstep::unchecked(profile.budget.clone()).expect("a valid profile");
-        Self::with(profile, seed, budget)
-    }
-
-    fn with(profile: Profile, seed: u64, budget: Lockstep) -> Self {
+        let budget = Budget::new(profile.budget.clone()).expect("a valid profile");
         Sim {
             budget,
+            steps: 0,
             net: {
                 let mut n = SimNet::new(profile.net, seed);
                 n.plan = profile.plan;
@@ -663,21 +651,19 @@ impl Sim {
         self.fed_at_decide = self.fed;
         // The budget's call alone is timed and counted, into the last
         // step's decisions (their buffers kept, as the geometry server
-        // keeps them); its digests are folded after it, and compared with
-        // the recorded reference.
+        // keeps them).
         let mut out = std::mem::take(&mut self.out);
-        let (heap, us, cpu, ic) =
-            self.budget
-                .decide_into_with(input, &need, &mut out, |b, i, o| {
-                    let cpu = thread_cpu_us();
-                    let ic = instructions_cycles();
-                    let clock = std::time::Instant::now();
-                    let ((), heap) = super::alloc::counted(|| b.decide_into(i, o));
-                    let us = clock.elapsed().as_secs_f64() * 1e6;
-                    let ic2 = instructions_cycles();
-                    let ic = (ic2.0.saturating_sub(ic.0), ic2.1.saturating_sub(ic.1));
-                    (heap, us, thread_cpu_us() - cpu, ic)
-                });
+        let (heap, us, cpu, ic) = {
+            let cpu = thread_cpu_us();
+            let ic = instructions_cycles();
+            let clock = std::time::Instant::now();
+            let ((), heap) = super::alloc::counted(|| self.budget.decide_into(input, &mut out));
+            let us = clock.elapsed().as_secs_f64() * 1e6;
+            let ic2 = instructions_cycles();
+            let ic = (ic2.0.saturating_sub(ic.0), ic2.1.saturating_sub(ic.1));
+            (heap, us, thread_cpu_us() - cpu, ic)
+        };
+        self.steps += 1;
         self.decide_us.push((self.now, us));
         self.decide_cpu_us.push((self.now, cpu));
         self.decide_instructions.push((self.now, ic.0, ic.1));
@@ -1068,7 +1054,7 @@ impl Sim {
         // CB3: under compression, the ledger is the sum of the states, the
         // decoded copies' extras included, every step.
         if self.profile.plan != SimPlan::Rgba8 {
-            if let Err(e) = self.budget.audit_both() {
+            if let Err(e) = self.budget.audit() {
                 self.fail(&format!("CB3: the ledger against its recount: {e:?}"));
             }
         }
@@ -1264,13 +1250,6 @@ impl Sim {
             }
         }
         None
-    }
-
-    /// The digest of the whole run.
-    pub fn run_digest(&self) -> u64 {
-        self.log.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, l| {
-            (h ^ l.digest).wrapping_mul(0x0100_0000_01b3)
-        })
     }
 
     /// A Batch frame: steps with the camera at `cam` until the frame is ready;

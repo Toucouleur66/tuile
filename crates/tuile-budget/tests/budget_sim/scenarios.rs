@@ -600,7 +600,7 @@ fn a_network_outage_leaves_the_tracked_state_bounded_and_recovers() {
         // mesh and its drape at most), holding a copy, loading or in
         // transit, or kept for its failures within the cap — through the
         // outage and the recovery alike.
-        if sim.budget.steps.is_multiple_of(8) {
+        if sim.steps.is_multiple_of(8) {
             let kept = kept_for_their_failures(&sim);
             kept_max = kept_max.max(kept);
             assert!(
@@ -848,36 +848,6 @@ fn a_film_does_not_depend_on_how_frames_are_split() {
     assert_eq!(whole[60..], tail[..]);
 }
 
-/// Golden decision digests per scenario: a change needs a reviewed update
-/// (`TUILE_BLESS_BUDGET=1`). The simulation's inputs use no `libm`
-/// (`detmath`), so the digests hold on every platform, the Linux CI included.
-#[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
-)]
-fn golden_decision_digests_hold() {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/budget_sim/goldens.txt");
-    let mut got = Vec::new();
-    for (name, seed, script) in [
-        ("still", 21u64, &approach as &dyn Fn(f64) -> Camera),
-        ("turn", 22, &turn),
-        ("zoom", 23, &zoom),
-        ("back-and-forth", 24, &back_and_forth),
-    ] {
-        let mut sim = Sim::new(Profile::desktop(), seed);
-        sim.run(20.0, script);
-        got.push(format!("{name} {:016x}", sim.run_digest()));
-    }
-    let got = got.join("\n") + "\n";
-    if std::env::var_os("TUILE_BLESS_BUDGET").is_some() {
-        std::fs::write(&path, &got).unwrap();
-    }
-    let want = std::fs::read_to_string(&path).expect("goldens recorded");
-    assert_eq!(got, want);
-}
-
 /// I1, I2, I9, review of point 9: at the hard ceiling of a small phone, a
 /// zoom-out never deadlocks: the parents of the drawn cut stay resident (the
 /// protected chain), so coarsening never waits on bytes it cannot get; no
@@ -1113,7 +1083,7 @@ fn an_origin_slower_than_the_load_timeout_still_delivers() {
     profile.net.imagery.stall_permille = 0;
     profile.net.meshes.stall_permille = 0;
     assert!(profile.budget.load_timeout < Micros::from_secs(5));
-    let mut sim = Sim::unchecked(profile, 3);
+    let mut sim = Sim::new(profile, 3);
     let cam = Camera {
         x: 0.6 * SIDE,
         y: 0.5 * SIDE,

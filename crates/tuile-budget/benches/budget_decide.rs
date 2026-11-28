@@ -22,10 +22,6 @@
 //!   percentiles also report `decide + diff` per step, what a delta step
 //!   costs the host in all, to compare with `decide` told the whole need.
 //!
-//! The simulation runs its budget alone here (`Sim::unchecked`): the check
-//! against the recorded reference the tests run (`tests/reference/`) is
-//! left out.
-//!
 //! Criterion gives the means; the percentiles are printed first
 //! (`decide still: mean … p50 … p99 …`), from individually timed calls,
 //! since a p99 is what a frame budget feels.
@@ -45,8 +41,6 @@ mod detmath;
 mod gpu;
 #[path = "../tests/budget_sim/net.rs"]
 mod net;
-#[path = "../tests/reference/mod.rs"]
-mod reference;
 #[path = "../tests/budget_sim/rng.rs"]
 mod rng;
 #[path = "../tests/budget_sim/server.rs"]
@@ -79,7 +73,7 @@ fn still_camera() -> Camera {
 /// A desktop simulation converged on the still camera, and the need it
 /// keeps asking.
 fn converged() -> (Sim, NeedSet) {
-    let mut sim = Sim::unchecked(Profile::desktop(), 7);
+    let mut sim = Sim::new(Profile::desktop(), 7);
     let cam = still_camera();
     let mut need = NeedSet::new();
     while sim.now < Micros::from_secs(30) {
@@ -100,8 +94,8 @@ fn decide_still(sim: &mut Sim, need: &NeedSet, whole: bool, out: &mut Decisions)
         FrameInput::from_delta(sim.frame, sim.now, nothing)
     }
     .with_presence(&sim.net.store);
-    sim.budget
-        .decide_into_with(input, need, out, |b, i, o| b.decide_into(i, o));
+    sim.budget.decide_into(input, out);
+    sim.steps += 1;
     sim.frame += 1;
     sim.now = sim.now.plus(sim.profile.dt);
     out.draw.items.len()
@@ -222,9 +216,9 @@ fn camera(pressed: bool, t: f64) -> world::Camera {
 /// The tour's simulation, under memory pressure or not.
 fn tour_sim(pressed: bool) -> Sim {
     if !pressed {
-        return Sim::unchecked(Profile::desktop(), 11);
+        return Sim::new(Profile::desktop(), 11);
     }
-    let mut sim = Sim::unchecked(soak::pressure_profile(), 11);
+    let mut sim = Sim::new(soak::pressure_profile(), 11);
     soak::under_pressure(&mut sim);
     sim
 }
