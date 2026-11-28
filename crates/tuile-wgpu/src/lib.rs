@@ -15,6 +15,7 @@ mod prepare;
 mod pump;
 mod readback;
 mod renderer;
+mod scene_light;
 mod sky;
 mod surface;
 mod targets;
@@ -44,6 +45,10 @@ pub use pump::{
 };
 pub use readback::{MappedFrame, Readback, ReadbackRing};
 pub use renderer::{sky_wgsl, LineVertex, SkyLightRead, TileRenderer, ViewUniform};
+pub use scene_light::{
+    ground_params, ground_view, haze_strength, sky_still, Lighting, SceneLight, GROUND_AMBIENT,
+    HAZE_STRENGTH, SKY_RADIANS_PER_SECOND, SKY_STILL_RADIANS, VIEW_REAL, VIEW_UNLIT,
+};
 pub use sky::{ecef_of, Atmosphere, AtmosphereConfig, Bodies, Lights, SkyFrame, SkyView};
 pub use surface::{
     draw_to_surface, draw_to_texture, opaque_alpha, preferred_format, surface_format, After,

@@ -59,25 +59,6 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::WindowId;
 
-/// How much air to put between the eye and the ground, with the checkbox on:
-/// all of [`ViewerConfig::air`]'s, whose own strength
-/// (`TUILE_AIR_VIEWER_STRENGTH`, 1 by default) scales it.
-///
-/// 1.0 is the physical atmosphere, and the physical atmosphere is the right
-/// answer: Earth's own haze is already the cue people read, and anything above
-/// it starts hiding the ground it is meant to place. This sat at 1.6 while the
-/// optical depth was computed wrongly, which is the usual way a fudge factor
-/// gets in — it was compensating for a bug, not for the physics.
-const ATMOSPHERE_STRENGTH: f32 = 1.0;
-
-/// How much of a surface's colour survives facing away from the light.
-///
-/// Not a physical quantity — it stands in for every bounce the single-bounce
-/// lighting above does not model. At 0 an unlit slope is pure black, which no
-/// daylit terrain ever is; at 1 the shading disappears and with it every hint of
-/// relief the mesh carries.
-const AMBIENT: f32 = 0.5;
-
 /// Everything known before the window exists.
 ///
 /// The session itself — the stream, the globe's handles — is not here: it

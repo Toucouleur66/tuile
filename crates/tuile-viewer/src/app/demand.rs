@@ -140,18 +140,6 @@ pub(super) fn turn_interval(
     }
 }
 
-/// How far the sky turns, radians per second of the scene's clock: the
-/// Earth's rotation, which carries the sun, the Moon and the stars across the
-/// picture together.
-const SKY_RADIANS_PER_SECOND: f64 = 7.292_115e-5;
-
-/// A turn of the sky smaller than this since the picture on screen was drawn
-/// is not drawn: a tenth of a milliradian. At 2400 × 1436 pixels over sixty
-/// degrees a star moves by a seventh of a pixel, and a slope's shading by
-/// three hundredths of one of 255 levels. At the real clock's rate that is
-/// one picture every 1.4 s; at a timelapse's, every frame.
-const SKY_STILL_RADIANS: f64 = 1.0e-4;
-
 /// An eye moved by less than this since the picture on screen was drawn has
 /// not moved: a tenth of a millimetre — a seventh of a pixel a metre away.
 /// The ease never quite arrives, and its last micrometres are not worth a
@@ -211,7 +199,7 @@ impl Picture {
                 .iter()
                 .zip(&shown.eyes)
                 .all(|(a, b)| same_place(a, b))
-            && ((self.instant - shown.instant).abs() * SKY_RADIANS_PER_SECOND) < SKY_STILL_RADIANS
+            && tuile_wgpu::sky_still(shown.instant, self.instant)
     }
 }
 

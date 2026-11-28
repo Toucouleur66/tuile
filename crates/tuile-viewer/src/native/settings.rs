@@ -159,7 +159,7 @@ pub(crate) fn lighting(
         .map(|v| crate::lighting::Lighting::named(&v))
         .transpose()
         .map_err(|why| format!("the setting {LIGHTING_KEY:?}: {why}"))?;
-    Ok(crate::lighting::Lighting::chosen(flag.or(page), kept))
+    Ok(crate::lighting::chosen(flag.or(page), kept))
 }
 
 /// The scene's clock: what the command line said (`--time`, `--time-offset`,
