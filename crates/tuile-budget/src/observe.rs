@@ -1234,10 +1234,19 @@ impl BudgetSignals {
     fn timing_series(&self, out: &mut Vec<Series>) {
         use crate::timings::{ByClassLevel, LE};
         let t = &*self.timings;
-        let stages: [(&ByClassLevel, [&'static str; 3], &'static str, &[&'static str; 2]); 3] = [
+        let stages: [(
+            &ByClassLevel,
+            [&'static str; 3],
+            &'static str,
+            &[&'static str; 2],
+        ); 3] = [
             (
                 &t.queue,
-                ["load_queue_ms_bucket", "load_queue_ms_count", "load_queue_ms_sum"],
+                [
+                    "load_queue_ms_bucket",
+                    "load_queue_ms_count",
+                    "load_queue_ms_sum",
+                ],
                 "kind",
                 &labels::LOAD_KIND,
             ),

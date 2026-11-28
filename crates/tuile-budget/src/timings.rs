@@ -8,7 +8,7 @@
 //!
 //! - **queue**: from the step a resource is first ranked for a load (and
 //!   not started) to the step `decide` starts it. The engine keeps this
-//!   clock ([`QueueClock`]) beside its decisions and hands the result out in
+//!   clock (`QueueClock`) beside its decisions and hands the result out in
 //!   [`Decisions::timings`](crate::Decisions) — statistics, out of the
 //!   decisions' digest, never read back by `decide`;
 //! - **service**: from the start to the host's `on_loaded`, the fetch and
@@ -19,7 +19,7 @@
 //!   credit and the upload itself.
 //!
 //! The meter follows the second and third from the step's events
-//! ([`TimingTracker`]); like the waits of [`crate::waits`], it observes and
+//! (`TimingTracker`); like the waits of [`crate::waits`], it observes and
 //! decides nothing. All times are the steps' own (`StepRecord::now`), so a
 //! wait has the resolution of a step, and the same code measures in a
 //! browser, which has no clock of its own.
