@@ -360,7 +360,7 @@ mod tests {
     fn a_mesh_no_longer_drawn_takes_its_stack() {
         let mut f = Fades::default();
         step(&mut f, 0, Some(3), 4, false);
-        f.note(mesh(), [choice(4)].into_iter().collect());
+        // Not drawn: no drape of it is replaced, so nothing is noted.
         f.step(
             Micros(10),
             HOLD,
