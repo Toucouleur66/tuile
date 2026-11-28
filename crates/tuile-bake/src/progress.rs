@@ -252,9 +252,10 @@ fn waits_line(waits: &[SiteWaits]) -> String {
         .iter()
         .map(|w| {
             format!(
-                "{}={} (oldest {:.1}s on {})",
+                "{}={} (done {}, oldest {:.1}s on {})",
                 w.site,
                 w.waiting,
+                w.completed,
                 w.oldest.as_secs_f64(),
                 w.oldest_detail
             )
@@ -574,6 +575,7 @@ mod tests {
                 vec![SiteWaits {
                     site: "tile.read",
                     waiting: 3,
+                    completed: 40,
                     oldest: Duration::from_secs(600),
                     oldest_detail: "mesh/x/1/2/3".into(),
                 }]
@@ -607,7 +609,7 @@ mod tests {
         let line = s.to_string();
         assert!(line.contains("frame=17501"), "{line}");
         assert!(line.contains("select 6.0s"), "{line}");
-        assert!(line.contains("tile.read=3 (oldest 600.0s on mesh/x/1/2/3)"), "{line}");
+        assert!(line.contains("tile.read=3 (done 40, oldest 600.0s on mesh/x/1/2/3)"), "{line}");
         // Not again until the interval has gone by.
         t.store(10_000, Relaxed);
         assert!(p.beat().is_none());

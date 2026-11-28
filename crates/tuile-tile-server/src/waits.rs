@@ -29,6 +29,8 @@ struct Entry {
 struct Inner {
     next: u64,
     open: std::collections::HashMap<u64, Entry>,
+    /// Waits that ended, per site: what says the site moves while it waits.
+    ended: std::collections::HashMap<&'static str, u64>,
 }
 
 /// The waits currently open.
@@ -42,6 +44,9 @@ pub struct Waits {
 pub struct SiteWaits {
     pub site: &'static str,
     pub waiting: usize,
+    /// Waits of this site that have ended since the process began: if it
+    /// rises, the site moves, however long the oldest wait has lasted.
+    pub completed: u64,
     /// How long the one that has waited longest has waited.
     pub oldest: Duration,
     /// What that one waits for (a tile key, a tier, a layer).
@@ -68,6 +73,7 @@ impl Waits {
             inner: Mutex::new(Inner {
                 next: 0,
                 open: Default::default(),
+                ended: Default::default(),
             }),
         }
     }
@@ -93,7 +99,10 @@ impl Waits {
     }
 
     fn close(&self, id: u64) {
-        self.lock().open.remove(&id);
+        let mut inner = self.lock();
+        if let Some(e) = inner.open.remove(&id) {
+            *inner.ended.entry(e.site).or_default() += 1;
+        }
     }
 
     /// Per site, sorted by name: how many wait and the oldest.
@@ -106,6 +115,7 @@ impl Waits {
             let s = sites.entry(e.site).or_insert_with(|| SiteWaits {
                 site: e.site,
                 waiting: 0,
+                completed: inner.ended.get(e.site).copied().unwrap_or(0),
                 oldest: Duration::ZERO,
                 oldest_detail: String::new(),
             });
@@ -181,6 +191,7 @@ mod tests {
         drop(a);
         let s = w.snapshot();
         assert_eq!(s[1].waiting, 1);
+        assert_eq!(s[1].completed, 1, "the first read ended");
         assert_eq!(s[1].oldest, Duration::from_secs(5));
         assert_eq!(s[1].oldest_detail, "mesh/b/4/5/6");
         drop((b, c));

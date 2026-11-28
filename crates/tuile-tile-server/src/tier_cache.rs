@@ -490,7 +490,9 @@ mod tests {
             let cache = Arc::clone(&cache);
             tokio::spawn(async move { cache.permit("global").await })
         };
+        let until = std::time::Instant::now() + Duration::from_secs(10);
         let seen = loop {
+            assert!(std::time::Instant::now() < until, "the waiter is never seen waiting");
             let sites = crate::waits::waits().snapshot();
             if let Some(s) = sites.into_iter().find(|s| s.site == "tier.permit") {
                 break s;
