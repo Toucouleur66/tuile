@@ -156,12 +156,10 @@ impl DrawSet {
     /// over it — the later ones, then the item's own for the layer — is
     /// mixed over what is under it by the crossfade's weight
     /// (`tuile_core::fade`).
-    pub fn under(
-        &self,
-        mesh: ResourceId,
-        layer: LayerId,
-    ) -> impl Iterator<Item = &Underlay> + '_ {
-        let from = self.under.partition_point(|u| (u.mesh, u.layer) < (mesh, layer));
+    pub fn under(&self, mesh: ResourceId, layer: LayerId) -> impl Iterator<Item = &Underlay> + '_ {
+        let from = self
+            .under
+            .partition_point(|u| (u.mesh, u.layer) < (mesh, layer));
         self.under[from..]
             .iter()
             .take_while(move |u| u.mesh == mesh && u.layer == layer)
