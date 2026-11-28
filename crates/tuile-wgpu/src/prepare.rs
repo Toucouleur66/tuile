@@ -15,7 +15,7 @@
 use crate::context::{GpuContext, GpuImagery, IMAGERY_BINDING_0, TEXTURE_FORMAT};
 use glam::{DVec3, Mat4, Vec3};
 use std::sync::Arc;
-use tuile_core::budget::{LayerId, ResourceId, UvTransform};
+use tuile_core::budget::{LayerId, Micros, ResourceId, UvTransform};
 use tuile_core::content::{DecodedMesh, DecodedTexture, DecodedTileContent, DrapeContent};
 use tuile_core::raster::{self, ImageryCoord, Placement};
 use tuile_core::texels::{BlockFormat, ImageryFormat, Texels};
@@ -135,6 +135,32 @@ impl Levels {
     }
 }
 
+/// One drape a tile is dressed with ([`PreparedTile::dress_fading_in`]):
+/// the drape, the uv transform it is worn through, and — for a drape fading
+/// in over the ones before it — when it went on top, in the host's time.
+pub(crate) struct Worn<'a> {
+    pub resource: ResourceId,
+    pub drape: &'a PreparedDrape,
+    pub uv: UvTransform,
+    pub fading_since: Option<Micros>,
+}
+
+/// The imagery crossfade's clock for one frame: the host's time and the
+/// fade's duration (`tuile_core::fade`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Fade {
+    pub now: Micros,
+    pub duration: Micros,
+}
+
+impl Fade {
+    /// No fade: every weight 1.
+    pub const NONE: Fade = Fade {
+        now: Micros(0),
+        duration: Micros(0),
+    };
+}
+
 /// GPU-resident tile, ready to draw.
 pub struct PreparedTile {
     pub meshes: Vec<PreparedMesh>,
@@ -179,6 +205,14 @@ pub struct PreparedTile {
     /// pictures — is a new preparation, and its wearers are dressed in it
     /// at their next draw, the old textures bound until then.
     dressed_in: Vec<u64>,
+    /// Which of those drapes fade in, and since when: what the imagery
+    /// crossfade dressed it with ([`Self::dress_fading_in`]).
+    fading_key: Vec<Option<Micros>>,
+    /// The layers fading in: their pass, their slot in it, and when their
+    /// drape went on top.
+    fades: Vec<(usize, usize, Micros)>,
+    /// The fade's time the weights were last written for.
+    faded_at: Option<Fade>,
     /// The levels the tile was last told ([`Self::dress`]).
     levels: Levels,
     /// Approximate GPU memory of this tile, bytes — **excluding draped
@@ -361,10 +395,40 @@ impl PreparedTile {
         drapes: &[(ResourceId, &PreparedDrape, UvTransform)],
         levels: Levels,
     ) {
-        let key: Vec<(ResourceId, [u64; 4])> =
-            drapes.iter().map(|(r, _, uv)| (*r, uv_bits(*uv))).collect();
-        let serials: Vec<u64> = drapes.iter().map(|(_, d, _)| d.serial).collect();
-        if key == self.dressing && serials == self.dressed_in && !self._imagery.is_empty() {
+        let worn: Vec<Worn<'_>> = drapes
+            .iter()
+            .map(|(r, d, uv)| Worn {
+                resource: *r,
+                drape: d,
+                uv: *uv,
+                fading_since: None,
+            })
+            .collect();
+        self.dress_fading_in(gpu, &worn, Fade::NONE, levels);
+    }
+
+    /// Dresses the tile with `drapes` as [`Self::dress`] does, some of them
+    /// fading in over what is under them: a drape with a `fading_since` is
+    /// mixed over the layers before it by the crossfade's weight at `fade`'s
+    /// time (`tuile_core::fade`), on this one surface. Its writes are left
+    /// in the frame's uploads; [`Self::fade_to`] moves the weights on.
+    pub(crate) fn dress_fading_in(
+        &mut self,
+        gpu: &GpuContext,
+        drapes: &[Worn<'_>],
+        fade: Fade,
+        levels: Levels,
+    ) {
+        // Read in place: the same dressing, most frames, allocates nothing.
+        let unchanged = drapes.len() == self.dressing.len()
+            && drapes.len() == self.dressed_in.len()
+            && drapes.len() == self.fading_key.len()
+            && drapes.iter().enumerate().all(|(i, w)| {
+                self.dressing[i] == (w.resource, uv_bits(w.uv))
+                    && self.dressed_in[i] == w.drape.serial
+                    && self.fading_key[i] == w.fading_since
+            });
+        if unchanged && !self._imagery.is_empty() {
             if levels != self.levels {
                 self.levels = levels;
                 let row = levels.row();
@@ -380,29 +444,82 @@ impl PreparedTile {
             .iter()
             .map(|l| (l.placement, &l.texture, l.coord, l.source))
             .collect();
-        for (_, drape, uv) in drapes {
-            for l in &drape.layers {
-                let placed = if *uv == UvTransform::IDENTITY {
+        // Each layer's fade, by its place in `layers`: none for what the
+        // tile owns.
+        let mut since: Vec<Option<Micros>> = vec![None; layers.len()];
+        for w in drapes {
+            for l in &w.drape.layers {
+                let placed = if w.uv == UvTransform::IDENTITY {
                     Some(l.placement)
                 } else {
-                    l.placement.through(*uv)
+                    l.placement.through(w.uv)
                 };
                 if let Some(p) = placed {
                     layers.push((p, &l.texture, l.coord, l.source));
+                    since.push(w.fading_since);
                 }
             }
         }
         self.sharpest_imagery_level = layers.iter().map(|(_, _, c, _)| c.level).max();
         self.imagery_source = layers.iter().map(|(_, _, _, s)| *s).max();
         let passes = passes(gpu, &layers);
+        let slots = (gpu.imagery_slots as usize).max(1);
+        self.fades = since
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.map(|s| (i / slots, i % slots, s)))
+            .filter(|(pass, _, _)| *pass < passes.len())
+            .collect();
         for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
             let (bgs, bufs) = materials(gpu, mesh, &self._textures, &passes, levels);
             prepared.material_bgs = bgs;
             prepared._material_bufs = bufs;
         }
         self._imagery = passes;
-        self.dressing = key;
-        self.dressed_in = serials;
+        self.dressing = drapes.iter().map(|w| (w.resource, uv_bits(w.uv))).collect();
+        self.dressed_in = drapes.iter().map(|w| w.drape.serial).collect();
+        self.fading_key = drapes.iter().map(|w| w.fading_since).collect();
+        self.faded_at = None;
+        self.fade_to(gpu, fade);
+    }
+
+    /// Moves the weights of the drapes fading in on to `fade`'s time:
+    /// each is [`tuile_core::fade::weight_at`] of the time against when it
+    /// went on top, written into its pass's table, on the GPU for the next
+    /// draw. Returns whether any is still under 1 — the tile still fading.
+    /// A tile with nothing fading, or already told this time, writes
+    /// nothing.
+    pub(crate) fn fade_to(&mut self, gpu: &GpuContext, fade: Fade) -> bool {
+        if self.fades.is_empty() {
+            return false;
+        }
+        let weight = |s: Micros| tuile_core::fade::weight_at(fade.now, s, fade.duration);
+        let fading = self.fades.iter().any(|(_, _, s)| weight(*s) < 1.0);
+        if self.faded_at == Some(fade) {
+            return fading;
+        }
+        self.faded_at = Some(fade);
+        let slots = gpu.imagery_slots;
+        let at = 2 * u64::from(slots) * 16;
+        for (index, pass) in self._imagery.iter().enumerate() {
+            let mut opacities = vec![1.0f32; slots as usize];
+            let mut any = false;
+            for (_, slot, s) in self.fades.iter().filter(|(p, _, _)| *p == index) {
+                opacities[*slot] = weight(*s);
+                any = true;
+            }
+            if any {
+                let table = raster::opacity_table(opacities, slots);
+                gpu.write_buffer(&pass.table, at, bytemuck::cast_slice(&table));
+            }
+        }
+        fading
+    }
+
+    /// Whether a drape is fading in on this tile, as last told
+    /// (by the pump's resolve, every frame).
+    pub fn fading(&self) -> bool {
+        !self.fades.is_empty()
     }
 
     /// Takes every drape off: the tile shows its base colour (and the
@@ -421,6 +538,7 @@ impl PreparedTile {
         self.dress_in(gpu, &[], Levels::default());
         self.dressing.clear();
         self.dressed_in.clear();
+        self.fading_key.clear();
     }
 
     /// Whether any mesh here carries more layers than one draw could bind.
@@ -601,6 +719,9 @@ pub(crate) fn prepare_in(
         _imagery: passes,
         dressing: Vec::new(),
         dressed_in: Vec::new(),
+        fading_key: Vec::new(),
+        fades: Vec::new(),
+        faded_at: None,
         levels: Levels::default(),
         gpu_bytes,
     }
@@ -726,13 +847,14 @@ fn passes(
 ) -> Vec<ImageryPass> {
     let slots = gpu.imagery_slots as usize;
     let table = |batch: &[(Placement, &Arc<GpuImagery>, ImageryCoord, u32)]| {
+        // The placements, then the slots' crossfade weights — all 1 here;
+        // a drape fading in has its own written by `fade_to`.
+        let mut rows = raster::placement_table(batch.iter().map(|l| l.0), gpu.imagery_slots);
+        rows.extend(raster::opacity_table(std::iter::empty(), gpu.imagery_slots));
         gpu.buffer_with(
             "tuile imagery layers",
             wgpu::BufferUsages::UNIFORM,
-            bytemuck::cast_slice(&raster::placement_table(
-                batch.iter().map(|l| l.0),
-                gpu.imagery_slots,
-            )),
+            bytemuck::cast_slice(&rows),
         )
     };
     let passes: Vec<ImageryPass> = layers

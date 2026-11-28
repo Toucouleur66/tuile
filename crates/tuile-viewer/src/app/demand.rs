@@ -48,6 +48,9 @@ pub(super) struct Busy {
     pub pending_uploads: usize,
     /// Tiles still sliding to a new edge where they meet a neighbour.
     pub sliding: usize,
+    /// Tiles with a drape still fading in over the one it replaces (the
+    /// imagery crossfade): each frame is the next step of the fade.
+    pub fading: usize,
     /// Loads under way: what lands is shown as it lands, not on the next
     /// wake-up.
     pub loading: bool,
@@ -63,6 +66,7 @@ impl Busy {
             || self.uploaded > 0
             || self.pending_uploads > 0
             || self.sliding > 0
+            || self.fading > 0
             || self.loading
             || self.recording
     }
@@ -340,6 +344,10 @@ mod tests {
             },
             Busy {
                 sliding: 2,
+                ..Busy::default()
+            },
+            Busy {
+                fading: 1,
                 ..Busy::default()
             },
             Busy {

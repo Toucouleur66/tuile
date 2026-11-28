@@ -9669,12 +9669,15 @@ dependencies = [
  "glam 0.33.2",
  "image",
  "parquet",
+ "pollster",
  "tempfile",
  "tuile-atmosphere",
  "tuile-camera",
  "tuile-core",
  "tuile-film-native",
  "tuile-tape",
+ "tuile-wgpu",
+ "wgpu",
 ]
 
 [[package]]

@@ -408,6 +408,13 @@ impl App {
     /// and the sun it puts in the sky.
     fn light_the_frame(&mut self) {
         let wall = self.frame_wall();
+        // The imagery crossfade's time: the frame's own instant — a replayed
+        // frame's when one is flown — and never back, so a wall clock set
+        // back holds the fades rather than undoing them.
+        if let Some(active) = self.active.as_mut() {
+            let at = tuile_core::budget::Micros((wall.max(0.0) * 1e6) as u64);
+            active.pump.set_time(at.max(active.pump.time()));
+        }
         // The flat light's sun, for the path without an atmosphere, is the
         // atmosphere's own.
         let light =

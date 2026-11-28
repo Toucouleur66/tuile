@@ -120,6 +120,13 @@ impl Pool {
     }
 }
 
+/// The imagery crossfade's default duration ([`BudgetConfig::imagery_fade`]).
+pub const IMAGERY_FADE: Micros = Micros::from_millis(250);
+
+/// The consumer's lag a crossfade's hold covers by default
+/// ([`BudgetConfig::imagery_fade_lag`]).
+pub const IMAGERY_FADE_LAG: Micros = Micros::from_millis(100);
+
 /// Every number the budget runs on.
 ///
 /// Built from [`BudgetConfig::interactive`] or [`BudgetConfig::batch`], then
@@ -212,6 +219,19 @@ pub struct BudgetConfig {
     /// CPU bytes held outside the decoded copies — the web decode workers'
     /// encodes in flight — taken off `decoded_target`. Zero by default.
     pub decoded_reserved: Bytes,
+    /// How long a drape takes to fade in over the one a drawn mesh wore
+    /// before it, for the same layer: the imagery crossfade's duration
+    /// (`docs/explorations/imagery-crossfade.md`), handed to the consumer
+    /// with the draw set ([`DrawSet::fade`](crate::DrawSet::fade)). Zero is
+    /// a fade that is over at once. 250 ms by default, interactive and
+    /// batch alike: one law in every mode.
+    pub imagery_fade: Micros,
+    /// How much longer than [`Self::imagery_fade`] the drape under a fade
+    /// is kept: the lag between a step and the consumer's first draw of it,
+    /// which the consumer's own clock starts the fade from. A consumer that
+    /// lags by no more than this has finished its fade when the drape under
+    /// it goes. 100 ms by default.
+    pub imagery_fade_lag: Micros,
 }
 
 impl BudgetConfig {
@@ -294,6 +314,8 @@ impl BudgetConfig {
             pool,
             reserved: PerClass::splat(Bytes::ZERO),
             decoded_reserved: Bytes::ZERO,
+            imagery_fade: IMAGERY_FADE,
+            imagery_fade_lag: IMAGERY_FADE_LAG,
         }
     }
 
@@ -335,6 +357,8 @@ impl BudgetConfig {
             pool: Pool::NONE,
             reserved: PerClass::splat(Bytes::ZERO),
             decoded_reserved: Bytes::ZERO,
+            imagery_fade: IMAGERY_FADE,
+            imagery_fade_lag: IMAGERY_FADE_LAG,
         }
     }
 

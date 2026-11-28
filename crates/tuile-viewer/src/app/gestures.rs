@@ -215,6 +215,7 @@ impl App {
             uploaded: self.uploaded,
             pending_uploads: self.active.as_ref().map_or(0, |a| a.pump.pending_uploads()),
             sliding: self.active.as_ref().map_or(0, |a| a.pump.sliding()),
+            fading: self.active.as_ref().map_or(0, |a| a.pump.fading()),
             loading: self.loading_now(),
             recording: self.records_every_frame(),
         };

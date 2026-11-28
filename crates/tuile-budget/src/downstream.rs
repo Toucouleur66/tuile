@@ -1681,6 +1681,12 @@ impl Budget {
         if same {
             return;
         }
+        // What it wore: where the crossfade may start (`fade`).
+        self.fades.note(
+            m,
+            old.map(|o| o.drapes().copied().collect())
+                .unwrap_or_default(),
+        );
         let new = match (stats, &l.built) {
             (Some(st), Some(b)) => Some(Item::of(b, st)),
             _ => None,

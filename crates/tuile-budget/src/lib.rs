@@ -19,6 +19,7 @@ pub mod decisions;
 mod downstream;
 mod engine;
 pub mod error;
+mod fade;
 pub mod fallback;
 mod held;
 pub mod imagery;
@@ -50,7 +51,8 @@ pub use blocked::{Blocked, BLOCKED, BLOCKED_LABELS, REASONS as BLOCKED_REASONS};
 pub use config::{BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation};
 pub use deadline::{swap_unit, EncodeBucket, FrameDeadline};
 pub use decisions::{
-    Decisions, DrapeChoice, Drapes, DrawItem, DrawSet, Role, Serves, Start, SwapGroup, UploadPlan,
+    Decisions, DrapeChoice, Drapes, DrawItem, DrawSet, Role, Serves, Start, SwapGroup, Underlay,
+    UploadPlan,
 };
 pub use error::{AuditError, ConfigError, SessionError};
 pub use fallback::{FallbackContext, FallbackReport, FallbackRule, FallbackSpec, FallbackState};
@@ -412,6 +414,9 @@ pub struct Budget {
     /// The copies that may be compressed in place, and the compressions
     /// in flight (CB9, [`compress`]).
     compress: compress::Compressions,
+    /// The imagery crossfade's stacks: the drapes drawn meshes still wear
+    /// under the ones they wear now, while those fade in (`fade`).
+    fades: fade::Fades,
 }
 
 impl Budget {
@@ -449,6 +454,7 @@ impl Budget {
             down: Default::default(),
             scratch: Default::default(),
             compress: Default::default(),
+            fades: Default::default(),
             recent: Default::default(),
             recent_horizon: Micros::ZERO,
             epochs: PerClass::splat(0),

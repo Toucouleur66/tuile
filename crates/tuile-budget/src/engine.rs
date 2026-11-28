@@ -1304,7 +1304,9 @@ impl Budget {
 
     /// Kept from eviction this step: drawn, or in a swap the view waits on.
     fn kept(&self, s: Slot) -> bool {
-        self.arena.marked(s, Mark::Drawn) || self.arena.marked(s, Mark::Swap)
+        self.arena.marked(s, Mark::Drawn)
+            || self.arena.marked(s, Mark::Swap)
+            || self.fades.holds(self.arena.id(s))
     }
 
     /// The drapes `mesh` wore last step.
@@ -2044,6 +2046,9 @@ impl Budget {
         if a.marked(s, Mark::Drawn) {
             return Some(Protection::Drawn);
         }
+        if self.fades.holds(r) {
+            return Some(Protection::Fading);
+        }
         if a.has_transit(s) {
             return Some(Protection::InTransit);
         }
@@ -2290,6 +2295,10 @@ impl Budget {
         self.pass_done(1, &mut counted, &mut st);
         let wants = taken.wants();
         let coarsening = taken.coarsening();
+        // 3b. The crossfade: the drapes the draw set stopped wearing stay
+        // under the ones it wears, kept, while those fade in — before the
+        // marks, so the eviction never takes what a stack holds.
+        self.fade_step(now, &eff, &mut st);
 
         // 4. Mark: needed now, or unneeded since when; the swap and chain
         // sets; the eviction order's newest group.
@@ -2520,6 +2529,7 @@ impl Budget {
         picked.clear();
         self.scratch.picked = picked;
         self.down.draw_set_into(&mut d.draw);
+        self.fades.dress(&mut d.draw, self.cfg.imagery_fade);
         // A step that changed nothing the walk reads: no need named, no
         // arrival, no decision, the same scale.
         let quiet = named.is_empty()
@@ -2579,6 +2589,37 @@ impl Budget {
         st.work = st.work.saturating_add(self.scratch.walked.swap(0, Relaxed));
         self.score_stats(&d.scores, &mut st);
         d.stats = st;
+    }
+
+    /// The crossfade's step (`fade`): the stacks the draw set's changes
+    /// start, extend and end, given way under pressure — the platform's
+    /// signal, or the drape class past its target and the headroom over it
+    /// (its pool's share, as the view sets it) — and their statistics.
+    fn fade_step(&mut self, now: Micros, eff: &Eff, st: &mut BudgetStats) {
+        let c = Class::Drape;
+        let pressed = (!eff.batch && self.pressure != Pressure::Normal)
+            || self.ledger.gpu[c] > eff.target[c].plus(eff.overflow[c]);
+        let hold = self.cfg.imagery_fade.plus(self.cfg.imagery_fade_lag);
+        let down = &self.down;
+        let arena = &self.arena;
+        let done = self.fades.step(
+            now,
+            hold,
+            pressed,
+            |m| down.drawn(m).map(|i| i.drapes()),
+            |r| arena.find(r).is_some_and(|s| arena.has_gpu(s)),
+        );
+        st.fades_started = done.started;
+        st.fades_yielded = done.yielded;
+        st.fading = sat_u32(self.fades.fading());
+        let a = &self.arena;
+        st.fading_bytes = self
+            .fades
+            .held()
+            .filter_map(|r| a.find(r))
+            .filter(|&s| !a.marked(s, Mark::Drawn))
+            .filter_map(|s| a.gpu(s))
+            .fold(Bytes::ZERO, |b, g| b.plus(g.bytes));
     }
 
     /// The step's [`LevelStats`] and [`super::stats::LayerStats`] that are

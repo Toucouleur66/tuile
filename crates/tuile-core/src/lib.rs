@@ -9,6 +9,7 @@ pub mod cover;
 pub mod determinism;
 pub mod drive;
 pub mod empty_imagery;
+pub mod fade;
 pub mod fetch;
 pub mod geo;
 pub mod ground;

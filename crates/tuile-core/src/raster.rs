@@ -1189,6 +1189,25 @@ pub fn placement_table(
     table
 }
 
+/// How many `vec4` carry the slots' opacities: four slots to a `vec4`,
+/// after the placement table — the `fade` array of the ground shader's
+/// imagery uniform.
+pub fn opacity_lanes(slots: u32) -> u32 {
+    slots.div_ceil(4)
+}
+
+/// The slots' opacities, packed four to a `vec4` ([`opacity_lanes`]): what
+/// `blend_layer` multiplies each layer's mask by. `opacities` gives the
+/// first slots'; every other slot is 1, so a table with no fade in it is
+/// all ones. See [`crate::fade`].
+pub fn opacity_table(opacities: impl IntoIterator<Item = f32>, slots: u32) -> Vec<[f32; 4]> {
+    let mut table = vec![[1.0f32; 4]; opacity_lanes(slots) as usize];
+    for (slot, o) in opacities.into_iter().take(slots as usize).enumerate() {
+        table[slot / 4][slot % 4] = o;
+    }
+    table
+}
+
 /// A pool of per-imagery-tile resources shared between the geometry tiles that
 /// drape them — a backend's uploaded textures, typically.
 ///
@@ -1391,7 +1410,8 @@ pub fn drape_single(
 /// the shader's `step`), samples at `tile_uv * scale + translation` through a
 /// clamping bilinear fetch, and mixes over the accumulated colour weighted by
 /// its own texel alpha — layers in order, later ones over earlier ones. A
-/// texel no layer reaches keeps `base`.
+/// texel no layer reaches keeps `base`. Every layer is at opacity 1: a bake
+/// composes one drape, and a crossfade is a renderer's, between two.
 ///
 /// Deterministic: same layers, same size, same bytes.
 pub fn bake_layers(layers: &[ImageryLayer], base: [f32; 4], size: (u32, u32)) -> DecodedTexture {

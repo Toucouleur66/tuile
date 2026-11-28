@@ -26,7 +26,7 @@ use std::sync::Arc;
 use glam::{DVec2, DVec3, Mat4};
 use tuile_core::budget::{
     Bytes, Class, DrapeChoice, DrawItem, DrawSet, Generation, LayerId, PerClass, Pressure,
-    ResourceId, Role, SwapGroup, Thermal, UploadPlan, UvTransform,
+    ResourceId, Role, SwapGroup, Thermal, Underlay, UploadPlan, UvTransform,
 };
 use tuile_core::content::{
     DecodedMesh, DecodedTexture, DecodedTileContent, DrapeContent, MaterialDesc,
@@ -369,9 +369,14 @@ pub fn encode_server(message: &ServerMessage) -> Vec<u8> {
             generation,
         } => {
             w.u8(0);
+            w.u64(draw.fade.0);
             w.len(draw.items.len());
             for item in &draw.items {
                 w.item(item);
+            }
+            w.len(draw.under.len());
+            for u in &draw.under {
+                w.underlay(u);
             }
             w.resources(&plan.items);
             w.u64(plan.bytes.0);
@@ -469,10 +474,16 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
     let mut r = Reader::new(bytes);
     let message = match r.u8()? {
         0 => {
+            let fade = tuile_core::budget::Micros(r.u64()?);
             let n = r.len()?;
             let mut items = Vec::with_capacity(n.min(1 << 16));
             for _ in 0..n {
                 items.push(r.item()?);
+            }
+            let n = r.len()?;
+            let mut under = Vec::with_capacity(n.min(1 << 16));
+            for _ in 0..n {
+                under.push(r.underlay()?);
             }
             let plan_items = r.resources()?;
             let plan_bytes = Bytes(r.u64()?);
@@ -497,7 +508,7 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
                 Bytes(r.u64()?),
             ]);
             ServerMessage::Select {
-                draw: DrawSet { items },
+                draw: DrawSet { items, under, fade },
                 plan: UploadPlan {
                     items: plan_items,
                     bytes: plan_bytes,
@@ -732,6 +743,22 @@ impl Writer {
             }
         }
         self.tiles(serves);
+    }
+    fn underlay(&mut self, u: &Underlay) {
+        let Underlay {
+            mesh,
+            layer,
+            resource,
+            level,
+            uv,
+        } = u;
+        self.resource(mesh);
+        self.u32(u32::from(layer.0));
+        self.resource(resource);
+        self.u32(*level);
+        for v in uv.scale.iter().chain(&uv.offset) {
+            self.f64(*v);
+        }
     }
     fn layer(&mut self, layer: &ImageryLayer) {
         let ImageryLayer {
@@ -1083,6 +1110,18 @@ impl<'a> Reader<'a> {
             role,
             drapes,
             serves: self.tiles()?.into(),
+        })
+    }
+    fn underlay(&mut self) -> Result<Underlay, WireError> {
+        Ok(Underlay {
+            mesh: self.resource()?,
+            layer: self.layer_id()?,
+            resource: self.resource()?,
+            level: self.u32()?,
+            uv: UvTransform {
+                scale: [self.f64()?, self.f64()?],
+                offset: [self.f64()?, self.f64()?],
+            },
         })
     }
     fn layer(&mut self) -> Result<ImageryLayer, WireError> {
@@ -1552,6 +1591,17 @@ mod tests {
                     serves: [TileId(2)].into_iter().collect(),
                 },
             ],
+            under: vec![Underlay {
+                mesh: ResourceId::Mesh(TileId(1)),
+                layer: LayerId(0),
+                resource: ResourceId::drape(TileId(1), LayerId(0), 5),
+                level: 5,
+                uv: UvTransform {
+                    scale: [0.25, 0.5],
+                    offset: [0.75, 1.0 / 7.0],
+                },
+            }],
+            fade: tuile_core::budget::Micros(250_000),
         };
         let plan = UploadPlan {
             items: vec![drape, ResourceId::Mesh(TileId(5))],

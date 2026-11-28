@@ -332,6 +332,20 @@ pub struct BudgetStats {
     /// (`docs/explorations/budget-eviction-prefetch-spec.md` §1). Not in
     /// [`BudgetStats::digest`]: a measure of the decisions, not one.
     pub deficit: Deficit,
+    /// The imagery crossfade (`docs/explorations/imagery-crossfade.md`):
+    /// the stacks of drawn meshes with a drape still under the one they
+    /// wear, after the step. Not in [`BudgetStats::digest`].
+    pub fading: u32,
+    /// The bytes of the drapes under a fade that nothing else draws: the
+    /// crossfade's transient, resident in the drape class, released once
+    /// the fade is over. Not in [`BudgetStats::digest`].
+    pub fading_bytes: Bytes,
+    /// Crossfades started this step. Not in [`BudgetStats::digest`].
+    pub fades_started: u32,
+    /// Crossfades cut short this step because the budget was pressed: the
+    /// drape under each let go, the picture at the drape worn. Not in
+    /// [`BudgetStats::digest`].
+    pub fades_yielded: u32,
 }
 
 /// The quality deficit of one step: the levels the picture is drawn under

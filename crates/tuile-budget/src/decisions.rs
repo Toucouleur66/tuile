@@ -75,6 +75,23 @@ pub struct DrapeChoice {
     pub uv: UvTransform,
 }
 
+/// A drape a drawn mesh still wears under the one it now wears for the same
+/// layer, while that one fades in over it (the imagery crossfade,
+/// `docs/explorations/imagery-crossfade.md`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Underlay {
+    /// The mesh that wears it.
+    pub mesh: ResourceId,
+    /// The layer of the stack it is in.
+    pub layer: LayerId,
+    /// The drape: drawable, like everything in the draw set.
+    pub resource: ResourceId,
+    /// Its imagery level.
+    pub level: u32,
+    /// The mapping of the mesh's UV square into it.
+    pub uv: UvTransform,
+}
+
 /// One drawn mesh.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawItem {
@@ -113,6 +130,16 @@ impl DrawItem {
 pub struct DrawSet {
     /// The drawn meshes, sorted by `mesh`.
     pub items: Vec<DrawItem>,
+    /// The drapes drawn meshes wore before, still under the ones they now
+    /// wear while those fade in, sorted by mesh, then layer, then bottom
+    /// first ([`DrawSet::under`]). Apart from the items, so a draw set
+    /// with no fade in it — nearly every step — costs nothing more. Empty
+    /// outside a fade.
+    pub under: Vec<Underlay>,
+    /// How long a drape takes to fade in over the one under it
+    /// ([`DrawSet::under`]): the crossfade's duration, the budget's
+    /// [`BudgetConfig::imagery_fade`](crate::config::BudgetConfig::imagery_fade).
+    pub fade: crate::types::Micros,
 }
 
 impl DrawSet {
@@ -122,6 +149,22 @@ impl DrawSet {
             .binary_search_by(|i| i.mesh.cmp(&mesh))
             .ok()
             .and_then(|i| self.items.get(i))
+    }
+
+    /// The drapes still under the one `mesh` wears for `layer`, bottom
+    /// first. For each layer, the first is drawn opaque and every drape
+    /// over it — the later ones, then the item's own for the layer — is
+    /// mixed over what is under it by the crossfade's weight
+    /// (`tuile_core::fade`).
+    pub fn under(
+        &self,
+        mesh: ResourceId,
+        layer: LayerId,
+    ) -> impl Iterator<Item = &Underlay> + '_ {
+        let from = self.under.partition_point(|u| (u.mesh, u.layer) < (mesh, layer));
+        self.under[from..]
+            .iter()
+            .take_while(move |u| u.mesh == mesh && u.layer == layer)
     }
 
     /// Whether `tile`'s mesh is drawn, in any role.
@@ -297,6 +340,21 @@ impl Decisions {
             h.u64(i.serves.len() as u64);
             for t in &i.serves {
                 h.u64(t.0);
+            }
+        }
+        // Only during a crossfade: a digest with no fade in it is the one
+        // it was.
+        if !self.draw.under.is_empty() {
+            h.u64(0xfade);
+            h.u64(self.draw.under.len() as u64);
+            for u in &self.draw.under {
+                h.resource(u.mesh);
+                h.u64(u64::from(u.layer.0));
+                h.resource(u.resource);
+                h.u64(u64::from(u.level));
+                for f in u.uv.scale.iter().chain(&u.uv.offset) {
+                    h.u64(f.to_bits());
+                }
             }
         }
         // Only when something is compressed (CB9): a digest without

@@ -268,7 +268,8 @@ pub struct StepLog {
     pub converged: bool,
     /// Resources held on the GPU or decoded (bounded by bytes).
     pub held: u32,
-    /// The step decided nothing: no start, cancel, delivery or eviction.
+    /// The step decided nothing: no start, cancel, delivery or eviction,
+    /// and no crossfade left to end.
     pub idle: bool,
 }
 
@@ -877,7 +878,10 @@ impl Sim {
                 && d.upload_plan.items.is_empty()
                 && d.stats.in_flight.iter().all(|(_, n)| n == 0)
                 && d.stats.local_reads == 0
-                && d.stats.in_transit == Bytes::ZERO,
+                && d.stats.in_transit == Bytes::ZERO
+                // A crossfade still running is work left: its underlays go
+                // at the end of the hold, and the draw set with them.
+                && d.stats.fading == 0,
             held: self
                 .gpu
                 .drawable
