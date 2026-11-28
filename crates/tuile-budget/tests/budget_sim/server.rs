@@ -475,6 +475,10 @@ pub struct Sim {
     /// the reachable floor's synthetic pose. Empty, the default: no
     /// prediction (the reachable floor alone).
     pub ahead: Vec<AheadPose>,
+    /// Preload nothing: the need's candidates are dropped before every
+    /// step, so a run can be compared with and without preloads (the
+    /// regulator's T5).
+    pub no_preloads: bool,
 }
 
 impl Sim {
@@ -535,6 +539,7 @@ impl Sim {
             pressure_set: Pressure::Normal,
             city: false,
             ahead: Vec::new(),
+            no_preloads: false,
             profile,
         }
     }
@@ -726,6 +731,9 @@ impl Sim {
             self.city,
         );
         self.add_the_poses(&mut need, drawn_last, cam, &views);
+        if self.no_preloads {
+            need.candidates.clear();
+        }
         // The first step reads the whole need; every later one what changed
         // since the step before (built outside what is timed and counted).
         let input = match &self.need_last {
