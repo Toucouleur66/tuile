@@ -4,7 +4,7 @@
 //! The screen-space error by view depth (Laurent, 2026-11-24): the
 //! simulation's traversal prices a tile at its depth along the view axis,
 //! as the real one does, so the levels change in bands parallel to the
-//! screen rather than in rings round the eye; and the report of what that
+//! screen rather than in circles round the eye; and the report of what that
 //! costs on the four device profiles.
 
 use tuile_budget::Class;

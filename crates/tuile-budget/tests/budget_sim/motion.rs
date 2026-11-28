@@ -597,8 +597,8 @@ fn a_zoom_out_on_a_headset_never_shows_a_hole_in_either_eye() {
 }
 
 /// P4.1: ground newly visible during a small yaw from a converged pose is
-/// covered the step it appears, within three levels of its need (the ring's
-/// depth), and asked for as a hole.
+/// covered the step it appears, within three levels of its need (the
+/// reachable floor's gap below the need), and asked for as a hole.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -613,9 +613,9 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
         let name = profile.name;
         let mut sim = Sim::new(quiet(profile), seed);
         settle(&mut sim, 10.0);
-        // A flick of 20° in one step: the newly visible ground lies within
-        // the ring's margin beyond the old view's edge, so only the ring can
-        // have prepared it.
+        // A flick of 20° in one step: the newly visible ground lies beyond
+        // the old view's edge, so only the reachable floor (rotations are
+        // free: any heading) can have prepared it.
         let before = sim.step(home()).0;
         let old = listed(&before);
         let flicked = Camera {
