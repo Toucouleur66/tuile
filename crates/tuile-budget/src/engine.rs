@@ -2157,6 +2157,9 @@ impl Budget {
         // Keys end in the resource: total, so unstable is stable.
         jobs.sort_unstable_by_key(|j| j.0);
         self.walk(jobs.len());
+        // The queue's clock, for the measures (`timings`): read by no
+        // decision, and kept up where the work changes (`update_jobs`).
+        self.queue_clock.drain(&mut d.timings);
         self.ranked_last.extend(jobs.iter().map(|j| j.0.resource));
         // A burst of work does not keep its room once it is done.
         let used = self.ranked_last.len();
@@ -2993,6 +2996,16 @@ impl Budget {
                 gen,
                 class,
                 source,
+            });
+            let need = prefetch_index(Some(w.urgency)) == 0;
+            d.timings.queue_waits.push(super::timings::QueueWait {
+                resource: *r,
+                gen,
+                class,
+                level: w.level,
+                source,
+                need,
+                wait: self.queue_clock.started(now, r, need),
             });
         }
     }

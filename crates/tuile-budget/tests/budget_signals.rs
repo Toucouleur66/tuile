@@ -1009,6 +1009,7 @@ fn labels_stay_within_their_closed_sets() {
             "side" => labels::SIDE.to_vec(),
             "term" => labels::TERM.to_vec(),
             "q" => labels::QUANTILE.to_vec(),
+            "le" => labels::LE.to_vec(),
             _ => Vec::new(),
         };
         set.contains(&value)

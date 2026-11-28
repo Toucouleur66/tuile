@@ -207,7 +207,13 @@ fn publish_budget() {
             .map(|(k, v)| metrics::Label::new(k, v))
             .collect();
         let full = format!("tuile_budget_{name}");
-        if name.ends_with("_total") || name.ends_with("_count") {
+        // `_bucket` and `_ms_sum`: the loads' histograms as cumulative
+        // counters (`rate`, `histogram_quantile`).
+        if name.ends_with("_total")
+            || name.ends_with("_count")
+            || name.ends_with("_bucket")
+            || name.ends_with("_ms_sum")
+        {
             metrics::counter!(full, labels).absolute(value.max(0.0) as u64);
         } else {
             metrics::gauge!(full, labels).set(value);
@@ -845,6 +851,13 @@ mod tests {
         let mut signals = tuile_core::budget::BudgetSignals::default();
         signals.lost_tile_steps_total = 3;
         signals.sse_scale_milli = 1500;
+        // The loads' histograms leave as cumulative counters.
+        {
+            let h = &mut signals.timings.queue[tuile_core::budget::Class::TerrainMesh][3][0];
+            h.buckets[2] = 2;
+            h.buckets[5] = 1;
+            h.sum_micros = 40_000;
+        }
         tuile_core::metrics::publish_budget(signals);
         metrics::with_local_recorder(&recorder, || publish(tuile_core::metrics::metrics()));
         let text = handle.render();
@@ -852,6 +865,10 @@ mod tests {
             "tuile_budget_lost_tile_steps_total 3",
             "tuile_budget_sse_scale 1.5",
             "tuile_budget_bytes{class=\"terrain_mesh\",state=\"drawable\"}",
+            "# TYPE tuile_budget_load_queue_ms_bucket counter",
+            "tuile_budget_load_queue_ms_bucket{class=\"terrain_mesh\",level=\"3\",kind=\"need\",le=\"3\"} 2",
+            "tuile_budget_load_queue_ms_bucket{class=\"terrain_mesh\",level=\"3\",kind=\"need\",le=\"+Inf\"} 3",
+            "# TYPE tuile_budget_load_queue_ms_sum counter",
         ] {
             assert!(text.contains(series), "{series} missing from:\n{text}");
         }
