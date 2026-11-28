@@ -56,32 +56,77 @@ jobs:
       # `parts_dir`); a failing test records nothing, so its key is missing
       # from the file until it passes. The suites' failures do not stop the
       # recording: they are what the log is for.
+      #
+      # Every pass prints to the job's log as it runs (one line per test) and
+      # to its file in the artifact, in a group of its own with its start,
+      # end and duration; a heartbeat every minute says the job is alive and
+      # how many runs have recorded their part. The durations and the counts
+      # end in the job's summary.
       - name: Record
         run: |
-          mkdir -p "$RUNNER_TEMP/parts" "$RUNNER_TEMP/out"
-          git rev-parse HEAD > "$RUNNER_TEMP/out/commit.txt"
-          set +e
-          TMPDIR="$RUNNER_TEMP/parts" cargo nextest run --profile ci --cargo-profile release \
-            -p tuile-budget --test budget_sim --test budget_properties \
-            > "$RUNNER_TEMP/out/record.log" 2>&1
-          echo "$?" > "$RUNNER_TEMP/out/record.exit"
-          TMPDIR="$RUNNER_TEMP/parts" cargo nextest run --profile ci --cargo-profile release \
+          out="$RUNNER_TEMP/out"
+          parts="$RUNNER_TEMP/parts"
+          mkdir -p "$parts" "$out"
+          git rev-parse HEAD > "$out/commit.txt"
+          echo "| pass | exit | seconds | tests |" > "$out/summary.md"
+          echo "|---|---|---|---|" >> "$out/summary.md"
+          while sleep 60; do
+            echo "[heartbeat] $(date -u +%T) $(ls "$parts" | wc -l) parts, load $(cut -d' ' -f1 /proc/loadavg)"
+          done &
+          heartbeat=$!
+          trap 'kill "$heartbeat" 2>/dev/null' EXIT
+          # pass <name> <command…>: runs it, its output to the log and to
+          # $out/<name>.log, its exit in $out/<name>.exit.
+          pass() {
+            local name="$1"; shift
+            echo "::group::${name}"
+            local start; start=$(date -u +%s)
+            echo "=== ${name}: start $(date -u +%T)"
+            set +e
+            "$@" 2>&1 | tee "$out/${name}.log"
+            local rc=${PIPESTATUS[0]}
+            set -e
+            local secs=$(( $(date -u +%s) - start ))
+            echo "$rc" > "$out/${name}.exit"
+            echo "=== ${name}: exit ${rc} at $(date -u +%T), ${secs} s"
+            echo "::endgroup::"
+            local tests
+            tests=$(grep -E "^ *Summary \[" "$out/${name}.log" | tail -n 1 | sed -E 's/^ *Summary \[[^]]*\] *//')
+            echo "| ${name} | ${rc} | ${secs} | ${tests:-} |" >> "$out/summary.md"
+          }
+          export TMPDIR="$parts"
+          suites=(-p tuile-budget --test budget_sim --test budget_properties)
+          pass compile cargo nextest run --profile ci --cargo-profile release "${suites[@]}" --no-run
+          pass record cargo nextest run --profile ci --cargo-profile release "${suites[@]}" \
+            --status-level all --final-status-level fail
+          pass assemble cargo nextest run --profile ci --cargo-profile release \
             -p tuile-budget --test budget_sim --run-ignored only \
             -E 'test(=assemble_the_recorded_reference)' \
-            > "$RUNNER_TEMP/out/assemble.log" 2>&1
-          echo "$?" > "$RUNNER_TEMP/out/assemble.exit"
+            --status-level all --final-status-level fail
+          kill "$heartbeat" 2>/dev/null || true
           grep -E "FAIL \[|panicked at|^  *(left|right):|diverge|golden|ratchet" \
-            "$RUNNER_TEMP/out/record.log" > "$RUNNER_TEMP/out/failures.txt"
+            "$out/record.log" > "$out/failures.txt" || true
           git add -A
-          git diff --cached --binary > "$RUNNER_TEMP/out/changes.patch"
-          git diff --cached --stat > "$RUNNER_TEMP/out/changes.stat"
+          git diff --cached --binary > "$out/changes.patch"
+          git diff --cached --stat > "$out/changes.stat"
           git diff --cached --name-only | while IFS= read -r f; do
-            mkdir -p "$RUNNER_TEMP/out/files/$(dirname "$f")"
-            cp "$f" "$RUNNER_TEMP/out/files/$f"
+            mkdir -p "$out/files/$(dirname "$f")"
+            cp "$f" "$out/files/$f"
           done
-          cat "$RUNNER_TEMP/out/changes.stat"
-          echo "record exit $(cat "$RUNNER_TEMP/out/record.exit"), assemble exit $(cat "$RUNNER_TEMP/out/assemble.exit")"
-          test "$(cat "$RUNNER_TEMP/out/assemble.exit")" = 0
+          {
+            echo "### Budget references from $(cat "$out/commit.txt")"
+            echo
+            cat "$out/summary.md"
+            echo
+            echo "Recorded parts: $(ls "$parts" | wc -l)"
+            echo
+            echo '```'
+            cat "$out/changes.stat"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$out/changes.stat"
+          test "$(cat "$out/compile.exit")" = 0
+          test "$(cat "$out/assemble.exit")" = 0
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
