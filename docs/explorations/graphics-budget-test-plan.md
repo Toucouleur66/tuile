@@ -380,7 +380,8 @@ The model is the oracle of safety; the engine stays the only implementation of p
   (today it uploads the whole plan every step), reports deferrals, and acks what it
   uploaded.
 - **Goldens**: one digest per pattern script and profile (`pattern_goldens_hold`,
-  `TUILE_BLESS_BUDGET=1` to re-record, a reviewed update).
+  `TUILE_BLESS_BUDGET=1` to re-record, a reviewed update). Removed on 2026-11-29 with
+  every recorded reference of the budget (`graphics-budget-roadmap.md`, O1).
 - **The soak**: the tour gains resizes and stereo head motion.
 
 ## 5. L4: the headless real-GPU runs

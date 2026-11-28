@@ -12,16 +12,14 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod budget_common;
-mod reference;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use budget_common::*;
 use proptest::prelude::*;
-use reference::Lockstep;
 use tuile_budget::{
-    BudgetConfig, Bytes, Class, Decisions, Failure, FrameInput, Generation, Micros, NeedDelta,
-    NeedSet, Pressure, ResourceId, Role, Source, Thermal, TileId,
+    Budget, BudgetConfig, Bytes, Class, Decisions, Failure, FrameInput, Generation, Micros,
+    NeedDelta, NeedSet, Pressure, ResourceId, Role, Source, Thermal, TileId,
 };
 
 /// One scripted event.
@@ -64,29 +62,6 @@ fn op() -> impl Strategy<Value = Op> {
 
 fn script() -> impl Strategy<Value = Vec<Op>> {
     prop::collection::vec(op(), 1..80)
-}
-
-/// The fixed corpus's scripts: drawn like [`script`]'s (the same ops, the
-/// same weights, 1 to 79 of them — all but the clock going back, added by
-/// O1.4 after the corpus was recorded), by a seeded generator of this
-/// file's own, so the corpus never moves with a dependency's version.
-const CORPUS: u64 = 128;
-
-fn corpus_script(i: u64) -> Vec<Op> {
-    let mut m = Mix(0x7475_696c_6520_0000 ^ i);
-    let len = 1 + m.next() % 79;
-    (0..len)
-        .map(|_| match m.next() % 20 {
-            0..=5 => Op::Step(m.next()),
-            6..=9 => Op::Load(m.next()),
-            10..=13 => Op::Upload(m.next()),
-            14 => Op::Fail(m.next()),
-            15 => Op::Miss(m.next()),
-            16 => Op::Pressure((m.next() % 4) as u8),
-            17 => Op::Thermal((m.next() % 4) as u8),
-            _ => Op::Wait((m.next() % 3_000) as u16),
-        })
-        .collect()
 }
 
 /// SplitMix64: seeded choices inside an op.
@@ -171,10 +146,8 @@ struct Record {
 }
 
 struct Harness {
-    /// The budget under test: checked step by step against the recorded
-    /// reference (`tests/reference/`) on the fixed corpus, alone on random
-    /// scripts.
-    b: Lockstep,
+    /// The budget under test.
+    b: Budget,
     cfg: BudgetConfig,
     now: Micros,
     frame: u64,
@@ -188,19 +161,9 @@ struct Harness {
 }
 
 impl Harness {
-    /// A run of a random script: no recording covers it.
+    /// A run of a script.
     fn new(cfg: BudgetConfig, store_seed: u64) -> Self {
-        let b = Lockstep::unchecked(cfg.clone()).unwrap();
-        Harness::with(cfg, store_seed, b)
-    }
-
-    /// A run of the fixed corpus, recorded under `key`.
-    fn keyed(cfg: BudgetConfig, store_seed: u64, key: String) -> Self {
-        let b = Lockstep::keyed(cfg.clone(), key).unwrap();
-        Harness::with(cfg, store_seed, b)
-    }
-
-    fn with(cfg: BudgetConfig, store_seed: u64, b: Lockstep) -> Self {
+        let b = Budget::new(cfg.clone()).unwrap();
         let mut m = Mix(store_seed);
         let mut store = Store::default();
         for l in 0..=DEPTH {
@@ -253,7 +216,7 @@ impl Harness {
                         FrameInput::from_delta(self.frame, self.now, &delta)
                     }
                     .with_presence(&self.store);
-                    let d = self.b.decide_delta(input, &need);
+                    let d = self.b.decide(input);
                     self.need_last = need.clone();
                     for (r, g) in &d.cancel {
                         if self.in_flight.get(r).map(|x| x.0) == Some(*g) {
@@ -376,12 +339,6 @@ fn interactive_on(total: Bytes) -> BudgetConfig {
     c
 }
 
-/// [`interactive`] on a third of its memory: eviction and `make_room` run
-/// on most steps, so ties in the eviction order are decided often.
-fn squeezed() -> BudgetConfig {
-    interactive_on(Bytes(MESH.0 * 8 + drape().0 * 8))
-}
-
 fn batch() -> BudgetConfig {
     let mut c = BudgetConfig::batch();
     c.pinned_level = Some(0);
@@ -476,31 +433,6 @@ fn config() -> ProptestConfig {
         // 10 000 cases abort on rejects rather than on a counterexample.
         max_global_rejects: base.cases.saturating_mul(4).max(1_024),
         ..base
-    }
-}
-
-/// O1's guard on a fixed corpus: [`CORPUS`] seeded scripts, each on both
-/// policies and a squeezed memory, the need in its order and permuted, every
-/// step checked against the reference (`tests/reference/`).
-#[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "slow: decide agrees with the reference (runs in release in budget-sim), ~21 s in debug"
-)]
-fn decide_agrees_with_the_reference_on_a_fixed_corpus() {
-    for i in 0..CORPUS {
-        let ops = corpus_script(i);
-        for (name, cfg) in [
-            ("interactive", interactive()),
-            ("squeezed", squeezed()),
-            ("batch", batch()),
-        ] {
-            for permute in [false, true] {
-                let key = format!("corpus/{i:03}/{name}/{permute}");
-                let tr = Harness::keyed(cfg.clone(), 7, key).run(&ops, permute);
-                assert!(tr.len() <= ops.len());
-            }
-        }
     }
 }
 
@@ -777,13 +709,13 @@ fn a_cycle_of_parents_prunes_as_the_walk_does() {
         }
         need
     };
-    let mut lock = Lockstep::new(interactive()).unwrap();
+    let mut lock = Budget::new(interactive()).unwrap();
     let mut now = Micros::ZERO;
     let mut last = NeedSet::new();
     for k in 0..72u64 {
         let need = cycled((12..44).contains(&k));
         let delta = NeedDelta::between(&last, &need);
-        let d = lock.decide_delta(FrameInput::from_delta(k, now, &delta), &need);
+        let d = lock.decide(FrameInput::from_delta(k, now, &delta));
         for s in &d.start {
             lock.on_loaded(s.resource, s.gen, est(s.resource));
         }

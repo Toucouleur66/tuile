@@ -251,7 +251,7 @@ fn score(
     };
     let mut heading_unwrapped: Option<(f64, f64)> = None;
     let mut drawn: std::collections::VecDeque<Decisions> = std::collections::VecDeque::new();
-    let mut sim = Sim::unchecked(profile(device, network, scenario.headset), seed);
+    let mut sim = Sim::new(profile(device, network, scenario.headset), seed);
     sim.city = scenario.city;
     sim.budget
         .specify(spec.clone())

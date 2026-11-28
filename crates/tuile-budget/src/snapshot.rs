@@ -2,11 +2,9 @@
 // Copyright (c) lapoule.dev
 
 //! A test-only view of the budget's whole internal state, in a canonical
-//! form that does not depend on how the engine stores it: the tests compare
-//! it step by step against a reference (the lockstep, `tests/reference/`),
-//! so a change that alters internal state without changing a decision is
-//! seen too. Not part of the API: hidden from the documentation, never read
-//! by a decision, and free to change with the engine.
+//! form that does not depend on how the engine stores it, for the tests to
+//! read and compare. Not part of the API: hidden from the documentation,
+//! never read by a decision, and free to change with the engine.
 
 use super::cost::Cost;
 use super::priority::{PriorityKey, Urgency};

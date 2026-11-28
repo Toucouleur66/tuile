@@ -54,7 +54,7 @@ fn main() {
     let top = arg("--top", 0.0) as usize;
     let mut cfg = BudgetConfig::interactive(Bytes::gib(gib));
     cfg.decoded_target = Bytes::gib(gib / 2);
-    let mut sim = Sim::unchecked(desktop_on(cfg), 7);
+    let mut sim = Sim::new(desktop_on(cfg), 7);
     // `--wide`: each four-minute loop of the tour 48 km further on, so the
     // warm-up keeps finding new ground and the tracked set grows to the real
     // viewer's tens of thousands; the plain tour loops over the same ground
