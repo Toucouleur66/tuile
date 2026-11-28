@@ -88,10 +88,41 @@ pub(super) struct BudgetWindow {
     eye: Option<tuile_ui::reservoir::ReservoirEye>,
     /// The tile a click picked in the reservoir: outlined in the view.
     selected: Option<(u32, u64, u64)>,
+    /// This window is the reservoir's, of its own: the board's keys and
+    /// asks are not its own, and the board's window never shows the
+    /// reservoir.
+    reservoir_only: bool,
+    /// What a key asked of the other window, to be taken by the viewer
+    /// (`V` in the board opens the reservoir's window).
+    forward: Option<WindowAsk>,
 }
 
 impl BudgetWindow {
+    /// The reservoir's window: its own window, apart from the board's.
+    pub(super) fn reservoir_window() -> Self {
+        BudgetWindow {
+            reservoir: true,
+            reservoir_only: true,
+            ..BudgetWindow::default()
+        }
+    }
+
+    /// What a key asked of the other window since the last call.
+    pub(super) fn take_forward(&mut self) -> Option<WindowAsk> {
+        self.forward.take()
+    }
+
     pub(super) fn ask(&mut self, ask: WindowAsk) {
+        // Each window answers what is its own: the reservoir's window the
+        // reservoir's asks (`Reservoir(on)` shows or hides it), the board's
+        // the rest.
+        let ask = match (self.reservoir_only, ask) {
+            (true, WindowAsk::Reservoir(on)) => WindowAsk::Show(on),
+            (true, a @ WindowAsk::Show(_)) => a,
+            (true, a @ WindowAsk::ReservoirLevel(_)) => a,
+            (true, _) | (false, WindowAsk::Reservoir(_) | WindowAsk::ReservoirLevel(_)) => return,
+            (false, a) => a,
+        };
         match ask {
             WindowAsk::Show(on) => self.shown = on,
             WindowAsk::Reservoir(on) => {
@@ -135,7 +166,9 @@ impl BudgetWindow {
         }
         // The budget lists the reservoir's tiles only while a window shows
         // it: a session without the view pays nothing for it.
-        tuile_core::metrics::want_reservoir(self.shown && self.reservoir);
+        if self.reservoir_only {
+            tuile_core::metrics::want_reservoir(self.shown);
+        }
     }
 
     /// The tile picked in the reservoir, if it is shown.
@@ -143,11 +176,6 @@ impl BudgetWindow {
         (self.shown && self.reservoir)
             .then_some(self.selected)
             .flatten()
-    }
-
-    /// Whether the reservoir is what the window shows.
-    pub(super) fn reservoir(&self) -> bool {
-        self.reservoir
     }
 
     /// The camera the reservoir's plan is drawn about.
@@ -215,7 +243,16 @@ impl BudgetWindow {
             Some(K::Cumulative) => WindowAsk::Cumulative(!self.cumulative),
             Some(K::Reset) => WindowAsk::Reset,
             Some(K::Issues) => WindowAsk::Levels(!self.issues_only),
-            Some(K::Reservoir) => WindowAsk::Reservoir(!self.reservoir),
+            Some(K::Reservoir) => {
+                // Between the two windows: the board's opens the reservoir's,
+                // the reservoir's opens the board's.
+                self.forward = Some(if self.reservoir_only {
+                    WindowAsk::Show(true)
+                } else {
+                    WindowAsk::Reservoir(true)
+                });
+                return true;
+            }
             Some(K::LevelAuto) => {
                 self.reservoir_opts.only = false;
                 WindowAsk::ReservoirLevel(None)
@@ -236,6 +273,26 @@ impl BudgetWindow {
                     o.level = Some(l);
                     o.only = true;
                 }
+                return false;
+            }
+            Some(K::Legend) if self.reservoir => {
+                self.reservoir_opts.legend = !self.reservoir_opts.legend;
+                return false;
+            }
+            Some(K::Frame) if self.reservoir => {
+                self.reservoir_opts = self.reservoir_opts.reframed();
+                return false;
+            }
+            Some(K::Zoom(dy)) if self.reservoir => {
+                let o = &mut self.reservoir_opts;
+                o.zoom = (o.zoom * (-dy / 300.0).exp()).clamp(0.05, 200.0);
+                return false;
+            }
+            Some(K::Pan(dx, dy)) if self.reservoir => {
+                let half = self.control.plan_px().unwrap_or(500.0) / 2.0;
+                let o = &mut self.reservoir_opts;
+                o.pan.0 -= dx / half;
+                o.pan.1 += dy / half;
                 return false;
             }
             Some(K::Span) if self.reservoir => {
@@ -974,6 +1031,41 @@ fn score_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The board and the reservoir are two windows: each opens and closes
+    /// apart, both are open at once, and each answers only its own asks;
+    /// `V` in one asks the other.
+    #[test]
+    fn the_board_and_the_reservoir_are_two_windows() {
+        let mut board = BudgetWindow::default();
+        let mut reservoir = BudgetWindow::reservoir_window();
+        for w in [&mut board, &mut reservoir] {
+            w.set_own_window(true);
+        }
+        board.ask(WindowAsk::Show(true));
+        reservoir.ask(WindowAsk::Reservoir(true));
+        assert!(board.wants_own_window() && reservoir.wants_own_window());
+        // The board's asks leave the reservoir's window as it is, and the
+        // reservoir's asks the board's.
+        board.ask(WindowAsk::Tables(true));
+        board.ask(WindowAsk::Reservoir(false));
+        board.ask(WindowAsk::ReservoirLevel(Some(12)));
+        assert!(reservoir.wants_own_window() && !board.reservoir);
+        reservoir.ask(WindowAsk::Tables(true));
+        reservoir.ask(WindowAsk::Cumulative(true));
+        assert!(!reservoir.tables && !reservoir.cumulative && board.tables);
+        // Closing one is closing that one.
+        reservoir.closed();
+        assert!(board.wants_own_window() && !reservoir.wants_own_window());
+        reservoir.ask(WindowAsk::Reservoir(true));
+        board.closed();
+        assert!(!board.wants_own_window() && reservoir.wants_own_window());
+        // The key that crosses over.
+        assert!(board.input(tuile_ui::budget_board::BoardInput::Key(
+            tuile_ui::budget_board::BoardKey::Reservoir
+        )));
+        assert_eq!(board.take_forward(), Some(WindowAsk::Reservoir(true)));
+    }
 
     fn signals() -> BudgetSignals {
         let mut s = BudgetSignals::default();

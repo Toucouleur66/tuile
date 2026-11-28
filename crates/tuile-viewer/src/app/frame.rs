@@ -549,7 +549,10 @@ impl App {
         // The tile picked in the budget window's reservoir: its outline (or
         // an arrow to it) over the view, lines in the overlay — nothing in
         // the ground's mesh, and nothing at all without a pick.
-        if let Some(tile) = self.budget_window.selected() {
+        if let Some(tile) = self.panels[super::budget_screen::RESERVOIR]
+            .window
+            .selected()
+        {
             self.outline_the_picked_tile(tile);
         }
         let Some(active) = self.active.as_mut() else {
@@ -584,7 +587,7 @@ impl App {
             color: v.color,
         }));
         // The budget window's background, over the view and the control.
-        if let Some(panel) = self.budget_window.layout() {
+        if let Some(panel) = self.panels[super::budget_screen::BOARD].window.layout() {
             nav_mesh.extend(panel.mesh.iter().map(|v| OverlayVertex {
                 position: v.position,
                 color: v.color,
@@ -604,7 +607,8 @@ impl App {
             .into_iter()
             .chain(self.tile_labels.placed.iter())
             .chain(
-                self.budget_window
+                self.panels[super::budget_screen::BOARD]
+                    .window
                     .layout()
                     .into_iter()
                     .flat_map(|p| p.labels.iter()),
@@ -618,7 +622,10 @@ impl App {
             })
             .collect();
         // The budget panel's layer on top, after all of that.
-        let top = self.budget_window.layout().map(|p| &p.on_top);
+        let top = self.panels[super::budget_screen::BOARD]
+            .window
+            .layout()
+            .map(|p| &p.on_top);
         // Uploaded only when made of something else than what is on the
         // GPU: a still frame's overlays are the last frame's, and writing
         // them again would be GPU work for an identical picture. What they

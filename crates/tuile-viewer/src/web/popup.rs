@@ -25,8 +25,10 @@ use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{Clamped, JsCast};
 
-/// The window's name: one budget window per page, found again by name.
-const NAME: &str = "tuile-budget";
+/// The windows' names: one board window and one reservoir window per page,
+/// found again by name.
+const NAMES: [&str; 2] = ["tuile-budget", "tuile-budget-reservoir"];
+const TITLES: [&str; 2] = ["Budget", "Budget — Preload Reservoir"];
 
 /// Watches the page from the window: once it is gone, the window says so.
 const WATCH: &str = "setInterval(function(){if(!window.opener||window.opener.closed){\
@@ -44,16 +46,16 @@ struct Popup {
 thread_local! {
     /// What the person did in the window since the viewer last looked: the
     /// desktop window's inputs, in device pixels.
-    static INPUTS: RefCell<Vec<tuile_ui::budget_board::BoardInput>> = const { RefCell::new(Vec::new()) };
-    static POPUP: RefCell<Option<Popup>> = const { RefCell::new(None) };
+    static INPUTS: RefCell<[Vec<tuile_ui::budget_board::BoardInput>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
+    static POPUP: RefCell<[Option<Popup>; 2]> = const { RefCell::new([None, None]) };
     /// The page's `pagehide` handler, installed once.
     static HIDE: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 /// Whether the window is open: opened, and not closed since.
-pub(crate) fn is_open() -> bool {
+pub(crate) fn is_open(k: usize) -> bool {
     POPUP.with(|p| {
-        p.borrow()
+        p.borrow()[k]
             .as_ref()
             .is_some_and(|p| !p.window.closed().unwrap_or(true))
     })
@@ -62,8 +64,8 @@ pub(crate) fn is_open() -> bool {
 /// Opens the window, `points` CSS pixels, or keeps the one open; says
 /// whether one is. Call from a gesture's handler: anywhere else a browser
 /// may refuse.
-pub(crate) fn open(points: (f64, f64)) -> bool {
-    if is_open() {
+pub(crate) fn open(k: usize, points: (f64, f64)) -> bool {
+    if is_open(k) {
         return true;
     }
     let Some(page) = web_sys::window() else {
@@ -74,18 +76,22 @@ pub(crate) fn open(points: (f64, f64)) -> bool {
         points.0.clamp(320.0, 1_600.0).round(),
         points.1.clamp(160.0, 1_000.0).round()
     );
-    let Ok(Some(window)) = page.open_with_url_and_target_and_features("", NAME, &features) else {
+    let Ok(Some(window)) = page.open_with_url_and_target_and_features("", NAMES[k], &features)
+    else {
         return false;
     };
-    let Some(popup) = dress(window) else {
+    let Some(popup) = dress(k, window) else {
         return false;
     };
-    POPUP.with(|p| *p.borrow_mut() = Some(popup));
+    POPUP.with(|p| p.borrow_mut()[k] = Some(popup));
     HIDE.with(|h| {
         if h.borrow().is_some() {
             return;
         }
-        let closure = Closure::<dyn FnMut()>::new(close);
+        let closure = Closure::<dyn FnMut()>::new(|| {
+            close(0);
+            close(1);
+        });
         let _ = page.add_event_listener_with_callback("pagehide", closure.as_ref().unchecked_ref());
         *h.borrow_mut() = Some(closure);
     });
@@ -95,9 +101,9 @@ pub(crate) fn open(points: (f64, f64)) -> bool {
 /// The window's document made the budget window's: a canvas edge to edge
 /// on the panel's background, the note shown once the page is gone. A
 /// window found again by name (the page reloaded) is emptied first.
-fn dress(window: web_sys::Window) -> Option<Popup> {
+fn dress(k: usize, window: web_sys::Window) -> Option<Popup> {
     let document = window.document()?;
-    document.set_title("Budget");
+    document.set_title(TITLES[k]);
     let body = document.body()?;
     body.set_inner_html("");
     let _ = body.set_attribute("style", "margin:0;background:#101010;overflow:hidden;");
@@ -126,7 +132,7 @@ fn dress(window: web_sys::Window) -> Option<Popup> {
         .ok()??
         .dyn_into::<web_sys::CanvasRenderingContext2d>()
         .ok()?;
-    let _listeners = listen(&window, &canvas);
+    let _listeners = listen(k, &window, &canvas);
     Some(Popup {
         window,
         canvas,
@@ -137,10 +143,10 @@ fn dress(window: web_sys::Window) -> Option<Popup> {
 
 /// The window's drawable, device pixels, and its density; none when it is
 /// not open.
-pub(crate) fn size() -> Option<((u32, u32), f64)> {
+pub(crate) fn size(k: usize) -> Option<((u32, u32), f64)> {
     POPUP.with(|p| {
         let p = p.borrow();
-        let p = p.as_ref()?;
+        let p = p[k].as_ref()?;
         let scale = p.window.device_pixel_ratio().max(1.0);
         let w = p.window.inner_width().ok()?.as_f64()?;
         let h = p.window.inner_height().ok()?.as_f64()?;
@@ -155,10 +161,10 @@ pub(crate) fn size() -> Option<((u32, u32), f64)> {
 }
 
 /// Puts `pixels` (RGBA8, sRGB, `size`) on the window's canvas.
-pub(crate) fn show(pixels: &[u8], size: (u32, u32)) {
+pub(crate) fn show(k: usize, pixels: &[u8], size: (u32, u32)) {
     POPUP.with(|p| {
         let p = p.borrow();
-        let Some(p) = p.as_ref() else {
+        let Some(p) = p[k].as_ref() else {
             return;
         };
         if p.canvas.width() != size.0 || p.canvas.height() != size.1 {
@@ -174,18 +180,19 @@ pub(crate) fn show(pixels: &[u8], size: (u32, u32)) {
 }
 
 /// What the person did in the window since the last call.
-pub(crate) fn take_inputs() -> Vec<tuile_ui::budget_board::BoardInput> {
-    INPUTS.with(|i| std::mem::take(&mut *i.borrow_mut()))
+pub(crate) fn take_inputs(k: usize) -> Vec<tuile_ui::budget_board::BoardInput> {
+    INPUTS.with(|i| std::mem::take(&mut i.borrow_mut()[k]))
 }
 
 /// The window's wheel, pointer and keys, as the desktop window's: device
 /// pixels, the same keys.
 fn listen(
+    k: usize,
     window: &web_sys::Window,
     canvas: &web_sys::HtmlCanvasElement,
 ) -> Vec<Closure<dyn FnMut(web_sys::Event)>> {
     use tuile_ui::budget_board::{BoardInput as In, BoardKey as K};
-    let push = |input: In| INPUTS.with(|i| i.borrow_mut().push(input));
+    let push = move |input: In| INPUTS.with(|i| i.borrow_mut()[k].push(input));
     let dpr = {
         let window = window.clone();
         move || window.device_pixel_ratio().max(1.0)
@@ -265,6 +272,8 @@ fn listen(
                 "b" | "B" => K::Below,
                 "u" | "U" => K::Above,
                 "w" | "W" => K::Span,
+                "f" | "F" => K::Frame,
+                "l" | "L" => K::Legend,
                 "Tab" | "ArrowDown" => K::Next,
                 "ArrowUp" => K::Previous,
                 "Backspace" | "Delete" | "Escape" => K::Clear,
@@ -282,8 +291,8 @@ fn listen(
 }
 
 /// Closes the window, if it is open.
-pub(crate) fn close() {
-    if let Some(popup) = POPUP.with(|p| p.borrow_mut().take()) {
+pub(crate) fn close(k: usize) {
+    if let Some(popup) = POPUP.with(|p| p.borrow_mut()[k].take()) {
         let _ = popup.window.close();
     }
 }

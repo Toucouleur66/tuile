@@ -88,3 +88,22 @@ mosaic. The plan's legend lists every colour and mark drawn, by theme (state,
 score, reason, landmarks), from the same constants as the drawing (a test
 checks both ways, an unknown reason included); pointing at an entry outlines
 its cells in the plan. Drawn tiles are the same green at every level.
+
+## Framing, folded legend, a window of its own
+
+The plan is framed from the camera's footprint: the eye and every vertex of
+the footprint are inside (a point toward the horizon is brought back along its
+ray to the farthest drawn tile), with a margin for the tiles held around, and
+never narrower than two and a half tiles of the selected level. The wheel over
+the plan zooms, a drag shifts it, `F` frames the whole footprint again. A cell
+smaller than a point is not drawn; the line under the plan counts what the
+report holds and the plan lays out.
+
+The legend is folded to one line (`▸ Legend`, click or `L`); the plan is wider
+while it is folded.
+
+The reservoir is a window of its own, apart from the board's: the menu's
+entries open and close each, both can be open together, and a key in one that
+belongs to the other (`V`) asks the other. On a phone, which has one window,
+the reservoir's window is not drawn; the window sizes are not remembered (the
+viewer does not remember the board's either).

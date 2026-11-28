@@ -51,6 +51,9 @@ pub struct Drawing {
     pub hits: Vec<Hit>,
     /// Drawn last: its triangles, then its text.
     pub on_top: Layer,
+    /// The region the wheel zooms and a drag shifts (the reservoir's plan),
+    /// device pixels: left, top, width, height.
+    pub plan: Option<[f64; 4]>,
 }
 
 /// Triangles, then text over them, in device pixels.
@@ -70,8 +73,8 @@ pub struct Hit {
     /// The terrain tile `(level, x, y)` a click on it picks (the
     /// reservoir's cells); none for the board's regions.
     pub pick: Option<(u32, u64, u64)>,
-    /// The level a click on it selects (the reservoir's section rows).
-    pub level: Option<u32>,
+    /// What a click on it asks (the reservoir's level rows, its legend).
+    pub ask: Option<BoardKey>,
     /// Rectangles (left, top, width, height, device pixels) outlined while
     /// it is pointed at: the cells a legend entry stands for.
     pub emphasis: Vec<[f64; 4]>,
@@ -128,6 +131,7 @@ impl From<crate::PanelLayout> for Drawing {
             size: p.size,
             hits: Vec::new(),
             on_top: Layer::default(),
+            plan: None,
         }
     }
 }
@@ -677,7 +681,7 @@ impl Painter<'_> {
             rect: [x * k, y * k, w * k, h * k],
             lines,
             pick: None,
-            level: None,
+            ask: None,
             emphasis: Vec::new(),
         });
     }
@@ -718,19 +722,19 @@ impl Painter<'_> {
         }
     }
 
-    /// As [`Self::hit`], a click on it selects `level`.
-    pub(crate) fn hit_level(
+    /// As [`Self::hit`], a click on it asks `key`.
+    pub(crate) fn hit_ask(
         &mut self,
         x: f64,
         y: f64,
         w: f64,
         h: f64,
         lines: Vec<Legend>,
-        level: u32,
+        key: BoardKey,
     ) {
         self.hit(x, y, w, h, lines);
         if let Some(last) = self.hits.last_mut() {
-            last.level = Some(level);
+            last.ask = Some(key);
         }
     }
 
@@ -1034,6 +1038,7 @@ pub(crate) fn finish(p: Painter<'_>, scale: f64) -> Drawing {
         hits: p.hits,
         size: ((w * scale).ceil() as u32, (h * scale).ceil() as u32),
         on_top: Layer::default(),
+        plan: None,
     }
 }
 
@@ -2966,6 +2971,9 @@ pub fn fit(
             r[1] -= f64::from(dy);
         }
     }
+    if let Some(r) = &mut d.plan {
+        r[1] -= f64::from(dy);
+    }
     d.hits
         .retain(|h| h.rect[1] + h.rect[3] > 0.0 && h.rect[1] < view);
     let k = scale.max(1.0);
@@ -3129,7 +3137,7 @@ pub enum BoardInput {
 }
 
 /// The keys the budget window answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BoardKey {
     /// The focus to the next or the previous region with a legend: the
     /// legends without a mouse.
@@ -3158,6 +3166,13 @@ pub enum BoardKey {
     Span,
     /// A click on a level's row: that level alone, or all again.
     Level(u32),
+    /// The legend unfolded or folded.
+    Legend,
+    /// The wheel over the plan (pixels), a drag over it (pixels moved), and
+    /// the whole footprint in view again.
+    Zoom(f64),
+    Pan(f64, f64),
+    Frame,
 }
 
 /// The budget window's scroll, pointer and focus: where it is scrolled to,
@@ -3176,7 +3191,11 @@ pub struct BoardControl {
     view: f64,
     /// The last drawing's cells a click picks, and the tile picked.
     tiles: Vec<([f64; 4], (u32, u64, u64))>,
-    levels: Vec<([f64; 4], u32)>,
+    asks: Vec<([f64; 4], BoardKey)>,
+    /// The plan the wheel zooms and a drag shifts, if the drawing has one.
+    plan: Option<[f64; 4]>,
+    /// A press on the plan, and whether it became a drag.
+    down: Option<(f64, f64, bool)>,
     picked: Option<(u32, u64, u64)>,
 }
 
@@ -3184,14 +3203,28 @@ impl BoardControl {
     /// Takes `ev`; returns a key that asks the window something
     /// (`Tables`, `Cumulative`, `Reset`, `Issues`) for the caller to do.
     pub fn input(&mut self, ev: BoardInput) -> Option<BoardKey> {
+        let mut out = None;
         match ev {
-            BoardInput::Wheel(dy) => self.offset += dy,
+            BoardInput::Wheel(dy) => {
+                if self.over_plan() {
+                    out = Some(BoardKey::Zoom(dy));
+                } else {
+                    self.offset += dy;
+                }
+            }
             BoardInput::Pointer(x, y) => {
                 // The pointer takes over from the keyboard's focus.
                 self.focus = None;
+                let before = self.pointer;
                 self.pointer = Some((x, y));
                 if let (Some(grab), Some(bar)) = (self.grab, self.bar) {
                     self.offset = bar.offset_at(y, grab);
+                }
+                if let (Some((x0, y0, moved)), Some((bx, by))) = (self.down, before) {
+                    if moved || (x - x0).hypot(y - y0) > 4.0 {
+                        self.down = Some((x0, y0, true));
+                        out = Some(BoardKey::Pan(x - bx, y - by));
+                    }
                 }
             }
             BoardInput::Press(x, y) => {
@@ -3203,28 +3236,18 @@ impl BoardControl {
                     (x, y)
                 };
                 self.pointer = Some((x, y));
-                let level = self
-                    .levels
-                    .iter()
-                    .rev()
-                    .find(|(r, _)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
-                    .map(|(_, l)| *l);
-                if let (Some(l), None) = (level, self.bar.filter(|b| b.on_track((x, y)))) {
-                    return Some(BoardKey::Level(l));
+                let on_bar = self.bar.filter(|b| b.on_track((x, y))).is_some();
+                let in_plan = self.plan.is_some_and(|r| inside(r, x, y));
+                if in_plan && !on_bar {
+                    // On the plan a press may be the start of a drag: the
+                    // click is decided when the button is let go.
+                    self.down = Some((x, y, false));
+                    return None;
                 }
-                let cell = self
-                    .tiles
-                    .iter()
-                    .rev()
-                    .find(|(r, _)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
-                    .map(|(_, t)| *t);
-                if let (Some(t), None) = (cell, self.bar.filter(|b| b.on_track((x, y)))) {
-                    // A second click on the tile picked lets it go.
-                    self.picked = if self.picked == Some(t) {
-                        None
-                    } else {
-                        Some(t)
-                    };
+                if !on_bar {
+                    if let Some(k) = self.click(x, y) {
+                        return Some(k);
+                    }
                 }
                 if let Some(bar) = self.bar.filter(|b| b.on_track((x, y))) {
                     let (top, h) = bar.thumb;
@@ -3237,7 +3260,14 @@ impl BoardControl {
                     self.offset = bar.offset_at(y, grab);
                 }
             }
-            BoardInput::Release => self.grab = None,
+            BoardInput::Release => {
+                self.grab = None;
+                if let Some((x, y, moved)) = self.down.take() {
+                    if !moved {
+                        out = self.click(x, y);
+                    }
+                }
+            }
             BoardInput::Leave => {
                 self.pointer = None;
                 self.grab = None;
@@ -3265,6 +3295,42 @@ impl BoardControl {
                 BoardKey::Bottom => self.offset = f64::MAX / 4.0,
                 other => return Some(other),
             },
+        }
+        out
+    }
+
+    /// The side of the plan the wheel zooms, device pixels, if there is one.
+    pub fn plan_px(&self) -> Option<f64> {
+        self.plan.map(|r| r[2])
+    }
+
+    /// Whether the pointer is over the plan the wheel zooms.
+    fn over_plan(&self) -> bool {
+        match (self.plan, self.pointer) {
+            (Some(r), Some((x, y))) => inside(r, x, y),
+            _ => false,
+        }
+    }
+
+    /// A click at `(x, y)`: a level's row asks for it; a cell picks its
+    /// tile, or lets it go.
+    fn click(&mut self, x: f64, y: f64) -> Option<BoardKey> {
+        if let Some((_, k)) = self.asks.iter().rev().find(|(r, _)| inside(*r, x, y)) {
+            return Some(*k);
+        }
+        let cell = self
+            .tiles
+            .iter()
+            .rev()
+            .find(|(r, _)| inside(*r, x, y))
+            .map(|(_, t)| *t);
+        if let Some(t) = cell {
+            // A second click on the tile picked lets it go.
+            self.picked = if self.picked == Some(t) {
+                None
+            } else {
+                Some(t)
+            };
         }
         None
     }
@@ -3304,10 +3370,11 @@ impl BoardControl {
             .iter()
             .filter_map(|h| h.pick.map(|t| (h.rect, t)))
             .collect();
-        self.levels = d
+        self.plan = d.plan;
+        self.asks = d
             .hits
             .iter()
-            .filter_map(|h| h.level.map(|l| (h.rect, l)))
+            .filter_map(|h| h.ask.map(|k| (h.rect, k)))
             .collect();
         self.regions = regions;
         self.view = f64::from(frame.1);
@@ -3485,6 +3552,11 @@ pub mod fixtures {
         s.decoded_bytes = 2040 * MIB;
         s
     }
+}
+
+/// Whether `(x, y)` is inside the rectangle `r` (left, top, width, height).
+fn inside(r: [f64; 4], x: f64, y: f64) -> bool {
+    x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@ use tuile_core::budget::score::{HeldReport, RingState, RingTile};
 use tuile_core::budget::{Class, ResourceId, CERTAIN};
 
 use crate::budget_board::{
-    finish, srgb, Drawing, Legend, Painter, Swatch, TextCache, DIM, EM, MARGIN, ROW, TEXT,
+    finish, srgb, BoardKey, Drawing, Legend, Painter, Swatch, TextCache, DIM, EM, MARGIN, ROW, TEXT,
 };
 use crate::{Font, Mesh};
 
@@ -50,6 +50,8 @@ pub struct ReservoirEye {
 pub const PLAN_TILES: f64 = 8.5;
 /// The plan's side, points.
 const PLAN: f64 = 440.0;
+/// The plan's side while the legend is folded.
+const PLAN_FOLDED: f64 = 540.0;
 /// The section's width, points.
 const SECTION: f64 = 250.0;
 
@@ -104,6 +106,94 @@ pub fn state_colour(state: RingState, score: u64) -> [f32; 4] {
             score_colour(score)
         }
     }
+}
+
+const EARTH_R: f64 = 6_371_000.0;
+
+/// Where the plan looks: its centre and the half of its side, metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanFrame {
+    pub lon: f64,
+    pub lat: f64,
+    pub half_m: f64,
+}
+
+fn wrap_lon(d: f64) -> f64 {
+    (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+}
+
+/// A footprint point past `reach_m` of the eye, brought back along its ray.
+pub fn capped_footprint(
+    eye: (f64, f64),
+    footprint: &[(f64, f64)],
+    reach_m: Option<f64>,
+) -> Vec<(f64, f64)> {
+    let kx = eye.1.cos().max(0.01) * EARTH_R;
+    footprint
+        .iter()
+        .map(|&(lo, la)| {
+            let (e, n) = (wrap_lon(lo - eye.0) * kx, (la - eye.1) * EARTH_R);
+            let d = e.hypot(n);
+            match reach_m {
+                Some(r) if d > r && d > 0.0 => {
+                    let f = r / d;
+                    (eye.0 + e * f / kx, eye.1 + n * f / EARTH_R)
+                }
+                _ => (lo, la),
+            }
+        })
+        .collect()
+}
+
+/// The framing that holds the eye and the whole footprint (each point past
+/// `reach_m` brought back to it), with a margin for the tiles held around,
+/// and never narrower than `min_half_m`. Zoom and pan (in half-widths of the
+/// zoomed plan) are the person's.
+pub fn frame_plan(
+    eye: (f64, f64),
+    footprint: &[(f64, f64)],
+    reach_m: Option<f64>,
+    min_half_m: f64,
+    zoom: f64,
+    pan: (f64, f64),
+) -> PlanFrame {
+    let kx = eye.1.cos().max(0.01) * EARTH_R;
+    let (mut x0, mut x1, mut y0, mut y1) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for (lo, la) in capped_footprint(eye, footprint, reach_m) {
+        let (e, n) = (wrap_lon(lo - eye.0) * kx, (la - eye.1) * EARTH_R);
+        x0 = x0.min(e);
+        x1 = x1.max(e);
+        y0 = y0.min(n);
+        y1 = y1.max(n);
+    }
+    let half = ((x1 - x0).max(y1 - y0) / 2.0 * 1.12).max(min_half_m) / zoom.clamp(0.05, 200.0);
+    let (ce, cn) = (
+        (x0 + x1) / 2.0 + pan.0 * half,
+        (y0 + y1) / 2.0 + pan.1 * half,
+    );
+    PlanFrame {
+        lon: eye.0 + ce / kx,
+        lat: eye.1 + cn / EARTH_R,
+        half_m: half,
+    }
+}
+
+/// How far from the eye the report draws terrain, metres: the farthest
+/// drawn tile's centre and its half diagonal.
+pub fn drawn_reach_m(report: &HeldReport, eye: (f64, f64)) -> Option<f64> {
+    let kx = eye.1.cos().max(0.01) * EARTH_R;
+    terrain_tiles(report)
+        .into_iter()
+        .filter(|(_, t)| t.state == RingState::Drawn)
+        .map(|((l, x, y), _)| {
+            let (w, s, e, n) = tile_rect(l, x, y);
+            let (cx, cy) = (
+                wrap_lon((w + e) / 2.0 - eye.0) * kx,
+                ((s + n) / 2.0 - eye.1) * EARTH_R,
+            );
+            cx.hypot(cy) + ((e - w) * kx).hypot((n - s) * EARTH_R) / 2.0
+        })
+        .fold(None, |a: Option<f64>, d| Some(a.map_or(d, |a| a.max(d))))
 }
 
 /// How a cell of the plan is painted: its fill and its outline.
@@ -661,7 +751,7 @@ pub fn legend(only: bool) -> Vec<Entry> {
 }
 
 /// What the plan shows of the levels around the selected one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
     /// The selected level; `None`: [`auto_level`].
     pub level: Option<u32>,
@@ -673,6 +763,13 @@ pub struct Options {
     pub span: Option<u32>,
     /// Only the selected level: its drawn tiles and its held ones.
     pub only: bool,
+    /// The plan's zoom on the framing that holds the whole footprint (1:
+    /// that framing), and the shift of its centre, in half-widths of the
+    /// plan, east and north.
+    pub zoom: f64,
+    pub pan: (f64, f64),
+    /// The legend unfolded.
+    pub legend: bool,
 }
 
 impl Default for Options {
@@ -683,6 +780,9 @@ impl Default for Options {
             above: true,
             span: None,
             only: false,
+            zoom: 1.0,
+            pan: (0.0, 0.0),
+            legend: false,
         }
     }
 }
@@ -697,6 +797,15 @@ impl Options {
             std::cmp::Ordering::Equal => true,
             std::cmp::Ordering::Less => self.below && self.span.is_none_or(|s| shown - l <= s),
             std::cmp::Ordering::Greater => self.above && self.span.is_none_or(|s| l - shown <= s),
+        }
+    }
+
+    /// The framing of the whole footprint again (`F`).
+    pub fn reframed(self) -> Options {
+        Options {
+            zoom: 1.0,
+            pan: (0.0, 0.0),
+            ..self
         }
     }
 
@@ -1056,9 +1165,11 @@ pub fn draw(
     p.text(MARGIN, MARGIN + 70.0, &head, EM, text);
 
     // The plan: east right, north up, the eye at the centre.
-    let (cx, cy) = (left + PLAN / 2.0, top + 22.0 + PLAN / 2.0);
+    // The plan takes the room the folded legend leaves.
+    let plan = if opts.legend { PLAN } else { PLAN_FOLDED };
+    let (cx, cy) = (left + plan / 2.0, top + 22.0 + plan / 2.0);
     let (plan_top, plan_left) = (top + 22.0, left);
-    let (lon0, lat0) = eye.map_or_else(
+    let (lon_e, lat_e) = eye.map_or_else(
         || {
             // Without an eye: the centre of the drawn tiles at this level.
             let (mut sx, mut sy, mut n) = (0.0, 0.0, 0.0);
@@ -1078,21 +1189,35 @@ pub fn draw(
         },
         |e| (e.lon, e.lat),
     );
-    const R: f64 = 6_371_000.0;
-    let kx = lat0.cos().max(0.01) * R;
     let (_, s0, _, n0) = tile_rect(shown, 0, 0);
-    let tile_m = (n0 - s0) * R;
-    let half_m = PLAN_TILES * tile_m;
-    let k = (PLAN / 2.0) / half_m;
-    let wrap = |d: f64| {
-        (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
-    };
+    let tile_m = (n0 - s0) * EARTH_R;
+    // The framing holds the whole footprint (to the farthest drawn tile),
+    // the zoom and the shift being the person's.
+    let fr = frame_plan(
+        (lon_e, lat_e),
+        eye.map_or(&[][..], |e| &e.footprint[..]),
+        drawn_reach_m(report, (lon_e, lat_e)).map(|r| r * 1.1 + 500.0),
+        2.5 * tile_m,
+        opts.zoom,
+        opts.pan,
+    );
+    let (lon0, lat0) = (fr.lon, fr.lat);
+    const R: f64 = EARTH_R;
+    let kx = lat0.cos().max(0.01) * R;
+    let k = (plan / 2.0) / fr.half_m;
+    let wrap = wrap_lon;
     let to_px = |lon: f64, lat: f64| (cx + wrap(lon - lon0) * kx * k, cy - (lat - lat0) * R * k);
-    let (lo, hi) = ((plan_left, plan_top), (plan_left + PLAN, plan_top + PLAN));
-    p.rect(plan_left, plan_top, PLAN, PLAN, srgb(0x1A1A1A, 1.0));
+    let (ecx, ecy) = to_px(lon_e, lat_e);
+    let (lo, hi) = ((plan_left, plan_top), (plan_left + plan, plan_top + plan));
+    p.rect(plan_left, plan_top, plan, plan, srgb(0x1A1A1A, 1.0));
     // The grid of the selected level, dark: a cell nothing holds is black.
     let (ex, ey) = tile_at(shown, lon0, lat0);
-    let reach = PLAN_TILES.ceil() as i64 + 1;
+    let tile_px = tile_m * k;
+    let reach = if tile_px < 3.0 {
+        -1
+    } else {
+        (fr.half_m / tile_m).ceil() as i64 + 1
+    };
     let max_x = (2u64 << shown) as i64;
     let max_y = (1u64 << shown) as i64;
     for dy in -reach..=reach {
@@ -1144,28 +1269,31 @@ pub fn draw(
         // A point of the footprint past the plan (the horizon) is held on its
         // edge, along the ray from the eye.
         let inside = |q: (f64, f64)| {
-            let (dx, dy) = (q.0 - cx, q.1 - cy);
-            let t = [
-                if dx.abs() > 1e-9 {
-                    (PLAN / 2.0 - 1.0) / dx.abs()
+            let (dx, dy) = (q.0 - ecx, q.1 - ecy);
+            // Held in the plan, along the ray from the eye, when the
+            // person's zoom put it outside.
+            let lim = |d: f64, c: f64, lo_: f64, hi_: f64| {
+                if d > 1e-9 {
+                    (hi_ - 1.0 - c) / d
+                } else if d < -1e-9 {
+                    (lo_ + 1.0 - c) / d
                 } else {
                     f64::MAX
-                },
-                if dy.abs() > 1e-9 {
-                    (PLAN / 2.0 - 1.0) / dy.abs()
-                } else {
-                    f64::MAX
-                },
-            ]
-            .into_iter()
-            .fold(1.0f64, f64::min);
-            (cx + dx * t, cy + dy * t)
+                }
+            };
+            let t = lim(dx, ecx, lo.0, hi.0)
+                .min(lim(dy, ecy, lo.1, hi.1))
+                .clamp(0.0, 1.0);
+            (ecx + dx * t, ecy + dy * t)
         };
-        let pts: Vec<(f64, f64)> = e
-            .footprint
-            .iter()
-            .map(|&(lo_, la)| inside(to_px(lo_, la)))
-            .collect();
+        let pts: Vec<(f64, f64)> = capped_footprint(
+            (lon_e, lat_e),
+            &e.footprint,
+            drawn_reach_m(report, (lon_e, lat_e)).map(|r| r * 1.1 + 500.0),
+        )
+        .into_iter()
+        .map(|(lo_, la)| inside(to_px(lo_, la)))
+        .collect();
         if pts.len() >= 3 {
             let c = pts.iter().fold((0.0, 0.0), |a, q| {
                 (a.0 + q.0 / pts.len() as f64, a.1 + q.1 / pts.len() as f64)
@@ -1179,18 +1307,18 @@ pub fn draw(
                 pts[pts.len() / 2],
                 pts[pts.len() / 2 + 1..].first().copied().unwrap_or(pts[0]),
             ] {
-                seg(&mut p, (cx, cy), far, 1.0, srgb(EYE, 0.7));
+                seg(&mut p, (ecx, ecy), far, 1.0, srgb(EYE, 0.7));
             }
         }
         let (sn, cs) = e.heading.sin_cos();
-        let pt = |f: f64, s: f64| (cx + sn * f + cs * s, cy - cs * f + sn * s);
+        let pt = |f: f64, s: f64| (ecx + sn * f + cs * s, ecy - cs * f + sn * s);
         p.tri(
             [pt(11.0, 0.0), pt(-6.0, 6.0), pt(-6.0, -6.0)],
             srgb(EYE, 1.0),
         );
     }
     // The section: the chain of tiles under the eye, level by level.
-    let sx = left + PLAN + 24.0;
+    let sx = left + plan + 24.0;
     p.text(
         sx,
         top - 2.0,
@@ -1208,7 +1336,7 @@ pub fn draw(
     let deepest = tiles.keys().map(|k| k.0).max().unwrap_or(shown);
     let mut y = plan_top;
     for l in 0..=deepest {
-        let (x, yy) = tile_at(l, lon0, lat0);
+        let (x, yy) = tile_at(l, lon_e, lat_e);
         let sel = l == shown;
         if sel {
             let a = if opts.only { 0.28 } else { 0.12 };
@@ -1236,12 +1364,19 @@ pub fn draw(
                     EM,
                     dim,
                 );
-                p.hit_level(sx, y, SECTION, ROW, legend_of(t, (l, x, yy)), l);
+                p.hit_ask(
+                    sx,
+                    y,
+                    SECTION,
+                    ROW,
+                    legend_of(t, (l, x, yy)),
+                    BoardKey::Level(l),
+                );
             }
             None => {
                 p.rect(sx + 34.0, y + 1.0, 26.0, ROW - 4.0, srgb(NOT_HELD, 1.0));
                 p.text(sx + 68.0, y, "not held", EM, dim);
-                p.hit_level(
+                p.hit_ask(
                     sx,
                     y,
                     SECTION,
@@ -1250,7 +1385,7 @@ pub fn draw(
                         swatch: Swatch::Fill(srgb(NOT_HELD, 1.0)),
                         text: format!("L{l}: the tile under the eye is not held"),
                     }],
-                    l,
+                    BoardKey::Level(l),
                 );
             }
         }
@@ -1272,7 +1407,7 @@ pub fn draw(
         let levels: std::collections::BTreeSet<u32> = counts.keys().map(|k| k.0).collect();
         p.text(
             left,
-            plan_top + PLAN + 24.0,
+            plan_top + plan + 24.0,
             &format!(
                 "{}the plan lays out {} cells, levels {}–{}: {}",
                 if opts.only {
@@ -1326,13 +1461,40 @@ pub fn draw(
             ),
             None => format!("selected {sl}/{sx_}/{sy_}: not held"),
         };
-        p.text(left, plan_top + PLAN + 6.0, &line, EM, srgb(PICK, 1.0));
+        p.text(left, plan_top + plan + 6.0, &line, EM, srgb(PICK, 1.0));
     }
     // The legend: one entry per colour and mark drawn, by theme; pointing
     // at an entry outlines its cells in the plan.
-    let mut ly = plan_top + PLAN + 42.0;
-    let rows = legend(opts.only);
-    let col_w = (PLAN + 24.0 + SECTION) / 2.0;
+    let mut ly = plan_top + plan + 42.0;
+    let head_w = p.text(
+        left,
+        ly,
+        if opts.legend {
+            "▾ Legend"
+        } else {
+            "▸ Legend"
+        },
+        EM,
+        text,
+    );
+    p.hit_ask(
+        left,
+        ly,
+        head_w.max(90.0),
+        ROW,
+        vec![Legend {
+            swatch: Swatch::None,
+            text: "click or L: unfold or fold the legend".to_owned(),
+        }],
+        BoardKey::Legend,
+    );
+    ly += ROW;
+    let rows = if opts.legend {
+        legend(opts.only)
+    } else {
+        Vec::new()
+    };
+    let col_w = (plan + 24.0 + SECTION) / 2.0;
     let mut y_of = [ly, ly];
     let mut col = 0;
     let mut theme = "";
@@ -1371,7 +1533,14 @@ pub fn draw(
     }
     ly = y_of[0].max(y_of[1]);
     p.grow(left, ly);
-    finish(p, scale)
+    let mut d = finish(p, scale);
+    d.plan = Some([
+        plan_left * scale,
+        plan_top * scale,
+        plan * scale,
+        plan * scale,
+    ]);
+    d
 }
 
 #[cfg(test)]
@@ -1704,7 +1873,10 @@ mod tests {
         let d = draw(
             Some(&r),
             Some(&eye),
-            &Options::default(),
+            &Options {
+                legend: true,
+                ..Options::default()
+            },
             None,
             &mut cache,
             1.0,
@@ -1717,6 +1889,96 @@ mod tests {
                 .any(|h| h.emphasis.len() == 3 && h.lines[0].text == "3 cells in the plan"),
             "the drawn entry outlines the three drawn tiles"
         );
+        // Folded (the default): only the header line of the legend is there;
+        // unfolded: every entry. The plan is wider while it is folded.
+        let folded = draw(
+            Some(&r),
+            Some(&eye),
+            &Options::default(),
+            None,
+            &mut cache,
+            1.0,
+        );
+        assert!(folded.hits.iter().all(|h| h.emphasis.is_empty()));
+        assert_eq!(
+            folded
+                .hits
+                .iter()
+                .filter(|h| h.ask == Some(BoardKey::Legend))
+                .count(),
+            1,
+            "the header unfolds it"
+        );
+        let open = draw(
+            Some(&r),
+            Some(&eye),
+            &Options {
+                legend: true,
+                ..Options::default()
+            },
+            None,
+            &mut cache,
+            1.0,
+        );
+        assert_eq!(
+            open.hits
+                .iter()
+                .filter(|h| h.lines[0].text.ends_with("cells in the plan"))
+                .count(),
+            legend(false).len(),
+            "every entry of the legend"
+        );
+        assert!(folded.plan.unwrap()[2] > open.plan.unwrap()[2]);
+    }
+
+    /// The framing holds the eye and every vertex of a footprint that runs
+    /// far on one side only (the eye at the bottom, a trapezium going up and
+    /// to the right), and a zoom narrows it without losing the way back.
+    #[test]
+    fn the_framing_holds_the_whole_footprint() {
+        let eye: (f64, f64) = (-0.0092, 0.7800);
+        let kx = eye.1.cos() * EARTH_R;
+        let at = |e: f64, n: f64| (eye.0 + e / kx, eye.1 + n / EARTH_R);
+        // 54 km north-north-east, wide at the far end, narrow near the eye.
+        let fp = vec![
+            at(-300.0, 400.0),
+            at(300.0, 400.0),
+            at(30_000.0, 54_000.0),
+            at(-8_000.0, 54_000.0),
+            at(10_000.0, 40_000.0),
+        ];
+        let f = frame_plan(eye, &fp, None, 4_000.0, 1.0, (0.0, 0.0));
+        let fkx = f.lat.cos() * EARTH_R;
+        let inside = |q: (f64, f64)| {
+            let (e, n) = (wrap_lon(q.0 - f.lon) * fkx, (q.1 - f.lat) * EARTH_R);
+            e.abs() <= f.half_m && n.abs() <= f.half_m
+        };
+        assert!(inside(eye), "the eye");
+        assert!(
+            fp.iter().all(|&q| inside(q)),
+            "every vertex of the footprint"
+        );
+        // A point at the horizon is brought back to the farthest drawn tile,
+        // along its ray, and then held too.
+        let far = [at(400_000.0, 400_000.0)];
+        let f2 = frame_plan(eye, &far, Some(60_000.0), 4_000.0, 1.0, (0.0, 0.0));
+        assert!(
+            f2.half_m < 60_000.0 * 1.2,
+            "the horizon does not set the scale"
+        );
+        let c = capped_footprint(eye, &far, Some(60_000.0));
+        let (e, n) = (wrap_lon(c[0].0 - eye.0) * kx, (c[0].1 - eye.1) * EARTH_R);
+        assert!((e.hypot(n) - 60_000.0).abs() < 1.0);
+        // The zoom narrows it; the way back is the same frame.
+        let z = frame_plan(eye, &fp, None, 4_000.0, 4.0, (0.0, 0.0));
+        assert!((z.half_m * 4.0 - f.half_m).abs() < 1e-6);
+        assert_eq!(Options::default().reframed(), Options::default());
+        let moved = Options {
+            zoom: 3.0,
+            pan: (5.0, 7.0),
+            ..Options::default()
+        };
+        assert_eq!(moved.reframed(), Options::default());
     }
 
     /// No entry is cut off, and none says "ring".

@@ -124,7 +124,7 @@ impl App {
                 self.reconfigure_the_prediction();
             }
             Command::BudgetLine(on) => self.views.budget_line = on,
-            Command::BudgetWindow(ask) => self.budget_window.ask(ask),
+            Command::BudgetWindow(ask) => self.ask_budget_window(ask),
             Command::Diagnostic(view) => {
                 let view = view % DIAGNOSTICS.len();
                 if self.views.diagnostic != view {
@@ -288,11 +288,17 @@ impl App {
                 profiling: tuile_telemetry::profiling_on(),
                 budget_line: self.views.budget_line,
                 budget_spec: self.budget_ask.kind,
-                budget_window: self.budget_window.shown(),
-                budget_window_cumulative: self.budget_window.cumulative(),
-                budget_window_tables: self.budget_window.tables(),
-                budget_window_issues: self.budget_window.issues_only(),
-                budget_window_reservoir: self.budget_window.reservoir(),
+                budget_window: self.panels[super::budget_screen::BOARD].window.shown(),
+                budget_window_cumulative: self.panels[super::budget_screen::BOARD]
+                    .window
+                    .cumulative(),
+                budget_window_tables: self.panels[super::budget_screen::BOARD].window.tables(),
+                budget_window_issues: self.panels[super::budget_screen::BOARD]
+                    .window
+                    .issues_only(),
+                budget_window_reservoir: self.panels[super::budget_screen::RESERVOIR]
+                    .window
+                    .shown(),
                 compressed: self.imagery_compression != tuile_wgpu::ImageryCompression::Off,
                 lit: self.views.lighting.is_on(),
             },
@@ -329,11 +335,13 @@ impl App {
             tilesets: self.tilesets.bits(),
             budget_line: self.views.budget_line,
             budget_spec: self.budget_ask.kind,
-            budget_window: self.budget_window.shown(),
-            budget_window_cumulative: self.budget_window.cumulative(),
-            budget_window_tables: self.budget_window.tables(),
-            budget_window_issues: self.budget_window.issues_only(),
-            budget_window_reservoir: self.budget_window.reservoir(),
+            budget_window: self.panels[super::budget_screen::BOARD].window.shown(),
+            budget_window_cumulative: self.panels[super::budget_screen::BOARD].window.cumulative(),
+            budget_window_tables: self.panels[super::budget_screen::BOARD].window.tables(),
+            budget_window_issues: self.panels[super::budget_screen::BOARD]
+                .window
+                .issues_only(),
+            budget_window_reservoir: self.panels[super::budget_screen::RESERVOIR].window.shown(),
             compression: self.imagery_compression,
             lighting: self.views.lighting,
             ..Snapshot::of(&self.controller, size)

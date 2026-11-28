@@ -313,8 +313,15 @@ fn on_click(
                 // browser opens one only from a gesture's handler: this
                 // one. The viewer finds it open on its next turn.
                 if let Command::BudgetWindow(window) = &command {
-                    if *window != crate::steer::WindowAsk::Show(false) {
-                        super::popup::open((1_000.0, 600.0));
+                    use crate::steer::WindowAsk as A;
+                    let (k, closing) = match window {
+                        A::Reservoir(on) => (1, !on),
+                        A::ReservoirLevel(_) => (1, false),
+                        A::Show(on) => (0, !on),
+                        _ => (0, false),
+                    };
+                    if !closing {
+                        super::popup::open(k, (1_000.0, 600.0));
                     }
                 }
                 crate::desktop::queue(Request::Do(command));

@@ -951,7 +951,13 @@ impl Headless {
     /// desktop it is a window of its own — never over the eye's picture.
     /// Tightly packed RGBA8, sRGB, and its size; none while it is closed.
     pub fn budget_window(&self) -> Option<(&[u8], (u32, u32))> {
-        self.app.budget_window_picture()
+        self.app.budget_window_picture(0)
+    }
+
+    /// The reservoir's window's last picture, as [`Self::budget_window`] for
+    /// the board's: a window of its own, apart.
+    pub fn reservoir_window(&self) -> Option<(&[u8], (u32, u32))> {
+        self.app.budget_window_picture(1)
     }
 
     /// Each eye's camera, as the last frame drew it — what its picture is

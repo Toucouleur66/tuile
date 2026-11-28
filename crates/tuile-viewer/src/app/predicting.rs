@@ -160,9 +160,11 @@ impl App {
             coast,
         };
         let ahead = views_ahead(&mut self.predicting.predictor, t, &camera, &futures);
-        if self.budget_window.shown() {
+        if self.panels[super::budget_screen::BOARD].window.shown() {
             let rows = self.prediction_rows();
-            self.budget_window.set_prediction(rows);
+            self.panels[super::budget_screen::BOARD]
+                .window
+                .set_prediction(rows);
         }
         if ahead.is_empty() && !self.predicting.sent_some {
             return;
