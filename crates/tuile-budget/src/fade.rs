@@ -18,7 +18,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::decisions::{Drapes, DrawSet, Underlay};
+use smallvec::SmallVec;
+
+use crate::decisions::{DrapeChoice, DrawSet, Underlay};
 use crate::imagery::UvTransform;
 use crate::types::{LayerId, Micros, ResourceId};
 
@@ -38,8 +40,10 @@ struct Entry {
 /// One drawn mesh's stack for one layer.
 #[derive(Clone, Debug, PartialEq)]
 struct Stack {
-    /// Under the top, bottom first: never empty while kept.
-    under: Vec<Entry>,
+    /// Under the top, bottom first: never empty while kept. In place: a
+    /// stack holds at most a bottom and [`MAX_FADING`] drapes, one more
+    /// for the instant a drape goes on top of a full one.
+    under: SmallVec<[Entry; MAX_FADING + 1]>,
     /// The top: the drape the mesh wears for the layer.
     top: ResourceId,
     /// When the top went on.
@@ -77,9 +81,9 @@ pub(crate) struct Fades {
     /// The drapes under a top, and how many stacks hold each: kept from
     /// eviction while in one.
     held: BTreeMap<ResourceId, u32>,
-    /// The meshes whose drawn item changed this step, each with the drapes
-    /// it wore before: where a fade may start.
-    changed: Vec<(ResourceId, Drapes)>,
+    /// The drapes drawn meshes wore that this step's items replace, for
+    /// the same layer: where a fade may start.
+    changed: Vec<(ResourceId, DrapeChoice)>,
 }
 
 /// What one step did to the stacks, for its statistics.
@@ -92,8 +96,9 @@ pub(crate) struct FadeStep {
 }
 
 impl Fades {
-    /// `mesh`'s drawn item changed this step; it wore `was` before.
-    pub fn note(&mut self, mesh: ResourceId, was: Drapes) {
+    /// `mesh`'s drawn item no longer wears `was`: another drape replaces
+    /// it for its layer this step.
+    pub fn note(&mut self, mesh: ResourceId, was: DrapeChoice) {
         self.changed.push((mesh, was));
     }
 
@@ -135,68 +140,58 @@ impl Fades {
             return out;
         }
         let mut changed = std::mem::take(&mut self.changed);
-        // A mesh changed twice in a step: its first old item is the one it
+        // A drape replaced twice in a step: the first note is the drape it
         // wore. Sorted, so the order of the stacks touched is the meshes'.
-        changed.sort_by_key(|c| c.0);
-        changed.dedup_by_key(|c| c.0);
-        for (mesh, was) in &changed {
-            let now_worn: Drapes = worn(*mesh)
-                .map(|d| d.copied().collect())
-                .unwrap_or_default();
-            // A layer the mesh no longer wears takes its stack with it.
-            let layers: Vec<LayerId> = self
-                .stacks
-                .range((*mesh, LayerId(0))..=(*mesh, LayerId(u16::MAX)))
-                .map(|(k, _)| k.1)
-                .filter(|l| !now_worn.iter().any(|d| d.layer == *l))
-                .collect();
-            for l in layers {
-                self.stacks.remove(&(*mesh, l));
+        changed.sort_by_key(|(m, was)| (*m, was.layer));
+        changed.dedup_by_key(|(m, was)| (*m, was.layer));
+        for (mesh, old) in &changed {
+            // A layer the mesh no longer wears is no fade: its stack, if
+            // any, goes with the check of the tops below.
+            let Some(c) = worn(*mesh)
+                .and_then(|mut d| d.find(|c| c.layer == old.layer))
+                .copied()
+            else {
+                continue;
+            };
+            if old.resource == c.resource && same_uv(old.uv, c.uv) {
+                continue;
             }
-            for c in &now_worn {
-                let Some(old) = was.iter().find(|o| o.layer == c.layer) else {
-                    continue;
-                };
-                if old.resource == c.resource && same_uv(old.uv, c.uv) {
-                    continue;
-                }
-                let key = (*mesh, c.layer);
-                let off = Entry {
-                    drape: Underlay {
-                        mesh: *mesh,
-                        layer: c.layer,
-                        resource: old.resource,
-                        level: old.level,
-                        uv: old.uv,
-                    },
-                    since: Micros::ZERO,
-                };
-                match self.stacks.get_mut(&key) {
-                    // A drape over a fade: on top of the stack as it is.
-                    Some(st) => {
-                        st.under.push(Entry {
-                            since: st.since,
-                            ..off
-                        });
-                        st.top = c.resource;
-                        st.since = now;
-                        if st.under.len() > MAX_FADING {
-                            st.under.remove(0);
-                        }
+            let key = (*mesh, c.layer);
+            let off = Entry {
+                drape: Underlay {
+                    mesh: *mesh,
+                    layer: c.layer,
+                    resource: old.resource,
+                    level: old.level,
+                    uv: old.uv,
+                },
+                since: Micros::ZERO,
+            };
+            match self.stacks.get_mut(&key) {
+                // A drape over a fade: on top of the stack as it is.
+                Some(st) => {
+                    st.under.push(Entry {
+                        since: st.since,
+                        ..off
+                    });
+                    st.top = c.resource;
+                    st.since = now;
+                    if st.under.len() > MAX_FADING {
+                        st.under.remove(0);
                     }
-                    None if !pressed && drawable(old.resource) => {
-                        self.stacks.insert(
-                            key,
-                            Stack {
-                                under: vec![off],
-                                top: c.resource,
-                                since: now,
-                            },
-                        );
-                        out.started += 1;
-                    }
-                    None => {}
                 }
+                None if !pressed && drawable(old.resource) => {
+                    self.stacks.insert(
+                        key,
+                        Stack {
+                            under: smallvec::smallvec![off],
+                            top: c.resource,
+                            since: now,
+                        },
+                    );
+                    out.started += 1;
+                }
+                None => {}
             }
         }
         changed.clear();
@@ -239,7 +234,7 @@ impl Fades {
 }
 
 /// Whether two uv transforms are the same, bit for bit.
-fn same_uv(a: UvTransform, b: UvTransform) -> bool {
+pub(crate) fn same_uv(a: UvTransform, b: UvTransform) -> bool {
     a.scale.map(f64::to_bits) == b.scale.map(f64::to_bits)
         && a.offset.map(f64::to_bits) == b.offset.map(f64::to_bits)
 }
@@ -279,7 +274,7 @@ mod tests {
     /// One step of a mesh that wore `was` and wears `now_worn`.
     fn step(f: &mut Fades, now: u64, was: Option<u32>, wears: u32, pressed: bool) -> FadeStep {
         if let Some(w) = was {
-            f.note(mesh(), [choice(w)].into_iter().collect());
+            f.note(mesh(), choice(w));
         }
         let worn = [choice(wears)];
         f.step(

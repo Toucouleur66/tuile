@@ -1681,12 +1681,19 @@ impl Budget {
         if same {
             return;
         }
-        // What it wore: where the crossfade may start (`fade`).
-        self.fades.note(
-            m,
-            old.map(|o| o.drapes().copied().collect())
-                .unwrap_or_default(),
-        );
+        // A drape it wore that the new item replaces, for the same layer:
+        // where the crossfade may start (`fade`). Only the drapes that
+        // changed, so the bookkeeping is the transitions', not the items'.
+        if let (Some(o), Some(b), Some(_)) = (old, &l.built, stats) {
+            for was in o.drapes() {
+                let replaced = b.drape(was.layer).is_some_and(|now| {
+                    now.resource != was.resource || !crate::fade::same_uv(now.uv, was.uv)
+                });
+                if replaced {
+                    self.fades.note(m, *was);
+                }
+            }
+        }
         let new = match (stats, &l.built) {
             (Some(st), Some(b)) => Some(Item::of(b, st)),
             _ => None,
