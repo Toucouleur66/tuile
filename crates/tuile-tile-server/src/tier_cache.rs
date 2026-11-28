@@ -477,6 +477,39 @@ mod tests {
         );
     }
 
+    /// A reader that waits for a tier's permit is on the process's waits,
+    /// by the tier, for as long as it waits.
+    #[tokio::test]
+    async fn a_reader_waiting_for_a_permit_is_seen_waiting() {
+        let cache = Arc::new(TierCache::new(TierCacheConfig {
+            in_flight: 1,
+            ..TierCacheConfig::default()
+        }));
+        let held = cache.permit("global").await;
+        let waiter = {
+            let cache = Arc::clone(&cache);
+            tokio::spawn(async move { cache.permit("global").await })
+        };
+        let seen = loop {
+            let sites = crate::waits::waits().snapshot();
+            if let Some(s) = sites.into_iter().find(|s| s.site == "tier.permit") {
+                break s;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(seen.waiting, 1);
+        assert_eq!(seen.oldest_detail, "global");
+        drop(held);
+        drop(waiter.await.unwrap());
+        assert!(
+            crate::waits::waits()
+                .snapshot()
+                .iter()
+                .all(|s| s.site != "tier.permit"),
+            "the wait is closed once the permit is given"
+        );
+    }
+
     #[test]
     fn a_request_is_given_time_for_its_bytes() {
         let c = TierCacheConfig::default();

@@ -2844,6 +2844,31 @@ pub(crate) mod tests {
         );
     }
 
+    /// What a frame does is on the progress while it resolves, and the lane is
+    /// free again once it has: a supervisor that asks mid-frame gets the
+    /// counters of the selection, and one that asks after gets no stale phase.
+    #[test]
+    fn a_resolved_frame_leaves_its_counters_and_no_phase_behind() {
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut session = Session::new(
+            Box::new(TwoTiles),
+            Arc::new(CountingLoader(loads)),
+            SessionConfig::default(),
+        )
+        .expect("session");
+        crate::progress::progress().begin_frame(7, 0, 1);
+        session.frame(vec![a_view()]).expect("frame");
+        let snap = crate::progress::snapshot();
+        assert_eq!(snap.frame, Some(7));
+        assert_eq!(snap.frames_done, 1);
+        assert!(snap.messages > 0, "the pump took messages in");
+        assert!(snap.visited > 0, "the selection's visits are kept");
+        assert_eq!(snap.max_visits, u64::from(SessionConfig::default().traversal.max_visits));
+        assert!(snap.resident > 0);
+        assert_eq!(snap.lanes[0].phase, "idle", "the lane is free once the frame is");
+        assert!(snap.waits.iter().all(|w| !w.site.starts_with("converge")), "{snap}");
+    }
+
     /// The fix for sixty seconds a frame: a tile whose drape has already been
     /// baked and encoded is not composed again, and the second frame hands out
     /// the very same bytes rather than an identical copy.
