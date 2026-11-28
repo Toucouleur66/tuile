@@ -27,7 +27,9 @@ use std::time::Instant;
 
 use tuile_pack::{BakedTile, PackWriter, TextureFormat};
 
+use crate::progress::{Lane, Phase};
 use crate::{Frame, GlobeConfig, HeldDrape, Session, TileGeometry};
+use tuile_tile_server::waits::waiting;
 
 /// Where the poses of a bake come from, one frame at a time.
 pub trait PoseSource {
@@ -247,8 +249,14 @@ pub fn bake_frames(
         // written: the writer's index, ahead of it.
         let mut will_hold: HashSet<(u64, u64)> = HashSet::new();
         for number in job.first..=job.last {
+            let progress = crate::progress::progress();
+            progress.begin_frame(number, (number - job.first) as usize, frames);
+            progress.enter(Lane::Main, Phase::Pose);
             let posing = Instant::now();
-            let pose = source.pose(number, session);
+            let pose = {
+                let _waiting = waiting("bake.pose", format!("frame {number}"));
+                source.pose(number, session)
+            };
             let pose_in = posing.elapsed();
             metrics.pose_seconds.record(pose_in);
             let pose = match pose {
@@ -260,7 +268,9 @@ pub fn bake_frames(
             };
             // The frames after it, announced while it converges.
             let index = (number - job.first) as usize;
+            progress.set_position(pose.position);
             if let Some(coming) = crate::session::announced(index, frames) {
+                progress.enter(Lane::Main, Phase::Announce);
                 let at = |i: usize| job.first + i as u32;
                 let coming: Vec<_> = source
                     .ahead(at(coming.start)..at(coming.end))
@@ -311,7 +321,13 @@ pub fn bake_frames(
             };
             poses.push(pose);
             // A slot, or wait for the writer to free one.
-            if slot.send(()).is_err() {
+            progress.enter(Lane::Main, Phase::WriteSlot);
+            let slot_sent = {
+                let _waiting = waiting("bake.write-slot", format!("frame {number}"));
+                slot.send(())
+            };
+            progress.enter(Lane::Main, Phase::Idle);
+            if slot_sent.is_err() {
                 break;
             }
             let ready = ready.clone();
@@ -347,9 +363,13 @@ pub fn bake_frames(
         }
         drop(ready);
         drop(slot);
-        let writer = writer
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        crate::progress::progress().enter(Lane::Main, Phase::WriterJoin);
+        let writer = {
+            let _waiting = waiting("bake.writer-join", format!("{frames} frames"));
+            writer
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        };
         (writer, failed)
     });
     if let Some(failed) = failed {
@@ -362,9 +382,12 @@ pub fn bake_frames(
         SceneName::OfPoses { settings } => digest_of_scene(&poses, job.viewport, settings),
     };
     writer.set_scene_digest(scene.clone());
+    crate::progress::progress().enter(Lane::Main, Phase::FinishPack);
     let bytes = writer
         .finish_to(job.out)
-        .map_err(|e| format!("writing {}: {e}", job.out.display()))?;
+        .map_err(|e| format!("writing {}: {e}", job.out.display()));
+    crate::progress::progress().enter(Lane::Main, Phase::Idle);
+    let bytes = bytes?;
     tracing::info!(
         scene,
         culling = job.culling,
@@ -392,9 +415,12 @@ fn write_in_order(
     let mut writer: Option<PackWriter> = None;
     let mut waiting: BTreeMap<u32, Ready> = BTreeMap::new();
     let mut next = job.first;
+    let progress = crate::progress::progress();
+    progress.enter(Lane::Writer, Phase::WriterWait);
     for ready in readied {
         waiting.insert(ready.number, ready);
         while let Some(ready) = waiting.remove(&next) {
+            progress.enter(Lane::Writer, Phase::Writing);
             let entries = ready
                 .entries
                 .map_err(|e| format!("frame {}: {e}", ready.number))?;
@@ -453,7 +479,9 @@ fn write_in_order(
             written();
             next += 1;
         }
+        progress.enter(Lane::Writer, Phase::WriterWait);
     }
+    progress.enter(Lane::Writer, Phase::Idle);
     // Every frame selected was made ready, or the bake stopped short of
     // one and says why elsewhere: one left waiting is a frame lost.
     if let Some(number) = waiting.keys().next() {

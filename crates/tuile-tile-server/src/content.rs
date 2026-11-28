@@ -121,6 +121,7 @@ impl ContentStore for StoreContent {
     /// nothing is purged.
     async fn get(&self, key: &str) -> Option<Bytes> {
         let (layer, z, x, y) = parse(key)?;
+        let _waiting = crate::waits::waiting("tile.read", key);
         let found = self.stored(key, (layer, z, x, y)).await?;
         if !is_absent(&found) && self.store.is_known_empty_tile(layer, &found) {
             crate::store::empty_tile_seen(layer, "read");

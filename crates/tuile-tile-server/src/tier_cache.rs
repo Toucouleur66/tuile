@@ -385,6 +385,7 @@ impl TierCache {
                 metrics::counter!("tuile_tiles_tier_cap_waits_total", "tier" => tier.to_string())
                     .increment(1);
                 let began = Instant::now();
+                let _waiting = crate::waits::waiting("tier.permit", tier);
                 let p = cap
                     .acquire_owned()
                     .await
@@ -412,6 +413,7 @@ impl TierCache {
         request: impl Future<Output = object_store::Result<T>>,
     ) -> object_store::Result<T> {
         let _in_flight = self.permit(tier).await;
+        let _waiting = crate::waits::waiting("tier.request", tier);
         let deadline = self.config.deadline(bytes);
         match tokio::time::timeout(deadline, request).await {
             Ok(answer) => answer,

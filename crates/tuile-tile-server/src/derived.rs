@@ -386,11 +386,13 @@ impl Upstream for ParentLayer {
         };
         // The bound on builds, and so on what they ask of the source at once.
         let asked = Instant::now();
+        let waiting = crate::waits::waiting("derived.build-permit", format!("{}/{level}/{x}/{y}", self.layer));
         let _permit = self
             .builds
             .acquire()
             .await
             .map_err(|_| UpstreamError(format!("{}: closed", self.layer)))?;
+        drop(waiting);
         metrics::histogram!("tuile_derived_build_wait_seconds", "layer" => self.layer.clone())
             .record(asked.elapsed().as_secs_f64());
         let _counted = InFlight::new(&self.layer);
