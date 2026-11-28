@@ -53,7 +53,7 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use super::decisions::{DrapeChoice, DrawItem, DrawSet, Role};
 use super::engine::{
-    DrapeLevel, ItemBufs, ItemStats, Reach, TileSelection, Want, DRAPES, MESH, PLACE, WORN,
+    DrapeLevel, ItemBufs, ItemStats, Job, Reach, TileSelection, Want, DRAPES, MESH, PLACE, WORN,
 };
 use super::held::{geometric_children, geometric_parent, morton, Morton};
 use super::need::Membership;
@@ -2519,6 +2519,16 @@ impl Budget {
                 (Some(w), Some(e)) => self.job_of_at(r, w, now, e),
                 _ => (None, None),
             };
+            // The queue's clock (`timings`), for the measures only.
+            match (job, w) {
+                (Some(Job::Load), Some(w)) => self.queue_clock.ranked(
+                    now,
+                    r,
+                    w.class,
+                    super::stats::prefetch_index(Some(w.urgency)) == 0,
+                ),
+                _ => self.queue_clock.left(&r),
+            }
             let flying = w.is_some_and(|w| w.urgency <= Urgency::Drape)
                 && e.flatten()
                     .is_some_and(|s| self.arena.has_transit(s) || self.arena.loading(s));

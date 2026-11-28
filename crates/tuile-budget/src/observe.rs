@@ -564,6 +564,11 @@ pub struct BudgetSignals {
     /// span, µs: a rate per second.
     pub waits_recent: [u64; 3],
     pub waits_recent_micros: u64,
+    /// Where a load's time goes and how fast the need arrives
+    /// (`crate::timings`): `load_queue_ms`, `load_service_ms`,
+    /// `load_upload_ms`, `load_arrivals_total`, `load_aborted_total`,
+    /// `need_arrivals_peak_per_s`, `need_in_system_peak`. Boxed: it is large.
+    pub timings: Box<crate::timings::TimingTotals>,
     /// `exchange_threshold`: λ, the score at the memory boundary since
     /// the last publish — the highest score released to make room or keep
     /// the target (sweep, pressure, admission, swap): what is held under it
@@ -671,6 +676,8 @@ pub mod labels {
     pub const SIDE: [&str; 4] = ["preload", "evict", "held", "decoded"];
     /// `term` of the score.
     pub const TERM: [&str; 5] = crate::score::TERM_LABELS;
+    /// `le` of the loads' histograms (`crate::timings`).
+    pub const LE: [&str; super::LATENCY_BUCKETS] = crate::timings::LE;
     /// `kind` of `waits_total`, `wait_p50_ms`, `wait_p95_ms`.
     pub const WAIT_KIND: [&str; 3] = crate::waits::WAIT_KINDS;
     /// `reason` of `blocked_tiles` and `blocked_oldest_seconds`.
@@ -1216,7 +1223,104 @@ impl BudgetSignals {
             self.rejected_inputs_total as f64,
         ));
         self.score_series(&mut out);
+        self.timing_series(&mut out);
         out
+    }
+
+    /// The loads' times (`crate::timings`): per class and level, the three
+    /// waits as cumulative buckets (`_bucket{le}`, to the last bucket that
+    /// holds a wait, then `+Inf`), their count and their sum in ms; and the
+    /// arrivals. A cell appears from its first wait on.
+    fn timing_series(&self, out: &mut Vec<Series>) {
+        use crate::timings::{ByClassLevel, LE};
+        let t = &*self.timings;
+        let stages: [(&ByClassLevel, [&'static str; 3], &'static str, &[&'static str; 2]); 3] = [
+            (
+                &t.queue,
+                ["load_queue_ms_bucket", "load_queue_ms_count", "load_queue_ms_sum"],
+                "kind",
+                &labels::LOAD_KIND,
+            ),
+            (
+                &t.service,
+                [
+                    "load_service_ms_bucket",
+                    "load_service_ms_count",
+                    "load_service_ms_sum",
+                ],
+                "source",
+                &labels::SOURCE,
+            ),
+            (
+                &t.upload,
+                [
+                    "load_upload_ms_bucket",
+                    "load_upload_ms_count",
+                    "load_upload_ms_sum",
+                ],
+                "kind",
+                &labels::LOAD_KIND,
+            ),
+        ];
+        for (by, [bucket, count, sum], axis, names) in stages {
+            for c in Class::ALL {
+                for (l, per) in by[c].iter().enumerate() {
+                    for (k, h) in per.iter().enumerate() {
+                        let n = h.count();
+                        if n == 0 {
+                            continue;
+                        }
+                        let at = |le: &'static str| {
+                            vec![
+                                ("class", labels::class(c)),
+                                ("level", labels::LEVEL[l]),
+                                (axis, names[k]),
+                                ("le", le),
+                            ]
+                        };
+                        let last = h.buckets.iter().rposition(|b| *b > 0).unwrap_or(0);
+                        let mut cum = 0u64;
+                        for (i, b) in h.buckets.iter().enumerate().take(last + 1) {
+                            cum += b;
+                            if i < LE.len() - 1 {
+                                out.push((bucket, at(LE[i]), cum as f64));
+                            }
+                        }
+                        out.push((bucket, at("+Inf"), n as f64));
+                        let mut plain = at("");
+                        plain.pop();
+                        out.push((count, plain.clone(), n as f64));
+                        out.push((sum, plain, (h.sum_micros / 1_000) as f64));
+                    }
+                }
+            }
+        }
+        for (k, kind) in labels::LOAD_KIND.iter().enumerate() {
+            for c in Class::ALL {
+                out.push((
+                    "load_arrivals_total",
+                    vec![("class", labels::class(c)), ("kind", kind)],
+                    t.arrivals[k][c] as f64,
+                ));
+                out.push((
+                    "load_aborted_total",
+                    vec![("class", labels::class(c)), ("kind", kind)],
+                    t.aborted[k][c] as f64,
+                ));
+            }
+        }
+        for c in Class::ALL {
+            out.push((
+                "need_arrivals_peak_per_s",
+                vec![("class", labels::class(c))],
+                f64::from(t.need_arrivals_peak[c]),
+            ));
+            out.push((
+                "need_in_system_peak",
+                vec![("class", labels::class(c))],
+                f64::from(t.need_in_system_peak[c]),
+            ));
+        }
     }
 
     /// The progressive score's series
@@ -1428,6 +1532,8 @@ pub struct BudgetMeter {
     violations: Violations,
     /// The present need's waits, followed (`crate::waits`).
     waits: crate::waits::WaitTracker,
+    /// The loads' times, followed (`crate::timings`).
+    timing: crate::timings::TimingTracker,
 }
 
 /// The meter's per-step buffers.
@@ -1497,6 +1603,7 @@ impl BudgetMeter {
         self.s.score_lambda = None;
         self.s.waits_recent = [0; 3];
         self.s.waits_recent_micros = 0;
+        self.s.timings.publish();
         self.s.score_events.clear();
         s
     }
@@ -1832,6 +1939,7 @@ impl BudgetObserver for BudgetMeter {
             &mut s.waits,
             &mut s.waits_recent,
         );
+        self.timing.step(r.now, r.events, d, &mut s.timings);
         let drawn = &x.drawn;
         let parents = &x.parents;
         x.swapped.clear();

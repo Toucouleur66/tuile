@@ -37,6 +37,7 @@ mod state;
 pub mod stats;
 mod sweep;
 pub mod tier;
+pub mod timings;
 pub mod tiers;
 pub mod tile_id;
 pub mod types;
@@ -320,6 +321,9 @@ pub struct Budget {
     held_last: sorted::SortedMap<TileId, ()>,
     /// Resources ranked last step (their urgency is cleared next step).
     ranked_last: Vec<ResourceId>,
+    /// When each resource ranked for a load first was: statistics only,
+    /// read by no decision (`timings`).
+    queue_clock: timings::QueueClock,
     /// Steps taken, for the amortised prune.
     steps: u64,
     /// The level the view needs at its nearest point, as the last placed
@@ -415,6 +419,7 @@ impl Budget {
             now: Micros::ZERO,
             held_last: Default::default(),
             ranked_last: Vec::new(),
+            queue_clock: Default::default(),
             steps: 0,
             need_level: None,
             places: 0,

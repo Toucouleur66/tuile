@@ -212,6 +212,10 @@ pub struct Decisions {
     /// what the budget window, the score metrics and the log records read.
     /// Statistics: out of [`Decisions::digest`].
     pub scores: Vec<crate::score::ScoreEvent>,
+    /// How long each load started waited in the queue, and the resources
+    /// newly ranked for a load (`docs/explorations/budget-preload-by-expected-value.md`,
+    /// M1). Statistics: out of [`Decisions::digest`], read by no decision.
+    pub timings: crate::timings::Timings,
 }
 
 impl Decisions {
@@ -233,6 +237,7 @@ impl Decisions {
         self.fatal = None;
         self.stats = BudgetStats::default();
         self.scores.clear();
+        self.timings.clear();
     }
 
     /// The relaxation as a factor on the SSE threshold.
