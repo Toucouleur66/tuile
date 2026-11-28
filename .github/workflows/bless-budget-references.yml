@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+#
+# Records the budget's references again from a branch, on demand (Actions >
+# bless-budget-references > Run workflow, or
+# `gh workflow run bless-budget-references.yml -f ref=<branch>`): the
+# reference digest (`crates/tuile-budget/tests/reference/recorded.txt`,
+# `TUILE_BLESS_REFERENCE=1`) and the simulation's goldens and ratchets
+# (`TUILE_BLESS_BUDGET=1`), on the stack of the CI's `budget-sim` job.
+#
+# It commits nothing. What it recorded is an artifact: `changes.patch` (to
+# `git apply` at the commit it ran on, named in `commit.txt`), the files it
+# changed, the run's log and the failures it printed. A re-recorded reference
+# is a deliberate change of behaviour: whoever applies the patch reads its
+# diff and commits it with the reason.
+name: bless-budget-references
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch or commit to record the references from
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  bless:
+    runs-on: tuile-linux
+    env:
+      PROPTEST_CASES: 10000
+      TUILE_BLESS_REFERENCE: "1"
+      TUILE_BLESS_BUDGET: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/linux-host
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          cache-bin: false
+          cache-on-failure: true
+          save-if: false
+      - if: env.TUILE_CI_IMAGE != '1'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.148
+      # Every run writes its lines under $TMPDIR (tests/reference/mod.rs,
+      # `parts_dir`); a failing test records nothing, so its key is missing
+      # from the file until it passes. The suites' failures do not stop the
+      # recording: they are what the log is for.
+      - name: Record
+        run: |
+          mkdir -p "$RUNNER_TEMP/parts" "$RUNNER_TEMP/out"
+          git rev-parse HEAD > "$RUNNER_TEMP/out/commit.txt"
+          set +e
+          TMPDIR="$RUNNER_TEMP/parts" cargo nextest run --profile ci --cargo-profile release \
+            -p tuile-budget --test budget_sim --test budget_properties \
+            > "$RUNNER_TEMP/out/record.log" 2>&1
+          echo "$?" > "$RUNNER_TEMP/out/record.exit"
+          TMPDIR="$RUNNER_TEMP/parts" cargo nextest run --profile ci --cargo-profile release \
+            -p tuile-budget --test budget_sim --run-ignored only \
+            -E 'test(=assemble_the_recorded_reference)' \
+            > "$RUNNER_TEMP/out/assemble.log" 2>&1
+          echo "$?" > "$RUNNER_TEMP/out/assemble.exit"
+          grep -E "FAIL \[|panicked at|^  *(left|right):|diverge|golden|ratchet" \
+            "$RUNNER_TEMP/out/record.log" > "$RUNNER_TEMP/out/failures.txt"
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/out/changes.patch"
+          git diff --cached --stat > "$RUNNER_TEMP/out/changes.stat"
+          git diff --cached --name-only | while IFS= read -r f; do
+            mkdir -p "$RUNNER_TEMP/out/files/$(dirname "$f")"
+            cp "$f" "$RUNNER_TEMP/out/files/$f"
+          done
+          cat "$RUNNER_TEMP/out/changes.stat"
+          echo "record exit $(cat "$RUNNER_TEMP/out/record.exit"), assemble exit $(cat "$RUNNER_TEMP/out/assemble.exit")"
+          test "$(cat "$RUNNER_TEMP/out/assemble.exit")" = 0
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: budget-references
+          path: ${{ runner.temp }}/out
+      - if: always()
+        uses: ./.github/actions/sccache-stats
