@@ -340,6 +340,7 @@ impl ArchiveCache {
         let large = bytes >= LARGE_ARCHIVE_BYTES;
         let _small = (!large).then(|| SmallCopy::new(&self.small));
         let _permit = if large {
+            let _waiting = crate::waits::waiting("disk.large-permit", key);
             let permit = self
                 .large_permits
                 .acquire()
@@ -350,6 +351,7 @@ impl ArchiveCache {
             let _ = quiet.wait_for(|n| *n == 0).await;
             permit
         } else {
+            let _waiting = crate::waits::waiting("disk.permit", key);
             self.permits
                 .acquire()
                 .await

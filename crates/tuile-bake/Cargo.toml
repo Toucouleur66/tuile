@@ -38,6 +38,8 @@ profiling = ["dep:pprof", "dep:tikv-jemallocator", "dep:jemalloc_pprof"]
 libm = { workspace = true }
 glam = { workspace = true }
 tracing = { workspace = true }
+# The phase and wait gauges of a bake, on the facade the engine's metrics use.
+metrics = "0.24"
 tracing-subscriber = { workspace = true }
 # The session, the globe, and the sources behind it. This is the one place that
 # holds an ion token in the whole split pipeline.

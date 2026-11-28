@@ -385,6 +385,7 @@ impl TierCache {
                 metrics::counter!("tuile_tiles_tier_cap_waits_total", "tier" => tier.to_string())
                     .increment(1);
                 let began = Instant::now();
+                let _waiting = crate::waits::waiting("tier.permit", tier);
                 let p = cap
                     .acquire_owned()
                     .await
@@ -412,6 +413,7 @@ impl TierCache {
         request: impl Future<Output = object_store::Result<T>>,
     ) -> object_store::Result<T> {
         let _in_flight = self.permit(tier).await;
+        let _waiting = crate::waits::waiting("tier.request", tier);
         let deadline = self.config.deadline(bytes);
         match tokio::time::timeout(deadline, request).await {
             Ok(answer) => answer,
@@ -472,6 +474,44 @@ mod tests {
         assert_eq!(
             TierCacheConfig::from_vars(|_| None),
             TierCacheConfig::default()
+        );
+    }
+
+    /// A reader that waits for a tier's permit is on the process's waits,
+    /// by the tier, for as long as it waits.
+    #[tokio::test]
+    async fn a_reader_waiting_for_a_permit_is_seen_waiting() {
+        let cache = Arc::new(TierCache::new(TierCacheConfig {
+            in_flight: 1,
+            ..TierCacheConfig::default()
+        }));
+        let held = cache.permit("global").await;
+        let waiter = {
+            let cache = Arc::clone(&cache);
+            tokio::spawn(async move { cache.permit("global").await })
+        };
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let seen = loop {
+            assert!(
+                std::time::Instant::now() < until,
+                "the waiter is never seen waiting"
+            );
+            let sites = crate::waits::waits().snapshot();
+            if let Some(s) = sites.into_iter().find(|s| s.site == "tier.permit") {
+                break s;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(seen.waiting, 1);
+        assert_eq!(seen.oldest_detail, "global");
+        drop(held);
+        drop(waiter.await.unwrap());
+        assert!(
+            crate::waits::waits()
+                .snapshot()
+                .iter()
+                .all(|s| s.site != "tier.permit"),
+            "the wait is closed once the permit is given"
         );
     }
 

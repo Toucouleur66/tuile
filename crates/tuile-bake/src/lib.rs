@@ -15,6 +15,7 @@ pub mod memory;
 pub mod open;
 
 pub mod packed;
+pub mod progress;
 mod session;
 pub mod settle;
 mod shed;

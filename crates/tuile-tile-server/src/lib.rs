@@ -28,6 +28,7 @@ pub mod tier_cache;
 pub mod tiered;
 pub mod tiering;
 pub mod upstream;
+pub mod waits;
 
 pub use absences::{Absence, Absences};
 pub use catalog::{Catalog, LayerDef};

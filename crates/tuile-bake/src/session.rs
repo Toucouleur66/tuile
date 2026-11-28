@@ -1280,6 +1280,12 @@ impl Live {
         if self.config.cancel.is_cancelled() {
             return Err(FrameError::Cancelled);
         }
+        // Where the frame is, for whoever asks while it waits: the lane goes
+        // back to idle when the frame returns, by whichever way.
+        let _selecting = crate::progress::InPhase::new(
+            crate::progress::Lane::Main,
+            crate::progress::Phase::Select,
+        );
         let views: Vec<ViewState> = views.into_iter().map(Into::into).collect();
 
         // One camera, one generation. The server echoes it on every `Select`,
@@ -1304,6 +1310,7 @@ impl Live {
             finish: self.config.finish,
             provenance: self.provenance.clone(),
             shedding: self.shedding.clone(),
+            max_visits: u64::from(self.config.traversal.max_visits),
         };
         // Destructured so the pump can borrow the pieces it needs while the
         // runtime is borrowed too.
@@ -1404,7 +1411,9 @@ impl Live {
         }
 
         let reused = tiles.iter().filter(|t| t.memoized.is_some()).count();
+        crate::progress::progress().frame_done();
         tracing::info!(
+            frame = crate::progress::progress().frame_number(),
             tiles = tiles.len(),
             reused,
             resident = self.resident.len(),
@@ -1434,6 +1443,9 @@ impl Live {
 /// How the session finishes a tile: everything a finish needs that is the
 /// session's rather than the tile's.
 struct Finisher {
+    /// The traversal's bound on nodes visited, to tell progress whether a
+    /// selection reached it. Read by nothing that decides.
+    max_visits: u64,
     memo: Arc<TextureMemo>,
     dataset: String,
     bake_max_size: u32,
@@ -1497,6 +1509,17 @@ async fn converge(
                 return Ok(());
             }
         }
+        // What this wait is on, for whoever asks while it lasts: a message of
+        // the server, or a tile finished on the pool.
+        crate::progress::progress().set_finishing(finishing.len() as u64);
+        let _waiting = tuile_tile_server::waits::waiting(
+            if ready {
+                "converge.finish"
+            } else {
+                "converge.message"
+            },
+            format!("generation {generation}, {} finishing", finishing.len()),
+        );
         tokio::select! {
             finished = finishing.join_next(), if !finishing.is_empty() => {
                 match finished {
@@ -1525,6 +1548,17 @@ async fn converge(
                     return Err(StreamError::Closed);
                 };
                 scene.apply(&message);
+                {
+                    let stats = scene.stats();
+                    crate::progress::progress().pump(crate::progress::PumpStats {
+                        visited: u64::from(stats.visited),
+                        max_visits: finisher.max_visits,
+                        selected: u64::from(stats.selected),
+                        requested: u64::from(stats.requested),
+                        resident: resident.len() as u64,
+                        finishing: finishing.len() as u64,
+                    });
+                }
                 // The pump's own view of convergence, message by message.
                 // `ready` is the condition that ENDS a frame, so a run that
                 // saw it one message earlier than another kept a different
@@ -2811,6 +2845,39 @@ pub(crate) mod tests {
         assert!(
             Arc::ptr_eq(&first.tiles[0], &second.tiles[0]),
             "it is the same tile, not a copy of it"
+        );
+    }
+
+    /// What a frame does is on the progress while it resolves, and the lane is
+    /// free again once it has: a supervisor that asks mid-frame gets the
+    /// counters of the selection, and one that asks after gets no stale phase.
+    #[test]
+    fn a_resolved_frame_leaves_its_counters_and_no_phase_behind() {
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut session = Session::new(
+            Box::new(TwoTiles),
+            Arc::new(CountingLoader(loads)),
+            SessionConfig::default(),
+        )
+        .expect("session");
+        crate::progress::progress().begin_frame(7, 0, 1);
+        session.frame(vec![a_view()]).expect("frame");
+        let snap = crate::progress::snapshot();
+        assert_eq!(snap.frame, Some(7));
+        assert_eq!(snap.frames_done, 1);
+        assert!(snap.messages > 0, "the pump took messages in");
+        assert!(snap.visited > 0, "the selection's visits are kept");
+        assert_eq!(
+            snap.max_visits,
+            u64::from(SessionConfig::default().traversal.max_visits)
+        );
+        assert_eq!(
+            snap.lanes[0].phase, "idle",
+            "the lane is free once the frame is"
+        );
+        assert!(
+            snap.waits.iter().all(|w| !w.site.starts_with("converge")),
+            "{snap}"
         );
     }
 
