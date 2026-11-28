@@ -70,6 +70,11 @@ pub struct Hit {
     /// The terrain tile `(level, x, y)` a click on it picks (the
     /// reservoir's cells); none for the board's regions.
     pub pick: Option<(u32, u64, u64)>,
+    /// The level a click on it selects (the reservoir's section rows).
+    pub level: Option<u32>,
+    /// Rectangles (left, top, width, height, device pixels) outlined while
+    /// it is pointed at: the cells a legend entry stands for.
+    pub emphasis: Vec<[f64; 4]>,
 }
 
 /// One line of a legend: its swatch, as drawn on the board, and its words.
@@ -672,6 +677,8 @@ impl Painter<'_> {
             rect: [x * k, y * k, w * k, h * k],
             lines,
             pick: None,
+            level: None,
+            emphasis: Vec::new(),
         });
     }
 
@@ -688,6 +695,42 @@ impl Painter<'_> {
         self.hit(x, y, w, h, lines);
         if let Some(last) = self.hits.last_mut() {
             last.pick = Some(tile);
+        }
+    }
+
+    /// As [`Self::hit`], pointing at it outlines these rectangles (points).
+    pub(crate) fn hit_emphasis(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        lines: Vec<Legend>,
+        rects: Vec<[f64; 4]>,
+    ) {
+        let k = self.scale;
+        self.hit(x, y, w, h, lines);
+        if let Some(last) = self.hits.last_mut() {
+            last.emphasis = rects
+                .into_iter()
+                .map(|r| [r[0] * k, r[1] * k, r[2] * k, r[3] * k])
+                .collect();
+        }
+    }
+
+    /// As [`Self::hit`], a click on it selects `level`.
+    pub(crate) fn hit_level(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        lines: Vec<Legend>,
+        level: u32,
+    ) {
+        self.hit(x, y, w, h, lines);
+        if let Some(last) = self.hits.last_mut() {
+            last.level = Some(level);
         }
     }
 
@@ -2919,6 +2962,9 @@ pub fn fit(
     });
     for h in &mut d.hits {
         h.rect[1] -= f64::from(dy);
+        for r in &mut h.emphasis {
+            r[1] -= f64::from(dy);
+        }
     }
     d.hits
         .retain(|h| h.rect[1] + h.rect[3] > 0.0 && h.rect[1] < view);
@@ -3005,9 +3051,17 @@ pub fn tooltip(d: &mut Drawing, hit: &Hit, frame: (u32, u32), cache: &mut TextCa
             mesh.push(Vertex::new(px, py, c));
         }
     };
-    // The region, outlined.
+    // The region, outlined, and the cells it stands for.
     let o = srgb(TEXT, 0.9);
     let t = k;
+    for [ex, ey, ew, eh] in &hit.emphasis {
+        let c = srgb(0xFFFFFF, 1.0);
+        let t = 2.0 * k;
+        rect(&mut mesh, *ex, *ey, *ew, t, c);
+        rect(&mut mesh, *ex, ey + eh - t, *ew, t, c);
+        rect(&mut mesh, *ex, *ey, t, *eh, c);
+        rect(&mut mesh, ex + ew - t, *ey, t, *eh, c);
+    }
     rect(&mut mesh, hx, hy, hw, t, o);
     rect(&mut mesh, hx, hy + hh - t, hw, t, o);
     rect(&mut mesh, hx, hy, t, hh, o);
@@ -3102,6 +3156,8 @@ pub enum BoardKey {
     Below,
     Above,
     Span,
+    /// A click on a level's row: that level alone, or all again.
+    Level(u32),
 }
 
 /// The budget window's scroll, pointer and focus: where it is scrolled to,
@@ -3120,6 +3176,7 @@ pub struct BoardControl {
     view: f64,
     /// The last drawing's cells a click picks, and the tile picked.
     tiles: Vec<([f64; 4], (u32, u64, u64))>,
+    levels: Vec<([f64; 4], u32)>,
     picked: Option<(u32, u64, u64)>,
 }
 
@@ -3146,6 +3203,15 @@ impl BoardControl {
                     (x, y)
                 };
                 self.pointer = Some((x, y));
+                let level = self
+                    .levels
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
+                    .map(|(_, l)| *l);
+                if let (Some(l), None) = (level, self.bar.filter(|b| b.on_track((x, y)))) {
+                    return Some(BoardKey::Level(l));
+                }
                 let cell = self
                     .tiles
                     .iter()
@@ -3237,6 +3303,11 @@ impl BoardControl {
             .hits
             .iter()
             .filter_map(|h| h.pick.map(|t| (h.rect, t)))
+            .collect();
+        self.levels = d
+            .hits
+            .iter()
+            .filter_map(|h| h.level.map(|l| (h.rect, l)))
             .collect();
         self.regions = regions;
         self.view = f64::from(frame.1);

@@ -64,6 +64,14 @@ const IN_FLIGHT: u32 = 0x56B4E9;
 const QUEUED: u32 = 0xBBBBBB;
 const HOLE: u32 = 0xD55E00;
 const EYE: u32 = 0xFFFFFF;
+/// A cell nothing holds.
+const NOT_HELD: u32 = 0x262626;
+/// The tile picked by a click.
+const PICK: u32 = 0xF0E442;
+/// The dark square of a reason (the one of the leftovers).
+const SQUARE: (u32, f32) = (0x101010, 0.85);
+/// The opacity of the fill of a tile at another level than the selected one.
+const FAINT: f32 = 0.22;
 
 /// Where a score falls on the ramp, `0` (cold) to `1` (hot): the log2 of the
 /// score, on the fixed scale of the histograms (`HOT_BUCKET`). Monotone.
@@ -94,6 +102,36 @@ pub fn state_colour(state: RingState, score: u64) -> [f32; 4] {
         RingState::Hole => srgb(HOLE, 1.0),
         RingState::Floor | RingState::Kept | RingState::Wanted | RingState::Left => {
             score_colour(score)
+        }
+    }
+}
+
+/// How a cell of the plan is painted: its fill and its outline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellStyle {
+    pub fill: [f32; 4],
+    pub outline: Option<[f32; 4]>,
+}
+
+/// The paint of the cell of `t`, `own` when it is of the selected level.
+/// The one place the colours of the cells are chosen: the legend is
+/// checked against it.
+pub fn cell_style(t: &RingTile, own: bool) -> CellStyle {
+    let colour = state_colour(t.state, t.terms.score);
+    if own || t.state == RingState::Drawn {
+        // The selected level in full, drawn tiles of any level solid.
+        CellStyle {
+            fill: colour,
+            outline: None,
+        }
+    } else {
+        // Another level, not drawn: a faint fill and an outline, under the
+        // finer tiles drawn over it, never hiding them.
+        let mut fill = colour;
+        fill[3] *= FAINT;
+        CellStyle {
+            fill,
+            outline: Some(colour),
         }
     }
 }
@@ -408,6 +446,220 @@ pub fn why_counts(report: &HeldReport) -> std::collections::BTreeMap<&'static st
     out
 }
 
+/// What a legend entry's swatch looks like.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sw {
+    /// Words only.
+    None,
+    /// A filled cell of this colour (rgb, alpha).
+    Fill(u32, f32),
+    /// The score ramp, cold to hot.
+    Ramp,
+    /// A tile of another level: pale fill and outline of this colour.
+    Faint(u32),
+    /// A frame mark.
+    Frame(u32),
+    /// The dark square mark.
+    Square,
+}
+
+impl Sw {
+    fn paint(self, p: &mut Painter<'_>, x: f64, y: f64) {
+        let (w, h) = (32.0, ROW - 4.0);
+        if self == Sw::None {
+            return;
+        }
+        p.rect(x, y, w, h, srgb(NOT_HELD, 1.0));
+        match self {
+            Sw::None => {}
+            Sw::Fill(c, a) => p.rect(x, y, w, h, srgb(c, a)),
+            Sw::Ramp => {
+                for i in 0..16 {
+                    let t = f64::from(i) / 15.0;
+                    let score = if i == 0 {
+                        0
+                    } else {
+                        (t * HOT_BUCKET).exp2() as u64
+                    };
+                    p.rect(x + f64::from(i) * 2.0, y, 2.0, h, score_colour(score));
+                }
+            }
+            Sw::Faint(c) => {
+                p.rect(x, y, w, h, srgb(c, FAINT));
+                frame(p, (x, y, x + w, y + h), 1.0, srgb(c, 1.0));
+            }
+            Sw::Frame(c) => frame(p, (x, y, x + w, y + h), 1.5, srgb(c, 1.0)),
+            Sw::Square => p.rect(
+                x + w * 0.35,
+                y + h * 0.2,
+                w * 0.3,
+                h * 0.6,
+                srgb(SQUARE.0, SQUARE.1),
+            ),
+        }
+    }
+
+    /// The colours it paints, rgb with alpha, ramp excluded.
+    pub fn colours(self) -> Vec<(u32, f32)> {
+        match self {
+            Sw::Fill(c, a) => vec![(c, a)],
+            Sw::Ramp | Sw::None => vec![],
+            Sw::Faint(c) | Sw::Frame(c) => vec![(c, 1.0)],
+            Sw::Square => vec![SQUARE],
+        }
+    }
+}
+
+/// Which cells of the plan a legend entry stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sel {
+    State(RingState),
+    /// Held, not drawn, of the selected level (the score's gradient).
+    Preloaded,
+    /// Not drawn, of another level than the selected one.
+    OtherLevel,
+    /// Preloaded for this published reason.
+    Reason(&'static str),
+    /// Preloaded for a reason the table has no mark for.
+    OtherReason,
+    /// The tile picked.
+    Picked,
+    /// Nothing in the plan: a cell nothing holds, the camera's lines.
+    Nothing,
+}
+
+impl Sel {
+    fn matches(self, c: &Cell<'_>, shown: u32, picked: Option<(u32, u64, u64)>) -> bool {
+        let own = c.tile.0 == shown;
+        let held = why(c.t).is_some() && c.t.state != RingState::Drawn;
+        match self {
+            Sel::State(s) => c.t.state == s && (own || s == RingState::Drawn),
+            Sel::Preloaded => own && held,
+            Sel::OtherLevel => !own && c.t.state != RingState::Drawn,
+            Sel::Reason(r) => own && held && why(c.t) == Some(r),
+            Sel::OtherReason => {
+                own && held && why(c.t).is_some_and(|r| !MARKS.iter().any(|(m, _)| *m == r))
+            }
+            Sel::Picked => picked == Some(c.tile),
+            Sel::Nothing => false,
+        }
+    }
+}
+
+/// One line of the plan's legend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub theme: &'static str,
+    pub swatch: Sw,
+    pub text: String,
+    pub sel: Sel,
+}
+
+/// The legend: an entry for every colour and mark the plan draws, from the
+/// same constants as the drawing. `only`: a level shown alone.
+pub fn legend(only: bool) -> Vec<Entry> {
+    let e = |theme, swatch, text: &str, sel| Entry {
+        theme,
+        swatch,
+        text: text.to_owned(),
+        sel,
+    };
+    let mut out = vec![
+        e(
+            "State",
+            Sw::Fill(DRAWN, 1.0),
+            "green: drawn, visible on screen",
+            Sel::State(RingState::Drawn),
+        ),
+        e(
+            "State",
+            Sw::Fill(IN_FLIGHT, 1.0),
+            "blue: in flight, loading",
+            Sel::State(RingState::InFlight),
+        ),
+        e(
+            "State",
+            Sw::Fill(QUEUED, 0.35),
+            "grey: queued, not started",
+            Sel::State(RingState::Queued),
+        ),
+        e(
+            "State",
+            Sw::Fill(HOLE, 1.0),
+            "orange: hole, wanted and missing",
+            Sel::State(RingState::Hole),
+        ),
+        e(
+            "State",
+            Sw::Fill(NOT_HELD, 1.0),
+            "black: not held",
+            Sel::Nothing,
+        ),
+        e(
+            "Score",
+            Sw::Ramp,
+            "indigo to yellow: preloaded, by score",
+            Sel::Preloaded,
+        ),
+        e(
+            "Score",
+            Sw::None,
+            "scale 0 · 2^10 · 2^20 µflouz/B (log)",
+            Sel::Nothing,
+        ),
+        e(
+            "Score",
+            Sw::None,
+            "hotter: released last, loaded first",
+            Sel::Nothing,
+        ),
+    ];
+    if !only {
+        out.push(e(
+            "Score",
+            Sw::Faint(RAMP[1]),
+            "pale + outline: not drawn, other level",
+            Sel::OtherLevel,
+        ));
+    }
+    for (name, m) in MARKS {
+        let sw = match m {
+            Mark::Frame(c) => Sw::Frame(c),
+            Mark::Square => Sw::Square,
+        };
+        out.push(Entry {
+            theme: "Reason (preloaded, selected level)",
+            swatch: sw,
+            text: name.to_owned(),
+            sel: Sel::Reason(name),
+        });
+    }
+    let Mark::Frame(neutral) = NEUTRAL_MARK else {
+        unreachable!("the neutral mark is a frame")
+    };
+    out.extend([
+        e(
+            "Reason (preloaded, selected level)",
+            Sw::Frame(neutral),
+            "any other reason the budget names",
+            Sel::OtherReason,
+        ),
+        e(
+            "Landmarks",
+            Sw::Frame(EYE),
+            "white: eye, cone, footprint",
+            Sel::Nothing,
+        ),
+        e(
+            "Landmarks",
+            Sw::Frame(PICK),
+            "yellow: the tile picked",
+            Sel::Picked,
+        ),
+    ]);
+    out
+}
+
 /// What the plan shows of the levels around the selected one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
@@ -419,6 +671,8 @@ pub struct Options {
     pub above: bool,
     /// Only the levels within this many of the selected one; `None`: all.
     pub span: Option<u32>,
+    /// Only the selected level: its drawn tiles and its held ones.
+    pub only: bool,
 }
 
 impl Default for Options {
@@ -428,6 +682,7 @@ impl Default for Options {
             below: true,
             above: true,
             span: None,
+            only: false,
         }
     }
 }
@@ -435,6 +690,9 @@ impl Default for Options {
 impl Options {
     /// Whether level `l` is shown when `shown` is selected.
     pub fn shows(&self, shown: u32, l: u32) -> bool {
+        if self.only {
+            return l == shown;
+        }
         match l.cmp(&shown) {
             std::cmp::Ordering::Equal => true,
             std::cmp::Ordering::Less => self.below && self.span.is_none_or(|s| shown - l <= s),
@@ -491,6 +749,17 @@ pub fn cells<'a>(
     let mut out: Vec<Cell<'a>> = terrain_tiles(report)
         .into_iter()
         .filter(|&((l, _, _), _)| opts.shows(shown, l))
+        .filter(|(_, t)| {
+            !opts.only
+                || matches!(
+                    t.state,
+                    RingState::Drawn
+                        | RingState::Floor
+                        | RingState::Kept
+                        | RingState::Wanted
+                        | RingState::Left
+                )
+        })
         .filter_map(|(tile, t)| {
             let (w, s, e, n) = tile_rect(tile.0, tile.1, tile.2);
             let (x0, y1) = to_px(w, s);
@@ -613,7 +882,7 @@ fn mark(p: &mut Painter<'_>, why: Option<&str>, r: (f64, f64, f64, f64)) {
                 r.1 + h * 0.35,
                 w * 0.3,
                 h * 0.3,
-                srgb(0x101010, 0.85),
+                srgb(SQUARE.0, SQUARE.1),
             );
         }
     }
@@ -838,7 +1107,7 @@ pub fn draw(
             if let Some((x0, y0, x1, y1)) =
                 clamp_rect((x0 + 0.5, y0 + 0.5, x1 - 0.5, y1 - 0.5), lo, hi)
             {
-                p.rect(x0, y0, x1 - x0, y1 - y0, srgb(0x262626, 1.0));
+                p.rect(x0, y0, x1 - x0, y1 - y0, srgb(NOT_HELD, 1.0));
             }
         }
     }
@@ -849,26 +1118,16 @@ pub fn draw(
         let (l, gx, gy) = c.tile;
         let (rx, ry, rw, rh) = (x0 + 0.3, y0 + 0.3, x1 - x0 - 0.6, y1 - y0 - 0.6);
         let own = l == shown;
-        let colour = match c.t.state {
-            RingState::Drawn if !own => srgb(0x007A58, 1.0),
-            st => state_colour(st, c.t.terms.score),
-        };
-        if own || c.t.state == RingState::Drawn {
-            // The level selected in full, drawn tiles of any level solid.
-            p.rect(rx, ry, rw, rh, colour);
-            if own {
-                mark(&mut p, why(c.t), (x0, y0, x1, y1));
-            }
-        } else {
-            // Another level held and not drawn: a faint fill and an outline,
-            // under the finer tiles drawn over it, never hiding them.
-            let mut faint = colour;
-            faint[3] *= 0.22;
-            p.rect(rx, ry, rw, rh, faint);
-            frame(&mut p, (x0, y0, x1, y1), 1.0, colour);
+        let st = cell_style(c.t, own);
+        p.rect(rx, ry, rw, rh, st.fill);
+        if let Some(o) = st.outline {
+            frame(&mut p, (x0, y0, x1, y1), 1.0, o);
+        }
+        if own {
+            mark(&mut p, why(c.t), (x0, y0, x1, y1));
         }
         if selected == Some(c.tile) {
-            frame(&mut p, (x0, y0, x1, y1), 2.5, srgb(0xF0E442, 1.0));
+            frame(&mut p, (x0, y0, x1, y1), 2.5, srgb(PICK, 1.0));
         }
         p.hit_tile(
             x0,
@@ -942,7 +1201,7 @@ pub fn draw(
     p.text(
         sx,
         top + 10.0,
-        "state · score in µflouz per reference byte",
+        "click a level to see it alone · again: all levels · state · score in µflouz per reference byte",
         EM - 1.0,
         dim,
     );
@@ -952,9 +1211,15 @@ pub fn draw(
         let (x, yy) = tile_at(l, lon0, lat0);
         let sel = l == shown;
         if sel {
-            p.rect(sx - 4.0, y - 1.0, SECTION + 8.0, ROW, srgb(0xFFFFFF, 0.12));
+            let a = if opts.only { 0.28 } else { 0.12 };
+            p.rect(sx - 4.0, y - 1.0, SECTION + 8.0, ROW, srgb(0xFFFFFF, a));
         }
-        p.text(sx, y, &format!("L{l}"), EM, if sel { text } else { dim });
+        let name = if sel && opts.only {
+            format!("L{l} only")
+        } else {
+            format!("L{l}")
+        };
+        p.text(sx, y, &name, EM, if sel { text } else { dim });
         match tiles.get(&(l, x, yy)) {
             Some(t) => {
                 p.rect(
@@ -971,11 +1236,22 @@ pub fn draw(
                     EM,
                     dim,
                 );
-                p.hit_tile(sx, y, SECTION, ROW, legend_of(t, (l, x, yy)), (l, x, yy));
+                p.hit_level(sx, y, SECTION, ROW, legend_of(t, (l, x, yy)), l);
             }
             None => {
-                p.rect(sx + 34.0, y + 1.0, 26.0, ROW - 4.0, srgb(0x262626, 1.0));
+                p.rect(sx + 34.0, y + 1.0, 26.0, ROW - 4.0, srgb(NOT_HELD, 1.0));
                 p.text(sx + 68.0, y, "not held", EM, dim);
+                p.hit_level(
+                    sx,
+                    y,
+                    SECTION,
+                    ROW,
+                    vec![Legend {
+                        swatch: Swatch::Fill(srgb(NOT_HELD, 1.0)),
+                        text: format!("L{l}: the tile under the eye is not held"),
+                    }],
+                    l,
+                );
             }
         }
         y += ROW;
@@ -998,11 +1274,35 @@ pub fn draw(
             left,
             plan_top + PLAN + 24.0,
             &format!(
-                "the plan lays out {} cells, levels {}–{}: {}",
+                "{}the plan lays out {} cells, levels {}–{}: {}",
+                if opts.only {
+                    format!("level {shown} only: ")
+                } else {
+                    String::new()
+                },
                 mosaic.len(),
                 levels.first().copied().unwrap_or(shown),
                 levels.last().copied().unwrap_or(shown),
-                by_state.join(" · ")
+                if opts.only {
+                    let mut by_reason = std::collections::BTreeMap::<&str, usize>::new();
+                    for c in mosaic.iter().filter(|c| c.t.state != RingState::Drawn) {
+                        *by_reason.entry(why(c.t).unwrap_or("unranked")).or_default() += 1;
+                    }
+                    let drawn = mosaic
+                        .iter()
+                        .filter(|c| c.t.state == RingState::Drawn)
+                        .count();
+                    format!(
+                        "{drawn} visible · preloaded: {}",
+                        by_reason
+                            .iter()
+                            .map(|(r, n)| format!("{n} {r}"))
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    )
+                } else {
+                    by_state.join(" · ")
+                }
             ),
             EM - 1.0,
             dim,
@@ -1026,44 +1326,51 @@ pub fn draw(
             ),
             None => format!("selected {sl}/{sx_}/{sy_}: not held"),
         };
-        p.text(left, plan_top + PLAN + 6.0, &line, EM, srgb(0xF0E442, 1.0));
+        p.text(left, plan_top + PLAN + 6.0, &line, EM, srgb(PICK, 1.0));
     }
-    // The legend.
+    // The legend: one entry per colour and mark drawn, by theme; pointing
+    // at an entry outlines its cells in the plan.
     let mut ly = plan_top + PLAN + 42.0;
-    let mut lx = left;
-    for (c, label) in [
-        (srgb(DRAWN, 1.0), "drawn"),
-        (srgb(IN_FLIGHT, 1.0), "in flight"),
-        (srgb(QUEUED, 0.35), "queued"),
-        (srgb(HOLE, 1.0), "missing (hole)"),
-    ] {
-        p.rect(lx, ly + 1.0, 12.0, ROW - 4.0, c);
-        lx += 16.0 + p.text(lx + 16.0, ly, label, EM, text) + 14.0;
-    }
-    p.text(lx, ly, "white: eye, cone, footprint", EM, dim);
-    ly += ROW + 4.0;
-    p.text(left, ly, "held, not drawn — by score:", EM, text);
-    let bx = left + 190.0;
-    let steps = 48;
-    for i in 0..steps {
-        let t = f64::from(i) / f64::from(steps - 1);
-        let score = if i == 0 {
-            0
-        } else {
-            (t * HOT_BUCKET).exp2() as u64
-        };
-        p.rect(
-            bx + f64::from(i) * 5.0,
-            ly + 1.0,
-            5.0,
-            ROW - 4.0,
-            score_colour(score),
+    let rows = legend(opts.only);
+    let col_w = (PLAN + 24.0 + SECTION) / 2.0;
+    let mut y_of = [ly, ly];
+    let mut col = 0;
+    let mut theme = "";
+    let per_col = rows.len().div_ceil(2) + 1;
+    for (n, e) in rows.iter().enumerate() {
+        if n >= per_col && col == 0 {
+            col = 1;
+            theme = "";
+        }
+        let x = left + col as f64 * col_w;
+        let y = &mut y_of[col];
+        if e.theme != theme {
+            theme = e.theme;
+            p.text(x, *y, theme, EM, text);
+            *y += ROW;
+        }
+        e.swatch.paint(&mut p, x, *y + 1.0);
+        p.text(x + 40.0, *y, &e.text, EM - 1.0, dim);
+        let emphasis: Vec<[f64; 4]> = mosaic
+            .iter()
+            .filter(|c| e.sel.matches(c, shown, selected))
+            .map(|c| [c.rect.0, c.rect.1, c.rect.2 - c.rect.0, c.rect.3 - c.rect.1])
+            .collect();
+        p.hit_emphasis(
+            x,
+            *y,
+            col_w - 12.0,
+            ROW,
+            vec![Legend {
+                swatch: Swatch::None,
+                text: format!("{} cells in the plan", emphasis.len()),
+            }],
+            emphasis,
         );
+        *y += ROW;
     }
-    ly += ROW;
-    p.text(bx, ly, "0 (cold)", EM - 1.0, dim);
-    p.text(bx + 120.0 - 8.0, ly, "2^10", EM - 1.0, dim);
-    p.text(bx + 240.0 - 40.0, ly, "2^20+ µflouz/B (hot)", EM - 1.0, dim);
+    ly = y_of[0].max(y_of[1]);
+    p.grow(left, ly);
     finish(p, scale)
 }
 
@@ -1304,6 +1611,176 @@ mod tests {
         assert_eq!(why_counts(&r).get("ring"), None);
         let d = draw(Some(&r), eye, &Options::default(), None, &mut cache, 1.0);
         assert!(!d.hits.is_empty());
+    }
+
+    /// The legend and the drawing share their colours: every colour a cell
+    /// can be painted with, and every mark, has an entry, and every entry's
+    /// colour is drawn by something.
+    #[test]
+    fn the_legend_matches_what_the_cells_are_painted_with() {
+        let rgba = |c: [f32; 4]| c.map(|v| (v * 1000.0).round() as i32);
+        let mut legend_fills = Vec::new();
+        let mut legend_marks = Vec::new();
+        for e in legend(false) {
+            match e.swatch {
+                Sw::Fill(c, a) => legend_fills.push(rgba(srgb(c, a))),
+                Sw::Frame(_) | Sw::Square if matches!(e.sel, Sel::Reason(_) | Sel::OtherReason) => {
+                    legend_marks.push(e.swatch)
+                }
+                _ => {}
+            }
+        }
+        // Every state at several scores; the ramp's colours are the score's.
+        let scores = [0u64, 1 << 5, 1 << 12, 1 << 22];
+        let ramp: Vec<_> = scores.iter().map(|&s| rgba(score_colour(s))).collect();
+        let mut painted = Vec::new();
+        for st in RingState::ALL {
+            for &sc in &scores {
+                let style = cell_style(&tile(10, 1, 1, st, sc), true);
+                let f = rgba(style.fill);
+                if !ramp.contains(&f) {
+                    assert!(
+                        legend_fills.contains(&f),
+                        "{st:?} paints a colour with no entry"
+                    );
+                    painted.push(f);
+                }
+            }
+        }
+        for f in &legend_fills {
+            // The black of a cell nothing holds is not a tile's paint.
+            if *f != rgba(srgb(NOT_HELD, 1.0)) {
+                assert!(
+                    painted.contains(f),
+                    "an entry's colour nothing paints: {f:?}"
+                );
+            }
+        }
+        // The marks: every reason, known or not, is marked by an entry.
+        let reasons: Vec<&str> = MARKS
+            .iter()
+            .map(|(r, _)| *r)
+            .chain(["a reason nobody told the view about"])
+            .collect();
+        let mut marked = Vec::new();
+        for r in reasons {
+            let sw = match mark_of(r) {
+                Mark::Frame(c) => Sw::Frame(c),
+                Mark::Square => Sw::Square,
+            };
+            assert!(legend_marks.contains(&sw), "{r}: a mark with no entry");
+            marked.push(sw);
+        }
+        for m in &legend_marks {
+            assert!(marked.contains(m), "an entry's mark nothing draws: {m:?}");
+        }
+        // Another level's tiles are the faint style, which has its entry.
+        assert!(cell_style(&tile(10, 1, 1, RingState::Wanted, 5), false)
+            .outline
+            .is_some());
+        assert!(legend(false)
+            .iter()
+            .any(|e| matches!(e.swatch, Sw::Faint(_))));
+        assert!(!legend(true)
+            .iter()
+            .any(|e| matches!(e.swatch, Sw::Faint(_))));
+    }
+
+    /// Pointing at a legend entry outlines the cells it stands for: the
+    /// green entry, the drawn ones.
+    #[test]
+    fn a_legend_entry_outlines_its_cells() {
+        let mut r = HeldReport::default();
+        for i in 0..3 {
+            r.ring.push(tile(12, 4096 + i, 1500, RingState::Drawn, 1));
+        }
+        r.ring.push(tile(12, 4100, 1500, RingState::Wanted, 50));
+        let mut cache = TextCache::default();
+        let eye = ReservoirEye {
+            lon: tile_rect(12, 4097, 1500).0 + 0.0001,
+            lat: tile_rect(12, 4097, 1500).1 + 0.0001,
+            ..ReservoirEye::default()
+        };
+        let d = draw(
+            Some(&r),
+            Some(&eye),
+            &Options::default(),
+            None,
+            &mut cache,
+            1.0,
+        );
+        let with = d.hits.iter().filter(|h| !h.emphasis.is_empty()).count();
+        assert!(with >= 1, "an entry has cells to show");
+        assert!(
+            d.hits
+                .iter()
+                .any(|h| h.emphasis.len() == 3 && h.lines[0].text == "3 cells in the plan"),
+            "the drawn entry outlines the three drawn tiles"
+        );
+    }
+
+    /// No entry is cut off, and none says "ring".
+    #[test]
+    fn the_legend_reads_whole() {
+        let font = crate::text::Font::bundled();
+        let avail = (PLAN + 24.0 + SECTION) / 2.0 - 40.0 - 12.0;
+        for e in legend(false) {
+            let w = f64::from(font.width(&e.text, (EM - 1.0) as f32));
+            assert!(w <= avail, "{:?} is {w} wide, room for {avail}", e.text);
+            assert!(!e.text.to_lowercase().contains("ring") || e.sel != Sel::Nothing);
+        }
+    }
+
+    /// In "level only" mode the cells are exactly the drawn and the held
+    /// tiles of that level: nothing of another level, nothing not held.
+    #[test]
+    fn a_level_alone_shows_its_drawn_and_held_tiles_only() {
+        let (lon, lat) = (0.0, 0.7);
+        let mut r = HeldReport::default();
+        let (x, y) = tile_at(16, lon, lat);
+        for (l, dx, st) in [
+            (14, 0, RingState::Drawn),
+            (16, 0, RingState::Drawn),
+            (16, 1, RingState::Wanted),
+            (16, 2, RingState::Left),
+            (16, 3, RingState::Kept),
+            (16, 4, RingState::Hole),
+            (16, 5, RingState::InFlight),
+            (18, 0, RingState::Drawn),
+            (12, 0, RingState::Kept),
+        ] {
+            let (x, y) = if l == 16 {
+                (x + dx, y)
+            } else {
+                tile_at(l, lon, lat)
+            };
+            r.ring.push(tile(l, x, y, st, 100));
+        }
+        let (w, s, e, n) = tile_rect(16, x, y);
+        let k = 40.0 / (e - w);
+        let to_px = move |lo: f64, la: f64| {
+            (
+                200.0 + (lo - (w + e) / 2.0) * k,
+                200.0 - (la - (s + n) / 2.0) * k,
+            )
+        };
+        let only = Options {
+            only: true,
+            ..Options::default()
+        };
+        let c = cells(&r, 16, &only, &to_px, (0.0, 0.0), (400.0, 400.0));
+        assert!(c.iter().all(|c| c.tile.0 == 16));
+        let held = r
+            .ring
+            .iter()
+            .filter(|t| t.level == 16 && !matches!(t.state, RingState::Hole | RingState::InFlight))
+            .count();
+        assert_eq!(c.len(), held);
+        assert!(c
+            .iter()
+            .all(|c| !matches!(c.t.state, RingState::Hole | RingState::InFlight)));
+        assert!(Options::default().shows(16, 14));
+        assert!(!only.shows(16, 14) && !only.shows(16, 18) && only.shows(16, 16));
     }
 
     /// The mosaic shows every level, each tile at its own size, and what it

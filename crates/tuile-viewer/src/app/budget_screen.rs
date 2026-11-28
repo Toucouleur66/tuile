@@ -902,6 +902,8 @@ mod tests {
             .clone();
         let blank = Hit {
             pick: None,
+            level: None,
+            emphasis: Vec::new(),
             rect: row.rect,
             lines: vec![
                 Legend {

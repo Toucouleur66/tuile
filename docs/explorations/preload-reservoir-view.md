@@ -79,3 +79,12 @@ counts.
 - The ground is not tinted for a picked drawn tile: only the outline.
 - Colours and layout are checked by a unit test of the mapping and by looking at
   the window, not by a pixel test.
+
+## Level alone, legend
+
+Clicking a level's row in the section shows that level alone: its drawn and
+held tiles, nothing of another level; a second click, or `A`, goes back to the
+mosaic. The plan's legend lists every colour and mark drawn, by theme (state,
+score, reason, landmarks), from the same constants as the drawing (a test
+checks both ways, an unknown reason included); pointing at an entry outlines
+its cells in the plan. Drawn tiles are the same green at every level.

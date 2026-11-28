@@ -216,13 +216,26 @@ impl BudgetWindow {
             Some(K::Reset) => WindowAsk::Reset,
             Some(K::Issues) => WindowAsk::Levels(!self.issues_only),
             Some(K::Reservoir) => WindowAsk::Reservoir(!self.reservoir),
-            Some(K::LevelAuto) => WindowAsk::ReservoirLevel(None),
+            Some(K::LevelAuto) => {
+                self.reservoir_opts.only = false;
+                WindowAsk::ReservoirLevel(None)
+            }
             Some(K::Below) if self.reservoir => {
                 self.reservoir_opts.below = !self.reservoir_opts.below;
                 return false;
             }
             Some(K::Above) if self.reservoir => {
                 self.reservoir_opts.above = !self.reservoir_opts.above;
+                return false;
+            }
+            Some(K::Level(l)) if self.reservoir => {
+                let o = &mut self.reservoir_opts;
+                if o.only && o.level == Some(l) {
+                    o.only = false;
+                } else {
+                    o.level = Some(l);
+                    o.only = true;
+                }
                 return false;
             }
             Some(K::Span) if self.reservoir => {
