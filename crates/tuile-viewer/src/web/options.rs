@@ -214,7 +214,7 @@ impl Options {
         &self,
         kept: impl FnOnce() -> Option<crate::lighting::Lighting>,
     ) -> crate::lighting::Lighting {
-        crate::lighting::Lighting::chosen(self.lighting, kept)
+        crate::lighting::chosen(self.lighting, kept)
     }
 
     /// The scene's clock these options state, or the sentence that says

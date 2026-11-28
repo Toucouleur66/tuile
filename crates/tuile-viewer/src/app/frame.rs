@@ -9,7 +9,7 @@
 //! because a tile that arrived this frame must be drawable this frame; and the
 //! backdrop is drawn before the selection so that ground is never bare.
 
-use super::{App, AMBIENT, ATMOSPHERE_STRENGTH, DIAGNOSTICS};
+use super::{App, DIAGNOSTICS};
 
 use std::fmt;
 use tuile_wgpu::OverlayVertex;
@@ -408,13 +408,12 @@ impl App {
     /// and the sun it puts in the sky.
     fn light_the_frame(&mut self) {
         let wall = self.frame_wall();
-        self.instant = self.atmosphere.instant(wall);
         // The flat light's sun, for the path without an atmosphere, is the
         // atmosphere's own.
-        let eye = self.controller.camera.position;
-        self.sun = tuile_atmosphere::Sun::from_direction(
-            self.atmosphere.lights.at(self.instant, eye).to_sun,
-        );
+        let light =
+            tuile_wgpu::SceneLight::of(&self.atmosphere, wall, self.controller.camera.position);
+        self.instant = light.instant;
+        self.sun = light.sun;
     }
 
     /// What the camera sees, for the sky: the first eye.
@@ -442,40 +441,38 @@ impl App {
         let origin = cam.position;
         let aspect = self.aspect();
         let clearance = self.controller.height_above_ground();
-        let sun = self.sun.light_travel_direction().as_vec3();
+        let light = tuile_wgpu::SceneLight {
+            instant: self.instant,
+            sun: self.sun,
+        };
         // The closed-form haze is the path without the physical atmosphere
         // when the person turned it off; a host that turns the atmosphere
         // off (`HostFrame::atmosphere`) asks for no air at all, as the
         // checkbox does. With the physical atmosphere drawn, the shader
-        // never reads this strength.
-        let strength = if self.nav.atmosphere_enabled() && self.atmosphere.enabled {
-            ATMOSPHERE_STRENGTH
-        } else {
-            0.0
-        };
+        // never reads this strength. Strength 0 is what turns it off, so the
+        // checkbox needs no second path through the renderer — the shader
+        // already short-circuits on it.
+        let strength = tuile_wgpu::haze_strength(&self.atmosphere, self.nav.atmosphere_enabled());
+        let params = view_params(
+            self.views.diagnostic,
+            self.views.lighting,
+            self.tile_labels.forced,
+        );
         self.eyes()
             .iter()
-            .map(|eye| tuile_wgpu::ViewUniform {
-                // The controller's own projection, which places the near plane
-                // against the ground; an eye is the camera moved sideways, at
-                // the same clearance.
-                view_proj: eye.view_proj_with_clearance(origin, aspect, clearance),
-                sun_dir: [sun.x, sun.y, sun.z, 0.0],
-                params: view_params(
-                    self.views.diagnostic,
-                    self.views.lighting,
-                    self.tile_labels.forced,
-                ),
-                // Strength 0 is what turns it off, so the checkbox needs no
-                // second path through the renderer — the shader already
-                // short-circuits on it.
-                atmosphere: tuile_atmosphere::AerialPerspective::of_air(
+            .map(|eye| {
+                tuile_wgpu::ground_view(
+                    // The controller's own projection, which places the near
+                    // plane against the ground; an eye is the camera moved
+                    // sideways, at the same clearance.
+                    eye.view_proj_with_clearance(origin, aspect, clearance),
+                    &light,
+                    params,
                     eye.position,
                     origin,
-                    &self.sun,
                     &self.air,
                     strength,
-                ),
+                )
             })
             .collect()
     }
@@ -1187,10 +1184,6 @@ impl App {
     }
 }
 
-/// The unlit view's index among [`super::DIAGNOSTICS`]: what the shader
-/// draws for the real picture when the lighting is off.
-pub(super) const UNLIT: usize = 1;
-
 /// The view's parameters for the shader: the ambient term, the diagnostic
 /// view, and the tiles' outlines over the real picture when the levels are
 /// written on the tiles without a level view (`tuile://view?labels=on`) —
@@ -1206,12 +1199,7 @@ pub(super) fn view_params(
     labels: bool,
 ) -> [f32; 4] {
     let outlines = labels && !super::tile_labels::WITH_LEVEL_VIEWS.contains(&diagnostic);
-    let drawn = if diagnostic == 0 && !lighting.is_on() {
-        UNLIT
-    } else {
-        diagnostic
-    };
-    [AMBIENT, drawn as f32, if outlines { 1.0 } else { 0.0 }, 0.0]
+    tuile_wgpu::ground_params(lighting, diagnostic, outlines)
 }
 
 /// The budget's signals in one clause of the status line: what the GPU holds
@@ -1410,6 +1398,9 @@ mod tests {
     /// either way.
     #[test]
     fn the_lighting_off_draws_the_real_picture_unlit() {
+        // The unlit view's index among the diagnostics: what the shader
+        // draws for the real picture when the lighting is off.
+        const UNLIT: usize = tuile_wgpu::VIEW_UNLIT;
         assert_eq!(super::super::DIAGNOSTICS[UNLIT].0, "unlit");
         assert_eq!(view_params(0, Lighting::Off, false)[1], UNLIT as f32);
         assert_eq!(view_params(0, Lighting::On, false)[1], 0.0);
