@@ -386,7 +386,10 @@ impl Upstream for ParentLayer {
         };
         // The bound on builds, and so on what they ask of the source at once.
         let asked = Instant::now();
-        let waiting = crate::waits::waiting("derived.build-permit", format!("{}/{level}/{x}/{y}", self.layer));
+        let waiting = crate::waits::waiting(
+            "derived.build-permit",
+            format!("{}/{level}/{x}/{y}", self.layer),
+        );
         let _permit = self
             .builds
             .acquire()

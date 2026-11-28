@@ -1513,7 +1513,11 @@ async fn converge(
         // the server, or a tile finished on the pool.
         crate::progress::progress().set_finishing(finishing.len() as u64);
         let _waiting = tuile_tile_server::waits::waiting(
-            if ready { "converge.finish" } else { "converge.message" },
+            if ready {
+                "converge.finish"
+            } else {
+                "converge.message"
+            },
             format!("generation {generation}, {} finishing", finishing.len()),
         );
         tokio::select! {
@@ -2863,9 +2867,18 @@ pub(crate) mod tests {
         assert_eq!(snap.frames_done, 1);
         assert!(snap.messages > 0, "the pump took messages in");
         assert!(snap.visited > 0, "the selection's visits are kept");
-        assert_eq!(snap.max_visits, u64::from(SessionConfig::default().traversal.max_visits));
-        assert_eq!(snap.lanes[0].phase, "idle", "the lane is free once the frame is");
-        assert!(snap.waits.iter().all(|w| !w.site.starts_with("converge")), "{snap}");
+        assert_eq!(
+            snap.max_visits,
+            u64::from(SessionConfig::default().traversal.max_visits)
+        );
+        assert_eq!(
+            snap.lanes[0].phase, "idle",
+            "the lane is free once the frame is"
+        );
+        assert!(
+            snap.waits.iter().all(|w| !w.site.starts_with("converge")),
+            "{snap}"
+        );
     }
 
     /// The fix for sixty seconds a frame: a tile whose drape has already been

@@ -743,8 +743,10 @@ impl Tiles {
             register_held = tracing::field::Empty,
             lock_wait_s = tracing::field::Empty,
         );
-        let _projecting =
-            crate::progress::InPhase::new(crate::progress::Lane::Main, crate::progress::Phase::Project);
+        let _projecting = crate::progress::InPhase::new(
+            crate::progress::Lane::Main,
+            crate::progress::Phase::Project,
+        );
         let report =
             span.in_scope(|| self.project_footprint(&footprint, std::path::Path::new(&dir)))?;
         span.record("zones", report.zones_projected as u64);
