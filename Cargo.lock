@@ -9117,6 +9117,7 @@ dependencies = [
  "image",
  "jemalloc_pprof",
  "libm",
+ "metrics",
  "object_store",
  "parquet",
  "pprof",

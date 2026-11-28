@@ -230,7 +230,11 @@ impl fmt::Display for ProgressSnapshot {
             "; visited={}/{}{} selected={} requested={} resident={} finishing={} messages={}",
             self.visited,
             self.max_visits,
-            if self.visits_bound_reached { " BOUND" } else { "" },
+            if self.visits_bound_reached {
+                " BOUND"
+            } else {
+                ""
+            },
             self.selected,
             self.requested,
             self.resident,
@@ -373,9 +377,21 @@ impl Progress {
             .record(ended.seconds.as_secs_f64());
         let (frame, seconds) = (ended.frame, ended.seconds.as_secs_f64());
         if ended.seconds >= self.config.after {
-            tracing::info!(frame, lane = ended.lane.name(), phase = ended.phase.name(), seconds, "BAKE-PHASE");
+            tracing::info!(
+                frame,
+                lane = ended.lane.name(),
+                phase = ended.phase.name(),
+                seconds,
+                "BAKE-PHASE"
+            );
         } else {
-            tracing::debug!(frame, lane = ended.lane.name(), phase = ended.phase.name(), seconds, "BAKE-PHASE");
+            tracing::debug!(
+                frame,
+                lane = ended.lane.name(),
+                phase = ended.phase.name(),
+                seconds,
+                "BAKE-PHASE"
+            );
         }
     }
 
@@ -442,8 +458,10 @@ impl Progress {
             resident: self.resident.load(Relaxed),
             finishing: self.finishing.load(Relaxed),
             messages: self.messages.load(Relaxed),
-            pump_idle_seconds: (last > 0)
-                .then(|| now.saturating_sub(Duration::from_nanos(last - 1)).as_secs_f64()),
+            pump_idle_seconds: (last > 0).then(|| {
+                now.saturating_sub(Duration::from_nanos(last - 1))
+                    .as_secs_f64()
+            }),
             waits: (self.waits)(),
         }
     }
@@ -609,7 +627,10 @@ mod tests {
         let line = s.to_string();
         assert!(line.contains("frame=17501"), "{line}");
         assert!(line.contains("select 6.0s"), "{line}");
-        assert!(line.contains("tile.read=3 (done 40, oldest 600.0s on mesh/x/1/2/3)"), "{line}");
+        assert!(
+            line.contains("tile.read=3 (done 40, oldest 600.0s on mesh/x/1/2/3)"),
+            "{line}"
+        );
         // Not again until the interval has gone by.
         t.store(10_000, Relaxed);
         assert!(p.beat().is_none());
