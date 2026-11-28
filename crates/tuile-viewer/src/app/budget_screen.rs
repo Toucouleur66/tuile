@@ -43,8 +43,8 @@ pub(super) enum Route {
     /// The view's own window — or a window the viewer does not know yet,
     /// before the view's is up: what every event was before.
     View,
-    /// The budget window's.
-    Panel,
+    /// A budget window's: the board's or the reservoir's, apart.
+    Panel(usize),
     /// A window the viewer no longer has: a budget window just closed,
     /// whose last events are still on their way. Never the view's: a late
     /// close request of a closed budget window must not end the viewer.
@@ -52,14 +52,49 @@ pub(super) enum Route {
 }
 
 /// Where the event for window `id` goes, the view's window being `view`
-/// and the budget window's `panel`.
-pub(super) fn route(id: WindowId, view: Option<WindowId>, panel: Option<WindowId>) -> Route {
-    if panel == Some(id) {
-        return Route::Panel;
+/// and the budget windows' `panels` (the board's, the reservoir's).
+pub(super) fn route(id: WindowId, view: Option<WindowId>, panels: [Option<WindowId>; 2]) -> Route {
+    if let Some(k) = panels.iter().position(|p| *p == Some(id)) {
+        return Route::Panel(k);
     }
     match view {
         Some(view) if view != id => Route::Gone,
         _ => Route::View,
+    }
+}
+
+/// One budget window of the viewer, and its own window while it is open.
+pub(super) struct Panel {
+    pub(super) window: super::budget_window::BudgetWindow,
+    pub(super) screen: Option<PanelScreen>,
+}
+
+/// The board's window, and the reservoir's: each its own window, opened
+/// and closed apart.
+pub(super) const BOARD: usize = 0;
+pub(super) const RESERVOIR: usize = 1;
+
+impl Panel {
+    pub(super) fn pair() -> [Panel; 2] {
+        [
+            Panel {
+                window: super::budget_window::BudgetWindow::default(),
+                screen: None,
+            },
+            Panel {
+                window: super::budget_window::BudgetWindow::reservoir_window(),
+                screen: None,
+            },
+        ]
+    }
+
+    /// The title of the window, after the viewer's.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    fn title(k: usize, viewer: &str) -> String {
+        match k {
+            RESERVOIR => format!("Budget — Preload Reservoir — {viewer}"),
+            _ => format!("Budget — {viewer}"),
+        }
     }
 }
 
@@ -102,6 +137,15 @@ pub(super) fn panel_event(event: &WindowEvent, scale: f64) -> PanelEvent {
                 Key::Character("c" | "C") => K::Cumulative,
                 Key::Character("r" | "R") => K::Reset,
                 Key::Character("i" | "I") => K::Issues,
+                Key::Character("v" | "V") => K::Reservoir,
+                Key::Character("]" | "+") => K::LevelUp,
+                Key::Character("[" | "-") => K::LevelDown,
+                Key::Character("a" | "A") => K::LevelAuto,
+                Key::Character("b" | "B") => K::Below,
+                Key::Character("u" | "U") => K::Above,
+                Key::Character("w" | "W") => K::Span,
+                Key::Character("f" | "F") => K::Frame,
+                Key::Character("l" | "L") => K::Legend,
                 Key::Named(NamedKey::Tab | NamedKey::ArrowDown) => K::Next,
                 Key::Named(NamedKey::ArrowUp) => K::Previous,
                 Key::Named(NamedKey::Backspace | NamedKey::Delete) => K::Clear,
@@ -177,6 +221,8 @@ pub(super) struct PanelScreen {
     pub(super) size: (u32, u32),
     /// Device pixels per point.
     pub(super) scale: f64,
+    /// Which browser window it is (a page's popups), `BOARD` or `RESERVOIR`.
+    pub(super) popup: usize,
 }
 
 /// The panel's background as the clear: the window is the panel, edge to
@@ -225,6 +271,7 @@ impl PanelScreen {
         let size = (inner.width.max(1), inner.height.max(1));
         super::setup::configure(&surface, gpu, format, size);
         Ok(Self {
+            popup: 0,
             scale: window.scale_factor().max(1.0),
             targets: FrameTargets::for_surface(gpu, format, size),
             overlay: OverlayRenderer::new(gpu, format.render, Some(DEPTH_FORMAT)),
@@ -259,6 +306,7 @@ impl PanelScreen {
             overlay: OverlayRenderer::new(gpu, TEXTURE_FORMAT, Some(DEPTH_FORMAT)),
             on_top: OverlayRenderer::new(gpu, TEXTURE_FORMAT, Some(DEPTH_FORMAT)),
             size,
+            popup: 0,
             scale: scale.max(1.0),
         }
     }
@@ -433,7 +481,7 @@ pub(super) fn set_layer(
 #[cfg(target_arch = "wasm32")]
 impl Drop for PanelScreen {
     fn drop(&mut self) {
-        crate::web::popup::close();
+        crate::web::popup::close(self.popup);
     }
 }
 
@@ -462,6 +510,44 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// The camera as the reservoir's plan draws it: its place, heading and
+    /// the ground its frame sees. `None` while no window shows the
+    /// reservoir.
+    pub(super) fn reservoir_eye(&self) -> Option<tuile_ui::reservoir::ReservoirEye> {
+        if !(self.panels[RESERVOIR].window.shown()) {
+            return None;
+        }
+        let cam = &self.controller.camera;
+        let g = cam.geodetic();
+        let (w, h) = self.viewport();
+        // The tiles marked drawn that no frustum sees: measured against the
+        // present eyes, then those and the host's views as well.
+        let report = tuile_core::metrics::budget().and_then(|s| s.score_held);
+        let all = self.eye_views();
+        let present = self.eyes().len().min(all.len());
+        let (outside_present, outside_any) = report.map_or_else(Default::default, |r| {
+            (
+                tuile_ui::reservoir::drawn_outside(&r, &all[..present]),
+                tuile_ui::reservoir::drawn_outside(&r, &all),
+            )
+        });
+        let selected_in_view = self.panels[RESERVOIR]
+            .window
+            .selected()
+            .map(|t| tuile_ui::reservoir::tile_in_views(t, &all[..present]));
+        Some(tuile_ui::reservoir::ReservoirEye {
+            selected_in_view,
+            truncated: tuile_core::metrics::metrics().traversals_truncated.get(),
+            outside_present,
+            outside_any,
+            lon: g.lon,
+            lat: g.lat,
+            height_m: g.height,
+            heading: cam.heading(),
+            footprint: cam.ground_footprint(w / h.max(1.0)),
+        })
+    }
+
     /// Opens, draws or closes the budget window's own window, as it is
     /// asked. `event_loop` is the loop's, when the turn has it: an
     /// operating-system window is opened only from there. Nothing here
@@ -469,46 +555,53 @@ impl App {
     /// budget are the same whether the budget window is open or not.
     pub(super) fn place_the_budget_window(
         &mut self,
+        k: usize,
         event_loop: Option<&winit::event_loop::ActiveEventLoop>,
     ) {
-        if !self.budget_window.wants_own_window() {
+        if !self.panels[k].window.wants_own_window() {
             // Dropped: its window closes with it.
-            self.budget_screen = None;
+            self.panels[k].screen = None;
             // A page's window a click opened for an ask that did not show
             // the budget window after all.
             #[cfg(target_arch = "wasm32")]
-            if crate::web::popup::is_open() {
-                crate::web::popup::close();
+            if crate::web::popup::is_open(k) {
+                crate::web::popup::close(k);
             }
             return;
         }
         // A page's window closed by the person.
         #[cfg(target_arch = "wasm32")]
-        if self.budget_screen.is_some() && !crate::web::popup::is_open() {
-            self.budget_screen = None;
-            self.budget_window.closed();
+        if self.panels[k].screen.is_some() && !crate::web::popup::is_open(k) {
+            self.panels[k].screen = None;
+            self.panels[k].window.closed();
             return;
         }
-        if self.budget_screen.is_none() {
-            self.open_the_budget_window(event_loop);
+        if self.panels[k].screen.is_none() {
+            self.open_the_budget_window(k, event_loop);
         }
         // What the person did in a page's window since the last turn.
         #[cfg(target_arch = "wasm32")]
-        for input in crate::web::popup::take_inputs() {
-            if self.budget_window.input(input) {
-                self.publish_the_view(None);
+        for input in crate::web::popup::take_inputs(k) {
+            if self.panels[k].window.input(input) {
+                self.after_budget_input(k);
             }
         }
 
         let names = self.budget_layer_names();
+        let eye = if k == RESERVOIR {
+            self.reservoir_eye()
+        } else {
+            None
+        };
+        self.panels[k].window.set_eye(eye);
         let Some(active) = self.active.as_ref() else {
             return;
         };
-        let Some(screen) = self.budget_screen.as_mut() else {
+        let Some(screen) = self.panels[k].screen.as_mut() else {
             return;
         };
         #[cfg(target_arch = "wasm32")]
-        if let Some((size, scale)) = crate::web::popup::size() {
+        if let Some((size, scale)) = crate::web::popup::size(k) {
             screen.scale = scale;
             screen.resize(&active.gpu, size);
         }
@@ -519,11 +612,15 @@ impl App {
         } else {
             screen.size
         };
-        let laid =
-            self.budget_window
-                .lay_out(signals.as_ref(), frame, (0.0, 0.0), screen.scale, &names);
+        let laid = self.panels[k].window.lay_out(
+            signals.as_ref(),
+            frame,
+            (0.0, 0.0),
+            screen.scale,
+            &names,
+        );
         if laid {
-            if let Some(panel) = self.budget_window.own_layout() {
+            if let Some(panel) = self.panels[k].window.own_layout() {
                 if screen.sized_by_the_panel() {
                     screen.resize(&active.gpu, panel.size);
                 }
@@ -532,20 +629,24 @@ impl App {
         }
         #[cfg(target_arch = "wasm32")]
         if let Some((pixels, size)) = screen.picture(&active.gpu) {
-            crate::web::popup::show(pixels, size);
+            crate::web::popup::show(k, pixels, size);
         }
     }
 
     /// Opens the budget window's own window, at the panel's size; says why
     /// where it cannot be, and hides the budget window then.
-    fn open_the_budget_window(&mut self, event_loop: Option<&winit::event_loop::ActiveEventLoop>) {
+    fn open_the_budget_window(
+        &mut self,
+        k: usize,
+        event_loop: Option<&winit::event_loop::ActiveEventLoop>,
+    ) {
         let names = self.budget_layer_names();
         let Some(active) = self.active.as_ref() else {
             return;
         };
         let signals = tuile_core::metrics::budget();
-        let natural = self
-            .budget_window
+        let natural = self.panels[k]
+            .window
             .natural_size(signals.as_ref(), active.scale, &names);
         let opened: Result<Option<PanelScreen>, String> = match &active.screen {
             #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
@@ -559,7 +660,7 @@ impl App {
                 let points =
                     |px: u32, lo: f64, hi: f64| (f64::from(px) / active.scale).clamp(lo, hi);
                 let attrs = winit::window::Window::default_attributes()
-                    .with_title(format!("Budget — {}", self.title))
+                    .with_title(Panel::title(k, &self.title))
                     .with_inner_size(winit::dpi::LogicalSize::new(
                         points(natural.0, 320.0, 1_600.0),
                         points(natural.1, 160.0, 1_000.0),
@@ -588,9 +689,9 @@ impl App {
                     f64::from(natural.0) / active.scale,
                     f64::from(natural.1) / active.scale,
                 );
-                if crate::web::popup::open(points) {
+                if crate::web::popup::open(k, points) {
                     let (size, scale) =
-                        crate::web::popup::size().unwrap_or((natural, active.scale));
+                        crate::web::popup::size(k).unwrap_or((natural, active.scale));
                     Ok(Some(PanelScreen::texture(&active.gpu, size, scale, false)))
                 } else {
                     Err(
@@ -623,60 +724,81 @@ impl App {
                     size = format!("{}x{}", screen.size.0, screen.size.1),
                     "budget window opened"
                 );
-                self.budget_screen = Some(screen);
-                self.budget_window.again();
+                let mut screen = screen;
+                screen.popup = k;
+                self.panels[k].screen = Some(screen);
+                self.panels[k].window.again();
             }
             Ok(None) => {}
             Err(why) => {
                 tracing::warn!("{why}");
-                self.budget_window.closed();
+                self.panels[k].window.closed();
                 self.messages.say("Budget window".to_owned(), why);
             }
         }
     }
 
     /// An event on the budget window's own window.
-    pub(super) fn on_panel_event(&mut self, event: &WindowEvent) {
-        let scale = self.budget_screen.as_ref().map_or(1.0, |s| s.scale);
+    pub(super) fn on_panel_event(&mut self, k: usize, event: &WindowEvent) {
+        let scale = self.panels[k].screen.as_ref().map_or(1.0, |s| s.scale);
         match panel_event(event, scale) {
             PanelEvent::Close => {
                 tracing::info!("budget window closed");
-                self.budget_window.closed();
-                self.budget_screen = None;
+                self.panels[k].window.closed();
+                self.panels[k].screen = None;
                 return;
             }
             PanelEvent::Resize(size) => {
                 if let (Some(active), Some(screen)) =
-                    (self.active.as_ref(), self.budget_screen.as_mut())
+                    (self.active.as_ref(), self.panels[k].screen.as_mut())
                 {
                     screen.resize(&active.gpu, size);
                 }
             }
             PanelEvent::Rescale(scale) => {
-                if let Some(screen) = self.budget_screen.as_mut() {
+                if let Some(screen) = self.panels[k].screen.as_mut() {
                     screen.scale = scale.max(1.0);
                 }
             }
             PanelEvent::Redraw => {}
             PanelEvent::Input(input) => {
-                if self.budget_window.input(input) {
-                    // The menu's marks follow.
-                    self.publish_the_view(None);
+                if self.panels[k].window.input(input) {
+                    self.after_budget_input(k);
                 }
             }
             PanelEvent::Nothing => return,
         }
         // Drawn again at once: a window being resized is drawn while it is,
         // whatever the loop is doing.
-        self.budget_window.again();
-        self.place_the_budget_window(None);
+        self.panels[k].window.again();
+        self.place_the_budget_window(k, None);
     }
 
-    /// The budget window's last picture, when it is drawn into a texture
-    /// of its own (a headless run): tightly packed RGBA8, sRGB.
+    /// What a key in a budget window asked of the other one is done, and
+    /// the menu's marks follow.
+    fn after_budget_input(&mut self, k: usize) {
+        if let Some(ask) = self.panels[k].window.take_forward() {
+            self.ask_budget_window(ask);
+        }
+        self.publish_the_view(None);
+    }
+
+    /// An ask of the budget windows, to the one it is for: the reservoir's
+    /// asks to the reservoir's window, the others to the board's.
+    pub(super) fn ask_budget_window(&mut self, ask: crate::steer::WindowAsk) {
+        use crate::steer::WindowAsk as A;
+        let k = match ask {
+            A::Reservoir(_) | A::ReservoirLevel(_) => RESERVOIR,
+            _ => BOARD,
+        };
+        self.panels[k].window.ask(ask);
+    }
+
+    /// A budget window's last picture, when it is drawn into a texture of
+    /// its own (a headless run): tightly packed RGBA8, sRGB.
     #[cfg(feature = "control")]
-    pub(crate) fn budget_window_picture(&self) -> Option<(&[u8], (u32, u32))> {
-        self.budget_screen.as_ref()?.last_picture()
+    pub(crate) fn budget_window_picture(&self, k: usize) -> Option<(&[u8], (u32, u32))> {
+        self.panels[k].screen.as_ref()?.last_picture()
     }
 }
 
@@ -694,12 +816,25 @@ mod tests {
     #[test]
     fn each_window_has_its_own_events() {
         let (view, panel) = (id(1), id(2));
-        assert_eq!(route(view, Some(view), Some(panel)), Route::View);
-        assert_eq!(route(panel, Some(view), Some(panel)), Route::Panel);
-        assert_eq!(route(panel, Some(view), None), Route::Gone);
+        assert_eq!(route(view, Some(view), [Some(panel), None]), Route::View);
+        assert_eq!(
+            route(panel, Some(view), [Some(panel), None]),
+            Route::Panel(0)
+        );
+        assert_eq!(route(panel, Some(view), [None, None]), Route::Gone);
         // Before the view's window is up: everything is the view's, as it
         // always was.
-        assert_eq!(route(view, None, None), Route::View);
+        assert_eq!(route(view, None, [None, None]), Route::View);
+        // Two budget windows are two windows: each its own events.
+        let (board, reservoir) = (id(2), id(3));
+        assert_eq!(
+            route(reservoir, Some(view), [Some(board), Some(reservoir)]),
+            Route::Panel(RESERVOIR)
+        );
+        assert_eq!(
+            route(board, Some(view), [Some(board), Some(reservoir)]),
+            Route::Panel(BOARD)
+        );
     }
 
     /// The pixels in the alert colour (vermillion) and the waste colour
@@ -854,6 +989,9 @@ mod tests {
             .expect("a row with a legend")
             .clone();
         let blank = Hit {
+            pick: None,
+            ask: None,
+            emphasis: Vec::new(),
             rect: row.rect,
             lines: vec![
                 Legend {

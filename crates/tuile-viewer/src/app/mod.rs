@@ -422,10 +422,9 @@ pub struct App {
     /// The diagnostic override of the budget's specification in force
     /// (`steer::BudgetAsk`; none: the context's).
     budget_ask: crate::steer::BudgetAsk,
-    /// The budget window over the view (`budget_window`).
-    budget_window: budget_window::BudgetWindow,
-    /// The budget window's own window, while it is open (`budget_screen`).
-    budget_screen: Option<budget_screen::PanelScreen>,
+    /// The budget windows (`budget_window`): the board's and the reservoir's,
+    /// each with its own window while it is open (`budget_screen`).
+    panels: [budget_screen::Panel; 2],
     /// The levels written on each tile on screen (`tile_labels`).
     tile_labels: tile_labels::TileLabels,
     recording: tape::Recording,
@@ -607,8 +606,7 @@ impl App {
                 ..input::Views::default()
             },
             budget_ask: crate::steer::BudgetAsk::default(),
-            budget_window: budget_window::BudgetWindow::default(),
-            budget_screen: None,
+            panels: budget_screen::Panel::pair(),
             tile_labels: tile_labels::TileLabels::default(),
             shutter: shutter::Shutter::new(snapshot_settings()),
             fallback: None,
@@ -1054,7 +1052,9 @@ impl App {
         self.take_the_imagery();
         // The budget window's own window, on every turn: drawn whether the
         // view is or not — hidden, occluded or warming.
-        self.place_the_budget_window(None);
+        for k in [budget_screen::BOARD, budget_screen::RESERVOIR] {
+            self.place_the_budget_window(k, None);
+        }
         // Also on the turns that draw nothing — hidden and warming, or
         // occluded — so a script always has a view to read.
         self.publish_the_view(None);
@@ -1165,13 +1165,15 @@ impl ApplicationHandler for App {
     /// (`budget_screen`); a window gone, to nobody.
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let view = self.active.as_ref().and_then(|a| a.screen.window_id());
-        let panel = self
-            .budget_screen
-            .as_ref()
-            .and_then(budget_screen::PanelScreen::window_id);
-        match budget_screen::route(id, view, panel) {
+        let panels = [0, 1].map(|k| {
+            self.panels[k]
+                .screen
+                .as_ref()
+                .and_then(budget_screen::PanelScreen::window_id)
+        });
+        match budget_screen::route(id, view, panels) {
             budget_screen::Route::View => self.on_window_event(event_loop, event),
-            budget_screen::Route::Panel => self.on_panel_event(&event),
+            budget_screen::Route::Panel(k) => self.on_panel_event(k, &event),
             budget_screen::Route::Gone => {}
         }
     }
@@ -1198,8 +1200,10 @@ impl ApplicationHandler for App {
             Turn::Flow(flow) => {
                 // The budget window's own window is opened here, where the
                 // loop is: the turn has drawn it already when it is open.
-                if self.budget_window.wants_own_window() && self.budget_screen.is_none() {
-                    self.place_the_budget_window(Some(event_loop));
+                for k in [budget_screen::BOARD, budget_screen::RESERVOIR] {
+                    if self.panels[k].window.wants_own_window() && self.panels[k].screen.is_none() {
+                        self.place_the_budget_window(k, Some(event_loop));
+                    }
                 }
                 event_loop.set_control_flow(flow);
             }

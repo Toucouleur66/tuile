@@ -51,6 +51,9 @@ pub struct Drawing {
     pub hits: Vec<Hit>,
     /// Drawn last: its triangles, then its text.
     pub on_top: Layer,
+    /// The region the wheel zooms and a drag shifts (the reservoir's plan),
+    /// device pixels: left, top, width, height.
+    pub plan: Option<[f64; 4]>,
 }
 
 /// Triangles, then text over them, in device pixels.
@@ -67,6 +70,14 @@ pub struct Hit {
     /// Left, top, width, height, device pixels.
     pub rect: [f64; 4],
     pub lines: Vec<Legend>,
+    /// The terrain tile `(level, x, y)` a click on it picks (the
+    /// reservoir's cells); none for the board's regions.
+    pub pick: Option<(u32, u64, u64)>,
+    /// What a click on it asks (the reservoir's level rows, its legend).
+    pub ask: Option<BoardKey>,
+    /// Rectangles (left, top, width, height, device pixels) outlined while
+    /// it is pointed at: the cells a legend entry stands for.
+    pub emphasis: Vec<[f64; 4]>,
 }
 
 /// One line of a legend: its swatch, as drawn on the board, and its words.
@@ -120,6 +131,7 @@ impl From<crate::PanelLayout> for Drawing {
             size: p.size,
             hits: Vec::new(),
             on_top: Layer::default(),
+            plan: None,
         }
     }
 }
@@ -134,7 +146,7 @@ pub enum Severity {
 }
 
 /// An sRGB colour, as the overlay takes it: linear.
-fn srgb(hex: u32, alpha: f32) -> [f32; 4] {
+pub(crate) fn srgb(hex: u32, alpha: f32) -> [f32; 4] {
     let c = |shift: u32| {
         let v = f32::from(((hex >> shift) & 0xff) as u8) / 255.0;
         if v <= 0.04045 {
@@ -635,9 +647,9 @@ pub struct BoardView<'a> {
     pub issues_only: bool,
 }
 
-const TEXT: u32 = 0xDDDDDD;
-const DIM: u32 = 0x8C8C8C;
-const TRACK: u32 = 0x2A2A2A;
+pub(crate) const TEXT: u32 = 0xDDDDDD;
+pub(crate) const DIM: u32 = 0x8C8C8C;
+pub(crate) const TRACK: u32 = 0x2A2A2A;
 /// Drawn: Okabe and Ito's blue.
 const DRAWN: u32 = 0x0072B2;
 /// Held, not drawn.
@@ -647,36 +659,91 @@ const LOADS: u32 = 0x56B4E9;
 const QUEUED: u32 = 0xF0E442;
 
 /// The text's em, points.
-const EM: f64 = 11.0;
-const ROW: f64 = 16.0;
-const MARGIN: f64 = 12.0;
+pub(crate) const EM: f64 = 11.0;
+pub(crate) const ROW: f64 = 16.0;
+pub(crate) const MARGIN: f64 = 12.0;
 
-struct Painter<'a> {
-    font: &'static Font,
-    scale: f64,
-    mesh: Mesh,
-    labels: Vec<Label>,
-    cache: &'a mut TextCache,
-    extent: (f64, f64),
-    hits: Vec<Hit>,
+pub(crate) struct Painter<'a> {
+    pub(crate) font: &'static Font,
+    pub(crate) scale: f64,
+    pub(crate) mesh: Mesh,
+    pub(crate) labels: Vec<Label>,
+    pub(crate) cache: &'a mut TextCache,
+    pub(crate) extent: (f64, f64),
+    pub(crate) hits: Vec<Hit>,
 }
 
 impl Painter<'_> {
     /// `text` explains the region `x, y, w, h` (points).
-    fn hit(&mut self, x: f64, y: f64, w: f64, h: f64, lines: Vec<Legend>) {
+    pub(crate) fn hit(&mut self, x: f64, y: f64, w: f64, h: f64, lines: Vec<Legend>) {
         let k = self.scale;
         self.hits.push(Hit {
             rect: [x * k, y * k, w * k, h * k],
             lines,
+            pick: None,
+            ask: None,
+            emphasis: Vec::new(),
         });
     }
 
-    fn grow(&mut self, x: f64, y: f64) {
+    /// As [`Self::hit`], a click on it picks `tile`.
+    pub(crate) fn hit_tile(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        lines: Vec<Legend>,
+        tile: (u32, u64, u64),
+    ) {
+        self.hit(x, y, w, h, lines);
+        if let Some(last) = self.hits.last_mut() {
+            last.pick = Some(tile);
+        }
+    }
+
+    /// As [`Self::hit`], pointing at it outlines these rectangles (points).
+    pub(crate) fn hit_emphasis(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        lines: Vec<Legend>,
+        rects: Vec<[f64; 4]>,
+    ) {
+        let k = self.scale;
+        self.hit(x, y, w, h, lines);
+        if let Some(last) = self.hits.last_mut() {
+            last.emphasis = rects
+                .into_iter()
+                .map(|r| [r[0] * k, r[1] * k, r[2] * k, r[3] * k])
+                .collect();
+        }
+    }
+
+    /// As [`Self::hit`], a click on it asks `key`.
+    pub(crate) fn hit_ask(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        lines: Vec<Legend>,
+        key: BoardKey,
+    ) {
+        self.hit(x, y, w, h, lines);
+        if let Some(last) = self.hits.last_mut() {
+            last.ask = Some(key);
+        }
+    }
+
+    pub(crate) fn grow(&mut self, x: f64, y: f64) {
         self.extent.0 = self.extent.0.max(x);
         self.extent.1 = self.extent.1.max(y);
     }
 
-    fn tri(&mut self, p: [(f64, f64); 3], colour: [f32; 4]) {
+    pub(crate) fn tri(&mut self, p: [(f64, f64); 3], colour: [f32; 4]) {
         for (x, y) in p {
             self.grow(x, y);
             self.mesh
@@ -684,7 +751,7 @@ impl Painter<'_> {
         }
     }
 
-    fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, colour: [f32; 4]) {
+    pub(crate) fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, colour: [f32; 4]) {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -693,12 +760,12 @@ impl Painter<'_> {
         self.tri([(x, y1), (x1, y), (x1, y1)], colour);
     }
 
-    fn width(&self, text: &str, size: f64) -> f64 {
+    pub(crate) fn width(&self, text: &str, size: f64) -> f64 {
         f64::from(self.font.width(text, (size * self.scale) as f32)) / self.scale
     }
 
     /// `text` with its top-left corner at `(x, y)`; returns its width.
-    fn text(&mut self, x: f64, y: f64, text: &str, size: f64, colour: [f32; 4]) -> f64 {
+    pub(crate) fn text(&mut self, x: f64, y: f64, text: &str, size: f64, colour: [f32; 4]) -> f64 {
         if text.is_empty() {
             return 0.0;
         }
@@ -727,14 +794,21 @@ impl Painter<'_> {
     }
 
     /// `text` ending at `right`.
-    fn text_right(&mut self, right: f64, y: f64, text: &str, size: f64, colour: [f32; 4]) {
+    pub(crate) fn text_right(
+        &mut self,
+        right: f64,
+        y: f64,
+        text: &str,
+        size: f64,
+        colour: [f32; 4],
+    ) {
         let w = self.width(text, size);
         self.text(right - w, y, text, size, colour);
     }
 
     /// The severity's shape, `size` points, centred at `(x, y)`: a dot, a
     /// square, a diamond, a triangle.
-    fn marker(&mut self, sev: Severity, x: f64, y: f64, size: f64) {
+    pub(crate) fn marker(&mut self, sev: Severity, x: f64, y: f64, size: f64) {
         let r = size / 2.0;
         let c = sev.colour();
         match sev {
@@ -767,7 +841,15 @@ impl Painter<'_> {
 
     /// A bar of `w × h` at `(x, y)`: its track, then `parts` stacked from
     /// the left, each its share of `max`.
-    fn bar(&mut self, x: f64, y: f64, w: f64, h: f64, parts: &[(f64, [f32; 4])], max: f64) {
+    pub(crate) fn bar(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        parts: &[(f64, [f32; 4])],
+        max: f64,
+    ) {
         self.rect(x, y, w, h, srgb(TRACK, 1.0));
         if max <= 0.0 {
             return;
@@ -781,7 +863,7 @@ impl Painter<'_> {
     }
 
     /// A badge: the severity's colour behind `text`, its marker before it.
-    fn badge(&mut self, x: f64, y: f64, sev: Severity, text: &str) -> f64 {
+    pub(crate) fn badge(&mut self, x: f64, y: f64, sev: Severity, text: &str) -> f64 {
         let w = self.width(text, EM) + 22.0;
         let mut bg = sev.colour();
         bg[3] = 0.28;
@@ -934,6 +1016,12 @@ pub fn draw(
             layers(&mut p, s, view, y);
         }
     }
+    finish(p, scale)
+}
+
+/// The painter's work as a [`Drawing`]: its extent plus a margin, over the
+/// panel's background.
+pub(crate) fn finish(p: Painter<'_>, scale: f64) -> Drawing {
     let (w, h) = (p.extent.0 + MARGIN, p.extent.1 + MARGIN);
     // The background, under everything: the triangles drawn so far go
     // after it.
@@ -950,6 +1038,7 @@ pub fn draw(
         hits: p.hits,
         size: ((w * scale).ceil() as u32, (h * scale).ceil() as u32),
         on_top: Layer::default(),
+        plan: None,
     }
 }
 
@@ -2878,6 +2967,12 @@ pub fn fit(
     });
     for h in &mut d.hits {
         h.rect[1] -= f64::from(dy);
+        for r in &mut h.emphasis {
+            r[1] -= f64::from(dy);
+        }
+    }
+    if let Some(r) = &mut d.plan {
+        r[1] -= f64::from(dy);
     }
     d.hits
         .retain(|h| h.rect[1] + h.rect[3] > 0.0 && h.rect[1] < view);
@@ -2964,9 +3059,17 @@ pub fn tooltip(d: &mut Drawing, hit: &Hit, frame: (u32, u32), cache: &mut TextCa
             mesh.push(Vertex::new(px, py, c));
         }
     };
-    // The region, outlined.
+    // The region, outlined, and the cells it stands for.
     let o = srgb(TEXT, 0.9);
     let t = k;
+    for [ex, ey, ew, eh] in &hit.emphasis {
+        let c = srgb(0xFFFFFF, 1.0);
+        let t = 2.0 * k;
+        rect(&mut mesh, *ex, *ey, *ew, t, c);
+        rect(&mut mesh, *ex, ey + eh - t, *ew, t, c);
+        rect(&mut mesh, *ex, *ey, t, *eh, c);
+        rect(&mut mesh, ex + ew - t, *ey, t, *eh, c);
+    }
     rect(&mut mesh, hx, hy, hw, t, o);
     rect(&mut mesh, hx, hy + hh - t, hw, t, o);
     rect(&mut mesh, hx, hy, t, hh, o);
@@ -3034,7 +3137,7 @@ pub enum BoardInput {
 }
 
 /// The keys the budget window answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BoardKey {
     /// The focus to the next or the previous region with a legend: the
     /// legends without a mouse.
@@ -3052,6 +3155,24 @@ pub enum BoardKey {
     Cumulative,
     Reset,
     Issues,
+    /// The preload reservoir or the board; its level up, down, or auto.
+    Reservoir,
+    LevelUp,
+    LevelDown,
+    LevelAuto,
+    /// The reservoir's levels below, above, and the span of levels shown.
+    Below,
+    Above,
+    Span,
+    /// A click on a level's row: that level alone, or all again.
+    Level(u32),
+    /// The legend unfolded or folded.
+    Legend,
+    /// The wheel over the plan (pixels), a drag over it (pixels moved), and
+    /// the whole footprint in view again.
+    Zoom(f64),
+    Pan(f64, f64),
+    Frame,
 }
 
 /// The budget window's scroll, pointer and focus: where it is scrolled to,
@@ -3068,20 +3189,42 @@ pub struct BoardControl {
     bar: Option<Scrollbar>,
     regions: usize,
     view: f64,
+    /// The last drawing's cells a click picks, and the tile picked.
+    tiles: Vec<([f64; 4], (u32, u64, u64))>,
+    asks: Vec<([f64; 4], BoardKey)>,
+    /// The plan the wheel zooms and a drag shifts, if the drawing has one.
+    plan: Option<[f64; 4]>,
+    /// A press on the plan, and whether it became a drag.
+    down: Option<(f64, f64, bool)>,
+    picked: Option<(u32, u64, u64)>,
 }
 
 impl BoardControl {
     /// Takes `ev`; returns a key that asks the window something
     /// (`Tables`, `Cumulative`, `Reset`, `Issues`) for the caller to do.
     pub fn input(&mut self, ev: BoardInput) -> Option<BoardKey> {
+        let mut out = None;
         match ev {
-            BoardInput::Wheel(dy) => self.offset += dy,
+            BoardInput::Wheel(dy) => {
+                if self.over_plan() {
+                    out = Some(BoardKey::Zoom(dy));
+                } else {
+                    self.offset += dy;
+                }
+            }
             BoardInput::Pointer(x, y) => {
                 // The pointer takes over from the keyboard's focus.
                 self.focus = None;
+                let before = self.pointer;
                 self.pointer = Some((x, y));
                 if let (Some(grab), Some(bar)) = (self.grab, self.bar) {
                     self.offset = bar.offset_at(y, grab);
+                }
+                if let (Some((x0, y0, moved)), Some((bx, by))) = (self.down, before) {
+                    if moved || (x - x0).hypot(y - y0) > 4.0 {
+                        self.down = Some((x0, y0, true));
+                        out = Some(BoardKey::Pan(x - bx, y - by));
+                    }
                 }
             }
             BoardInput::Press(x, y) => {
@@ -3093,6 +3236,19 @@ impl BoardControl {
                     (x, y)
                 };
                 self.pointer = Some((x, y));
+                let on_bar = self.bar.filter(|b| b.on_track((x, y))).is_some();
+                let in_plan = self.plan.is_some_and(|r| inside(r, x, y));
+                if in_plan && !on_bar {
+                    // On the plan a press may be the start of a drag: the
+                    // click is decided when the button is let go.
+                    self.down = Some((x, y, false));
+                    return None;
+                }
+                if !on_bar {
+                    if let Some(k) = self.click(x, y) {
+                        return Some(k);
+                    }
+                }
                 if let Some(bar) = self.bar.filter(|b| b.on_track((x, y))) {
                     let (top, h) = bar.thumb;
                     let grab = if (top..top + h).contains(&y) {
@@ -3104,7 +3260,14 @@ impl BoardControl {
                     self.offset = bar.offset_at(y, grab);
                 }
             }
-            BoardInput::Release => self.grab = None,
+            BoardInput::Release => {
+                self.grab = None;
+                if let Some((x, y, moved)) = self.down.take() {
+                    if !moved {
+                        out = self.click(x, y);
+                    }
+                }
+            }
             BoardInput::Leave => {
                 self.pointer = None;
                 self.grab = None;
@@ -3122,13 +3285,52 @@ impl BoardControl {
                         (Some(i), _) => (i + n - 1) % n,
                     });
                 }
-                BoardKey::Clear => self.focus = None,
+                BoardKey::Clear => {
+                    self.focus = None;
+                    self.picked = None;
+                }
                 BoardKey::PageDown => self.offset += self.view * 0.9,
                 BoardKey::PageUp => self.offset -= self.view * 0.9,
                 BoardKey::Top => self.offset = 0.0,
                 BoardKey::Bottom => self.offset = f64::MAX / 4.0,
                 other => return Some(other),
             },
+        }
+        out
+    }
+
+    /// The side of the plan the wheel zooms, device pixels, if there is one.
+    pub fn plan_px(&self) -> Option<f64> {
+        self.plan.map(|r| r[2])
+    }
+
+    /// Whether the pointer is over the plan the wheel zooms.
+    fn over_plan(&self) -> bool {
+        match (self.plan, self.pointer) {
+            (Some(r), Some((x, y))) => inside(r, x, y),
+            _ => false,
+        }
+    }
+
+    /// A click at `(x, y)`: a level's row asks for it; a cell picks its
+    /// tile, or lets it go.
+    fn click(&mut self, x: f64, y: f64) -> Option<BoardKey> {
+        if let Some((_, k)) = self.asks.iter().rev().find(|(r, _)| inside(*r, x, y)) {
+            return Some(*k);
+        }
+        let cell = self
+            .tiles
+            .iter()
+            .rev()
+            .find(|(r, _)| inside(*r, x, y))
+            .map(|(_, t)| *t);
+        if let Some(t) = cell {
+            // A second click on the tile picked lets it go.
+            self.picked = if self.picked == Some(t) {
+                None
+            } else {
+                Some(t)
+            };
         }
         None
     }
@@ -3163,6 +3365,17 @@ impl BoardControl {
         let focused = self.focus.and_then(|i| d.hits.get(i).cloned());
         let (mut d, bar) = fit(d, frame, &mut self.offset, scale);
         self.bar = bar;
+        self.tiles = d
+            .hits
+            .iter()
+            .filter_map(|h| h.pick.map(|t| (h.rect, t)))
+            .collect();
+        self.plan = d.plan;
+        self.asks = d
+            .hits
+            .iter()
+            .filter_map(|h| h.ask.map(|k| (h.rect, k)))
+            .collect();
         self.regions = regions;
         self.view = f64::from(frame.1);
         let shown = match focused {
@@ -3178,6 +3391,11 @@ impl BoardControl {
             tooltip(&mut d, &h, frame, cache, scale);
         }
         d
+    }
+
+    /// The tile a click picked, until a second click or a clear.
+    pub fn picked(&self) -> Option<(u32, u64, u64)> {
+        self.picked
     }
 
     /// Whether the content is taller than the window: a bar is drawn.
@@ -3334,6 +3552,11 @@ pub mod fixtures {
         s.decoded_bytes = 2040 * MIB;
         s
     }
+}
+
+/// Whether `(x, y)` is inside the rectangle `r` (left, top, width, height).
+fn inside(r: [f64; 4], x: f64, y: f64) -> bool {
+    x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
 }
 
 #[cfg(test)]

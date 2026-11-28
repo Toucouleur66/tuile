@@ -131,9 +131,14 @@ impl App {
         // The budget window, when shown over the view (a phone: elsewhere
         // it has a window of its own, `budget_screen`), in the safe area's
         // top-left corner, clear of the on-screen control on the right.
-        if !self.budget_window.wants_own_window() {
+        if !self.panels[super::budget_screen::BOARD]
+            .window
+            .wants_own_window()
+        {
             let names = self.budget_layer_names();
-            self.budget_window.lay_out(
+            let eye = self.reservoir_eye();
+            self.panels[super::budget_screen::BOARD].window.set_eye(eye);
+            self.panels[super::budget_screen::BOARD].window.lay_out(
                 tuile_core::metrics::budget().as_ref(),
                 size,
                 (safe.0 + 8.0 * scale, safe.1 + 8.0 * scale),
