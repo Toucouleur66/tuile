@@ -196,6 +196,12 @@ impl Fades {
         }
         changed.clear();
         self.changed = changed;
+        // A stack whose mesh is no longer drawn, or no longer wears its
+        // top for the layer, is no fade: dropped first, so the pressure
+        // counts only the fades it cuts short.
+        self.stacks.retain(|(mesh, layer), st| {
+            worn(*mesh).is_some_and(|mut d| d.any(|c| c.layer == *layer && c.resource == st.top))
+        });
         // The expiry, the pressure and what has left the GPU.
         self.stacks.retain(|_, st| {
             if pressed {
@@ -205,11 +211,6 @@ impl Fades {
             st.expire(now, hold);
             st.under.retain(|e| drawable(e.drape.resource));
             !st.under.is_empty()
-        });
-        // A mesh whose item changed with no note — or a stack whose top is
-        // not what its mesh wears — is no fade: dropped.
-        self.stacks.retain(|(mesh, layer), st| {
-            worn(*mesh).is_some_and(|mut d| d.any(|c| c.layer == *layer && c.resource == st.top))
         });
         self.held.clear();
         for st in self.stacks.values() {
