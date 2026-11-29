@@ -1104,6 +1104,18 @@ fn the_step_per_level_sums_back_to_the_totals() {
     );
     assert_eq!(v.queued[mesh][4][0], 2, "{RED}: the two waiting for a slot");
     assert_eq!(v.under_need[mesh][4], 4, "{RED}: drawn by their parent");
+
+    // A step later the two are still in flight, and still the view's
+    // needs: a load is counted by what wants it now, not by the rank of
+    // the step it started on.
+    m.step(&need);
+    let v = m.s().levels;
+    assert_eq!(
+        v.in_flight[mesh][4],
+        [2, 0],
+        "{RED}: in flight a step later, still as needs"
+    );
+    assert_eq!(v.queued[mesh][4][0], 2, "{RED}: the two still waiting");
 }
 
 /// Why each tile under its need waits (`levels.blocked`,

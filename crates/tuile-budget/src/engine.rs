@@ -2674,11 +2674,23 @@ impl Budget {
         let mut preloads = PerClass::splat(0u32);
         for &s in a.active() {
             if a.loading(s) {
-                l.in_flight[a.class(s)][level_index(a.level(s))][prefetch_index(a.urgency(s))] += 1;
+                // By what wants it now: a load's rank is of the step it
+                // started on, and is gone the step after — a need in flight
+                // for ten steps is a need for ten steps. A load nothing
+                // wants any more is no need, nor is the refresh of a copy
+                // still drawn (`key_of`).
+                let want = wants.get(&a.id(s));
+                let refresh = a.stale_gpu(s, self.epoch(a.id(s), a.class(s)));
+                let kind = if refresh {
+                    1
+                } else {
+                    prefetch_index(want.map(|w| w.urgency))
+                };
+                l.in_flight[a.class(s)][level_index(a.level(s))][kind] += 1;
                 if let Some(x) = a.id(s).layer() {
                     y.in_flight[layer_index(x)] += 1;
                 }
-                if wants.get(&a.id(s)).is_some_and(predicted)
+                if want.is_some_and(predicted)
                     && matches!(
                         a.load(s),
                         Load::Loading {
@@ -3313,7 +3325,7 @@ impl Budget {
                                         (hole && vw.urgency == Urgency::Candidate)
                                             || predicted(vw)
                                             || (hole && vw.urgency == Urgency::Ancestor)
-                                    }) || (hole && a.urgency(vs) == Some(Urgency::Refresh))))
+                                    }) || (hole && a.stale_gpu(vs, self.epoch(vr, class)))))
                                 .then_some(vr)
                             })
                             .filter_map(|vr| key_now(self, vr).map(|k| (k, vr)))
