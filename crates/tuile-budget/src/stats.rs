@@ -278,6 +278,12 @@ pub struct BudgetStats {
     /// Resources fetched again from the network within 10 s of their
     /// eviction (what I14 forbids in spirit).
     pub thrash: u32,
+    /// Decoded copies released for a preload's load this step: unwanted,
+    /// worth less than it (`engine::decoded_room`).
+    pub decoded_swapped: u32,
+    /// Preloads' loads the decoded tier's backpressure held back that such
+    /// a release let start this step.
+    pub preloads_unblocked: u32,
     /// Resources read again from a local store within 10 s of their
     /// eviction: the eviction demoted them to the Stored tier.
     pub rereads: u32,

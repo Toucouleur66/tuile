@@ -376,10 +376,13 @@ pub struct Budget {
     /// (`engine::PARKED`): the GPU bytes and the target the last parking
     /// saw. Fewer bytes or a higher target wakes them (`wake_parked`).
     parked: PerClass<Option<(Bytes, Bytes)>>,
-    /// Whether the decoded tier was full at the last step's ranking: a
-    /// change re-reads every want's work (a preload's load waits while it
-    /// is full, `job_of_at`).
+    /// Whether preloads' loads were held back at the last step's ranking:
+    /// a change re-reads every want's work (`job_of_at`).
     decoded_full_seen: bool,
+    /// The decoded bytes held when a preload last found no copy of less
+    /// value to take the decoded tier's room of (`engine::decoded_room`):
+    /// while the tier is full and holds the same, none is found either.
+    decoded_swap_failed_at: Option<Bytes>,
     local_reads: u32,
     /// Load slots freed below zero (`engine::release`): never, unless an
     /// invariant broke; `audit` reports it.
@@ -457,6 +460,7 @@ impl Budget {
             preloads_in_flight: PerClass::splat(0),
             parked: PerClass::splat(None),
             decoded_full_seen: false,
+            decoded_swap_failed_at: None,
             local_reads: 0,
             underflows: 0,
             fatal: None,

@@ -365,9 +365,16 @@ pub(super) struct Scratch {
     /// a swap found no room for: a preload worth no more finds none either.
     swap_looks: PerClass<u32>,
     swap_failed: PerClass<Option<u32>>,
-    /// The decoded tier is full this step: a preload's load waits
-    /// (`job_of_at`).
+    /// The decoded tier is full this step and holds nothing a preload can
+    /// take the room of: a preload's load waits (`job_of_at`).
     decoded_full: bool,
+    /// The step's decoded swap (`decoded_room`): the looks left
+    /// ([`crate::BudgetConfig::swap_looks_per_step`]), the highest
+    /// probability that found no room, and the walk of the tier's copies
+    /// in release order (built at its first use), where it stopped.
+    decoded_looks: u32,
+    decoded_failed: Option<u32>,
+    decoded_walk: Option<(Vec<(EvictKey, Slot)>, usize, Walk)>,
     /// The copies the compression pass visits, and those it finds
     /// eligible (CB9).
     pub(super) compress_visit: Vec<ResourceId>,
@@ -407,7 +414,7 @@ fn urgency_bucket(u: Urgency) -> usize {
 /// merged with a step's grouped ones, sorted. The two are disjoint (a
 /// resource is filed or grouped), and both stay ordered while the walk
 /// evicts what it visits.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Walk {
     /// The last filed entry visited.
     after: Option<(EvictKey, Slot)>,
@@ -2147,6 +2154,9 @@ impl Budget {
         self.scratch.room = None;
         self.scratch.swap_looks = PerClass::splat(self.cfg.swap_looks_per_step);
         self.scratch.swap_failed = PerClass::splat(None);
+        self.scratch.decoded_looks = self.cfg.swap_looks_per_step;
+        self.scratch.decoded_failed = None;
+        self.scratch.decoded_walk = None;
         let mut ranked = std::mem::take(&mut self.ranked_last);
         self.walk(ranked.len());
         for r in &ranked {
@@ -2210,7 +2220,11 @@ impl Budget {
         let back = self.last_now.is_some_and(|l| now < l);
         // A preload's load waits while the decoded tier is full, and is
         // ranked again the step it is not (every want's work read again).
-        let decoded_full = self.ledger.decoded >= eff.decoded;
+        let full_tier = self.ledger.decoded >= eff.decoded;
+        if !full_tier || self.decoded_swap_failed_at != Some(self.ledger.decoded) {
+            self.decoded_swap_failed_at = None;
+        }
+        let decoded_full = full_tier && self.decoded_swap_failed_at.is_some();
         self.scratch.decoded_full = decoded_full;
         let flipped = std::mem::replace(&mut self.decoded_full_seen, decoded_full) != decoded_full;
         self.wake_parked(now, &eff);
@@ -2942,7 +2956,7 @@ impl Budget {
         d: &mut Decisions,
         st: &mut BudgetStats,
     ) {
-        let decoded_full = self.ledger.decoded >= eff.decoded;
+        let mut decoded_full = self.ledger.decoded >= eff.decoded;
         // Stored resources left unstarted for any reason but their own
         // quota: a network load of lower priority starting after them is a
         // local wait (I15).
@@ -2955,11 +2969,17 @@ impl Budget {
             let class = self.class_of(*r, w.class);
             if decoded_full && w.urgency >= Urgency::Candidate {
                 // Backpressure: preload that could neither be delivered nor
-                // kept decoded is not fetched.
-                if key.tier == Tier::Stored {
-                    skipped_stored += 1;
+                // kept decoded is not fetched — unless the tier gives it the
+                // room of copies nobody wants (`decoded_room`).
+                let prob = super::value::probability(&self.spec, w.urgency, &w.q);
+                if !self.decoded_room(prob, eff.decoded, wants, d, st) {
+                    if key.tier == Tier::Stored {
+                        skipped_stored += 1;
+                    }
+                    continue;
                 }
-                continue;
+                st.preloads_unblocked += 1;
+                decoded_full = self.ledger.decoded >= eff.decoded;
             }
             let source = if key.tier == Tier::Stored {
                 Source::Local
@@ -3815,6 +3835,76 @@ impl Budget {
         if self.ledger.decoded > eff.decoded {
             self.release_decoded(eff.decoded, d, st);
         }
+    }
+
+    /// A preload's swap in the decoded tier: releases, in release order
+    /// (`release_decoded`), copies outside transit that no want of this
+    /// step holds — worth nothing, so less than a preload of probability
+    /// `prob` — until the tier is under `target`. Never a wanted copy, so
+    /// never one waiting for its delivery. Bounded by the step's looks; a
+    /// preload worth no more than one that found no room finds none either,
+    /// nor does any while the tier holds the same (`job_of_at`). Whether
+    /// the tier is under `target`.
+    fn decoded_room(
+        &mut self,
+        prob: u32,
+        target: Bytes,
+        wants: Wants<'_>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) -> bool {
+        if prob == 0 || self.scratch.decoded_failed.is_some_and(|p| prob <= p) {
+            return false;
+        }
+        let (grouped, mut phase, mut walk) = match self.scratch.decoded_walk.take() {
+            Some(w) => w,
+            None => {
+                let a = &self.arena;
+                let mut grouped: Vec<(EvictKey, Slot)> = a
+                    .grouped_slots()
+                    .filter(|&s| a.has_cpu(s) && !a.has_transit(s))
+                    .map(|s| (a.evict_key(s), s))
+                    .collect();
+                grouped.sort_unstable();
+                grouped.dedup();
+                st.work = st.work.saturating_add(sat_u32(grouped.len()));
+                (grouped, 0, Walk::default())
+            }
+        };
+        // The evictable GPU residents' copies, then the demoted ones.
+        let phases: [(&[Held], bool); 2] = [(&Held::GPU[..1], true), (&[Held::Cpu], false)];
+        while self.ledger.decoded >= target && self.scratch.decoded_looks > 0 && phase < 2 {
+            let (held, gpu) = phases[phase];
+            let Some((_, s)) = walk.next(&self.arena, &grouped, |_| true, held) else {
+                phase += 1;
+                walk = Walk::default();
+                continue;
+            };
+            self.scratch.decoded_looks -= 1;
+            st.work = st.work.saturating_add(1);
+            let a = &self.arena;
+            if !a.has_cpu(s)
+                || a.has_transit(s)
+                || a.has_gpu(s) != gpu
+                || self.kept(s)
+                || wants.get(&a.id(s)).is_some()
+            {
+                continue;
+            }
+            self.release_one(s, d, st);
+            st.decoded_swapped += 1;
+        }
+        self.scratch.decoded_walk = Some((grouped, phase, walk));
+        let room = self.ledger.decoded < target;
+        if !room {
+            let failed = &mut self.scratch.decoded_failed;
+            *failed = Some(failed.map_or(prob, |p| p.max(prob)));
+            if phase >= 2 {
+                // The whole tier walked: nothing to give until it changes.
+                self.decoded_swap_failed_at = Some(self.ledger.decoded);
+            }
+        }
+        room
     }
 
     /// Releases decoded copies outside transit, down to `target`. Release

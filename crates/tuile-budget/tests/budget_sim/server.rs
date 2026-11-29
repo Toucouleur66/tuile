@@ -374,6 +374,9 @@ pub struct Sim {
     /// The last step's reachable floor walk: cut at its bound, the tiles
     /// it visited and those it gave.
     pub reachable_walk: std::cell::Cell<Option<(bool, u32, usize)>>,
+    /// The decoded copies released for preloads, and the preloads they let
+    /// start, over the run; the most of each in one step.
+    pub decoded_swaps: (u64, u64, u32, u32),
     /// The reachable floor's tiles: the step before the last's, the last's.
     pub reachable_tiles: std::cell::RefCell<(BTreeSet<TileId>, BTreeSet<TileId>)>,
     /// Steps taken so far: `decide` calls.
@@ -521,6 +524,7 @@ impl Sim {
             decide_allocs: Vec::new(),
             reachable_walk: std::cell::Cell::new(None),
             reachable_tiles: Default::default(),
+            decoded_swaps: (0, 0, 0, 0),
             levels: BTreeMap::new(),
             fed: 0,
             fed_at_decide: 0,
@@ -760,6 +764,16 @@ impl Sim {
         // for the next step.
         let d = out.clone();
         self.out = out;
+        {
+            let (r, u) = (d.stats.decoded_swapped, d.stats.preloads_unblocked);
+            let t = &mut self.decoded_swaps;
+            *t = (
+                t.0 + u64::from(r),
+                t.1 + u64::from(u),
+                t.2.max(r),
+                t.3.max(u),
+            );
+        }
         self.decide_allocs.push(DecideAllocs {
             now: self.now,
             heap,

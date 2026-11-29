@@ -590,6 +590,10 @@ fn a_cold_climb_never_shows_a_hole() {
         sim.run(3.0, &|_| climb(10.0));
         let (_, last) = sim.step(climb(10.0));
         eprintln!(
+            "{name}: decoded copies released for preloads / preloads let start (run, most in a step): {:?}",
+            sim.decoded_swaps
+        );
+        eprintln!(
             "{name}: the reachable floor's walk (cut, visits, tiles): {:?}, bound {}",
             sim.reachable_walk.get(),
             super::server::REACHABLE_VISITS
@@ -668,6 +672,10 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
         };
         let (need, d) = sim.step(flicked);
         let walk = sim.reachable_walk.get();
+        eprintln!(
+            "{name}: decoded copies released for preloads / preloads let start (run, most in a step): {:?}",
+            sim.decoded_swaps
+        );
         eprintln!(
             "{name}: the reachable floor's walk (cut, visits, tiles): {walk:?}, bound {}",
             super::server::REACHABLE_VISITS
