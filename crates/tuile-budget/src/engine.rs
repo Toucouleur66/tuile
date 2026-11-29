@@ -3036,7 +3036,6 @@ impl Budget {
         self.scratch.due = due;
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// The envelope's reserve this step (E2), into `eff`: per class, what
     /// the present need has pending — its loads ranked and in flight at
     /// their estimate, its decoded copies at their cost — through the
@@ -3159,6 +3158,7 @@ impl Budget {
         EnvUse { gpu, pool, decoded }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start(
         &mut self,
         now: Micros,

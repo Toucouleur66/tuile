@@ -340,7 +340,7 @@ fn saso_of_the_acceptance_sequence() {
 }
 
 /// T5: the present view with and without preloading (the neighbourhood's
-/// ring off: `reach_tiles` 0), printed side by side.
+/// preload candidates dropped), printed side by side.
 #[test]
 #[ignore = "a measurement: prints the present view with and without preloads"]
 fn the_present_view_with_and_without_preloads() {
