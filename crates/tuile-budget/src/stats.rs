@@ -489,3 +489,35 @@ impl BudgetStats {
         h
     }
 }
+
+/// What came, at the last step, of a preload's load (`Budget::held_back`):
+/// a report for the simulation's diagnostics, not part of the API.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HeldBack {
+    /// Not a job: no work to rank (in flight, decoded, waiting on a time,
+    /// parked, or no want).
+    NotListed,
+    /// Not a job while the decoded tier is full and holds nothing to give
+    /// (`job_of_at`).
+    DecodedHeld,
+    /// A job the step did not reach (ranked past what it reads).
+    Ranked,
+    /// The decoded tier full and its swap found no room.
+    DecodedTier,
+    /// The decoded tier full, the swap not tried: one of at least its
+    /// probability found none this step.
+    DecodedExempt,
+    /// The preloads' share of the network slots (`preload_share_percent`).
+    PreloadShare,
+    /// The class's network quota.
+    NetworkQuota,
+    /// Its origin holds back.
+    Origin,
+    /// The local reads' quota.
+    LocalQuota,
+    /// Already loading.
+    Duplicate,
+    /// Started.
+    Started,
+}

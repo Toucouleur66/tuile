@@ -375,6 +375,9 @@ pub(super) struct Scratch {
     decoded_looks: u32,
     decoded_failed: Option<u32>,
     decoded_walk: Option<DecodedWalk>,
+    /// The step's preloads' loads `start` read, and what came of each: for
+    /// a report (`Budget::held_back`), never read by a step.
+    held_back: Vec<(ResourceId, super::stats::HeldBack)>,
     /// The copies the compression pass visits, and those it finds
     /// eligible (CB9).
     pub(super) compress_visit: Vec<ResourceId>,
@@ -2968,15 +2971,31 @@ impl Budget {
         // Per class, the preloads' network loads in flight, counted the
         // first time a preload asks for a slot (`preload_quota`).
         let mut preloading: Option<PerClass<u32>> = None;
+        self.scratch.held_back.clear();
         for (key, _, w) in loads.iter().filter_map(|i| jobs.get(*i as usize)) {
             let r = &key.resource;
             let class = self.class_of(*r, w.class);
+            let preload = w.urgency == Urgency::Candidate;
+            let held = |b: &mut Budget, why: super::stats::HeldBack| {
+                if preload {
+                    b.scratch.held_back.push((*r, why));
+                }
+            };
             if decoded_full && w.urgency >= Urgency::Candidate {
                 // Backpressure: preload that could neither be delivered nor
                 // kept decoded is not fetched — unless the tier gives it the
                 // room of copies nobody wants (`decoded_room`).
                 let prob = super::value::probability(&self.spec, w.urgency, &w.q);
+                let exempt = prob == 0 || self.scratch.decoded_failed.is_some_and(|p| prob <= p);
                 if !self.decoded_room(prob, eff.decoded, wants, d, st) {
+                    held(
+                        self,
+                        if exempt {
+                            super::stats::HeldBack::DecodedExempt
+                        } else {
+                            super::stats::HeldBack::DecodedTier
+                        },
+                    );
                     if key.tier == Tier::Stored {
                         skipped_stored += 1;
                     }
@@ -2993,11 +3012,13 @@ impl Budget {
             match source {
                 Source::Local => {
                     if self.local_reads >= eff.local {
+                        held(self, super::stats::HeldBack::LocalQuota);
                         continue;
                     }
                 }
                 Source::Network => {
                     if self.origin_holds_back(*r, class, now) {
+                        held(self, super::stats::HeldBack::Origin);
                         continue;
                     }
                     if w.urgency == Urgency::Candidate {
@@ -3024,6 +3045,7 @@ impl Budget {
                             n
                         });
                         if n[class] >= eff.preload_quota[class] {
+                            held(self, super::stats::HeldBack::PreloadShare);
                             continue;
                         }
                     }
@@ -3035,6 +3057,7 @@ impl Budget {
                         // preempts.
                         let present = w.urgency <= Urgency::Drape;
                         if !present {
+                            held(self, super::stats::HeldBack::NetworkQuota);
                             if key.tier == Tier::Stored {
                                 skipped_stored += 1;
                             }
@@ -3128,8 +3151,10 @@ impl Budget {
             };
             if self.arena.loading(s) {
                 st.duplicates_in_flight += 1;
+                held(self, super::stats::HeldBack::Duplicate);
                 continue;
             }
+            held(self, super::stats::HeldBack::Started);
             let cold = self.arena.cold_mut(s);
             if cold.presence.is_none() && !cold.store_missed {
                 cold.presence = Some(presence.holds(*r));
@@ -3838,6 +3863,21 @@ impl Budget {
         // is not released below the target for room's sake alone.
         if self.ledger.decoded > eff.decoded {
             self.release_decoded(eff.decoded, d, st);
+        }
+    }
+
+    /// `Budget::held_back`.
+    pub(super) fn held_back_impl(&self, r: ResourceId) -> super::stats::HeldBack {
+        use super::stats::HeldBack;
+        if let Some((_, why)) = self.scratch.held_back.iter().find(|(x, _)| *x == r) {
+            return *why;
+        }
+        if self.down.is_job(r) {
+            HeldBack::Ranked
+        } else if self.scratch.decoded_full {
+            HeldBack::DecodedHeld
+        } else {
+            HeldBack::NotListed
         }
     }
 

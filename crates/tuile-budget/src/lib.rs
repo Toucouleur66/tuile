@@ -581,6 +581,13 @@ impl Budget {
         self.held_report_impl(true)
     }
 
+    /// What came of preload `r`'s load at the last step: started, held
+    /// back by what, or not reached. For the simulation's diagnostics.
+    #[doc(hidden)]
+    pub fn held_back(&self, r: ResourceId) -> stats::HeldBack {
+        self.held_back_impl(r)
+    }
+
     /// Why the last step wanted `r`, if it did: the pose that wants it or
     /// the part of the present view's need it is
     /// ([`score::WantReason`]). Read only, for a report.

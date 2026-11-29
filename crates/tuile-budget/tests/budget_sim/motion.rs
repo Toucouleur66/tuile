@@ -660,7 +660,40 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
     ] {
         let name = profile.name;
         let mut sim = Sim::new(quiet(profile), seed);
-        settle(&mut sim, 10.0);
+        // `settle`, step by step: what holds the reachable floor's coarse
+        // tiles (levels 6 to 8) back while the camera is still, each step —
+        // a cause, the candidates it held at least once, the steps × tiles.
+        sim.run(5.0, &approach);
+        let end = sim.now.plus(Micros(10_000_000));
+        let mut held: BTreeMap<String, (BTreeSet<TileId>, u32)> = BTreeMap::new();
+        while sim.now < end {
+            sim.step(home());
+            let floor = sim.reachable_tiles.borrow().1.clone();
+            for t in floor
+                .into_iter()
+                .filter(|t| (6..=8).contains(&t.terrain_coord().0))
+            {
+                let m = ResourceId::Mesh(t);
+                let why = match sim.budget.resource(m).map(|v| v.state) {
+                    _ if sim.budget.residency().resident(t) => continue,
+                    Some(tuile_budget::ResourceState::Loading { .. }) => "in flight".to_string(),
+                    Some(tuile_budget::ResourceState::Loaded) => {
+                        "decoded, not delivered".to_string()
+                    }
+                    Some(tuile_budget::ResourceState::InTransit) => "in transit".to_string(),
+                    _ => format!("{:?}", sim.budget.held_back(m)),
+                };
+                let e = held.entry(why).or_default();
+                e.0.insert(t);
+                e.1 += 1;
+            }
+        }
+        for (why, (tiles, steps)) in &held {
+            eprintln!(
+                "{name}: the floor's levels 6-8 still, held by {why}: {} candidates, {steps} candidate-steps",
+                tiles.len()
+            );
+        }
         // A flick of 20° in one step: the newly visible ground lies beyond
         // the old view's edge, so only the reachable floor (rotations are
         // free: any heading) can have prepared it.

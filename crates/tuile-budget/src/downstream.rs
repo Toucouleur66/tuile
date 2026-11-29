@@ -861,6 +861,11 @@ impl Downstream {
         &self.held_irregular
     }
 
+    /// Whether `r` has work the step ranks.
+    pub fn is_job(&self, r: ResourceId) -> bool {
+        self.jobs.get(&r).is_some()
+    }
+
     /// The work the step ranks.
     pub fn jobs(&self) -> impl Iterator<Item = ResourceId> + '_ {
         self.jobs.keys().copied()
