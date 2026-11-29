@@ -743,6 +743,26 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
                         }
                         up = parent(a);
                     }
+                    // What the decoded tier holds: by class, whether it was
+                    // delivered before (demoted), its urgency, whether it is
+                    // parked, whether it is on the GPU too; how many.
+                    let mut held: BTreeMap<String, u32> = BTreeMap::new();
+                    for r in sim.budget.snapshot().resources {
+                        if let Some((_, _, _, before)) = r.cpu {
+                            let k = format!(
+                                "{:?} level {} delivered before {before} urgency {:?} parked {} on gpu {}",
+                                r.class,
+                                r.level,
+                                r.urgency,
+                                r.deliver_after == Micros(u64::MAX),
+                                r.gpu.is_some()
+                            );
+                            *held.entry(k).or_default() += 1;
+                        }
+                    }
+                    for (k, n) in &held {
+                        eprintln!("{name}:   decoded: {n} × {k}");
+                    }
                     eprintln!(
                         "{name}: decoded {:?} in flight {:?} gpu {:?} target {:?} lost {} floor in {}",
                         d.stats.decoded,
