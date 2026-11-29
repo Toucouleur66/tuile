@@ -374,7 +374,7 @@ pub(super) struct Scratch {
     /// in release order (built at its first use), where it stopped.
     decoded_looks: u32,
     decoded_failed: Option<u32>,
-    decoded_walk: Option<(Vec<(EvictKey, Slot)>, usize, Walk)>,
+    decoded_walk: Option<DecodedWalk>,
     /// The copies the compression pass visits, and those it finds
     /// eligible (CB9).
     pub(super) compress_visit: Vec<ResourceId>,
@@ -414,6 +414,10 @@ fn urgency_bucket(u: Urgency) -> usize {
 /// merged with a step's grouped ones, sorted. The two are disjoint (a
 /// resource is filed or grouped), and both stay ordered while the walk
 /// evicts what it visits.
+/// The decoded swap's walk (`Budget::decoded_room`): the tier's grouped
+/// copies, sorted; the phase reached; the walk within it.
+type DecodedWalk = (Vec<(EvictKey, Slot)>, usize, Walk);
+
 #[derive(Debug, Default)]
 struct Walk {
     /// The last filed entry visited.
