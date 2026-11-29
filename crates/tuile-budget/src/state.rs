@@ -1699,6 +1699,11 @@ impl Arena {
         self.protected
     }
 
+    /// Whether `s` is counted in its class's protected bytes.
+    pub fn counted_protected(&self, s: Slot) -> bool {
+        self.protection_bytes(s) != Bytes::ZERO
+    }
+
     /// The blocks the copies in transit encode on the GPU, summed.
     pub fn encode_blocks_in_transit(&self) -> u64 {
         self.transit_blocks

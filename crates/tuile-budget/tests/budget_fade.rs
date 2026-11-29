@@ -14,7 +14,7 @@ mod budget_common;
 
 use budget_common::*;
 use tuile_budget::{
-    Bytes, Decisions, LayerId, Micros, NeedSet, Pressure, Protection, ResourceId, TileId,
+    Bytes, Class, Decisions, LayerId, Micros, NeedSet, Pressure, Protection, ResourceId, TileId,
 };
 
 const RED: &str = "the imagery crossfade regressed";
@@ -86,6 +86,13 @@ fn the_old_drape_stays_under_the_new_one_for_the_hold_then_goes() {
         "{RED}: the drape under the fade is not evicted"
     );
     assert_eq!(protection(&r, dr(k, 3)), Some(Protection::Fading));
+    // Kept from eviction, so counted with what cannot be evicted: the
+    // protected bytes are everything the class holds, the old drape too.
+    assert_eq!(
+        d.stats.protected[Class::Drape],
+        d.stats.gpu[Class::Drape],
+        "{RED}: the drape under the fade is held and not counted protected"
+    );
     let swapped = r.now.since(r.dt);
     // Held while the hold runs, the tile drawn all along.
     let n4 = need(k, 4);

@@ -2943,8 +2943,21 @@ impl Budget {
         (pressed, hard)
     }
 
+    /// By class, the bytes that cannot be evicted this step: the arena's
+    /// protected resources, and the drapes a crossfade still draws under
+    /// the new one, kept like what is drawn (`kept`) for as long as the fade
+    /// holds them. Left out, the statistic said less than what is held for
+    /// the picture, and I2 asked the sweep for room no eviction could make.
     fn protected_bytes(&self) -> PerClass<Bytes> {
-        self.arena.protected()
+        let a = &self.arena;
+        let mut p = a.protected();
+        for s in self.fades.held().filter_map(|r| a.find(r)) {
+            if !a.counted_protected(s) {
+                let c = a.class(s);
+                p[c] = p[c].plus(a.gpu(s).map_or(Bytes::ZERO, |g| g.bytes));
+            }
+        }
+        p
     }
 
     /// How long a load of `failures` timed-out attempts before may take: the
