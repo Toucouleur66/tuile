@@ -28,6 +28,7 @@ mod need_state;
 pub mod observe;
 mod origin;
 pub mod priority;
+pub mod regulator;
 pub mod score;
 #[doc(hidden)]
 pub mod snapshot;
@@ -47,7 +48,7 @@ pub mod waits;
 
 pub use blocked::{Blocked, BLOCKED, BLOCKED_LABELS, REASONS as BLOCKED_REASONS};
 pub use config::{
-    BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation, Watermarks,
+    BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation,
 };
 pub use deadline::{swap_unit, EncodeBucket, FrameDeadline};
 pub use decisions::{
@@ -336,6 +337,11 @@ pub struct Budget {
     /// The bytes delivered this step, and their rate, bytes a second,
     /// smoothed: the dynamic headroom's measure.
     delivered_bytes: Bytes,
+    /// The preload envelope's reserve and size estimates (`regulator`).
+    envelope: regulator::Envelope,
+    /// What the present need has pending this step and not yet delivered:
+    /// the room the sweep makes ahead of it (E3).
+    ahead: PerClass<Bytes>,
     upload_rate: inputs::Ema,
     /// What the passes after the need keep from one step to the next: the
     /// draw set, the wants, the work, and what changed (O1.4).
@@ -376,13 +382,10 @@ pub struct Budget {
     /// (`engine::PARKED`): the GPU bytes and the target the last parking
     /// saw. Fewer bytes or a higher target wakes them (`wake_parked`).
     parked: PerClass<Option<(Bytes, Bytes)>>,
-    /// Whether preloads' loads were held back at the last step's ranking:
-    /// a change re-reads every want's work (`job_of_at`).
+    /// Whether the decoded tier was full at the last step's ranking: a
+    /// change re-reads every want's work (a preload's load waits while it
+    /// is full, `job_of_at`).
     decoded_full_seen: bool,
-    /// The decoded bytes held when a preload last found no copy of less
-    /// value to take the decoded tier's room of (`engine::decoded_room`):
-    /// while the tier is full and holds the same, none is found either.
-    decoded_swap_failed_at: Option<Bytes>,
     local_reads: u32,
     /// Load slots freed below zero (`engine::release`): never, unless an
     /// invariant broke; `audit` reports it.
@@ -442,6 +445,8 @@ impl Budget {
             need_level: None,
             places: 0,
             delivered_bytes: Bytes::ZERO,
+            envelope: regulator::Envelope::default(),
+            ahead: PerClass::splat(Bytes::ZERO),
             upload_rate: inputs::Ema::default(),
             down: Default::default(),
             scratch: Default::default(),
@@ -460,7 +465,6 @@ impl Budget {
             preloads_in_flight: PerClass::splat(0),
             parked: PerClass::splat(None),
             decoded_full_seen: false,
-            decoded_swap_failed_at: None,
             local_reads: 0,
             underflows: 0,
             fatal: None,
@@ -579,13 +583,6 @@ impl Budget {
     /// only; a host asks for it while the view is open, never in a step.
     pub fn reservoir_report(&self) -> score::HeldReport {
         self.held_report_impl(true)
-    }
-
-    /// What came of preload `r`'s load at the last step: started, held
-    /// back by what, or not reached. For the simulation's diagnostics.
-    #[doc(hidden)]
-    pub fn held_back(&self, r: ResourceId) -> stats::HeldBack {
-        self.held_back_impl(r)
     }
 
     /// Why the last step wanted `r`, if it did: the pose that wants it or

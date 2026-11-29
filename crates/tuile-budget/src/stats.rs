@@ -278,12 +278,6 @@ pub struct BudgetStats {
     /// Resources fetched again from the network within 10 s of their
     /// eviction (what I14 forbids in spirit).
     pub thrash: u32,
-    /// Decoded copies released for a preload's load this step: unwanted,
-    /// worth less than it (`engine::decoded_room`).
-    pub decoded_swapped: u32,
-    /// Preloads' loads the decoded tier's backpressure held back that such
-    /// a release let start this step.
-    pub preloads_unblocked: u32,
     /// Resources read again from a local store within 10 s of their
     /// eviction: the eviction demoted them to the Stored tier.
     pub rereads: u32,
@@ -316,6 +310,10 @@ pub struct BudgetStats {
     pub floor_in: bool,
     /// Drawn tiles whose drape is more than one level from their need.
     pub underdraped: u32,
+    /// The preload envelope this step (`regulator`, E2): the bytes and the
+    /// network slots each class reserved for the present need.
+    pub envelope: PerClass<Bytes>,
+    pub envelope_slots: PerClass<u32>,
     /// Drawn tiles per imagery-minus-terrain level gap (`gap + 8`).
     pub imagery_over_terrain: [u32; GAP_BUCKETS],
     /// Load latencies of the loads completed this step.
@@ -488,36 +486,4 @@ impl BudgetStats {
         }
         h
     }
-}
-
-/// What came, at the last step, of a preload's load (`Budget::held_back`):
-/// a report for the simulation's diagnostics, not part of the API.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum HeldBack {
-    /// Not a job: no work to rank (in flight, decoded, waiting on a time,
-    /// parked, or no want).
-    NotListed,
-    /// Not a job while the decoded tier is full and holds nothing to give
-    /// (`job_of_at`).
-    DecodedHeld,
-    /// A job the step did not reach (ranked past what it reads).
-    Ranked,
-    /// The decoded tier full and its swap found no room.
-    DecodedTier,
-    /// The decoded tier full, the swap not tried: one of at least its
-    /// probability found none this step.
-    DecodedExempt,
-    /// The preloads' share of the network slots (`preload_share_percent`).
-    PreloadShare,
-    /// The class's network quota.
-    NetworkQuota,
-    /// Its origin holds back.
-    Origin,
-    /// The local reads' quota.
-    LocalQuota,
-    /// Already loading.
-    Duplicate,
-    /// Started.
-    Started,
 }

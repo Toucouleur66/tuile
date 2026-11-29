@@ -61,20 +61,11 @@ pub struct Relaxation {
     /// Rise of the scale per second while the protected set exceeds
     /// `target + overflow` (thousandths: 1000 = +1.0 per second).
     pub up_per_second: u32,
-    /// Decay per second while every class is under its low watermark.
+    /// Decay per second while every class's protected bytes fit under its
+    /// target less the present need's reserve (`regulator`).
     pub down_per_second: u32,
     /// The ceiling of the scale (thousandths: 8000 = ×8).
     pub max_scale: u32,
-}
-
-/// Eviction hysteresis, in percent of the target: a sweep starts above `high`
-/// and stops at `low`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Watermarks {
-    /// Percent of the target above which a sweep starts.
-    pub high_percent: u8,
-    /// Percent of the target a sweep trims down to.
-    pub low_percent: u8,
 }
 
 /// The fractions of the configured targets kept under each [`Pressure`](super::Pressure)
@@ -157,10 +148,6 @@ pub struct BudgetConfig {
     pub decoded_target: Bytes,
     /// Network loads in flight per class.
     pub max_in_flight: PerClass<u32>,
-    /// The share of a class's network loads in flight a preload may hold,
-    /// in percent of [`Self::max_in_flight`] (at least one): the rest is
-    /// the present need's, which never waits behind a preload for a slot.
-    pub preload_share_percent: u8,
     /// Local-store reads in flight, all classes: a separate quota, so local
     /// reads never wait behind network work.
     pub max_local_reads: u32,
@@ -194,8 +181,6 @@ pub struct BudgetConfig {
     pub load_timeout: Micros,
     /// LOD relaxation under overflow.
     pub relax: Relaxation,
-    /// Eviction hysteresis.
-    pub watermarks: Watermarks,
     /// Target fractions under memory pressure.
     pub pressure: PressureFractions,
     /// The coarse floor (terrain and imagery): levels `0..=pinned_level` are
@@ -280,7 +265,6 @@ impl BudgetConfig {
             max_in_flight: PerClass([16, 16, 16, 4]),
             max_local_reads: 8,
             swap_looks_per_step: 64,
-            preload_share_percent: 50,
             request_heap: 256,
             upload_bytes_per_frame: Bytes::mib(8),
             encode_blocks_per_step: 3 * 5_463,
@@ -291,10 +275,6 @@ impl BudgetConfig {
                 up_per_second: 1_000,
                 down_per_second: 250,
                 max_scale: 8_000,
-            },
-            watermarks: Watermarks {
-                high_percent: 100,
-                low_percent: 90,
             },
             pressure: PressureFractions {
                 warning_percent: 50,
@@ -329,7 +309,6 @@ impl BudgetConfig {
             max_in_flight: PerClass([64, 32, 64, 8]),
             max_local_reads: 32,
             swap_looks_per_step: 64,
-            preload_share_percent: 100,
             request_heap: 4_096,
             upload_bytes_per_frame: Bytes::MAX,
             encode_blocks_per_step: u64::MAX,
@@ -340,10 +319,6 @@ impl BudgetConfig {
                 up_per_second: 0,
                 down_per_second: 0,
                 max_scale: 1_000,
-            },
-            watermarks: Watermarks {
-                high_percent: 100,
-                low_percent: 100,
             },
             pressure: PressureFractions {
                 warning_percent: 100,
@@ -377,13 +352,6 @@ impl BudgetConfig {
 
     /// Checks the numbers are coherent.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let w = self.watermarks;
-        if w.low_percent > w.high_percent || w.high_percent > 100 {
-            return Err(ConfigError::Watermarks {
-                low: w.low_percent,
-                high: w.high_percent,
-            });
-        }
         if self.request_heap == 0 {
             return Err(ConfigError::ZeroRequestHeap);
         }

@@ -22,7 +22,7 @@ use super::world::{
 
 /// The reachable floor's walk's bound, tiles visited (the runtime's
 /// `max_visits / AHEAD_VISITS_DIVISOR`).
-pub const REACHABLE_VISITS: u32 = 50_000 / 4;
+const REACHABLE_VISITS: u32 = 50_000 / 4;
 
 /// One pose ahead ([`Sim::ahead`]): the camera, when it is due, how
 /// likely (thousandths), and its angular spread (radians).
@@ -371,12 +371,6 @@ pub struct Sim {
     pub profile: Profile,
     /// The budget under test.
     pub budget: Budget,
-    /// The last step's reachable floor walk: cut at its bound, the tiles
-    /// it visited and those it gave.
-    pub reachable_walk: std::cell::Cell<Option<(bool, u32, usize)>>,
-    /// The decoded copies released for preloads, and the preloads they let
-    /// start, over the run; the most of each in one step.
-    pub decoded_swaps: (u64, u64, u32, u32),
     /// The reachable floor's tiles: the step before the last's, the last's.
     pub reachable_tiles: std::cell::RefCell<(BTreeSet<TileId>, BTreeSet<TileId>)>,
     /// Steps taken so far: `decide` calls.
@@ -526,9 +520,7 @@ impl Sim {
             decide_instructions: Vec::new(),
             diff_us: Vec::new(),
             decide_allocs: Vec::new(),
-            reachable_walk: std::cell::Cell::new(None),
             reachable_tiles: Default::default(),
-            decoded_swaps: (0, 0, 0, 0),
             levels: BTreeMap::new(),
             fed: 0,
             fed_at_decide: 0,
@@ -626,7 +618,7 @@ impl Sim {
                 let reach_m = 3.0 * cam.h.max(1.0) * landing.0 as f64 / 1e6;
                 let gap = u32::from(self.budget.specification().params.reach_gap_levels);
                 let tau = super::world::TAU * self.sse_scale;
-                let (tiles, cut, visits) = super::world::reachable_floor(
+                let (tiles, cut) = super::world::reachable_floor(
                     present,
                     tau,
                     reach_m,
@@ -635,7 +627,6 @@ impl Sim {
                     self.pinned(),
                     REACHABLE_VISITS,
                 );
-                self.reachable_walk.set(Some((cut, visits, tiles.len())));
                 {
                     let mut kept = self.reachable_tiles.borrow_mut();
                     let (prev, last) = &mut *kept;
@@ -772,16 +763,6 @@ impl Sim {
         // for the next step.
         let d = out.clone();
         self.out = out;
-        {
-            let (r, u) = (d.stats.decoded_swapped, d.stats.preloads_unblocked);
-            let t = &mut self.decoded_swaps;
-            *t = (
-                t.0 + u64::from(r),
-                t.1 + u64::from(u),
-                t.2.max(r),
-                t.3.max(u),
-            );
-        }
         self.decide_allocs.push(DecideAllocs {
             now: self.now,
             heap,
