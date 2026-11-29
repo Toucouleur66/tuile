@@ -74,15 +74,26 @@ fn the_pressure_scenario_stays_over_target() {
 }
 
 /// The flight that grows the tracked set, then shrinks it: the tracked
-/// peak, the tracked at the end, and the heap the arena alone — the
-/// per-resource columns, their index and free list — frees when dropped.
-fn arena_after_shrinking() -> (usize, usize, i64) {
+/// peak, the fewest tracked after it (the background's: the still view at
+/// the end holds the reachable floor round the eye, and grows back), the
+/// tracked at the end, and the heap the arena alone — the per-resource
+/// columns, their index and free list — frees when dropped.
+fn arena_after_shrinking() -> (usize, usize, usize, i64) {
     let mut sim = Sim::new(Profile::desktop(), 7);
-    let peak = super::scenarios::fly_grow_then_shrink(&mut sim, |_, _, _| {});
+    let (mut top, mut fewest) = (0usize, usize::MAX);
+    let peak = super::scenarios::fly_grow_then_shrink(&mut sim, |s, _, _| {
+        let n = s.budget.tracked();
+        if n >= top {
+            top = n;
+            fewest = n;
+        } else {
+            fewest = fewest.min(n);
+        }
+    });
     let tracked = sim.budget.tracked();
     let arena = sim.budget.take_arena_to_measure();
     let ((), t) = super::alloc::counted(|| drop(arena));
-    (peak, tracked, -t.live)
+    (peak, fewest, tracked, -t.live)
 }
 
 /// The arena's heap per tracked resource on a steady view: the ratchets'
@@ -116,7 +127,7 @@ fn arena_on_a_steady_view() -> (usize, i64) {
     ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
 )]
 fn the_arena_of_a_tracked_set_that_shrinks_gives_its_room_back() {
-    let (peak, tracked, held) = arena_after_shrinking();
+    let (peak, fewest, tracked, held) = arena_after_shrinking();
     let per = held / tracked.max(1) as i64;
     let (steady_tracked, steady) = arena_on_a_steady_view();
     eprintln!(
@@ -124,8 +135,8 @@ fn the_arena_of_a_tracked_set_that_shrinks_gives_its_room_back() {
          tracked resource ({steady} on a steady view of {steady_tracked})"
     );
     assert!(
-        peak >= 3 * tracked,
-        "the scenario shrinks the tracked set ({peak} -> {tracked})"
+        peak >= 3 * fewest,
+        "the scenario shrinks the tracked set ({peak} -> {fewest})"
     );
     assert!(
         per <= 2 * steady,

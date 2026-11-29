@@ -843,8 +843,10 @@ fn a_tilt_to_the_horizon_converges_without_a_hole() {
 }
 
 /// P4.3: turn 180° and back after a pause of 0.3 s, 2 s or 8 s: nothing
-/// flaps while still (I4), and the way back refetches nothing on a desktop
-/// (thrash 0), and on a phone at most a quarter of the way out's bytes.
+/// flaps while still (I4), and the way back fetches at most a quarter of
+/// the way out's bytes. Not nothing: what the rest holds round the eye is
+/// the reachable floor, one level under the need (`spec::REACH_GAP`); the
+/// need's own level behind the camera is the way back's to fetch again.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -894,14 +896,10 @@ fn a_turn_and_back_flaps_nothing_and_refetches_nothing() {
                 0,
                 "P4.3 (a), {name} pause {pause}: flapping"
             );
-            if name == "desktop" {
-                assert_eq!(thrash, 0, "P4.3 (c), {name} pause {pause}: thrash");
-            } else {
-                assert!(
-                    back * 4 <= out.max(1),
-                    "P4.3 (c), {name} pause {pause}: back {back} bytes, out {out}"
-                );
-            }
+            assert!(
+                back * 4 <= out.max(1),
+                "P4.3 (c), {name} pause {pause}: back {back} bytes, out {out} (thrash {thrash})"
+            );
         }
     }
 }

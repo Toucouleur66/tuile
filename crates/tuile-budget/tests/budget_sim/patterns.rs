@@ -289,11 +289,15 @@ fn a_resize_decides_on_the_new_viewport_the_same_step() {
             .filter_map(|(_, x)| x.imagery.as_ref().map(|i| i.footprint.ratio()))
             .fold(0.0, f64::max)
     };
+    // Wanted: drawn, or waited on to replace what is drawn (the step the
+    // lens lands, the finer tiles are not resident yet: their parents stay
+    // drawn and the children are the swap's blockers).
+    let wanted = |n: &NeedSet| n.drawn.len() + n.blockers.len();
     assert!(
-        after.drawn.len() > before.drawn.len(),
+        wanted(&after) > wanted(&before),
         "P5.2: twice the focal, no more tiles wanted ({} → {})",
-        before.drawn.len(),
-        after.drawn.len()
+        wanted(&before),
+        wanted(&after)
     );
     assert!(
         sharpest(&after) > 1.9 * sharpest(&before),

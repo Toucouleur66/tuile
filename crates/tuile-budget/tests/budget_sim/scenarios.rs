@@ -124,6 +124,17 @@ fn the_arena_gives_its_room_back_on_the_flight_that_shrinks_the_tracked_set() {
         .map(|w| &w[1])
         .collect();
     let (_, tracked, room) = *trace.last().expect("steps");
+    // The fewest tracked and the least room after the peak: the still view
+    // at the end holds the reachable floor round the eye (the poses'), so
+    // the set falls furthest in the background (only the floor and what is
+    // drawn kept), then grows back to the rest's poses.
+    let at_peak = trace.iter().position(|x| x.1 == peak).unwrap_or(0);
+    let fewest = trace[at_peak..]
+        .iter()
+        .map(|x| x.1)
+        .min()
+        .unwrap_or(tracked);
+    let least_room = trace[at_peak..].iter().map(|x| x.2).min().unwrap_or(room);
     eprintln!(
         "grow then shrink: tracked peak {peak}, room at most {room_max}, sparse on {sparse} \
          steps, compacted {} time(s) ({}), ending at {tracked} tracked in a room of {room}",
@@ -134,7 +145,10 @@ fn the_arena_gives_its_room_back_on_the_flight_that_shrinks_the_tracked_set() {
             .collect::<Vec<_>>()
             .join("; ")
     );
-    assert!(peak >= 3 * tracked, "{RED}: the flight shrinks the set");
+    assert!(
+        peak >= 3 * fewest,
+        "{RED}: the flight shrinks the set ({peak} -> {fewest})"
+    );
     // Hysteresis: the eighth prune in a row (one every eighth step) that
     // finds the set sparse compacts, so at least seven whole prune
     // intervals pass sparse first.
@@ -149,7 +163,10 @@ fn the_arena_gives_its_room_back_on_the_flight_that_shrinks_the_tracked_set() {
     for (_, n, r) in &compactions {
         assert_eq!(*r, (2 * n).max(256), "{RED}: the room after a compaction");
     }
-    assert!(room < room_max / 2, "{RED}: room {room} of {room_max} kept");
+    assert!(
+        least_room < room_max / 2,
+        "{RED}: room {least_room} of {room_max} kept"
+    );
 }
 
 pub fn converges(mut profile: Profile) {
