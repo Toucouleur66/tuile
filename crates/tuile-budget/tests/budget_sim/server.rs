@@ -374,6 +374,8 @@ pub struct Sim {
     /// The last step's reachable floor walk: cut at its bound, the tiles
     /// it visited and those it gave.
     pub reachable_walk: std::cell::Cell<Option<(bool, u32, usize)>>,
+    /// The reachable floor's tiles: the step before the last's, the last's.
+    pub reachable_tiles: std::cell::RefCell<(BTreeSet<TileId>, BTreeSet<TileId>)>,
     /// Steps taken so far: `decide` calls.
     pub steps: u64,
     /// The network.
@@ -518,6 +520,7 @@ impl Sim {
             diff_us: Vec::new(),
             decide_allocs: Vec::new(),
             reachable_walk: std::cell::Cell::new(None),
+            reachable_tiles: Default::default(),
             levels: BTreeMap::new(),
             fed: 0,
             fed_at_decide: 0,
@@ -624,6 +627,13 @@ impl Sim {
                     REACHABLE_VISITS,
                 );
                 self.reachable_walk.set(Some((cut, visits, tiles.len())));
+                {
+                    let mut kept = self.reachable_tiles.borrow_mut();
+                    let (prev, last) = &mut *kept;
+                    std::mem::swap(prev, last);
+                    last.clear();
+                    last.extend(tiles.iter().copied());
+                }
                 let certain = u16::try_from(tuile_budget::CERTAIN).unwrap_or(u16::MAX);
                 poses.push(PoseWants {
                     tiles: tiles.into_iter().map(|t| (t, certain, landing)).collect(),

@@ -724,7 +724,10 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
                         let kids: Vec<_> = super::world::children(a)
                             .into_iter()
                             .map(|k| {
+                                let floor = sim.reachable_tiles.borrow();
                                 (
+                                    floor.0.contains(&k),
+                                    floor.1.contains(&k),
                                     sim.budget.residency().resident(k),
                                     sim.budget
                                         .resource(ResourceId::Mesh(k))
@@ -732,7 +735,9 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
                                 )
                             })
                             .collect();
-                        eprintln!("{name}:   its children (resident, mesh): {kids:?}");
+                        eprintln!(
+                            "{name}:   its children (in the floor before, in it now, resident, mesh): {kids:?}"
+                        );
                         if d.draw.draws(a) {
                             break;
                         }
