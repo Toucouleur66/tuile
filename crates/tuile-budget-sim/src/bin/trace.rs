@@ -54,6 +54,19 @@ fn cold_climb(t: f64) -> Camera {
     }
 }
 
+/// The zoom-out of `a_zoom_out_at_the_hard_ceiling_never_deadlocks`.
+fn hard_ceiling(t: f64) -> Camera {
+    let near = (t.min(5.0) / 5.0).min(1.0);
+    let k = ((t - 8.0) / 3.0).clamp(0.0, 1.0);
+    Camera {
+        x: 0.6 * SIDE - 20_000.0 * (1.0 - near),
+        y: 0.5 * SIDE,
+        h: 2_000.0 * (25f64.log2() * k).exp2(),
+        heading: 0.0,
+        pitch: 30f64.to_radians(),
+    }
+}
+
 /// The deepest level drawn.
 fn deepest(d: &Decisions) -> u32 {
     d.draw
@@ -220,7 +233,7 @@ impl Window {
             .collect();
         let mut passes: Vec<(u32, &str)> =
             self.work_by_pass.iter().copied().zip(WORK_PASSES).collect();
-        passes.sort_by(|a, b| b.0.cmp(&a.0));
+        passes.sort_by_key(|a| std::cmp::Reverse(a.0));
         let top: Vec<String> = passes
             .iter()
             .take(3)
@@ -273,18 +286,51 @@ impl Window {
     }
 }
 
+/// What a step's need asks for, by list: how many tiles and between which
+/// levels — the drawn, the blockers, the ancestors, and the candidates by
+/// the kind of pose that wants them (the first of their uses).
+fn asked(need: &tuile_budget::NeedSet) -> String {
+    fn span<'a>(tiles: impl Iterator<Item = &'a tuile_budget::TileId>) -> String {
+        let levels: Vec<u32> = tiles.map(|t| t.terrain_coord().0).collect();
+        match (levels.iter().min(), levels.iter().max()) {
+            (Some(lo), Some(hi)) => format!("{} L{lo}-{hi}", levels.len()),
+            _ => "0".to_owned(),
+        }
+    }
+    let kind = |k: Option<tuile_budget::UseKind>| {
+        span(
+            need.candidates
+                .iter()
+                .filter(|(_, n)| n.uses.first().map(|u| u.kind) == k)
+                .map(|(t, _)| t),
+        )
+    };
+    format!(
+        "asked: drawn {}  blockers {}  ancestors {}  candidates exact {} predicted {} reachable {} other {}",
+        span(need.drawn.iter().map(|(t, _)| t)),
+        span(need.blockers.iter().map(|(t, _)| t)),
+        span(need.ancestors.iter().map(|(t, _)| t)),
+        kind(Some(tuile_budget::UseKind::Exact)),
+        kind(Some(tuile_budget::UseKind::Predicted)),
+        kind(Some(tuile_budget::UseKind::Reachable)),
+        kind(None),
+    )
+}
+
 fn main() {
     let Some(name) = std::env::args().nth(1).filter(|a| !a.starts_with("--")) else {
         let names: Vec<&str> = scenarios().iter().map(|s| s.name).collect();
         eprintln!(
             "usage: tuile-budget-trace <scenario> [--profile p] [--seed n] [--window s] [--rest s] [--stalls]\n\
-             scenarios: cold-climb, {}",
+             scenarios: cold-climb, hard-ceiling, {}",
             names.join(", ")
         );
         std::process::exit(2);
     };
     let (path, seconds): (Box<dyn Fn(f64) -> Camera>, f64) = if name == "cold-climb" {
         (Box::new(cold_climb), 10.0)
+    } else if name == "hard-ceiling" {
+        (Box::new(hard_ceiling), 11.0)
     } else {
         let Some(s) = named(&name) else {
             eprintln!("no scenario named {name}");
@@ -298,7 +344,14 @@ fn main() {
         Some("web") => Profile::web(),
         _ => Profile::desktop(),
     };
-    if !std::env::args().any(|a| a == "--stalls") {
+    if name == "hard-ceiling" {
+        // The test's small phone: its terrain at the ceiling.
+        profile = Profile::handheld_low();
+        profile.budget.hard_limit[tuile_budget::Class::TerrainMesh] = tuile_budget::Bytes::mib(40);
+        profile.budget.target[tuile_budget::Class::TerrainMesh] = tuile_budget::Bytes::mib(28);
+        profile.budget.pinned_level = Some(2);
+    }
+    if !std::env::args().any(|a| a == "--stalls") && name != "hard-ceiling" {
         for s in [&mut profile.net.meshes, &mut profile.net.imagery] {
             s.stall_permille = 0;
         }
@@ -315,6 +368,13 @@ fn main() {
     let mut current = Window::default();
     let mut flying: Vec<ResourceId> = Vec::new();
     let mut edge = window;
+    let detail = number("--detail", f64::INFINITY);
+    let mut detailed = 0u32;
+    // The window's score events by side, reason, class and level, and how
+    // often each resource was delivered in it.
+    let mut why: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    let mut delivered: std::collections::BTreeMap<ResourceId, u32> =
+        std::collections::BTreeMap::new();
     let mut h = 0.0;
     loop {
         let t = sim.now.0 as f64 / 1e6;
@@ -323,11 +383,75 @@ fn main() {
         }
         let cam = path(t.min(seconds));
         h = cam.h;
-        let (_, d) = sim.step(cam);
+        let (need, d) = sim.step(cam);
         current.add(&d, &sim.budget, &mut flying);
+        for e in &d.scores {
+            let key = format!(
+                "{} {} {:?} L{}",
+                e.side.label(),
+                e.reason.label(),
+                e.class,
+                e.level
+            );
+            *why.entry(key).or_insert(0u32) += 1;
+        }
+        for (r, _) in &d.deliver {
+            *delivered.entry(*r).or_insert(0u32) += 1;
+        }
+        // `--detail t`: from `t` seconds, twelve steps written whole — each
+        // delivery and each eviction, with what wants the resource.
+        let at = sim.now.0 as f64 / 1e6;
+        if at >= detail && detailed < 24 {
+            detailed += 1;
+            let seen = |r: ResourceId| {
+                sim.budget
+                    .resource(r)
+                    .map(|v| format!("{:?} {:?} protected {:?}", v.state, v.urgency, v.protected))
+                    .unwrap_or_else(|| "untracked".to_owned())
+            };
+            println!(
+                "  step at {at:.3} s: sse scale {} ‰, drawn {} blockers {} candidates {}, decoded {:?}, gpu {:?} target {:?}",
+                d.stats.sse_scale_milli,
+                need.drawn.len(),
+                need.blockers.len(),
+                need.candidates.len(),
+                d.stats.decoded,
+                d.stats.gpu,
+                d.stats.target
+            );
+            for (r, _) in &d.deliver {
+                println!("    deliver {r:?}: {}", seen(*r));
+            }
+            for r in &d.evict {
+                let why = d.scores.iter().find(|e| e.resource == *r).map(|e| {
+                    format!(
+                        "{} p {} score {}",
+                        e.reason.label(),
+                        e.terms.p,
+                        e.terms.score
+                    )
+                });
+                println!(
+                    "    evict   {r:?}: {} ({})",
+                    seen(*r),
+                    why.unwrap_or_default()
+                );
+            }
+        }
         let t = sim.now.0 as f64 / 1e6;
         if t >= edge {
-            println!("{}", current.line(t, h));
+            let reasons: Vec<String> = why.iter().map(|(k, n)| format!("{k} ×{n}")).collect();
+            let again = delivered.values().filter(|n| **n > 1).count();
+            println!(
+                "{}  {}  why [{}]  delivered {} resources, {} of them more than once",
+                current.line(t, h),
+                asked(&need),
+                reasons.join(", "),
+                delivered.len(),
+                again
+            );
+            why.clear();
+            delivered.clear();
             current = Window::default();
             edge += window;
         }
