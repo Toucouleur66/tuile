@@ -67,6 +67,21 @@ fn hard_ceiling(t: f64) -> Camera {
     }
 }
 
+/// The climb of `a_fast_zoom_out_returns_under_target_within_the_bound`:
+/// the approach and eight seconds at 2 km, a hundredfold in two seconds,
+/// then still at 200 km.
+fn fast_zoom_out(t: f64) -> Camera {
+    let near = (t / 5.0).min(1.0);
+    let k = (t - 13.0).clamp(0.0, 2.0);
+    Camera {
+        x: 0.6 * SIDE - 20_000.0 * (1.0 - near),
+        y: 0.5 * SIDE,
+        h: (2_000.0 * (10f64.log2() * k).exp2()).min(200_000.0),
+        heading: 0.0,
+        pitch: 30f64.to_radians(),
+    }
+}
+
 /// The deepest level drawn.
 fn deepest(d: &Decisions) -> u32 {
     d.draw
@@ -322,7 +337,7 @@ fn main() {
         let names: Vec<&str> = scenarios().iter().map(|s| s.name).collect();
         eprintln!(
             "usage: tuile-budget-trace <scenario> [--profile p] [--seed n] [--window s] [--rest s] [--stalls]\n\
-             scenarios: cold-climb, hard-ceiling, {}",
+             scenarios: cold-climb, hard-ceiling, fast-zoom-out, {}",
             names.join(", ")
         );
         std::process::exit(2);
@@ -331,6 +346,8 @@ fn main() {
         (Box::new(cold_climb), 10.0)
     } else if name == "hard-ceiling" {
         (Box::new(hard_ceiling), 11.0)
+    } else if name == "fast-zoom-out" {
+        (Box::new(fast_zoom_out), 15.0)
     } else {
         let Some(s) = named(&name) else {
             eprintln!("no scenario named {name}");
