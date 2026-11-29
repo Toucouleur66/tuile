@@ -12,6 +12,9 @@
 
 use std::path::{Path, PathBuf};
 
+use tuile_core::budget::stats::LEVELS;
+use tuile_core::budget::{PerClass, BLOCKED, BLOCKED_LABELS};
+
 use super::State;
 use crate::app::App;
 
@@ -153,7 +156,7 @@ impl Observer for BudgetTopics {
         let Some(s) = tuile_core::metrics::budget() else {
             return serde_json::Value::Null;
         };
-        serde_json::json!({
+        let mut step = serde_json::json!({
             "bytes": s.bytes.0,
             "decoded_bytes": s.decoded_bytes,
             "target_bytes": s.target_bytes.0,
@@ -186,6 +189,96 @@ impl Observer for BudgetTopics {
             "decide_steps": s.decide_micros.count,
             "decide_micros_sum": s.decide_micros.sum,
             "decide_peak_micros": s.decide_peak_micros,
-        })
+        });
+        // Ground under its need: how many tiles, by how many levels, and
+        // for how long once the views are still.
+        let under = serde_json::json!({
+            "under_need_tiles": {"mesh": s.under_need_tiles[0], "imagery": s.under_need_tiles[1]},
+            "over_need_tiles": {"mesh": s.over_need_tiles[0], "imagery": s.over_need_tiles[1]},
+            "deficit_levels": {"mesh": s.deficit_levels[0], "imagery": s.deficit_levels[1]},
+            "under_need_still_micros": s.under_need_still_micros,
+            "fallback_depth_max": s.fallback_depth_max,
+        });
+        // Why a tile under its need waits (`tuile_budget::blocked`): the
+        // tiles and the age of the oldest, every class and level together.
+        // Then the loads ranked and in flight, and the waits ended, by kind
+        // and duration.
+        let waiting = serde_json::json!({
+            "blocked_tiles": by_reason(&s.levels.blocked, u32::saturating_add),
+            "blocked_oldest_millis": by_reason(&s.levels.blocked_oldest_ms, u32::max),
+            "queued": need_and_preload(&s.levels.queued),
+            "flying": need_and_preload(&s.levels.in_flight),
+            "waits_millis": {
+                "first": s.waits.millis[0],
+                "reload_5s": s.waits.millis[1],
+                "reload_30s": s.waits.millis[2],
+            },
+            "reload_reasons": s.waits.reload_reasons,
+            "local_waits_total": s.local_waits_total,
+            "unconverged_micros": s.unconverged_micros,
+            "request_heap_entries": s.request_heap_entries,
+            "tracked_resources": s.tracked_resources,
+        });
+        // The budget against its limits, beyond the bytes held; then what a
+        // step costs, and the work spent for nothing.
+        let cost = serde_json::json!({
+            "protected_bytes": s.protected_bytes.0,
+            "overflow_bytes": s.overflow_bytes.0,
+            "over_target_micros_total": s.over_target_micros_total.0,
+            "transient_bytes": s.transient_bytes.0,
+            "decide_work": s.decide_work,
+            "decide_work_total": s.decide_work_total,
+            "wasted_starts_total": s.wasted_starts_total.0,
+            "duplicates_in_flight": s.duplicates_in_flight,
+            "upload_plan_bytes": s.upload_plan_bytes,
+            "frame_upload_micros_sum": s.frame_upload_micros.sum,
+            "flaps_total": {"terrain": s.flaps_total[0], "imagery": s.flaps_total[1]},
+            "released_total": s.released_total,
+        });
+        for part in [under, waiting, cost] {
+            if let (Some(step), serde_json::Value::Object(part)) = (step.as_object_mut(), part) {
+                step.extend(part);
+            }
+        }
+        step
     }
+}
+
+/// A per-reason breakdown of every class and level, folded into one number a
+/// reason: `{reason: n}`, in [`BLOCKED_LABELS`]' words.
+fn by_reason(
+    levels: &PerClass<[[u32; BLOCKED]; LEVELS]>,
+    fold: fn(u32, u32) -> u32,
+) -> serde_json::Value {
+    let mut row = [0u32; BLOCKED];
+    for class in &levels.0 {
+        for level in class {
+            for (total, n) in row.iter_mut().zip(level) {
+                *total = fold(*total, *n);
+            }
+        }
+    }
+    BLOCKED_LABELS
+        .iter()
+        .zip(row)
+        .map(|(label, n)| ((*label).to_owned(), serde_json::Value::from(n)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// Loads by class, every level together: `[need, preload]` a class.
+fn need_and_preload(levels: &PerClass<[[u32; 2]; LEVELS]>) -> serde_json::Value {
+    let rows: Vec<[u32; 2]> = levels
+        .0
+        .iter()
+        .map(|class| {
+            class.iter().fold([0u32; 2], |sum, level| {
+                [
+                    sum[0].saturating_add(level[0]),
+                    sum[1].saturating_add(level[1]),
+                ]
+            })
+        })
+        .collect();
+    serde_json::json!(rows)
 }
