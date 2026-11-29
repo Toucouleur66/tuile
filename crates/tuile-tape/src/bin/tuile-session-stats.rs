@@ -215,7 +215,7 @@ fn reasons(steps: &[Value], key: &str) -> Vec<(String, f64, usize)> {
         .filter(|(_, (worst, _))| *worst > 0.0)
         .map(|(reason, (worst, steps))| (reason, worst, steps))
         .collect();
-    out.sort_by(|a, b| b.2.cmp(&a.2));
+    out.sort_by_key(|a| std::cmp::Reverse(a.2));
     out
 }
 
@@ -566,6 +566,46 @@ fn report(path: &str) -> Result<(), Box<dyn std::error::Error>> {
             steps.iter().filter(|b| b["converged"] == true).count(),
             steps.len(),
         );
+    }
+
+    // The same windows by class: where the loads come from, what the class
+    // holds at the window's end, what waits behind it.
+    println!("   the same windows, terrain mesh then drape");
+    println!(
+        "      {:>7}   {:>11} {:>7} {:>8} {:>6} {:>11}   {:>11} {:>7} {:>8} {:>6} {:>11}",
+        "until s",
+        "starts l+n",
+        "uploads",
+        "held MiB",
+        "evict",
+        "queue n/p",
+        "starts l+n",
+        "uploads",
+        "held MiB",
+        "evict",
+        "queue n/p",
+    );
+    let n = |v: &Value| v.as_f64().unwrap_or(0.0);
+    for chunk in pairs.chunks(size) {
+        let steps: Vec<Value> = chunk.iter().map(|(b, _)| (*b).clone()).collect();
+        let Some((last, state)) = chunk.last() else {
+            continue;
+        };
+        print!("      {:>7.1}", sum(&state["seconds"]));
+        for class in [0usize, 2] {
+            let started = |k: usize| growth(&steps, |b| n(&b["starts_total"][class][k]));
+            print!(
+                "   {:>5.0}+{:<5.0} {:>7.0} {:>8.1} {:>6.0} {:>5.0}/{:<5.0}",
+                started(0),
+                started(1),
+                grown_of(&steps, "uploads_total", class),
+                mib(sum(&last["bytes"][class])),
+                growth(&steps, |b| sum(&b["evictions_total"][class])),
+                n(&last["queued"][class][0]),
+                n(&last["queued"][class][1]),
+            );
+        }
+        println!();
     }
     Ok(())
 }
