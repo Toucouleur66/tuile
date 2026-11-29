@@ -347,6 +347,14 @@ pub fn describe() {
     );
     describe_gauge!("tuile_tiles_culled", "Nodes no view could see.");
     describe_gauge!("tuile_tiles_selected", "Tiles the last pass chose to draw.");
+    describe_gauge!(
+        "tuile_ahead_tiles",
+        "Tiles the predicted poses named at the last step."
+    );
+    describe_gauge!(
+        "tuile_reachable_tiles",
+        "Tiles of the reachable floor at the last step."
+    );
     describe_gauge!("tuile_gaps", "Ground drawn by nothing. Zero on a globe.");
     describe_gauge!(
         "tuile_terrain_offline",
@@ -600,6 +608,8 @@ pub fn publish(m: &Metrics) {
     gauge!("tuile_tiles_visited").set(m.tiles_visited.get() as f64);
     gauge!("tuile_tiles_culled").set(m.tiles_culled.get() as f64);
     gauge!("tuile_tiles_selected").set(m.tiles_selected.get() as f64);
+    gauge!("tuile_ahead_tiles").set(m.ahead_tiles.get() as f64);
+    gauge!("tuile_reachable_tiles").set(m.reachable_tiles.get() as f64);
     gauge!("tuile_gaps").set(m.gaps.get() as f64);
     gauge!("tuile_terrain_offline").set(m.terrain_offline.get() as f64);
     gauge!("tuile_imagery_offline").set(m.imagery_offline.get() as f64);

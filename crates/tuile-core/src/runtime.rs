@@ -487,6 +487,8 @@ impl Drop for Gone {
             &m.tiles_visited,
             &m.tiles_culled,
             &m.tiles_selected,
+            &m.ahead_tiles,
+            &m.reachable_tiles,
             &m.gaps,
             &m.resident_bytes,
             &m.imagery_bytes,
@@ -1756,7 +1758,15 @@ impl State {
                 truncated: needs.truncated,
             });
         }
+        let m = crate::metrics::metrics();
+        let ahead: usize = poses
+            .iter()
+            .filter(|p| p.kind == Some(UseKind::Predicted))
+            .map(|p| p.tiles.len())
+            .sum();
+        m.ahead_tiles.set(ahead as u64);
         let (reachable, cut, due) = &self.reachable;
+        m.reachable_tiles.set(reachable.len() as u64);
         if !reachable.is_empty() {
             let certain = u16::try_from(crate::budget::CERTAIN).unwrap_or(u16::MAX);
             poses.push(PoseWants {

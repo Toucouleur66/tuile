@@ -497,6 +497,13 @@ pub struct Metrics {
     /// Candidates a pose ahead named and not drawn by then: predictions
     /// unused, the prefetch they asked for wasted.
     pub ahead_unused: Counter,
+    /// What the last step asked for beyond the present view: the tiles its
+    /// predicted poses named (every pose's together, a tile counted once a
+    /// pose), and the tiles of the reachable floor
+    /// ([`crate::pose::reachable_floor`]). Beside `tiles_selected`, they say
+    /// what a preload queue is made of.
+    pub ahead_tiles: Gauge,
+    pub reachable_tiles: Gauge,
     /// The numbers predicting the views ahead, as the consumer set them
     /// (`tuile_camera::predict::PredictConfig`): their digest, how many
     /// horizons and the farthest, the decays and the coast, milliseconds
@@ -1001,6 +1008,8 @@ snapshot! {
         tiles_visited,
         tiles_culled,
         tiles_selected,
+        ahead_tiles,
+        reachable_tiles,
         gaps,
         loads_in_flight,
         meshes_in_flight,

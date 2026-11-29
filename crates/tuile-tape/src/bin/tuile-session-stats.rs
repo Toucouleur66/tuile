@@ -607,7 +607,85 @@ fn report(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
         println!();
     }
+    by_level(&budget);
     Ok(())
+}
+
+/// What is asked for ahead of the view, and every level of the terrain
+/// meshes and of the drapes: what the view draws there, what the class
+/// holds, what waits as a preload, and the starts, releases and evictions
+/// over the run and over its last third — a view long served by then. A
+/// floor of reachable ground spreads over the levels; a refresh sits at the
+/// view's. Printed when the log carries the levels (`levels`,
+/// `asked_ahead`).
+fn by_level(budget: &[Value]) {
+    let n = |v: &Value| v.as_f64().unwrap_or(0.0);
+    let Some(last) = budget.last() else {
+        return;
+    };
+    if last["levels"].is_null() {
+        return;
+    }
+    println!("   asked for ahead of the view (tiles)");
+    for kind in ["predicted", "reachable"] {
+        let of = |b: &Value| n(&b["asked_ahead"][kind]);
+        let worst = budget.iter().map(of).fold(0.0, f64::max);
+        let mean = budget.iter().map(of).sum::<f64>() / budget.len().max(1) as f64;
+        println!(
+            "      {kind}: worst {worst:.0}, mean {mean:.1}, {:.0} at the end",
+            of(last)
+        );
+    }
+    let late = &budget[budget.len() - budget.len().div_ceil(3)..];
+    for (class, name) in [(0usize, "terrain mesh"), (2, "drape")] {
+        println!("   {name} by level; starts, releases and evictions over the run, then over its last third");
+        println!(
+            "      {:>5} {:>5} {:>5} {:>11} {:>7} {:>8} {:>6}   {:>7} {:>8} {:>6}",
+            "level",
+            "drawn",
+            "held",
+            "queue worst",
+            "starts",
+            "released",
+            "evict",
+            "starts",
+            "released",
+            "evict",
+        );
+        let levels = last["levels"]["gpu_tiles"][class]
+            .as_array()
+            .map_or(0, Vec::len);
+        for level in 0..levels {
+            let event = |steps: &[Value], k: usize| {
+                growth(steps, |b| n(&b["levels"]["events_total"][class][level][k]))
+            };
+            let evicted = |steps: &[Value]| {
+                growth(steps, |b| n(&b["levels"]["evictions_total"][class][level]))
+            };
+            let queue = budget
+                .iter()
+                .map(|b| n(&b["levels"]["queued"][class][level][1]))
+                .fold(0.0, f64::max);
+            let row = [
+                n(&last["levels"]["drawn"][class][level]),
+                n(&last["levels"]["gpu_tiles"][class][level]),
+                queue,
+                event(budget, 0),
+                event(budget, 3),
+                evicted(budget),
+                event(late, 0),
+                event(late, 3),
+                evicted(late),
+            ];
+            if row.iter().all(|x| *x == 0.0) {
+                continue;
+            }
+            println!(
+                "      {level:>5} {:>5.0} {:>5.0} {:>11.0} {:>7.0} {:>8.0} {:>6.0}   {:>7.0} {:>8.0} {:>6.0}",
+                row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8],
+            );
+        }
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

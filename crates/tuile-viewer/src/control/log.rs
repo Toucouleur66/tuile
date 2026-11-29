@@ -141,7 +141,8 @@ impl SessionLog {
 /// class, its targets and hard limits, its loads (in flight, local, started,
 /// completed, cancelled by reason, failed), its evictions by class and
 /// reason, what it drew by role, the ground lost and bare, its relaxation,
-/// the platform's signals it heard, and whether the view converged. Read
+/// the platform's signals it heard, whether the view converged, and what
+/// is asked for ahead of the view with every class's levels. Read
 /// from the session's published signals (`tuile_core::metrics::budget`),
 /// which every run has: a red run is opened with the budget's account of it
 /// beside the pictures.
@@ -235,7 +236,26 @@ impl Observer for BudgetTopics {
             "flaps_total": {"terrain": s.flaps_total[0], "imagery": s.flaps_total[1]},
             "released_total": s.released_total,
         });
-        for part in [under, waiting, cost] {
+        // What a preload queue is made of: the tiles asked for beyond the
+        // present view, by who asks (the runtime's own count), and every
+        // class's copies, queue and events by level — a floor of reachable
+        // ground spreads over the levels, a refresh sits at the view's.
+        let m = tuile_core::metrics::metrics();
+        let ahead = serde_json::json!({
+            "asked_ahead": {
+                "predicted": m.ahead_tiles.get(),
+                "reachable": m.reachable_tiles.get(),
+            },
+            "levels": {
+                "gpu_tiles": s.levels.gpu_tiles.0,
+                "drawn": s.levels.drawn.0,
+                "queued": s.levels.queued.0,
+                "in_flight": s.levels.in_flight.0,
+                "events_total": s.level_events_total.0,
+                "evictions_total": s.evictions_by_level_total.0,
+            },
+        });
+        for part in [under, waiting, cost, ahead] {
             if let (Some(step), serde_json::Value::Object(part)) = (step.as_object_mut(), part) {
                 step.extend(part);
             }
