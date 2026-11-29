@@ -580,6 +580,31 @@ fn a_cold_climb_never_shows_a_hole() {
             sim.reachable_walk.get(),
             super::server::REACHABLE_VISITS
         );
+        if deepest(&last) + coarser > start {
+            // What holds the deepest drawn tiles up: their parent's mesh,
+            // its want and bytes, and the step's memory.
+            let deep = deepest(&last);
+            for i in last
+                .draw
+                .items
+                .iter()
+                .filter(|i| i.mesh.tile().terrain_coord().0 == deep)
+                .take(4)
+            {
+                let p = parent(i.mesh.tile());
+                eprintln!(
+                    "{name}: {:?} ({:?}) drawn at {deep}; its parent: {:?}",
+                    i.mesh,
+                    i.role,
+                    p.and_then(|p| sim.budget.resource(ResourceId::Mesh(p)))
+                        .map(|v| (v.state, v.urgency, v.gpu, v.decoded))
+                );
+            }
+            eprintln!(
+                "{name}: decoded {:?} in flight {:?} gpu {:?} target {:?}",
+                last.stats.decoded, last.stats.in_flight, last.stats.gpu, last.stats.target
+            );
+        }
         assert!(
             deepest(&last) + coarser <= start,
             "{RED}: {name} did not coarsen ({start} → {})",
@@ -665,6 +690,27 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
                 // replacement rules keep a parent standing while its
                 // children load on a slower network; three elsewhere.
                 let bound = if name.starts_with("handheld") { 4 } else { 3 };
+                if depth > bound {
+                    // What each level between the tile and what covers it
+                    // holds: its mesh's state, want and bytes.
+                    let mut up = Some(*tile);
+                    while let Some(a) = up {
+                        let v = sim.budget.resource(ResourceId::Mesh(a));
+                        eprintln!(
+                            "{name}: level {} {a:?}: {:?}",
+                            a.terrain_coord().0,
+                            v.map(|v| (v.state, v.urgency, v.gpu, v.decoded))
+                        );
+                        if d.draw.draws(a) {
+                            break;
+                        }
+                        up = parent(a);
+                    }
+                    eprintln!(
+                        "{name}: decoded {:?} in flight {:?} gpu {:?} target {:?}",
+                        d.stats.decoded, d.stats.in_flight, d.stats.gpu, d.stats.target
+                    );
+                }
                 assert!(
                     depth <= bound,
                     "P4.1 (b), {name}: {tile:?} (level {lvl}) covered {depth} levels up"
