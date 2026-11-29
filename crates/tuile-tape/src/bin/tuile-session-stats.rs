@@ -13,10 +13,12 @@
 //! ```text
 //! cargo run --release -p tuile-tape --bin tuile-session-stats -- run.mcap [more.mcap…]
 //! cargo run --release -p tuile-tape --bin tuile-session-stats -- --dump run.mcap
+//! cargo run --release -p tuile-tape --bin tuile-session-stats -- --lines /state run.mcap
 //! ```
 //!
 //! `--dump` prints the first and the last message of each topic as they are
-//! written, to read a field this table does not show.
+//! written, to read a field this table does not show. `--lines <topic>`
+//! prints every message of one topic, a line each: a run read step by step.
 
 use serde_json::Value;
 
@@ -138,6 +140,19 @@ fn dump(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     for (name, (count, first, last)) in seen {
         println!("== {name}: {count} message(s)\n-- first\n{first}\n-- last\n{last}");
+    }
+    Ok(())
+}
+
+/// Every message of `topic`, one line each as it was written: a run read
+/// step by step, by whatever reads lines of JSON.
+fn lines(path: &str, topic: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read(path)?;
+    for message in mcap::MessageStream::new(&bytes)? {
+        let message = message?;
+        if message.channel.topic == topic {
+            println!("{}", String::from_utf8_lossy(&message.data));
+        }
     }
     Ok(())
 }
@@ -691,14 +706,22 @@ fn by_level(budget: &[Value]) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        return Err("usage: tuile-session-stats [--dump] <log.mcap>…".into());
+        return Err("usage: tuile-session-stats [--dump | --lines <topic>] <log.mcap>…".into());
     }
     let dumping = args.iter().any(|a| a == "--dump");
-    for path in args.iter().filter(|a| *a != "--dump") {
-        if dumping {
-            dump(path)?;
-        } else {
-            report(path)?;
+    let topic = args
+        .iter()
+        .position(|a| a == "--lines")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
+    let paths = args
+        .iter()
+        .filter(|a| !a.starts_with("--") && Some(*a) != topic.as_ref());
+    for path in paths {
+        match (&topic, dumping) {
+            (Some(topic), _) => lines(path, topic)?,
+            (None, true) => dump(path)?,
+            (None, false) => report(path)?,
         }
     }
     Ok(())
