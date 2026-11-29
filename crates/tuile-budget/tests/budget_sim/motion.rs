@@ -719,6 +719,20 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
                             v.map(|v| (v.state, v.urgency, v.gpu, v.decoded)),
                             drape.map(|v| (v.state, v.urgency, v.gpu))
                         );
+                        // Its children: whole or nothing, the traversal
+                        // refines it only when every one seen is resident.
+                        let kids: Vec<_> = super::world::children(a)
+                            .into_iter()
+                            .map(|k| {
+                                (
+                                    sim.budget.residency().resident(k),
+                                    sim.budget
+                                        .resource(ResourceId::Mesh(k))
+                                        .map(|v| (v.state, v.urgency)),
+                                )
+                            })
+                            .collect();
+                        eprintln!("{name}:   its children (resident, mesh): {kids:?}");
                         if d.draw.draws(a) {
                             break;
                         }
