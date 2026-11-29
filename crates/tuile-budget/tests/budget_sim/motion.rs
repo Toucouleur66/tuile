@@ -575,6 +575,11 @@ fn a_cold_climb_never_shows_a_hole() {
         // the top of the climb come in over a few more seconds at rest.
         sim.run(3.0, &|_| climb(10.0));
         let (_, last) = sim.step(climb(10.0));
+        eprintln!(
+            "{name}: the reachable floor's walk (cut, visits, tiles): {:?}, bound {}",
+            sim.reachable_walk.get(),
+            super::server::REACHABLE_VISITS
+        );
         assert!(
             deepest(&last) + coarser <= start,
             "{RED}: {name} did not coarsen ({start} → {})",
@@ -623,6 +628,11 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
             ..home()
         };
         let (need, d) = sim.step(flicked);
+        let walk = sim.reachable_walk.get();
+        eprintln!(
+            "{name}: the reachable floor's walk (cut, visits, tiles): {walk:?}, bound {}",
+            super::server::REACHABLE_VISITS
+        );
         // (a), (b): what the view wants at the new heading, as if everything
         // were resident; each newly visible wanted tile is covered, by
         // itself or by an ancestor at most three levels up.

@@ -866,6 +866,17 @@ impl Downstream {
         self.jobs.keys().copied()
     }
 
+    /// The resources waiting on `until`, and how many wait on any time.
+    pub fn waiting_on(&self, until: Micros) -> (impl Iterator<Item = ResourceId> + '_, usize) {
+        (
+            self.waiting
+                .iter()
+                .filter(move |(_, t)| **t == until)
+                .map(|(r, _)| *r),
+            self.waiting.len(),
+        )
+    }
+
     /// The resources the tiles want, in order (the refreshes left out:
     /// they are drawn).
     pub fn wanted(&self) -> impl Iterator<Item = ResourceId> + '_ {

@@ -372,6 +372,14 @@ pub struct Budget {
     /// (`engine::start`), which looks for a victim among the active loads
     /// only when there may be one.
     preloads_in_flight: PerClass<u32>,
+    /// Per class, when preloads' deliveries are parked
+    /// (`engine::PARKED`): the GPU bytes and the target the last parking
+    /// saw. Fewer bytes or a higher target wakes them (`wake_parked`).
+    parked: PerClass<Option<(Bytes, Bytes)>>,
+    /// Whether the decoded tier was full at the last step's ranking: a
+    /// change re-reads every want's work (a preload's load waits while it
+    /// is full, `job_of_at`).
+    decoded_full_seen: bool,
     local_reads: u32,
     /// Load slots freed below zero (`engine::release`): never, unless an
     /// invariant broke; `audit` reports it.
@@ -447,6 +455,8 @@ impl Budget {
             ledger: Ledger::default(),
             in_flight: PerClass::splat(0),
             preloads_in_flight: PerClass::splat(0),
+            parked: PerClass::splat(None),
+            decoded_full_seen: false,
             local_reads: 0,
             underflows: 0,
             fatal: None,

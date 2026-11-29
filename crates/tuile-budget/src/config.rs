@@ -160,6 +160,11 @@ pub struct BudgetConfig {
     /// Local-store reads in flight, all classes: a separate quota, so local
     /// reads never wait behind network work.
     pub max_local_reads: u32,
+    /// Per class, the residents a step's preload swaps look at, at most,
+    /// lowest scores first (`engine::make_room`): what a preload that does
+    /// not fit reads to find a lower one to take the room of. A swap the
+    /// looks run out before finding waits for the next step.
+    pub swap_looks_per_step: u32,
     /// The bounded wish list actually scheduled in one step.
     pub request_heap: u32,
     /// GPU upload bytes per frame. Batch: [`Bytes::MAX`].
@@ -270,6 +275,7 @@ impl BudgetConfig {
             decoded_target: gpu.scaled(1, 4),
             max_in_flight: PerClass([16, 16, 16, 4]),
             max_local_reads: 8,
+            swap_looks_per_step: 64,
             request_heap: 256,
             upload_bytes_per_frame: Bytes::mib(8),
             encode_blocks_per_step: 3 * 5_463,
@@ -317,6 +323,7 @@ impl BudgetConfig {
             decoded_target: Bytes::MAX,
             max_in_flight: PerClass([64, 32, 64, 8]),
             max_local_reads: 32,
+            swap_looks_per_step: 64,
             request_heap: 4_096,
             upload_bytes_per_frame: Bytes::MAX,
             encode_blocks_per_step: u64::MAX,

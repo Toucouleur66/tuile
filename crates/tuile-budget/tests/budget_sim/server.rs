@@ -22,7 +22,7 @@ use super::world::{
 
 /// The reachable floor's walk's bound, tiles visited (the runtime's
 /// `max_visits / AHEAD_VISITS_DIVISOR`).
-const REACHABLE_VISITS: u32 = 50_000 / 4;
+pub const REACHABLE_VISITS: u32 = 50_000 / 4;
 
 /// One pose ahead ([`Sim::ahead`]): the camera, when it is due, how
 /// likely (thousandths), and its angular spread (radians).
@@ -371,6 +371,9 @@ pub struct Sim {
     pub profile: Profile,
     /// The budget under test.
     pub budget: Budget,
+    /// The last step's reachable floor walk: cut at its bound, the tiles
+    /// it visited and those it gave.
+    pub reachable_walk: std::cell::Cell<Option<(bool, u32, usize)>>,
     /// Steps taken so far: `decide` calls.
     pub steps: u64,
     /// The network.
@@ -514,6 +517,7 @@ impl Sim {
             decide_instructions: Vec::new(),
             diff_us: Vec::new(),
             decide_allocs: Vec::new(),
+            reachable_walk: std::cell::Cell::new(None),
             levels: BTreeMap::new(),
             fed: 0,
             fed_at_decide: 0,
@@ -610,7 +614,7 @@ impl Sim {
                 let reach_m = 3.0 * cam.h.max(1.0) * landing.0 as f64 / 1e6;
                 let gap = u32::from(self.budget.specification().params.reach_gap_levels);
                 let tau = super::world::TAU * self.sse_scale;
-                let (tiles, cut) = super::world::reachable_floor(
+                let (tiles, cut, visits) = super::world::reachable_floor(
                     present,
                     tau,
                     reach_m,
@@ -619,6 +623,7 @@ impl Sim {
                     self.pinned(),
                     REACHABLE_VISITS,
                 );
+                self.reachable_walk.set(Some((cut, visits, tiles.len())));
                 let certain = u16::try_from(tuile_budget::CERTAIN).unwrap_or(u16::MAX);
                 poses.push(PoseWants {
                     tiles: tiles.into_iter().map(|t| (t, certain, landing)).collect(),

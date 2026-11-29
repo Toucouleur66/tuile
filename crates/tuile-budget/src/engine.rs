@@ -358,6 +358,14 @@ pub(super) struct Scratch {
     transit: Vec<(PriorityKey, Bytes, (u8, TileId), bool)>,
     /// What the step's read-only passes walk, added to its `work`.
     walked: std::sync::atomic::AtomicU32,
+    /// Per class, the looks this step's preload swaps have left
+    /// ([`crate::BudgetConfig::swap_looks_per_step`]), and the highest probability
+    /// a swap found no room for: a preload worth no more finds none either.
+    swap_looks: PerClass<u32>,
+    swap_failed: PerClass<Option<u32>>,
+    /// The decoded tier is full this step: a preload's load waits
+    /// (`job_of_at`).
+    decoded_full: bool,
     /// The copies the compression pass visits, and those it finds
     /// eligible (CB9).
     pub(super) compress_visit: Vec<ResourceId>,
@@ -2006,7 +2014,40 @@ impl Budget {
             }
             Some(s) if a.loading(s) => (None, None),
             Some(s) if a.backing_off(s, now) => (None, Some(a.cold(s).retry_at)),
+            // Backpressure: a preload neither delivered nor kept decoded is
+            // not fetched (`start`), nor ranked while it lasts.
+            _ if self.scratch.decoded_full && w.urgency >= Urgency::Candidate => (None, None),
             _ => (Some(Job::Load), None),
+        }
+    }
+
+    /// Wakes the parked preloads' deliveries (`PARKED`) of each class whose
+    /// room grew since they were parked: fewer GPU bytes held (an eviction,
+    /// a compression, a release) or a higher target (a change of pressure,
+    /// of the pool's shares). They are ranked again this step.
+    fn wake_parked(&mut self, now: Micros, eff: &Eff) {
+        for c in Class::ALL {
+            let Some((gpu, target)) = self.parked[c] else {
+                continue;
+            };
+            if self.ledger.gpu[c] >= gpu && eff.target[c] <= target {
+                continue;
+            }
+            self.parked[c] = None;
+            let mut woken = std::mem::take(&mut self.scratch.origin_due);
+            woken.clear();
+            let (parked, waiting) = self.down.waiting_on(PARKED);
+            woken.extend(
+                parked
+                    .filter_map(|r| self.arena.find(r))
+                    .filter(|&s| self.arena.class(s) == c),
+            );
+            self.walk(waiting);
+            for &s in &woken {
+                self.arena.cold_mut(s).deliver_after = now;
+                self.arena.note_work(s);
+            }
+            self.scratch.origin_due = woken;
         }
     }
 
@@ -2094,6 +2135,8 @@ impl Budget {
         let mut counted = 0u64;
         let eff = self.eff();
         self.scratch.room = None;
+        self.scratch.swap_looks = PerClass::splat(self.cfg.swap_looks_per_step);
+        self.scratch.swap_failed = PerClass::splat(None);
         let mut ranked = std::mem::take(&mut self.ranked_last);
         self.walk(ranked.len());
         for r in &ranked {
@@ -2155,7 +2198,13 @@ impl Budget {
         // A time gone back reads every want's work again: a wait that ended
         // may have begun again.
         let back = self.last_now.is_some_and(|l| now < l);
-        self.update_jobs(now, wants, full || taken.full || back);
+        // A preload's load waits while the decoded tier is full, and is
+        // ranked again the step it is not (every want's work read again).
+        let decoded_full = self.ledger.decoded >= eff.decoded;
+        self.scratch.decoded_full = decoded_full;
+        let flipped = std::mem::replace(&mut self.decoded_full_seen, decoded_full) != decoded_full;
+        self.wake_parked(now, &eff);
+        self.update_jobs(now, wants, full || taken.full || back || flipped);
         let mut jobs = std::mem::take(&mut self.scratch.jobs);
         jobs.clear();
         let is_coarsening = |t: TileId| coarsening.contains_key(&t);
@@ -3154,7 +3203,10 @@ impl Budget {
         };
         let mut swapping = false;
         if self.ledger.gpu[class].minus(freeable).plus(bytes) > limit {
-            if urgency >= Urgency::Candidate && prob > 0 {
+            // A preload worth no more than one this step found no room for
+            // finds none either.
+            let hopeless = self.scratch.swap_failed[class].is_some_and(|p| prob <= p);
+            if urgency >= Urgency::Candidate && prob > 0 && !hopeless {
                 let a = &self.arena;
                 // Lowest scores first, until enough: the scan stops as soon
                 // as the room is found (a step's work stays bounded by it).
@@ -3164,8 +3216,9 @@ impl Budget {
                     .minus(limit);
                 let mut extra = Bytes::ZERO;
                 let mut looked = 0u32;
+                let looks = self.scratch.swap_looks[class];
                 for &((.., r), s) in &room.grouped {
-                    if extra >= need {
+                    if extra >= need || looked >= looks {
                         break;
                     }
                     looked += 1;
@@ -3181,7 +3234,12 @@ impl Budget {
                     }
                 }
                 st.work = st.work.saturating_add(looked);
+                self.scratch.swap_looks[class] = looks - looked;
                 swapping = extra >= need;
+                if !swapping {
+                    let failed = &mut self.scratch.swap_failed[class];
+                    *failed = Some(failed.map_or(prob, |p| p.max(prob)));
+                }
             }
             if !swapping {
                 *strained = true;
@@ -3422,6 +3480,16 @@ impl Budget {
             if !ok {
                 if urgent || shrinking {
                     *blocked = true;
+                }
+                if preload {
+                    // No room and none to swap for: parked until the
+                    // class's room grows (`wake_parked`), not ranked again
+                    // every step.
+                    self.arena.cold_mut(s).deliver_after = PARKED;
+                    self.arena.note_work(s);
+                    let seen = (self.ledger.gpu[class], eff.target[class]);
+                    let p = &mut self.parked[class];
+                    *p = Some(p.map_or(seen, |(g, t)| (g.max(seen.0), t.max(seen.1))));
                 }
                 return;
             }
@@ -4590,6 +4658,10 @@ impl Budget {
         report
     }
 }
+
+/// A parked preload's delivery time (`deliver_after`): never by the clock,
+/// only when its class's room grows (`Budget::wake_parked`).
+const PARKED: Micros = Micros(u64::MAX);
 
 /// A moving pose's prediction: a candidate whose first use is
 /// [`crate::UseKind::Predicted`], the one preload the present need (a

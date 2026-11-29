@@ -768,7 +768,7 @@ fn visit(
 /// every ground tile above the pinned floor and up to `need_level` whose
 /// parent's error, at its distance shortened by `reach_m` (any heading,
 /// any pitch: rotations are free), exceeds `tau · 2^gap`. Cut past
-/// `max_visits`: then nothing (and `true`).
+/// `max_visits`: then nothing (and `true`). With the tiles visited.
 pub fn reachable_floor(
     views: &[View],
     tau: f64,
@@ -777,7 +777,7 @@ pub fn reachable_floor(
     need_level: u32,
     pinned: u32,
     max_visits: u32,
-) -> (Vec<TileId>, bool) {
+) -> (Vec<TileId>, bool, u32) {
     let coarser = f64::from(1u32 << gap.min(16));
     let mut out = Vec::new();
     let mut frontier = vec![tile(0, 0, 0)];
@@ -787,7 +787,7 @@ pub fn reachable_floor(
         for id in frontier {
             visits += 1;
             if visits > max_visits {
-                return (Vec::new(), true);
+                return (Vec::new(), true, visits);
             }
             let level = id.terrain_coord().0;
             if level > pinned {
@@ -806,5 +806,5 @@ pub fn reachable_floor(
         }
         frontier = next;
     }
-    (out, false)
+    (out, false, visits)
 }
