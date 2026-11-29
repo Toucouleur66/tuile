@@ -144,6 +144,29 @@ impl<'a> FrameInput<'a> {
     }
 }
 
+/// Where the detail scale's way back down stands (`engine::relax`).
+///
+/// A descent is a trial: the budget cannot tell what a finer view weighs
+/// before the traversal has asked for it. A descent the budget had to take
+/// back — the scale came down, the view it gave did not fit, the scale rose
+/// again — would be taken back the same way every few steps for as long as
+/// neither the view nor a limit moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScaleHold {
+    /// The scale comes down whenever what must be held fits.
+    #[default]
+    Free,
+    /// A descent was taken back while the view may have been moving: the
+    /// scale waits where it rose to until the view is seen to move (free
+    /// again) or to stand still (one more descent).
+    Waiting,
+    /// The one descent from a view seen to stand still.
+    Probing,
+    /// That descent was taken back too: the scale stays where it rose to
+    /// until the view or a limit moves.
+    Held,
+}
+
 /// The ledger: bytes charged, per tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
@@ -370,6 +393,15 @@ pub struct Budget {
     last_now: Option<Micros>,
     scale: u32,
     scale_fine: u64,
+    /// Where the scale's way back down stands (`engine::relax`).
+    scale_hold: ScaleHold,
+    /// Whether the scale has come down since it last rose: a strain then
+    /// is the descent's.
+    scale_descended: bool,
+    /// The steps the scale has stood, saturating.
+    scale_quiet: u8,
+    /// The steps the need has stood at a scale that stood, saturating.
+    need_quiet: u8,
     ledger: Ledger,
     in_flight: PerClass<u32>,
     /// Per class, the network loads in flight for a moving pose's
@@ -464,6 +496,10 @@ impl Budget {
             last_now: None,
             scale: 1_000,
             scale_fine: 1_000_000_000,
+            scale_hold: ScaleHold::Free,
+            scale_descended: false,
+            scale_quiet: 0,
+            need_quiet: 0,
             ledger: Ledger::default(),
             in_flight: PerClass::splat(0),
             preloads_in_flight: PerClass::splat(0),
@@ -688,6 +724,7 @@ impl Budget {
     /// The platform's memory signal; takes effect at the next step.
     pub fn set_pressure(&mut self, p: Pressure) {
         self.pressure = p;
+        self.scale_hold = ScaleHold::Free;
     }
 
     /// Re-derives every class's target, overflow and hard limit, and the
@@ -716,6 +753,7 @@ impl Budget {
         .0
         .max(1);
         self.factor = (total.0, den);
+        self.scale_hold = ScaleHold::Free;
     }
 
     /// What the executor holds of `class`'s memory outside any resource
@@ -729,12 +767,14 @@ impl Budget {
             return Err(ConfigError::Reserved(class));
         }
         self.cfg.reserved[class] = bytes;
+        self.scale_hold = ScaleHold::Free;
         Ok(())
     }
 
     /// The platform's thermal state; takes effect at the next step.
     pub fn set_thermal(&mut self, t: Thermal) {
         self.thermal = t;
+        self.scale_hold = ScaleHold::Free;
     }
 
     /// Batch, between frames: lets go of what the last step did not need,
@@ -913,6 +953,10 @@ impl Budget {
             last_now: self.last_now,
             scale: self.scale,
             scale_fine: self.scale_fine,
+            scale_hold: self.scale_hold,
+            scale_descended: self.scale_descended,
+            scale_quiet: self.scale_quiet,
+            need_quiet: self.need_quiet,
             ledger: self.ledger,
             in_flight: self.in_flight,
             local_reads: self.local_reads,

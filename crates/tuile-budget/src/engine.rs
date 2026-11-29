@@ -67,6 +67,7 @@ use super::types::{
     ResourceId, Thermal, TileId,
 };
 use super::view::{Protection, ResourceState, ResourceView};
+use super::ScaleHold;
 use super::{Budget, Event, FrameInput, Ledger, NeedInput, TileInfo, THRASH_WINDOW};
 
 /// The step's effective numbers, after pressure, thermal and retarget.
@@ -2470,7 +2471,13 @@ impl Budget {
 
         // 10. Relaxation.
         let protected = self.protected_bytes();
-        self.relax(now, &eff, &protected, blocked, strained);
+        self.relax(
+            now,
+            &eff,
+            &protected,
+            (blocked, strained),
+            !named.is_empty(),
+        );
         let thermal_floor = match (eff.batch, self.thermal) {
             (true, _) => 1_000,
             (_, Thermal::Serious) => 1_500,
@@ -4493,14 +4500,25 @@ impl Budget {
         self.evicted(r, now);
     }
 
+    /// The relaxation of the detail: the scale rises while the view
+    /// asks for more than the budget holds, and comes down again when what
+    /// must be held fits — once, from a view that stands still. A descent
+    /// is a trial: the budget cannot tell what a finer view weighs before
+    /// the traversal has asked for it. Refused at a scale, it would be
+    /// refused there again every few steps for as long as nothing moves, the
+    /// need flapping with the scale and a still camera never at rest
+    /// ([`ScaleHold`]). `flags`: (blocked, strained) of the step's
+    /// deliveries; `need_changed`: whether the step's need differs from the
+    /// one before.
     fn relax(
         &mut self,
         now: Micros,
         eff: &Eff,
         protected: &PerClass<Bytes>,
-        blocked: bool,
-        strained: bool,
+        flags: (bool, bool),
+        need_changed: bool,
     ) {
+        let (blocked, strained) = flags;
         if eff.batch {
             self.scale = 1_000;
             return;
@@ -4510,6 +4528,24 @@ impl Budget {
             .map(|l| now.since(l))
             .unwrap_or(Micros::ZERO)
             .0;
+        // The traversal reads a step's need at the scale of the step
+        // before: once the scale has stood two steps, a change of the need
+        // is the view's own (or the tree's), not the scale's.
+        if self.scale_quiet >= 2 {
+            if need_changed {
+                // The view moved: what a descent was refused for is to be
+                // tried again.
+                self.need_quiet = 0;
+                self.scale_hold = ScaleHold::Free;
+            } else {
+                self.need_quiet = self.need_quiet.saturating_add(1);
+                if self.scale_hold == ScaleHold::Waiting && self.need_quiet >= 2 {
+                    self.scale_hold = ScaleHold::Probing;
+                }
+            }
+        } else {
+            self.need_quiet = 0;
+        }
         let mut over = strained
             || Class::ALL
                 .iter()
@@ -4532,13 +4568,23 @@ impl Budget {
         let r = self.cfg.relax;
         let one = 1_000u64 * 1_000_000;
         let max = u64::from(r.max_scale) * 1_000_000;
+        let before = self.scale;
         if over || at_hard {
+            if self.scale_descended {
+                // The scale came down and the view it gave does not fit.
+                self.scale_hold = match self.scale_hold {
+                    ScaleHold::Free => ScaleHold::Waiting,
+                    ScaleHold::Probing => ScaleHold::Held,
+                    hold => hold,
+                };
+                self.scale_descended = false;
+            }
             let rate = u64::from(r.up_per_second) * if at_hard { 4 } else { 1 };
             self.scale_fine = self
                 .scale_fine
                 .saturating_add(rate.saturating_mul(dt))
                 .min(max);
-        } else {
+        } else if matches!(self.scale_hold, ScaleHold::Free | ScaleHold::Probing) {
             // Calm when what must be held — the protected bytes: drawn, in a
             // swap, the floor — fits under the low watermarks again. The
             // copies nobody draws are a cache the sweep and the admission
@@ -4563,6 +4609,19 @@ impl Budget {
         }
         // At most `max_scale`, a u32: `scale_fine` is capped at it.
         self.scale = u32::try_from(self.scale_fine / 1_000_000).unwrap_or(u32::MAX);
+        if self.scale < before {
+            self.scale_descended = true;
+        }
+        if self.scale_fine == one {
+            // All the way down: nothing was refused, nothing is held.
+            self.scale_hold = ScaleHold::Free;
+            self.scale_descended = false;
+        }
+        self.scale_quiet = if self.scale == before {
+            self.scale_quiet.saturating_add(1)
+        } else {
+            0
+        };
     }
 
     /// The prune: every step the kept levels of the tiles that left the

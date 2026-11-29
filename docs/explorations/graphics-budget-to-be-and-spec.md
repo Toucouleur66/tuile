@@ -188,6 +188,16 @@ pub struct Decisions {
 - The imagery need relaxes with it: the texel target grows with `sse_scale` (§11.4).
 - Under `target`, it decays at `relax.down` per second back to 1, with hysteresis between
   the two thresholds.
+- A descent is a trial: the budget cannot tell what a finer view weighs before the
+  traversal has asked for it. A descent taken back (the scale came down, the view it gave
+  did not fit, the scale rose again) is tried once more from a view seen to stand still;
+  taken back again, the scale stays where it rose to until the view or a limit moves
+  (`ScaleHold`). Without it a still camera at its limit never rests: the scale came down
+  every few steps, the finer view was loaded and uploaded, strained, and was evicted
+  (measured 2026-11-29 in the simulation: 30 to 40 uploads and as many evictions a second
+  at rest at the phone's ceiling; some 300 a second on the desktop after a fast zoom-out).
+- What a crossfade still draws under the new drape is kept from eviction for the fade:
+  its bytes are protected bytes.
 - It is never per frame, so it does not depend on the frame rate.
 
 **Costs**

@@ -1882,6 +1882,131 @@ mod pressure {
             .all(|w| w[1].sse_scale_milli <= w[0].sse_scale_milli));
     }
 
+    /// A view that follows the scale as the traversal does, a step late:
+    /// `near` alone from `at` thousandths up, `far` with it under.
+    fn following(
+        scale: u32,
+        at: u32,
+        near: &[tuile_budget::TileId],
+        far: &[tuile_budget::TileId],
+    ) -> NeedSet {
+        if scale >= at {
+            drawn(near)
+        } else {
+            drawn(&[near, far].concat())
+        }
+    }
+
+    /// Steps `secs` seconds on the view that follows the scale, from
+    /// `scale`, every load and upload completed: the scale and what each
+    /// step delivered and evicted.
+    fn follow(
+        r: &mut Rig,
+        mut scale: u32,
+        secs: u64,
+        near: &[tuile_budget::TileId],
+        far: &[tuile_budget::TileId],
+    ) -> Vec<(u32, usize)> {
+        let end = r.now.plus(Micros::from_secs(secs));
+        let mut out = Vec::new();
+        while r.now < end {
+            let d = r.step(&following(scale, 1_300, near, far));
+            r.complete(&d);
+            scale = d.sse_scale_milli;
+            out.push((scale, d.deliver.len() + d.evict.len()));
+        }
+        out
+    }
+
+    /// How many times the scale came down from a rise.
+    fn descents(steps: &[(u32, usize)]) -> usize {
+        let mut n = 0;
+        let mut rising = true;
+        for w in steps.windows(2) {
+            if w[1].0 < w[0].0 && rising {
+                n += 1;
+                rising = false;
+            } else if w[1].0 > w[0].0 {
+                rising = true;
+            }
+        }
+        n
+    }
+
+    /// I3: the finer view a descent of the scale asks for does not fit.
+    /// The scale comes down once, once more from the view seen to stand
+    /// still, and then stays where it rose to: a still camera at its limit
+    /// reaches rest. (Free to come down whenever calm, it came down, loaded
+    /// and uploaded the finer view, was pushed back and evicted it, every
+    /// few steps for as long as nothing moved.)
+    #[test]
+    fn a_descent_the_view_refuses_is_tried_twice_then_the_scale_stays() {
+        let mut r = Rig::new(small(2));
+        let near = [t(3, 0, 0)];
+        let far: Vec<_> = (1..4).map(|x| t(3, x, 0)).collect();
+        let steps = follow(&mut r, 1_000, 20, &near, &far);
+        let peak = steps.iter().map(|s| s.0).max().unwrap_or(0);
+        assert!(peak >= 1_300, "the view was relaxed: {peak}");
+        assert_eq!(
+            descents(&steps),
+            2,
+            "{RED}: a refused descent is tried once more from a still view, then held"
+        );
+        let rest = &steps[steps.len() - 600..];
+        assert!(
+            rest.iter().all(|s| s.0 == rest[0].0 && s.0 >= 1_300),
+            "{RED}: the scale moves at rest"
+        );
+        assert!(
+            rest.iter().all(|s| s.1 == 0),
+            "{RED}: deliveries and evictions at rest"
+        );
+    }
+
+    /// The hold is of one view: once the view moves, the scale comes down
+    /// again, all the way when the new view fits.
+    #[test]
+    fn a_view_that_moves_frees_the_scale() {
+        let mut r = Rig::new(small(2));
+        let near = [t(3, 0, 0)];
+        let far: Vec<_> = (1..4).map(|x| t(3, x, 0)).collect();
+        let held = follow(&mut r, 1_000, 20, &near, &far);
+        assert!(held.last().is_some_and(|s| s.0 >= 1_300), "held");
+        let elsewhere = drawn(&[t(3, 7, 7)]);
+        let mut last = r.step(&elsewhere);
+        let end = r.now.plus(Micros::from_secs(10));
+        while r.now < end {
+            r.complete(&last);
+            last = r.step(&elsewhere);
+        }
+        assert_eq!(
+            last.sse_scale_milli, 1_000,
+            "{RED}: the scale stays held on a view that moved"
+        );
+    }
+
+    /// And of one set of limits: more room frees it too, the view unmoved.
+    #[test]
+    fn a_limit_that_moves_frees_the_scale() {
+        let mut r = Rig::new(small(8));
+        // Half the target under the warning: four meshes, for a finer view
+        // of six.
+        r.b.set_pressure(Pressure::Warning);
+        let near = [t(3, 0, 0)];
+        let far: Vec<_> = (1..6).map(|x| t(3, x, 0)).collect();
+        let held = follow(&mut r, 1_000, 20, &near, &far);
+        let from = held.last().map_or(1_000, |s| s.0);
+        assert!(from >= 1_300, "held: {from}");
+        assert!(held[held.len() - 600..].iter().all(|s| s.0 == from));
+        r.b.set_pressure(Pressure::Normal);
+        let after = follow(&mut r, from, 10, &near, &far);
+        assert_eq!(
+            after.last().map(|s| s.0),
+            Some(1_000),
+            "{RED}: the scale stays held under limits that moved"
+        );
+    }
+
     /// I8, I1: a memory warning brings bytes under the new target within a
     /// step, without a hole.
     #[test]

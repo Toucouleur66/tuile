@@ -13,7 +13,7 @@ use super::tier::{Presence, Source};
 use super::types::{
     Bytes, Class, Generation, LayerId, Micros, PerClass, Pressure, ResourceId, Thermal, TileId,
 };
-use super::{DrapeChoice, Ledger, SessionError};
+use super::{DrapeChoice, Ledger, ScaleHold, SessionError};
 
 /// One tracked resource's state, every field the engine keeps of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +107,14 @@ pub struct Snapshot {
     pub scale: u32,
     /// The SSE scale, fine.
     pub scale_fine: u64,
+    /// Where the scale's way back down stands.
+    pub scale_hold: ScaleHold,
+    /// Whether the scale has come down since it last rose.
+    pub scale_descended: bool,
+    /// The steps the scale has stood.
+    pub scale_quiet: u8,
+    /// The steps the need has stood at a scale that stood.
+    pub need_quiet: u8,
     /// The ledger.
     pub ledger: Ledger,
     /// Loads in flight, per class.
@@ -192,6 +200,10 @@ impl Snapshot {
         eq("last_now", self.last_now == o.last_now);
         eq("scale", self.scale == o.scale);
         eq("scale_fine", self.scale_fine == o.scale_fine);
+        eq("scale_hold", self.scale_hold == o.scale_hold);
+        eq("scale_descended", self.scale_descended == o.scale_descended);
+        eq("scale_quiet", self.scale_quiet == o.scale_quiet);
+        eq("need_quiet", self.need_quiet == o.need_quiet);
         eq("ledger", self.ledger == o.ledger);
         eq("in_flight", self.in_flight == o.in_flight);
         eq("local_reads", self.local_reads == o.local_reads);
