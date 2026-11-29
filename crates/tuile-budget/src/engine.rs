@@ -2006,7 +2006,11 @@ impl Budget {
             Some(s) if a.has_transit(s) => (None, None),
             Some(s) if a.fresh_cpu(s, epoch).is_some() => {
                 let after = a.cold(s).deliver_after;
-                if after <= now {
+                // A parked preload the view comes to want (a blocker, a
+                // drawn tile's drape, an ancestor of what is drawn) is
+                // delivered as the present need's: parking is a preload's.
+                let preload = matches!(w.urgency, Urgency::Candidate | Urgency::Refresh);
+                if after <= now || (after == PARKED && !preload) {
                     (Some(Job::Deliver), None)
                 } else {
                     (None, Some(after))
