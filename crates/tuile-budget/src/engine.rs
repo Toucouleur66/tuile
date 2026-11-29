@@ -2440,14 +2440,27 @@ impl Budget {
         let (layer_tiles, layer_bytes) = a.gpu_by_layer();
         y.gpu_tiles = *layer_tiles;
         y.gpu_bytes = *layer_bytes;
+        let mut preloads = PerClass::splat(0u32);
         for &s in a.active() {
             if a.loading(s) {
                 l.in_flight[a.class(s)][level_index(a.level(s))][prefetch_index(a.urgency(s))] += 1;
                 if let Some(x) = a.id(s).layer() {
                     y.in_flight[layer_index(x)] += 1;
                 }
+                if wants.get(&a.id(s)).is_some_and(predicted)
+                    && matches!(
+                        a.load(s),
+                        Load::Loading {
+                            source: Source::Network,
+                            ..
+                        }
+                    )
+                {
+                    preloads[a.class(s)] += 1;
+                }
             }
         }
+        self.preloads_in_flight = preloads;
     }
 
     /// Why the tile waiting on `r` is not drawn at its need
@@ -2892,6 +2905,16 @@ impl Budget {
                             continue;
                         }
                         let hole = w.urgency <= Urgency::Hole;
+                        // A blocker or a drape takes the slot of a moving
+                        // pose's prediction only (`predicted`): a preload of
+                        // the rest's poses (exact, reachable) is never
+                        // cancelled by a still camera (I5). It looks for one
+                        // only when one may be in flight: a present need
+                        // waiting on a quota full of present loads costs
+                        // nothing step after step.
+                        if !hole && self.preloads_in_flight[class] == 0 {
+                            continue;
+                        }
                         // Preempt the least urgent in-flight preload. Every
                         // load is indexed in `active` (`start`).
                         st.work = st.work.saturating_add(sat_u32(self.arena.active().len()));
@@ -2911,18 +2934,28 @@ impl Budget {
                                         }
                                     )
                                     && (wants.get(&vr).is_some_and(|vw| {
-                                        vw.urgency == Urgency::Candidate
+                                        (hole && vw.urgency == Urgency::Candidate)
+                                            || predicted(vw)
                                             || (hole && vw.urgency == Urgency::Ancestor)
                                     }) || (hole && a.urgency(vs) == Some(Urgency::Refresh))))
                                 .then_some(vr)
                             })
                             .filter_map(|vr| key_now(self, vr).map(|k| (k, vr)))
                             .max();
-                        let Some((_, vr)) = victim else { continue };
+                        let Some((_, vr)) = victim else {
+                            if !hole {
+                                // None of this class's loads is a
+                                // prediction's: none until one starts.
+                                self.preloads_in_flight[class] = 0;
+                            }
+                            continue;
+                        };
                         if let Some(vs) = self.arena.find(vr) {
                             if let Load::Loading { gen, .. } = self.arena.load(vs) {
                                 self.arena.set_load(vs, Load::Idle);
                                 release(&mut self.in_flight[class], &mut self.underflows);
+                                self.preloads_in_flight[class] =
+                                    self.preloads_in_flight[class].saturating_sub(1);
                                 d.cancel.push((vr, gen));
                                 st.cancelled += 1;
                                 st.cancels[CancelReason::Preempted as usize] += 1;
@@ -2987,6 +3020,9 @@ impl Budget {
             match source {
                 Source::Network => {
                     self.in_flight[class] += 1;
+                    if predicted(w) {
+                        self.preloads_in_flight[class] += 1;
+                    }
                     st.started_network += 1;
                     st.starts[class][1] += 1;
                     st.local_waits += skipped_stored;
@@ -4530,6 +4566,13 @@ impl Budget {
         }
         report
     }
+}
+
+/// A moving pose's prediction: a candidate whose first use is
+/// [`crate::UseKind::Predicted`], the one preload the present need (a
+/// blocker, a drawn tile's drape) may take the slot of.
+fn predicted(w: &Want) -> bool {
+    w.urgency == Urgency::Candidate && w.q.use_kind == Some(crate::UseKind::Predicted)
 }
 
 /// The anticipation's load score, coarse first: the level's place in the

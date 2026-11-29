@@ -366,6 +366,12 @@ pub struct Budget {
     scale_fine: u64,
     ledger: Ledger,
     in_flight: PerClass<u32>,
+    /// Per class, the network loads in flight for a moving pose's
+    /// prediction (`engine::predicted`) as the last step left them, plus
+    /// those started since: the gate of the present need's preemption
+    /// (`engine::start`), which looks for a victim among the active loads
+    /// only when there may be one.
+    preloads_in_flight: PerClass<u32>,
     local_reads: u32,
     /// Load slots freed below zero (`engine::release`): never, unless an
     /// invariant broke; `audit` reports it.
@@ -440,6 +446,7 @@ impl Budget {
             scale_fine: 1_000_000_000,
             ledger: Ledger::default(),
             in_flight: PerClass::splat(0),
+            preloads_in_flight: PerClass::splat(0),
             local_reads: 0,
             underflows: 0,
             fatal: None,
