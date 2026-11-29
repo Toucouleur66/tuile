@@ -386,7 +386,7 @@ async def pattern(args, ws_url, name):
                 converged_at = now - moved_at
             if converged_at is not None and now - moved_at > converged_at + 3 and name != "still":
                 break
-        # Loads the budget still runs once the view has converged (the ring
+        # Loads the budget still runs once the view has converged (the preloads
         # around it) are fine; a request hanging there for seconds is not.
         still_pending = page.oldest_pending(time.time(), older_than=5.0)
         normal = await page.shot()

@@ -48,7 +48,7 @@
 //! the same poses at the same times give the same predictions, bit for bit,
 //! on one target. What the server decides from them is reproducible on every
 //! target because the predictions are an input of the step, recorded with
-//! it (the ring tiles' `AheadUse`).
+//! it (the candidates' uses of each pose).
 //!
 //! # The reachable envelope
 //!

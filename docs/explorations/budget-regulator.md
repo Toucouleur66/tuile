@@ -132,7 +132,22 @@ retirés ; le nouveau est actif avant que l'ancien parte.
 - la loi 8 du spec (un besoin présent ne passe jamais derrière un
   préchargement) ;
 - la fin des paliers (`Watermarks` disparaît) ;
-- la fin des parts fixes de mémoire.
+- la fin des parts fixes de mémoire ;
+- la fin de la part fixe des emplacements réseau
+  (`BudgetConfig::preload_share_percent`) : un préchargement réseau ne part
+  que si `en vol + emplacements réservés < quota`, les emplacements réservés
+  étant ceux que les chargements en attente du besoin présent attendent
+  (`env_slots`) ; zéro au repos, tout le quota au besoin présent quand il
+  attend ;
+- la fin de l'échange dans le tier décodé pour lancer un préchargement
+  (`decoded_room`) : l'enveloppe compte le décodé (E1, `EnvUse.decoded`),
+  un préchargement ne part que s'il y tient.
+
+Restent, parce qu'ils bornent le travail d'un pas sans fixer de part :
+`swap_looks_per_step` (les résidents qu'un échange de préchargement lit au
+plus par pas) et les préchargements garés (*Attendre* ci-dessus), réveillés
+quand la place de leur classe grandit ; un préchargement garé que la vue
+vient à vouloir est livré tout de suite.
 
 **Les nombres.** Un seul : `envelope.fall_permille` (100 ‰, une demi-vie
 d'environ sept pas), dans `Params`, donc dans la spécification, son digest
