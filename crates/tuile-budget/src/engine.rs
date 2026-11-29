@@ -135,9 +135,10 @@ impl EnvUse {
     fn admits(&self, eff: &Eff, c: Class, bytes: Bytes) -> bool {
         use super::regulator::fits;
         fits(self.gpu[c], bytes, eff.target[c], eff.env[c])
-            && eff.pool.filter(|p| p.members[c]).is_none_or(|p| {
-                fits(self.pool, bytes, p.target, eff.pool_env(&p))
-            })
+            && eff
+                .pool
+                .filter(|p| p.members[c])
+                .is_none_or(|p| fits(self.pool, bytes, p.target, eff.pool_env(&p)))
             && fits(self.decoded, bytes, eff.decoded, eff.env_decoded)
     }
 
@@ -3193,7 +3194,8 @@ impl Budget {
                 }
                 let roomy = env.as_ref().is_some_and(|u| u.admits(eff, class, est));
                 let slots = key.tier == Tier::Stored
-                    || self.in_flight[class].saturating_add(eff.env_slots[class]) < eff.quota[class];
+                    || self.in_flight[class].saturating_add(eff.env_slots[class])
+                        < eff.quota[class];
                 if !roomy || !slots {
                     if key.tier == Tier::Stored {
                         skipped_stored += 1;
@@ -4293,7 +4295,13 @@ impl Budget {
         // pass below.
         let mut law = self.sweep_law();
         for lawful in [true, false] {
-            let line = |c: Class| if lawful { ceiling_low(c) } else { ceiling_high(c) };
+            let line = |c: Class| {
+                if lawful {
+                    ceiling_low(c)
+                } else {
+                    ceiling_high(c)
+                }
+            };
             let mut over: PerClass<bool> =
                 PerClass::from_fn(|c| p.members[c] && self.settled().gpu[c] > line(c));
             let pool_over = used(&self.settled()) > if lawful { low } else { high };

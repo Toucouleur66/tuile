@@ -171,7 +171,7 @@ fn measure_inner(profile: Profile, no_preloads: bool) -> Saso {
         profile: profile.name,
         ..Saso::default()
     };
-    let mut sim = Sim::unchecked(profile, 101);
+    let mut sim = Sim::new(profile, 101);
     sim.no_preloads = no_preloads;
     sim.budget
         .specify(Specification::interactive())
@@ -213,7 +213,11 @@ fn measure_inner(profile: Profile, no_preloads: bool) -> Saso {
         o.upload_peak_bytes = o.upload_peak_bytes.max(d.upload_plan.bytes.0);
         o.start_peak = o.start_peak.max(d.start.len());
         o.thrash += u64::from(st.thrash);
-        o.wasted += st.wasted_starts.iter().map(|(_, n)| u64::from(n)).sum::<u64>();
+        o.wasted += st
+            .wasted_starts
+            .iter()
+            .map(|(_, n)| u64::from(n))
+            .sum::<u64>();
         o.under_tile_steps += u64::from(st.deficit.under_tiles());
         o.work_max = o.work_max.max(st.work);
         work_sum += u64::from(st.work);
@@ -339,7 +343,7 @@ fn saso_of_the_acceptance_sequence() {
     }
 }
 
-/// T5: the present view with and without preloading (the neighbourhood's
+/// T5: the present view with and without preloading (the poses'
 /// preload candidates dropped), printed side by side.
 #[test]
 #[ignore = "a measurement: prints the present view with and without preloads"]
@@ -379,5 +383,9 @@ fn preloads_never_worsen_the_present_view() {
             ));
         }
     }
-    assert!(worse.is_empty(), "preloads worsen the present view:\n{}", worse.join("\n"));
+    assert!(
+        worse.is_empty(),
+        "preloads worsen the present view:\n{}",
+        worse.join("\n")
+    );
 }

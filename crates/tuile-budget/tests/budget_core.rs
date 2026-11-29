@@ -2320,10 +2320,7 @@ mod draw {
         let k = children(a)[0];
         let need = NeedSet {
             drawn: vec![(k, draped(k, 5))],
-            ancestors: vec![
-                (g, draped(g, 6).with_sse_excess(3.0)),
-                (a, draped(a, 4)),
-            ],
+            ancestors: vec![(g, draped(g, 6).with_sse_excess(3.0)), (a, draped(a, 4))],
             ..NeedSet::new()
         };
         let own = |res: ResourceId| matches!(res, ResourceId::Drape { tile, .. } if tile == k);

@@ -47,9 +47,7 @@ pub mod view;
 pub mod waits;
 
 pub use blocked::{Blocked, BLOCKED, BLOCKED_LABELS, REASONS as BLOCKED_REASONS};
-pub use config::{
-    BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation,
-};
+pub use config::{BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation};
 pub use deadline::{swap_unit, EncodeBucket, FrameDeadline};
 pub use decisions::{
     Decisions, DrapeChoice, Drapes, DrawItem, DrawSet, Role, Serves, Start, SwapGroup, UploadPlan,
