@@ -904,6 +904,10 @@ struct P64 {
     tracked: u64,
     /// (phase, step, W, #ΔN, #E, tracked, bound)
     over: Vec<(&'static str, u64, u64, u64, u64, u64, u64)>,
+    /// The work by pass (`BudgetStats::work_by_pass`) of the first steps
+    /// over the bound, and of the worst.
+    split: Vec<String>,
+    worst_split: String,
     steps: u64,
     worst: (f64, u64, u64),
     /// How far over the bound a step may go (1 everywhere but where a
@@ -923,6 +927,8 @@ impl P64 {
             since_prune: 0,
             tracked: 0,
             over: Vec::new(),
+            split: Vec::new(),
+            worst_split: String::new(),
             steps: 0,
             worst: (0.0, 0, 0),
             margin: 1.0,
@@ -1009,13 +1015,26 @@ impl P64 {
         self.tracked = tracked;
         let log = u64::from(64 - (tracked + 2).leading_zeros()); // ⌈log2⌉
         let bound = P64_A * (dn + e) * log + P64_B;
+        let split = || {
+            tuile_budget::stats::WORK_PASSES
+                .iter()
+                .zip(d.stats.work_by_pass)
+                .filter(|(_, n)| *n > 0)
+                .map(|(p, n)| format!("{p} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         if w as f64 > self.margin * bound as f64 {
             self.over
                 .push((phase, self.steps, w, dn, e, tracked, bound));
+            if self.split.len() < 8 {
+                self.split.push(split());
+            }
         }
         let ratio = w as f64 / bound as f64;
         if ratio > self.worst.0 {
             self.worst = (ratio, w, bound);
+            self.worst_split = split();
         }
         self.prev = Some(need.clone());
         self.steps += 1;
@@ -1027,21 +1046,23 @@ impl P64 {
             .over
             .iter()
             .take(8)
-            .map(|(ph, k, w, dn, e, tr, b)| {
-                format!("{ph} step {k}: W {w} > {b} (#ΔN {dn}, #E {e}, tracked {tr})")
+            .zip(&self.split)
+            .map(|((ph, k, w, dn, e, tr, b), by)| {
+                format!("{ph} step {k}: W {w} > {b} (#ΔN {dn}, #E {e}, tracked {tr}; {by})")
             })
             .collect();
         assert!(
             self.over.is_empty(),
             "{RED}: W_k over {}·(a·(#ΔN+#E)·log2(tracked+2)+b) (a {P64_A}, b {P64_B}) on {} of {} \
-             steps ({still} of them still, nothing changing); worst W {} against {} ({:.1}×); \
-             first: {}",
+             steps ({still} of them still, nothing changing); worst W {} against {} ({:.1}×: \
+             {}); first: {}",
             self.margin,
             self.over.len(),
             self.steps,
             self.worst.1,
             self.worst.2,
             self.worst.0,
+            self.worst_split,
             first.join("; ")
         );
     }

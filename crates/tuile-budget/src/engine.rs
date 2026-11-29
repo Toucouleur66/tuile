@@ -526,6 +526,14 @@ impl Budget {
         self.walk(usize::try_from(n).unwrap_or(usize::MAX));
     }
 
+    /// Files the work counted since `counted` (the step's direct counts and
+    /// its walks) under `pass` ([`super::stats::WORK_PASSES`]).
+    fn pass_done(&self, pass: usize, counted: &mut u64, st: &mut BudgetStats) {
+        let total = u64::from(st.work) + u64::from(self.scratch.walked.load(Relaxed));
+        st.work_by_pass[pass] = u32::try_from(total.saturating_sub(*counted)).unwrap_or(u32::MAX);
+        *counted = total;
+    }
+
     /// Counts `n` more elements walked by the step.
     pub(super) fn walk(&self, n: usize) {
         // Relaxed: a counter the step alone reads, through `&self` (a
@@ -2082,6 +2090,8 @@ impl Budget {
         let now = input.now;
         self.take_inputs(now);
         let mut st = std::mem::take(&mut self.pending);
+        // The work counted so far, for the split by pass (`pass_done`).
+        let mut counted = 0u64;
         let eff = self.eff();
         self.scratch.room = None;
         let mut ranked = std::mem::take(&mut self.ranked_last);
@@ -2119,15 +2129,18 @@ impl Budget {
         let named = need.named();
         let full = self.cfg.policy == Policy::Batch;
 
+        self.pass_done(0, &mut counted, &mut st);
         // 2–3. Drape levels, the floor, the selection, the draw set, the
         // wants: what may have changed read again (`downstream`).
         let taken = self.downstream(tiles, named, input.presence, &mut st);
+        self.pass_done(1, &mut counted, &mut st);
         let wants = taken.wants();
         let coarsening = taken.coarsening();
 
         // 4. Mark: needed now, or unneeded since when; the swap and chain
         // sets; the eviction order's newest group.
         self.mark(now, tiles, named, wants);
+        self.pass_done(2, &mut counted, &mut st);
 
         // 5. Cancellations: grace and timeouts; then what an epoch left
         // behind.
@@ -2135,6 +2148,7 @@ impl Budget {
         if !eff.batch {
             self.recycle(now, d, &mut st);
         }
+        self.pass_done(3, &mut counted, &mut st);
 
         // 6. Rank the work: the wanted resources with a load or a delivery
         // to start, kept up to date.
@@ -2209,6 +2223,7 @@ impl Budget {
         );
         st.heap_len = sat_u32(picked.len());
         self.walk(picked.len());
+        self.pass_done(4, &mut counted, &mut st);
         self.start(
             now,
             &eff,
@@ -2233,6 +2248,7 @@ impl Budget {
             }
         }
 
+        self.pass_done(5, &mut counted, &mut st);
         // 7. Deliveries.
         picked.clear();
         picked.extend(
@@ -2246,11 +2262,13 @@ impl Budget {
             now, &eff, &jobs, &picked, tiles, coarsening, wants, d, &mut st,
         );
 
+        self.pass_done(6, &mut counted, &mut st);
         // 8. The upload plan (`picked` lent for its order by group).
         self.scratch.picked = picked;
         self.plan(&eff, &key, tiles, &mut d.upload_plan);
         picked = std::mem::take(&mut self.scratch.picked);
         st.work = st.work.saturating_add(sat_u32(self.arena.transits_len()));
+        self.pass_done(7, &mut counted, &mut st);
 
         // 9. Compression before eviction (CB9, law 4), then eviction and
         // release. Both policies: in a film a decision is a frame (law 2);
@@ -2270,9 +2288,11 @@ impl Budget {
             let still = named.is_empty();
             self.compress_pass(still, lane, &hard, &pressed, d, &mut st);
         }
+        self.pass_done(8, &mut counted, &mut st);
         if !eff.batch {
             self.evict(now, &eff, wants, d, &mut st);
         }
+        self.pass_done(9, &mut counted, &mut st);
 
         // 10. Relaxation.
         let protected = self.protected_bytes();
@@ -2320,10 +2340,12 @@ impl Budget {
             st.lost == 0 && st.fallback == 0 && st.held == 0 && st.underdraped == 0 && !pending_view
         };
 
+        self.pass_done(10, &mut counted, &mut st);
         // Bookkeeping for the next step: the held set, then the prune.
         self.end_step(tiles);
         let pruned = self.prune(now, tiles, named, wants);
         st.work = st.work.saturating_add(pruned);
+        self.pass_done(11, &mut counted, &mut st);
         #[cfg(debug_assertions)]
         self.check_marks(wants);
         jobs.clear();
@@ -2386,6 +2408,7 @@ impl Budget {
         // What keeping the kept maps in order cost, this step and the
         // events applied since the last.
         self.walk_upkeep();
+        self.pass_done(12, &mut counted, &mut st);
         st.work = st.work.saturating_add(self.scratch.walked.swap(0, Relaxed));
         self.score_stats(&d.scores, &mut st);
         d.stats = st;

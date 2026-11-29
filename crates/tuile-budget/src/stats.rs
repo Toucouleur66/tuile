@@ -143,6 +143,24 @@ pub fn prefetch_index(urgency: Option<crate::priority::Urgency>) -> usize {
     }
 }
 
+/// The passes of a step, in their order, that [`BudgetStats::work_by_pass`]
+/// splits the step's work by.
+pub const WORK_PASSES: [&str; 13] = [
+    "need",
+    "downstream",
+    "mark",
+    "cancel",
+    "rank",
+    "start",
+    "deliver",
+    "plan",
+    "compress",
+    "evict",
+    "relax",
+    "prune",
+    "stats",
+];
+
 /// One step's statistics. Counters count this step only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -219,6 +237,9 @@ pub struct BudgetStats {
     /// Resources the step visited: need entries, wants, ranked work and
     /// tracked entries scanned. Deterministic: P6.4's work counter.
     pub work: u32,
+    /// [`Self::work`] by the pass of the step that did it, in the step's
+    /// order ([`WORK_PASSES`]): their sum is `work`.
+    pub work_by_pass: [u32; WORK_PASSES.len()],
     /// Draped tiles whose imagery level moved this step (or the level its
     /// hysteresis carries under a stand-in): a change the need
     /// did not name (the level follows the footprint, the scale, what the
