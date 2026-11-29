@@ -77,6 +77,8 @@ struct Eff {
     reserve: PerClass<Bytes>,
     decoded: Bytes,
     quota: PerClass<u32>,
+    /// What of `quota` a preload may hold (`preload_share_percent`).
+    preload_quota: PerClass<u32>,
     local: u32,
     upload: Bytes,
     /// The plan's encode lane, blocks a step (CB5).
@@ -670,6 +672,10 @@ impl Budget {
                 self.cfg.decoded_reserved,
             ),
             quota: PerClass::from_fn(|c| (self.cfg.max_in_flight[c] / thermal_div).max(1)),
+            preload_quota: PerClass::from_fn(|c| {
+                let q = (self.cfg.max_in_flight[c] / thermal_div).max(1);
+                (q * u32::from(self.cfg.preload_share_percent.min(100)) / 100).max(1)
+            }),
             local: self.cfg.max_local_reads,
             encode: if self.cfg.encode_blocks_per_step == u64::MAX {
                 u64::MAX
@@ -2941,6 +2947,9 @@ impl Budget {
         // quota: a network load of lower priority starting after them is a
         // local wait (I15).
         let mut skipped_stored = 0u32;
+        // Per class, the preloads' network loads in flight, counted the
+        // first time a preload asks for a slot (`preload_quota`).
+        let mut preloading: Option<PerClass<u32>> = None;
         for (key, _, w) in loads.iter().filter_map(|i| jobs.get(*i as usize)) {
             let r = &key.resource;
             let class = self.class_of(*r, w.class);
@@ -2966,6 +2975,33 @@ impl Budget {
                 Source::Network => {
                     if self.origin_holds_back(*r, class, now) {
                         continue;
+                    }
+                    if w.urgency == Urgency::Candidate {
+                        let n = *preloading.get_or_insert_with(|| {
+                            let a = &self.arena;
+                            st.work = st.work.saturating_add(sat_u32(a.active().len()));
+                            let mut n = PerClass::splat(0u32);
+                            for &vs in a.active() {
+                                let network = matches!(
+                                    a.load(vs),
+                                    Load::Loading {
+                                        source: Source::Network,
+                                        ..
+                                    }
+                                );
+                                if network
+                                    && wants
+                                        .get(&a.id(vs))
+                                        .is_some_and(|vw| vw.urgency == Urgency::Candidate)
+                                {
+                                    n[a.class(vs)] += 1;
+                                }
+                            }
+                            n
+                        });
+                        if n[class] >= eff.preload_quota[class] {
+                            continue;
+                        }
                     }
                     if self.in_flight[class] >= eff.quota[class] {
                         // A prediction never delays the present need: a
@@ -3032,6 +3068,14 @@ impl Budget {
                                 release(&mut self.in_flight[class], &mut self.underflows);
                                 self.preloads_in_flight[class] =
                                     self.preloads_in_flight[class].saturating_sub(1);
+                                if wants
+                                    .get(&vr)
+                                    .is_some_and(|vw| vw.urgency == Urgency::Candidate)
+                                {
+                                    if let Some(n) = preloading.as_mut() {
+                                        n[class] = n[class].saturating_sub(1);
+                                    }
+                                }
                                 d.cancel.push((vr, gen));
                                 st.cancelled += 1;
                                 st.cancels[CancelReason::Preempted as usize] += 1;
@@ -3098,6 +3142,11 @@ impl Budget {
                     self.in_flight[class] += 1;
                     if predicted(w) {
                         self.preloads_in_flight[class] += 1;
+                    }
+                    if w.urgency == Urgency::Candidate {
+                        if let Some(n) = preloading.as_mut() {
+                            n[class] += 1;
+                        }
                     }
                     st.started_network += 1;
                     st.starts[class][1] += 1;

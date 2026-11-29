@@ -157,6 +157,10 @@ pub struct BudgetConfig {
     pub decoded_target: Bytes,
     /// Network loads in flight per class.
     pub max_in_flight: PerClass<u32>,
+    /// The share of a class's network loads in flight a preload may hold,
+    /// in percent of [`Self::max_in_flight`] (at least one): the rest is
+    /// the present need's, which never waits behind a preload for a slot.
+    pub preload_share_percent: u8,
     /// Local-store reads in flight, all classes: a separate quota, so local
     /// reads never wait behind network work.
     pub max_local_reads: u32,
@@ -276,6 +280,7 @@ impl BudgetConfig {
             max_in_flight: PerClass([16, 16, 16, 4]),
             max_local_reads: 8,
             swap_looks_per_step: 64,
+            preload_share_percent: 50,
             request_heap: 256,
             upload_bytes_per_frame: Bytes::mib(8),
             encode_blocks_per_step: 3 * 5_463,
@@ -324,6 +329,7 @@ impl BudgetConfig {
             max_in_flight: PerClass([64, 32, 64, 8]),
             max_local_reads: 32,
             swap_looks_per_step: 64,
+            preload_share_percent: 100,
             request_heap: 4_096,
             upload_bytes_per_frame: Bytes::MAX,
             encode_blocks_per_step: u64::MAX,
