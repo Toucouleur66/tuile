@@ -2144,7 +2144,7 @@ impl Budget {
     /// of the pool's shares). They are ranked again this step.
     fn wake_parked(&mut self, now: Micros, eff: &Eff) {
         for c in Class::ALL {
-            let Some((gpu, target)) = self.parked[c] else {
+            let Some((gpu, target, _)) = self.parked[c] else {
                 continue;
             };
             if self.ledger.gpu[c] >= gpu && eff.target[c] <= target {
@@ -2325,6 +2325,15 @@ impl Budget {
         self.scratch.decoded_full = decoded_full;
         let flipped = std::mem::replace(&mut self.decoded_full_seen, decoded_full) != decoded_full;
         self.wake_parked(now, &eff);
+        if !named.is_empty() {
+            // The view moved: what its residents are worth did too, and a
+            // preload refused at the door before may find room now.
+            for c in Class::ALL {
+                if let Some(p) = self.parked[c].as_mut() {
+                    p.2 = 0;
+                }
+            }
+        }
         self.update_jobs(now, wants, full || taken.full || back || flipped);
         let mut jobs = std::mem::take(&mut self.scratch.jobs);
         jobs.clear();
@@ -3269,7 +3278,17 @@ impl Budget {
                 let slots = key.tier == Tier::Stored
                     || self.in_flight[class].saturating_add(eff.env_slots[class])
                         < eff.quota[class];
-                if !roomy || !slots {
+                // Nor what its class refused at the door since the view last
+                // moved: a preload worth no more than one whose delivery
+                // found neither room nor a weaker preload to take the place
+                // of finds none either. Fetched all the same, its copy is
+                // decoded, refused, released by the decoded tier, and read
+                // again — every step for as long as the view stands
+                // (`Budget::parked`).
+                let refused = self.parked[class].is_some_and(|(.., p)| {
+                    p > 0 && super::value::probability(&self.spec, w.urgency, &w.q) <= p
+                });
+                if !roomy || !slots || refused {
                     if key.tier == Tier::Stored {
                         skipped_stored += 1;
                     }
@@ -3826,9 +3845,11 @@ impl Budget {
                     // every step.
                     self.arena.cold_mut(s).deliver_after = PARKED;
                     self.arena.note_work(s);
-                    let seen = (self.ledger.gpu[class], eff.target[class]);
+                    let seen = (self.ledger.gpu[class], eff.target[class], prob);
                     let p = &mut self.parked[class];
-                    *p = Some(p.map_or(seen, |(g, t)| (g.max(seen.0), t.max(seen.1))));
+                    *p = Some(p.map_or(seen, |(g, t, q)| {
+                        (g.max(seen.0), t.max(seen.1), q.max(seen.2))
+                    }));
                 }
                 return;
             }

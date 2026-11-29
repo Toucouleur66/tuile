@@ -222,6 +222,66 @@ fn a_still_camera_converges_at_the_handheld_low_clamp() {
     converges(Profile::handheld_low());
 }
 
+/// A slow zoom in, 70 km down to 5 km in nine seconds, then still: the
+/// headless viewer's `p2-slow`.
+pub fn zoom_in_slow(t: f64) -> Camera {
+    let k = (t / 9.0).clamp(0.0, 1.0);
+    Camera {
+        h: 70_000.0 * detmath::exp2(detmath::log2(5_000.0 / 70_000.0) * k),
+        ..home()
+    }
+}
+
+/// I3, E3 at the start: a phone on a good connection, at rest after a zoom
+/// in, fetches nothing. Its targets are full of preloads by the end of the
+/// dive; what is left to preload is worth no more than what is held, and
+/// takes no place. Started all the same — the start counted every held
+/// preload as room, the delivery only those weaker by the margin — a
+/// preload's copy was read, decoded, refused at the door, released by the
+/// decoded tier and read again: 240 drapes a second, for as long as the
+/// view stood (measured 2026-11-29, as the real viewer's phone runs showed
+/// it: thousands of local reads once the view was served).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn a_phone_at_rest_after_a_zoom_in_fetches_nothing() {
+    let mut p = Profile::handheld();
+    for s in [&mut p.net.meshes, &mut p.net.imagery] {
+        s.base_ms = 20.0;
+        s.jitter_ms = 10.0;
+        s.bandwidth = 50.0e6;
+        s.fail_permille = 0;
+        s.stall_permille = 0;
+    }
+    p.net.local_ms = 3.0;
+    let mut sim = Sim::new(p, 98);
+    sim.run(9.0, &zoom_in_slow);
+    let stop = sim.now;
+    sim.run(20.0, &|_| zoom_in_slow(9.0));
+    let late: Vec<_> = sim
+        .log
+        .iter()
+        .filter(|l| l.now >= stop.plus(Micros::from_secs(10)))
+        .collect();
+    assert!(late.len() > 500, "ten seconds at rest");
+    let started: u32 = late
+        .iter()
+        .map(|l| l.stats.started_local + l.stats.started_network)
+        .sum();
+    let released: u32 = late.iter().map(|l| l.stats.released).sum();
+    assert_eq!(
+        (started, released),
+        (0, 0),
+        "{RED}: loads started and decoded copies released at rest"
+    );
+    assert!(
+        late.iter().all(|l| l.stats.lost == 0 && l.stats.bare == 0),
+        "the ground is covered"
+    );
+}
+
 /// I3, I4, I5, S2 (M2.1): ten still minutes cancel nothing, send no tile
 /// back to a level it left within ten seconds, and hold the decision
 /// digest.

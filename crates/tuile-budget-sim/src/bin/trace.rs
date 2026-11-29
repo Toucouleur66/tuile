@@ -10,7 +10,7 @@
 //! ```text
 //! cargo run --release -p tuile-budget-sim --bin tuile-budget-trace -- \
 //!     <scenario> [--profile desktop|handheld|handheld-low|web] [--seed 98] \
-//!     [--window 0.25] [--rest 4] [--stalls]
+//!     [--window 0.25] [--rest 4] [--stalls] [--net fast] [--detail t]
 //! ```
 //!
 //! `<scenario>` is a name of the catalogue (`aggressive-sequence`,
@@ -77,6 +77,19 @@ fn fast_zoom_out(t: f64) -> Camera {
         x: 0.6 * SIDE - 20_000.0 * (1.0 - near),
         y: 0.5 * SIDE,
         h: (2_000.0 * (10f64.log2() * k).exp2()).min(200_000.0),
+        heading: 0.0,
+        pitch: 30f64.to_radians(),
+    }
+}
+
+/// A slow zoom in, as the headless viewer's `p2-slow` flies it: from 70 km
+/// down to 5 km in nine seconds, then still.
+fn zoom_in_slow(t: f64) -> Camera {
+    let k = (t / 9.0).clamp(0.0, 1.0);
+    Camera {
+        x: 0.6 * SIDE,
+        y: 0.5 * SIDE,
+        h: 70_000.0 * ((5_000.0f64 / 70_000.0).log2() * k).exp2(),
         heading: 0.0,
         pitch: 30f64.to_radians(),
     }
@@ -336,8 +349,8 @@ fn main() {
     let Some(name) = std::env::args().nth(1).filter(|a| !a.starts_with("--")) else {
         let names: Vec<&str> = scenarios().iter().map(|s| s.name).collect();
         eprintln!(
-            "usage: tuile-budget-trace <scenario> [--profile p] [--seed n] [--window s] [--rest s] [--stalls]\n\
-             scenarios: cold-climb, hard-ceiling, fast-zoom-out, {}",
+            "usage: tuile-budget-trace <scenario> [--profile p] [--seed n] [--window s] [--rest s] [--stalls] [--net fast] [--detail t]\n\
+             scenarios: cold-climb, hard-ceiling, fast-zoom-out, zoom-in-slow, {}",
             names.join(", ")
         );
         std::process::exit(2);
@@ -346,6 +359,8 @@ fn main() {
         (Box::new(cold_climb), 10.0)
     } else if name == "hard-ceiling" {
         (Box::new(hard_ceiling), 11.0)
+    } else if name == "zoom-in-slow" {
+        (Box::new(zoom_in_slow), 9.0)
     } else if name == "fast-zoom-out" {
         (Box::new(fast_zoom_out), 15.0)
     } else {
@@ -372,6 +387,16 @@ fn main() {
         for s in [&mut profile.net.meshes, &mut profile.net.imagery] {
             s.stall_permille = 0;
         }
+    }
+    if value("--net").as_deref() == Some("fast") {
+        // The device on a good connection: 20 ms, 50 MB/s, nothing failing.
+        for s in [&mut profile.net.meshes, &mut profile.net.imagery] {
+            s.base_ms = 20.0;
+            s.jitter_ms = 10.0;
+            s.bandwidth = 50.0e6;
+            s.fail_permille = 0;
+        }
+        profile.net.local_ms = 3.0;
     }
     let window = number("--window", 0.25);
     let rest = number("--rest", 4.0);
