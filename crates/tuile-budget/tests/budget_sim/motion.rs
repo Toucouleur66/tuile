@@ -568,6 +568,20 @@ fn a_cold_climb_never_shows_a_hole() {
                 .unwrap_or(0)
         };
         let start = low.last().map(|(_, d)| deepest(d)).expect("steps");
+        if let Some((_, d)) = low.last() {
+            // What the cold start reached at low altitude: the drawable
+            // meshes by level, the flight, the fallbacks and the lost.
+            eprintln!(
+                "{name}: low, deepest {start}; drawable by level {:?}; in flight {:?}; fallbacks {:?} depth {}; lost {}; floor in {}; sse_scale_milli {}",
+                d.stats.drawable_by_level,
+                d.stats.in_flight,
+                d.stats.fallbacks,
+                d.stats.fallback_depth_max,
+                d.stats.lost,
+                d.stats.floor_in,
+                d.stats.sse_scale_milli
+            );
+        }
         let from = sim.now.0 as f64 / 1e6;
         sim.run(7.0, &|t| climb(3.0 + t - from));
         // The fine stays until its replacement wears its own imagery
@@ -696,10 +710,14 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
                     let mut up = Some(*tile);
                     while let Some(a) = up {
                         let v = sim.budget.resource(ResourceId::Mesh(a));
+                        let lvl = a.terrain_coord().0;
+                        let drape =
+                            sim.budget
+                                .resource(ResourceId::drape(a, Default::default(), lvl));
                         eprintln!(
-                            "{name}: level {} {a:?}: {:?}",
-                            a.terrain_coord().0,
-                            v.map(|v| (v.state, v.urgency, v.gpu, v.decoded))
+                            "{name}: level {lvl} {a:?}: mesh {:?}, drape {:?}",
+                            v.map(|v| (v.state, v.urgency, v.gpu, v.decoded)),
+                            drape.map(|v| (v.state, v.urgency, v.gpu))
                         );
                         if d.draw.draws(a) {
                             break;
@@ -707,8 +725,13 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
                         up = parent(a);
                     }
                     eprintln!(
-                        "{name}: decoded {:?} in flight {:?} gpu {:?} target {:?}",
-                        d.stats.decoded, d.stats.in_flight, d.stats.gpu, d.stats.target
+                        "{name}: decoded {:?} in flight {:?} gpu {:?} target {:?} lost {} floor in {}",
+                        d.stats.decoded,
+                        d.stats.in_flight,
+                        d.stats.gpu,
+                        d.stats.target,
+                        d.stats.lost,
+                        d.stats.floor_in
                     );
                 }
                 assert!(
