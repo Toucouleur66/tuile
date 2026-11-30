@@ -10,21 +10,23 @@
 //! pictures over its own drape, fading out (law 11). This module keeps
 //! those stacks: it starts one when a worn drape changes or a zoom swaps
 //! meshes, puts a third drape on top of a stack already fading, drops a
-//! drape once the fade it is part of has run for the fade and the
-//! consumer's lag, and collapses every stack when the budget is pressed. It
+//! drape once the weight over it is 1 — the scene's weight, read from the
+//! mesh's texel footprint (law S1), and the ramp of a picture that landed
+//! late, covered by the fade and the consumer's lag (law S3) — and
+//! collapses every stack when the budget is pressed. It
 //! keeps its drapes from eviction for as long as they are in a stack, and it
 //! writes them into the draw set as [`DrawSet::under`](crate::DrawSet::under).
 //!
 //! It never changes the drape a mesh wears: the top of every stack is the
-//! drape the step chose. Integers only, no clock: the step's time is the one
-//! read.
+//! drape the step chose. No clock of its own: the step's footprints and the
+//! step's time are what it reads (law S4).
 
 use std::collections::BTreeMap;
 
 use smallvec::SmallVec;
 
 use crate::decisions::{DrapeChoice, DrawSet, Underlay};
-use crate::imagery::{GeoRect, UvTransform};
+use crate::imagery::{scene_complete, GeoRect, UvTransform};
 use crate::types::{LayerId, Micros, ResourceId, TileId};
 
 /// The drapes fading in a stack can hold over its bottom: a third drape
@@ -44,6 +46,9 @@ pub const MAX_OVER: usize = 8;
 struct Entry {
     drape: Underlay,
     since: Micros,
+    /// Whether it landed after it was asked (law S3): under, when it went
+    /// on top; over, the swap that put it there.
+    landed: bool,
 }
 
 /// One drawn mesh's stack for one layer.
@@ -58,41 +63,88 @@ struct Stack {
     over: SmallVec<[Entry; 4]>,
     /// The top: the drape the mesh wears for the layer.
     top: ResourceId,
+    /// The top's imagery level.
+    level: u32,
     /// When the top went on.
     since: Micros,
+    /// Whether the top landed after it was asked (law S3).
+    landed: bool,
+    /// The mesh's texel footprint ratio this step: what the scene's weight
+    /// is read from (law S1). 0 when unknown: no scene weight.
+    ratio: f64,
 }
 
 impl Stack {
     /// A stack with nothing beside its top yet.
-    fn bare(top: ResourceId, since: Micros) -> Self {
+    fn bare(top: DrapeChoice, since: Micros, landed: bool) -> Self {
         Stack {
             under: SmallVec::new(),
             over: SmallVec::new(),
-            top,
+            top: top.resource,
+            level: top.level,
             since,
+            landed,
+            ratio: 0.0,
         }
     }
 
-    /// Drops what a drape over it has covered for `hold`: everything under
-    /// the highest drape on top for that long — the whole stack once the top
-    /// has been — and every picture over the top whose swap is `hold` old.
+    /// Whether a drape of level `new`, on top since `since`, covers one of
+    /// level `old` whole: the scene's weight is 1 at this step's footprint
+    /// (law S1) and, for a drape that `landed` after it was asked, its ramp
+    /// is over — `hold` of the budget's time since it went on (law S3). A
+    /// change the camera made is the scene's alone.
+    fn covers(
+        &self,
+        now: Micros,
+        hold: Micros,
+        (new, old): (u32, u32),
+        since: Micros,
+        landed: bool,
+    ) -> bool {
+        (!landed || now >= since.plus(hold)) && scene_complete(self.ratio, new, old, landed)
+    }
+
+    /// Drops what a drape over it covers whole ([`Self::covers`]):
+    /// everything under the highest such drape — the whole stack once the
+    /// top covers what is under it — and every picture over the top that
+    /// the top covers whole.
     fn expire(&mut self, now: Micros, hold: Micros) {
-        self.over.retain(|e| now < e.since.plus(hold));
-        if now >= self.since.plus(hold) {
+        let (top, since, landed) = (self.level, self.since, self.landed);
+        let over = std::mem::take(&mut self.over);
+        self.over = over
+            .into_iter()
+            .filter(|e| !self.covers(now, hold, (top, e.drape.level), e.since, e.landed))
+            .collect();
+        if self
+            .under
+            .last()
+            .is_some_and(|e| self.covers(now, hold, (top, e.drape.level), since, landed))
+        {
             self.under.clear();
             return;
         }
-        let covered = self
-            .under
-            .iter()
-            .enumerate()
-            .skip(1)
-            .rev()
-            .find(|(_, e)| now >= e.since.plus(hold))
-            .map(|(i, _)| i);
+        let covered = (1..self.under.len()).rev().find(|&i| {
+            let (e, below) = (&self.under[i], &self.under[i - 1]);
+            self.covers(
+                now,
+                hold,
+                (e.drape.level, below.drape.level),
+                e.since,
+                e.landed,
+            )
+        });
         if let Some(i) = covered {
             self.under.drain(..i);
         }
+    }
+
+    /// Whether a landing's ramp in it still runs at `now`: the top's, a
+    /// drape's under it, or a picture's over it.
+    fn ramping(&self, now: Micros, hold: Micros) -> bool {
+        let runs = |landed: bool, since: Micros| landed && now < since.plus(hold);
+        (!self.under.is_empty() && runs(self.landed, self.since))
+            || self.under.iter().skip(1).any(|e| runs(e.landed, e.since))
+            || self.over.iter().any(|e| runs(e.landed, e.since))
     }
 
     /// Nothing beside the top.
@@ -106,6 +158,11 @@ impl Stack {
         self.under.get(i + 1).map_or(self.since, |e| e.since)
     }
 
+    /// Whether the drape over the `i`th under landed after it was asked.
+    fn covered_landed(&self, i: usize) -> bool {
+        self.under.get(i + 1).map_or(self.landed, |e| e.landed)
+    }
+
     /// Everything beside the top, as the draw set carries it: the drapes
     /// under, bottom first, each with the time the drape over it went on
     /// top; then the pictures over, newest first.
@@ -113,11 +170,15 @@ impl Stack {
         let under = self.under.iter().enumerate().map(|(i, e)| Underlay {
             since: self.covered_since(i),
             over: false,
+            landed: self.covered_landed(i),
+            ratio: self.ratio,
             ..e.drape
         });
         let over = self.over.iter().map(|e| Underlay {
             since: e.since,
             over: true,
+            landed: e.landed,
+            ratio: self.ratio,
             ..e.drape
         });
         under.chain(over)
@@ -139,6 +200,15 @@ pub(crate) struct Fades {
     vanished: Vec<(ResourceId, DrapeChoice)>,
     /// The meshes whose drawn item changed this step, still drawn.
     touched: Vec<ResourceId>,
+    /// The stacks a landing's ramp still holds (law S3): work left, which
+    /// time alone ends. The others the scene holds, for as long as the
+    /// camera stays.
+    ramping: usize,
+    /// The drapes beside a top in a stack a landing's ramp holds: kept even
+    /// from the room the budget's own work makes. The others — blends the
+    /// scene holds for as long as the camera stays — give way to it (law
+    /// S2).
+    firm: BTreeMap<ResourceId, ()>,
 }
 
 /// What one step did to the stacks, for its statistics.
@@ -159,14 +229,23 @@ pub(crate) struct FadeStep {
     pub swapped: u32,
     /// Meshes wearing the picture of a mesh whose ground they took.
     pub inherited: u32,
+    /// Fades started by a picture that landed late (law S3).
+    pub landed: u32,
 }
 
-/// What a step reads of the tiles: a tile's parent and its footprint.
-pub(crate) struct Places<P, R> {
+/// What a step reads of the tiles: a tile's parent, its footprint, the
+/// texel footprint ratio of a drawn mesh, and what landed this step.
+pub(crate) struct Places<P, R, F, L> {
     /// A tile's parent, as the need told it.
     pub parent: P,
     /// A tile's footprint, as the need told it.
     pub rect: R,
+    /// A drawn mesh's texel footprint ratio this step (law S1), 0 when the
+    /// step does not know it.
+    pub ratio: F,
+    /// Whether a resource came onto the GPU this step: a picture that was
+    /// waiting for its load (law S3).
+    pub landed: L,
 }
 
 impl Fades {
@@ -201,6 +280,16 @@ impl Fades {
         self.stacks.len()
     }
 
+    /// Whether `r` is beside the top of a stack a landing's ramp holds.
+    pub fn holds_firm(&self, r: ResourceId) -> bool {
+        !self.firm.is_empty() && self.firm.contains_key(&r)
+    }
+
+    /// The stacks a landing's ramp still holds, as of the last step.
+    pub fn ramping(&self) -> usize {
+        self.ramping
+    }
+
     /// The step: `worn(mesh)` is what each mesh now wears (none for a mesh
     /// not drawn), `drawable(r)` whether a drape (or its sea) is on the
     /// GPU and may be drawn, `places` where the tiles are. A changed mesh
@@ -208,23 +297,26 @@ impl Fades {
     /// fade, or puts the new drape on top of the stack it has; a mesh that
     /// took the ground of meshes that left the draw set wears their pictures
     /// over its drape; neither when the step is `pressed`. Every stack then
-    /// drops what has faded for `hold`, or everything when `pressed`, and
-    /// what is no longer drawable; a sea under a top no longer drawable
-    /// stops being worn.
-    pub fn step<'a, W, I, P, R>(
+    /// reads its mesh's footprint and drops what a drape over it covers
+    /// whole (the scene's weight 1, and `hold` since that drape went on:
+    /// laws S2, S3), or everything when `pressed`, and what is no longer
+    /// drawable; a sea under a top no longer drawable stops being worn.
+    pub fn step<'a, W, I, P, R, F, L>(
         &mut self,
         now: Micros,
         hold: Micros,
         pressed: bool,
         worn: W,
         drawable: impl Fn(ResourceId) -> bool,
-        places: Places<P, R>,
+        places: Places<P, R, F, L>,
     ) -> FadeStep
     where
         W: Fn(ResourceId) -> Option<I>,
         I: Iterator<Item = &'a crate::decisions::DrapeChoice>,
         P: Fn(TileId) -> Option<TileId>,
         R: Fn(TileId) -> Option<GeoRect>,
+        F: Fn(ResourceId) -> f64,
+        L: Fn(ResourceId) -> bool,
     {
         let mut out = FadeStep::default();
         let mut vanished = std::mem::take(&mut self.vanished);
@@ -245,6 +337,8 @@ impl Fades {
             touched.clear();
             self.vanished = vanished;
             self.touched = touched;
+            self.ramping = 0;
+            self.firm.clear();
             return out;
         }
         let mut changed = std::mem::take(&mut self.changed);
@@ -279,6 +373,10 @@ impl Fades {
                 }
             }
             let key = (*mesh, c.layer);
+            // A picture that was waiting for its load, rather than one the
+            // camera's motion chose among the resident ones: it landed this
+            // step, or the need did not move and only what is worn did.
+            let landed = (places.landed)(c.resource) || old.need == c.need;
             let off = Entry {
                 drape: Underlay {
                     mesh: *mesh,
@@ -289,8 +387,11 @@ impl Fades {
                     sea: old.sea,
                     since: Micros::ZERO,
                     over: false,
+                    landed: false,
+                    ratio: 0.0,
                 },
                 since: Micros::ZERO,
+                landed: false,
             };
             let st = self.stacks.get_mut(&key);
             let fading = st.as_ref().is_some_and(|st| !st.under.is_empty());
@@ -298,24 +399,30 @@ impl Fades {
                 out.refused += 1;
                 if let Some(st) = st {
                     st.top = c.resource;
+                    st.level = c.level;
                     st.since = now;
+                    st.landed = landed;
                 }
                 continue;
             }
             if !fading {
                 out.started += 1;
+                out.landed += u32::from(landed);
             }
             let st = self
                 .stacks
                 .entry(key)
-                .or_insert_with(|| Stack::bare(c.resource, now));
+                .or_insert_with(|| Stack::bare(c, now, landed));
             // A drape over a fade: on top of the stack as it is.
             st.under.push(Entry {
                 since: st.since,
+                landed: st.landed,
                 ..off
             });
             st.top = c.resource;
+            st.level = c.level;
             st.since = now;
+            st.landed = landed;
             if st.under.len() > MAX_FADING {
                 st.under.remove(0);
             }
@@ -325,7 +432,14 @@ impl Fades {
         // A zoom: each taker wears the pictures of the meshes whose ground
         // it took, over its own drape (law 11).
         if !pressed && !pairs.is_empty() {
-            out.inherited = self.hand_over(now, &pairs, &vanished, &worn, &drawable, &places.rect);
+            out.inherited = self.hand_over(
+                now,
+                &pairs,
+                &vanished,
+                &worn,
+                &drawable,
+                (&places.rect, &places.landed),
+            );
         }
         vanished.clear();
         touched.clear();
@@ -338,11 +452,12 @@ impl Fades {
             worn(*mesh).is_some_and(|mut d| d.any(|c| c.layer == *layer && c.resource == st.top))
         });
         // The expiry, the pressure and what has left the GPU.
-        self.stacks.retain(|_, st| {
+        self.stacks.retain(|(mesh, _), st| {
             if pressed {
                 out.yielded += 1;
                 return false;
             }
+            st.ratio = (places.ratio)(*mesh);
             st.expire(now, hold);
             st.under.retain(|e| drawable(e.drape.resource));
             st.over.retain(|e| drawable(e.drape.resource));
@@ -352,12 +467,22 @@ impl Fades {
             }
             !st.is_empty()
         });
+        self.ramping = self
+            .stacks
+            .values()
+            .filter(|st| st.ramping(now, hold))
+            .count();
         self.held.clear();
+        self.firm.clear();
         for st in self.stacks.values() {
+            let firm = st.ramping(now, hold);
             for e in st.under.iter().chain(&st.over) {
                 *self.held.entry(e.drape.resource).or_insert(0) += 1;
                 if let Some(sea) = e.drape.worn_sea() {
                     *self.held.entry(sea).or_insert(0) += 1;
+                }
+                if firm {
+                    self.firm.insert(e.drape.resource, ());
                 }
             }
         }
@@ -376,7 +501,10 @@ impl Fades {
         vanished: &[(ResourceId, DrapeChoice)],
         worn: &W,
         drawable: &impl Fn(ResourceId) -> bool,
-        rect: &impl Fn(TileId) -> Option<GeoRect>,
+        (rect, landed): (
+            &impl Fn(TileId) -> Option<GeoRect>,
+            &impl Fn(ResourceId) -> bool,
+        ),
     ) -> u32
     where
         W: Fn(ResourceId) -> Option<I>,
@@ -394,6 +522,11 @@ impl Fades {
             let Some(choices) = worn(n) else {
                 continue;
             };
+            // A swap waiting on the taker's load — its mesh or a drape it
+            // wears landed this step — or one the camera's motion made among
+            // resident meshes (law S3).
+            let swap_landed =
+                landed(n) || worn(n).is_some_and(|mut d| d.any(|c| landed(c.resource)));
             let from = vanished.partition_point(|(m, _)| *m < o);
             let wore = vanished[from..].iter().take_while(|(m, _)| *m == o);
             let mut any = false;
@@ -403,7 +536,11 @@ impl Fades {
                     continue;
                 };
                 let mut add: SmallVec<[Entry; 4]> = SmallVec::new();
-                let mut put = |resource: ResourceId, level: u32, uv: UvTransform, since: Micros| {
+                let mut put = |resource: ResourceId,
+                               level: u32,
+                               uv: UvTransform,
+                               since: Micros,
+                               was_landed: bool| {
                     let uv = rel.then(uv);
                     let same = add
                         .iter()
@@ -419,23 +556,38 @@ impl Fades {
                                 sea: false,
                                 since,
                                 over: true,
+                                landed: was_landed,
+                                ratio: 0.0,
                             },
                             since,
+                            landed: was_landed,
                         });
                     }
                 };
                 // Its top, unless it is the taker's own picture already.
                 let mapped = rel.then(v.uv);
                 if !(v.resource == c.resource && same_uv(mapped, c.uv)) {
-                    put(v.resource, v.level, v.uv, now);
+                    put(v.resource, v.level, v.uv, now, swap_landed);
                 }
                 if let Some(st) = self.stacks.get(&(o, v.layer)) {
                     for i in (0..st.under.len()).rev() {
                         let e = &st.under[i].drape;
-                        put(e.resource, e.level, e.uv, st.covered_since(i));
+                        put(
+                            e.resource,
+                            e.level,
+                            e.uv,
+                            st.covered_since(i),
+                            st.covered_landed(i),
+                        );
                     }
                     for e in &st.over {
-                        put(e.drape.resource, e.drape.level, e.drape.uv, e.since);
+                        put(
+                            e.drape.resource,
+                            e.drape.level,
+                            e.drape.uv,
+                            e.since,
+                            e.landed,
+                        );
                     }
                 }
                 if add.is_empty() {
@@ -445,7 +597,7 @@ impl Fades {
                 let st = self
                     .stacks
                     .entry((n, c.layer))
-                    .or_insert_with(|| Stack::bare(c.resource, now));
+                    .or_insert_with(|| Stack::bare(*c, now, swap_landed));
                 for e in add.into_iter().rev() {
                     let dup = st
                         .over
@@ -488,6 +640,7 @@ impl Entry {
                 ..self.drape
             },
             since: self.since,
+            landed: self.landed,
         }
     }
 }
@@ -610,6 +763,8 @@ mod tests {
         Places {
             parent: |_| None,
             rect: |_| None,
+            ratio: |_| 0.0,
+            landed: |_| true,
         }
     }
 
@@ -634,12 +789,30 @@ mod tests {
         })
     }
 
-    type Quad = Places<fn(TileId) -> Option<TileId>, fn(TileId) -> Option<GeoRect>>;
+    /// The places of a test: every footprint unknown (no scene weight) and
+    /// every change a landing, so a stack is held by the landing's ramp —
+    /// the cover of laws 4 and S3 — alone.
+    type Quad = Places<
+        fn(TileId) -> Option<TileId>,
+        fn(TileId) -> Option<GeoRect>,
+        fn(ResourceId) -> f64,
+        fn(ResourceId) -> bool,
+    >;
+
+    fn no_ratio(_: ResourceId) -> f64 {
+        0.0
+    }
+
+    fn all_landed(_: ResourceId) -> bool {
+        true
+    }
 
     fn quad() -> Quad {
         Places {
             parent: quad_parent,
             rect: quad_rect,
+            ratio: no_ratio,
+            landed: all_landed,
         }
     }
 
@@ -908,5 +1081,127 @@ mod tests {
         let mut f = Fades::default();
         assert_eq!(step(&mut f, 0, Some(4), 4, false).started, 0);
         assert_eq!(f.fading(), 0);
+    }
+
+    /// One step of the scene's laws (S1–S3): a mesh that wore `was` and
+    /// wears `wears`, its footprint at `λ = lambda`, the new drape a
+    /// landing or the camera's change.
+    fn scene_step(
+        f: &mut Fades,
+        now: u64,
+        was: Option<u32>,
+        wears: u32,
+        lambda: f64,
+        landed: bool,
+    ) {
+        if let Some(w) = was {
+            f.note(mesh(), choice(w));
+        }
+        let worn = [choice(wears)];
+        let ratio = 2f64.powf(lambda);
+        f.step(
+            Micros(now),
+            HOLD,
+            false,
+            |m| (m == mesh()).then(|| worn.iter()),
+            |_| true,
+            Places {
+                parent: |_| None,
+                rect: |_| None,
+                ratio: |_| ratio,
+                landed: |_| landed,
+            },
+        );
+    }
+
+    #[test]
+    fn a_camera_change_is_held_for_as_long_as_the_camera_stays_mid_band() {
+        let mut f = Fades::default();
+        // Level 4 asked at λ = 3.5; the camera stops at λ = 4: half way.
+        scene_step(&mut f, 0, Some(3), 4, 4.0, false);
+        assert!(f.holds(dr(3)));
+        for k in 1..=100 {
+            scene_step(&mut f, k * 100_000, None, 4, 4.0, false);
+            assert!(f.holds(dr(3)), "let go at {} ms, the camera still", k * 100);
+        }
+        // Back to where it was asked: still both.
+        scene_step(&mut f, 10_100_000, None, 4, 3.5, false);
+        scene_step(&mut f, 10_200_000, None, 4, 3.0, false);
+        assert!(
+            f.holds(dr(3)),
+            "the camera went back: the old picture is all there is"
+        );
+        // On to the band's end: let go.
+        scene_step(&mut f, 10_300_000, None, 4, 4.51, false);
+        assert!(!f.holds(dr(3)));
+        assert_eq!(f.fading(), 0);
+    }
+
+    #[test]
+    fn a_camera_change_to_a_coarser_drape_is_the_scenes_too() {
+        let mut f = Fades::default();
+        // Level 4 asked going out at λ = 3.5; done at λ = 2.5.
+        scene_step(&mut f, 0, Some(5), 4, 3.4, false);
+        scene_step(&mut f, 5_000_000, None, 4, 2.6, false);
+        assert!(f.holds(dr(5)));
+        scene_step(&mut f, 5_100_000, None, 4, 2.4, false);
+        assert!(!f.holds(dr(5)));
+    }
+
+    #[test]
+    fn a_change_by_the_camera_needs_no_time() {
+        let mut f = Fades::default();
+        scene_step(&mut f, 0, Some(3), 4, 3.6, false);
+        assert!(f.holds(dr(3)));
+        // Past the band at the very next step: the scene says 1.
+        scene_step(&mut f, 1, None, 4, 4.6, false);
+        assert!(!f.holds(dr(3)));
+    }
+
+    #[test]
+    fn a_landing_is_held_for_its_ramp_then_for_the_scene() {
+        let mut f = Fades::default();
+        // Past the band: the ramp alone holds it.
+        scene_step(&mut f, 0, Some(3), 4, 4.8, true);
+        scene_step(&mut f, HOLD.0 - 1, None, 4, 4.8, true);
+        assert!(f.holds(dr(3)));
+        scene_step(&mut f, HOLD.0, None, 4, 4.8, true);
+        assert!(!f.holds(dr(3)));
+        // Mid-band: the ramp, then the scene.
+        let mut f = Fades::default();
+        scene_step(&mut f, 0, Some(3), 4, 4.0, true);
+        scene_step(&mut f, 10 * HOLD.0, None, 4, 4.0, true);
+        assert!(f.holds(dr(3)));
+        scene_step(&mut f, 11 * HOLD.0, None, 4, 4.51, true);
+        assert!(!f.holds(dr(3)));
+    }
+
+    #[test]
+    fn a_stand_in_replaced_by_a_landing_is_past_its_band() {
+        // A stand-in three levels coarser: no band of the camera's joins it
+        // to the new picture; the ramp alone brings the new one in.
+        let mut f = Fades::default();
+        scene_step(&mut f, 0, Some(1), 4, 3.8, true);
+        scene_step(&mut f, HOLD.0, None, 4, 3.8, true);
+        assert!(!f.holds(dr(1)));
+    }
+
+    #[test]
+    fn the_scenes_band_ends_where_the_next_switch_falls() {
+        use crate::imagery::scene_complete;
+        let r = |l: f64| 2f64.powf(l);
+        // Finer, by the camera: from n − ½ to n + ½.
+        assert!(!scene_complete(r(4.49), 4, 3, false));
+        assert!(scene_complete(r(4.51), 4, 3, false));
+        // Coarser: from n − ½ down to n − 1½.
+        assert!(!scene_complete(r(2.51), 4, 5, false));
+        assert!(scene_complete(r(2.49), 4, 5, false));
+        // A landing over a stand-in: from the stand-in's own band.
+        assert!(scene_complete(r(2.51), 4, 1, true));
+        assert!(!scene_complete(r(2.49), 4, 1, true));
+        // The same level, or no footprint: at once.
+        assert!(scene_complete(r(0.0), 4, 4, false));
+        assert!(scene_complete(0.0, 4, 3, false));
+        assert!(scene_complete(r(-3.0), 0, 2, false));
     }
 }

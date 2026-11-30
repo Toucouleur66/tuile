@@ -18,12 +18,16 @@ struct Tally {
     changed: u32,
     switched: u32,
     started: u32,
+    landed: u32,
     refused: u32,
     yielded: u32,
     swapped: u32,
     inherited: u32,
     fading_most: u32,
     over_target: u32,
+    bytes_most: u64,
+    fading_last: u32,
+    bytes_last: u64,
 }
 
 impl Tally {
@@ -32,11 +36,15 @@ impl Tally {
         self.changed += s.drapes_changed;
         self.switched += s.layers_switched;
         self.started += s.fades_started;
+        self.landed += s.fades_landed;
         self.refused += s.fades_refused;
         self.yielded += s.fades_yielded;
         self.swapped += s.meshes_swapped;
         self.inherited += s.fades_inherited;
         self.fading_most = self.fading_most.max(s.fading);
+        self.bytes_most = self.bytes_most.max(s.fading_bytes.0);
+        self.fading_last = s.fading;
+        self.bytes_last = s.fading_bytes.0;
         if s.gpu[Class::Drape] > s.target[Class::Drape] {
             self.over_target += 1;
         }
@@ -87,33 +95,41 @@ fn a_zoom_fades_the_imagery_both_ways() {
         let phases = tally(profile, seed);
         eprintln!("profile {name}: consumer lag {lag} us");
         eprintln!(
-            "{:<9} {:>5} {:>7} {:>8} {:>7} {:>7} {:>7} {:>7} {:>9} {:>7} {:>6}",
+            "{:<9} {:>5} {:>7} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7} {:>9} {:>7} {:>6} {:>10} {:>6} {:>10}",
             "phase",
             "steps",
             "changed",
             "switched",
             "started",
+            "landed",
             "refused",
             "yielded",
             "swapped",
             "inherited",
             "fading",
-            "over"
+            "over",
+            "bytes_most",
+            "f_last",
+            "bytes_last"
         );
         for (phase, t) in &phases {
             eprintln!(
-                "{:<9} {:>5} {:>7} {:>8} {:>7} {:>7} {:>7} {:>7} {:>9} {:>7} {:>6}",
+                "{:<9} {:>5} {:>7} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7} {:>9} {:>7} {:>6} {:>10} {:>6} {:>10}",
                 phase,
                 t.steps,
                 t.changed,
                 t.switched,
                 t.started,
+                t.landed,
                 t.refused,
                 t.yielded,
                 t.swapped,
                 t.inherited,
                 t.fading_most,
-                t.over_target
+                t.over_target,
+                t.bytes_most,
+                t.fading_last,
+                t.bytes_last
             );
         }
         for (phase, t) in &phases {

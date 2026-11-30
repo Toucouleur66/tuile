@@ -188,6 +188,60 @@ pub fn needed_level(prev: Option<u32>, fp: TexelFootprint, clamp: LevelClamp) ->
     level.max(clamp.floor).min(ceiling)
 }
 
+/// The width, in levels, of [`needed_level`]'s hysteresis: a level `p` is
+/// kept from `λ = p − 1.5` to `λ = p + 0.5` (`λ = log2(ratio)`), one level
+/// either side of where it is asked. The imagery crossfade's scene weight
+/// spans it (`docs/explorations/imagery-crossfade.md`, law S1).
+pub const HYSTERESIS_LEVELS: u32 = 1;
+
+/// `2^e` for a signed `e`, exactly (an exponent past the normal range is
+/// clamped to it).
+fn pow2_signed(e: i64) -> f64 {
+    let biased = (1023 + e).clamp(1, 2046);
+    f64::from_bits(biased.unsigned_abs() << 52)
+}
+
+/// The level whose asking point, `λ = anchor − ½`, starts the crossfade's
+/// scene weight of a drape of level `new` put over one of level `old`
+/// (`docs/explorations/imagery-crossfade.md`, law S1). A change the
+/// camera made, both pictures resident: the new level's own, where the
+/// camera's motion asks it from either side. A picture that `landed`
+/// after it was asked: the old picture's neighbour towards it, where the
+/// old one stopped being asked — so a stand-in several levels off, which no
+/// band of the camera's joins to the new picture, is weighed as already
+/// past its band, and the landing's ramp alone brings the new one in.
+pub fn scene_anchor(new: u32, old: u32, landed: bool) -> i64 {
+    let (n, o) = (i64::from(new), i64::from(old));
+    match (landed, new > old) {
+        (false, _) => n,
+        (true, true) => o + 1,
+        (true, false) => o - 1,
+    }
+}
+
+/// Whether a drape of level `new`, put over one of level `old` on a mesh
+/// whose footprint ratio is `ratio`, has come all the way in by the scene:
+/// the crossfade's scene weight (law S1) is 1. With `a` the
+/// [`scene_anchor`]: finer (`new > old`) once `λ ≥ a − ½ + H`; coarser once
+/// `λ ≤ a − ½ − H`; the same level, or a ratio that is not finite and
+/// positive, at once. Comparisons against exact powers of two and `√2`
+/// only, as [`needed_level`]: the same on every platform.
+pub fn scene_complete(ratio: f64, new: u32, old: u32, landed: bool) -> bool {
+    if new == old || !(ratio.is_finite() && ratio > 0.0) {
+        return true;
+    }
+    let h = i64::from(HYSTERESIS_LEVELS);
+    let a = scene_anchor(new, old, landed);
+    // `2^(e − ½)` as `needed_level` writes its bounds: `2^(e − 1) · √2`,
+    // so the band's end and the level's own switch are the same number.
+    let edge = |e: i64| pow2_signed(e - 1) * std::f64::consts::SQRT_2;
+    if new > old {
+        ratio >= edge(a + h)
+    } else {
+        ratio <= edge(a - h)
+    }
+}
+
 /// Maps a tile's UV square into a drape that covers it (its own at another
 /// level, or an ancestor's): `uv_in_drape = offset + uv × scale`.
 ///

@@ -372,8 +372,10 @@ impl ContentPump {
         self.now
     }
 
-    /// The tiles the last [`Self::resolve`] drew with a drape still fading
-    /// in over the one it replaces.
+    /// The tiles the last [`Self::resolve`] drew with a landing's ramp still
+    /// under way (law S3): what changes with the time alone. A blend the
+    /// scene holds is not counted: it moves with the camera, and a camera
+    /// at rest holds it.
     pub fn fading(&self) -> usize {
         self.fading
     }
@@ -1426,42 +1428,77 @@ impl ContentPump {
             let mut wear: Vec<Worn<'_>> = Vec::with_capacity(item.drapes.len());
             for choice in &item.drapes {
                 let mut bottom = true;
-                // The budget's time the next drape up went on top.
-                let mut cover: Option<Micros> = None;
+                // The fade of the drape below, read by the next one up: the
+                // budget's time it went on top, whether it landed late, and
+                // its level (laws S1, S3).
+                let mut cover: Option<(Micros, bool)> = None;
+                let mut below: Option<u32> = None;
                 // A sea is worn where the budget says it is drawable, and
                 // only while the host draws one.
                 let beside = || self.draw.under(item.mesh, choice.layer);
+                // The mesh's footprint this step, the same on every entry.
+                let ratio = beside().next().map_or(0.0, |u| u.ratio);
                 let stack = beside()
                     .filter(|u| !u.over)
-                    .map(|u| (u.resource, u.uv, u.sea, Some(u.since), false))
+                    .map(|u| {
+                        (
+                            u.resource,
+                            u.uv,
+                            u.sea,
+                            u.level,
+                            Some((u.since, u.landed)),
+                            false,
+                        )
+                    })
                     .chain(std::iter::once((
                         choice.resource,
                         choice.uv,
                         choice.sea,
+                        choice.level,
                         None,
                         false,
                     )))
-                    .chain(
-                        beside()
-                            .filter(|u| u.over)
-                            .map(|u| (u.resource, u.uv, u.sea, Some(u.since), true)),
-                    );
-                for (resource, uv, sea, since, out) in stack {
-                    // What this drape's fade counts from: the time it went
-                    // on top (under), or the swap's (over).
-                    let from = if out { since } else { cover };
-                    if !out {
-                        cover = since;
-                    }
+                    .chain(beside().filter(|u| u.over).map(|u| {
+                        (
+                            u.resource,
+                            u.uv,
+                            u.sea,
+                            u.level,
+                            Some((u.since, u.landed)),
+                            true,
+                        )
+                    }));
+                for (resource, uv, sea, level, fade_of, out) in stack {
+                    // What this drape's fade is: the one the drape under it
+                    // carries (under), or its own swap's (over), weighed
+                    // between it and what it covers — over, between the worn
+                    // drape and it.
+                    let (from, scene) = if out {
+                        let scene = fade_of.map_or(1.0, |(_, landed)| {
+                            tuile_core::fade::scene(ratio, choice.level, level, landed)
+                        });
+                        (fade_of, scene)
+                    } else {
+                        let scene = match (cover, below) {
+                            (Some((_, landed)), Some(b)) => {
+                                tuile_core::fade::scene(ratio, level, b, landed)
+                            }
+                            _ => 1.0,
+                        };
+                        let from = cover;
+                        cover = fade_of;
+                        below = Some(level);
+                        (from, scene)
+                    };
                     let Some(drape) = self.drapes.get(&resource) else {
                         continue;
                     };
-                    let fading_since = match from {
-                        Some(s) if !bottom => {
+                    let (fading_since, landed) = match from {
+                        Some((s, landed)) if !bottom => {
                             fade_seen.push(s);
-                            Some(*self.fade_starts.entry(s).or_insert(self.now))
+                            (Some(*self.fade_starts.entry(s).or_insert(self.now)), landed)
                         }
-                        _ => None,
+                        _ => (None, false),
                     };
                     bottom = false;
                     wear.push(Worn {
@@ -1471,6 +1508,8 @@ impl ContentPump {
                         sea: sea && self.sea_drawn,
                         fading_since,
                         fading_out: out && fading_since.is_some(),
+                        scene,
+                        landed,
                     });
                 }
                 if !self.drapes.contains_key(&choice.resource) {

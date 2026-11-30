@@ -500,6 +500,17 @@ pub struct BudgetStats {
     /// wear that mesh's picture over their own while it fades out. Not in
     /// [`BudgetStats::digest`].
     pub fades_inherited: u32,
+    /// Of the fades started, those of a picture that was waiting for its
+    /// load and landed (law S3: brought in by the ramp, up to the scene's
+    /// weight); the others the camera's motion made among resident
+    /// pictures (the scene's weight alone). Not in
+    /// [`BudgetStats::digest`].
+    pub fades_landed: u32,
+    /// Of the stacks fading ([`BudgetStats::fading`]), those a landing's
+    /// ramp still holds: work that time alone ends. The others the scene
+    /// holds for as long as the camera stays (law S2). Not in
+    /// [`BudgetStats::digest`].
+    pub fades_ramping: u32,
 }
 
 /// The quality deficit of one step: the levels the picture is drawn under

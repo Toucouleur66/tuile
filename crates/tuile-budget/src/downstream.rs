@@ -912,7 +912,7 @@ impl Downstream {
 
     /// The run of `mesh`: (tile served, role), from the capped selection
     /// when the draw set is drawn for it.
-    fn run(&self, mesh: ResourceId) -> impl Iterator<Item = (TileId, Role)> + '_ {
+    pub(super) fn run(&self, mesh: ResourceId) -> impl Iterator<Item = (TileId, Role)> + '_ {
         let capped = &self.step.capped;
         let (a, b) = if self.capped {
             let from = capped.partition_point(|x| x.0 < mesh);

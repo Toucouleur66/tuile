@@ -11,13 +11,16 @@ to be tuned by measuring.
 
 ## The one rule everything else follows
 
-**A fade is a continuous function of a time the host gives.** The interactive
-viewer gives its frame time. A film, a headless run or a bake give their own
-time (frame index / fps), so the same frames give the same pictures, byte for
-byte, every run. Neither the core nor the shader ever reads a wall clock. A
-host that does not move its time freezes every fade where it is. There is one
-code path for every mode, with no switch. The duration sets the fade and
-never turns it on or off.
+**A fade is a continuous function of the scene** (amended 2026-11-30, laws
+S1–S5 below; it was "of a time the host gives"). How far one picture has
+replaced another on a mesh is read from where the camera is: the texel
+footprint the budget chooses the mesh's imagery level from. A camera that
+stops holds the blend where it is, for as long as it stays; a camera that
+goes back plays it backwards. One clock is left, isolated and named: the
+ramp that brings in a picture that was waiting for its load and lands
+(law S3, Laurent's ruling). Neither the core nor the shader ever reads a wall clock: the ramp
+runs on the host's time, as before (laws 9 and 12). There is one code path
+for every mode, with no switch.
 
 ## Vocabulary
 
@@ -150,6 +153,193 @@ never turns it on or off.
     handed to another mesh carries its budget time with it, so it keeps its
     `t₀` and its fade goes on, rather than starting again on the new mesh.
 
+## The scene's weight (2026-11-30, second request)
+
+Laurent, 2026-11-30: « au niveau des shaders de texture : à mi-course, on
+devrait voir l'état transitoire si la caméra s'arrête ». And, about the
+preloading the same day: driven by laws of the scene, not by timers. Laws
+1–12 give every weight as a smoothstep of time since the change: a camera
+that stops in the middle of a zoom sees the fade run to its end anyway, and
+one that goes back sees a new fade forward. Laws S1–S5 replace that
+weight. Laws 1, 3, 5, 7, 8 and 11 keep their events (when a stack starts,
+grows, hands its picture over, gives way); what changes is how far each
+fade has come and when its drapes are let go (law 4 becomes S2).
+
+### What was evaluated first: a continuous imagery level
+
+The direction proposed with the request was a trilinear filter across tile
+levels: the camera's continuous level `λ`, the two levels around it both
+resident, and the fractional part of `λ` as the weight. Written out, it
+does not fit the level choice as it is. The budget asks one imagery level
+per mesh and layer, with a ±½-level hysteresis (`imagery::needed_level`:
+level `k` is kept while `k − 1.5 < λ ≤ k + 0.5`, `λ = log2(ratio)`). For
+the weight to be a function of `λ` alone, with every discrete switch where
+it is already 0 or 1, the up-switch to `k` must fall where the weight of
+`k` is 0 and the down-switch from `k` where it is 1. The up-switch lies
+above the down-switch, so that is impossible with one level asked: it needs
+**both levels asked across the band** — a second drape need per mesh and
+layer, about a quarter more bytes when the second is the coarser and four
+times more when it is the finer, held always (the bands tile the line). It
+is a change of the need, the walk and the marks in `downstream.rs` and
+`engine.rs`, which PR #380 is rewriting. It is not taken here; it remains
+open, and S1 is written so that it can become it (S5).
+
+### Laws
+
+S1. **What the weight is read from.** Each stack belongs to one mesh. Its
+    weight is read from that mesh's texel footprint this step —
+    `TexelFootprint::ratio` of the tile's imagery need, under the LOD's
+    relaxation (`TexelFootprint::relaxed`), exactly the number
+    `needed_level` chooses the mesh's level from — as the continuous level
+    `λ = log2(ratio)`. A drape of level `n` put over a drape of level `o`
+    comes in with the scene's weight
+
+    - `s = clamp((λ − (n − ½)) / H, 0, 1)` when `n > o` (a finer picture:
+      the camera closing in),
+    - `s = clamp(((n − ½) − λ) / H, 0, 1)` when `n < o` (a coarser one:
+      the camera moving away),
+    - `s = 1` when `n = o` (the same level: another source, or the same
+      texels in another mosaic — no scene variable tells them apart; S3),
+
+    where `H` is the width of the level's hysteresis, one level
+    (`imagery::HYSTERESIS_LEVELS`). `n − ½` is where the camera's motion
+    makes the budget ask level `n`, from either side: the up-switch from
+    `n − 1` and the down-switch from `n + 1` both fall at `λ = n − ½`.
+    So the weight is 0 at the step that asks the new picture, and it is 1
+    exactly where the next switch in the same direction falls (`n + ½` going
+    in, `n − 1½` going out): a steady zoom never has two of its own fades
+    running at once. Every term is a function of the camera's position and
+    the levels: no time, no step count. It is continuous in `λ`, so in the
+    camera; it has no step at a level switch in either direction, because
+    the switch to `n` happens where its weight is 0 and the next one where
+    it is 1. A picture handed over on a zoom (law 11) fades out with
+    `1 − s`, `s` taken between the taker's top (`n`) and the picture (`o`),
+    on the taker's footprint. A mesh drawn in the place of others (a
+    stand-in) reads the finest footprint of the tiles it serves; one whose
+    footprint the step does not know at all has no scene weight, `s = 1`.
+    For a picture that landed late, `n − ½` is replaced by the old
+    picture's edge (S3's junction).
+
+S2. **Residency.** Both pictures stay on the stack, resident and protected
+    from eviction (`Protection::Fading`), for as long as the weight that
+    covers the lower one is below 1 — including 0, where the lower one is
+    the whole picture — possibly forever: a camera parked half a level into
+    a band holds both. The budget releases the lower drape at the first
+    step where the weight over it is 1 (S1 at the step's footprint, and S3's
+    ramp over). It tests `s = 1` with the same arithmetic as `needed_level`
+    (comparisons of the ratio against exact powers of two and `√2`), so the
+    release is the same on every platform. Nothing is reserved: the held
+    drapes are resident drapes of the drape class, in the shared pool,
+    counted at their acknowledged bytes and apart in the statistics
+    (`BudgetStats::fading`, `fading_bytes`), as in law 10. No setting per
+    device. The present need comes first. Under the platform's pressure, or
+    the drape class over its effective target and overflow, every stack
+    collapses to its top (law 8), whatever its weight. And a blend the
+    scene alone holds — which may stay for as long as the camera does — is
+    kept from the eviction's sweep but not from the room the budget's own
+    work makes (`make_room`): a load the view needs, or a preload, that
+    finds no room may take its drape, and that blend ends there, on the
+    picture the step chose (`Budget::kept_from_work`). A landing's ramp
+    keeps its drapes as law 7 says. Measured: with every blend kept from
+    that room too, a headset at rest held 16 MB of blends with its drapes
+    at 93 % of their target, and ground a quick turn uncovered was covered
+    nine levels short (`newly_visible_ground_is_covered_the_step_it_appears`);
+    collapsing them all above the sweep's low watermark instead fixed that
+    but turned 1 884 of the desktop zoom-in's fades into jumps. A
+    simulation that waits for the budget to have nothing left to do counts a
+    landing's ramp still running as work left (`BudgetStats::fades_ramping`),
+    and a blend the scene holds as not: it stays for as long as the camera
+    does. What it costs on the
+    simulation's zoom is under "What was measured".
+
+    Once the weight over a drape has reached 1 and the drape has been let
+    go, a camera that turns back does not get it back from the stack: the
+    level's own hysteresis rules until the next switch, which fades in from
+    there. Moving back plays the blend backwards for as long as both
+    pictures are held, i.e. inside the band.
+
+S3. **Two cases, two drivers** (ruled by Laurent, 2026-11-30: « s'il
+    s'agit d'un remplacement de tuile qui était en attente de chargement :
+    temps écoulé… alors que s'il s'agit d'un remplacement de tuile dû au
+    mouvement de la caméra et que les tuiles sont dans le GPU : emplacement
+    de la caméra »).
+
+    1. *The camera's motion, both pictures on the GPU.* The weight is the
+       scene's alone (S1): a camera stopped mid-course holds the
+       intermediate state; going back plays it in reverse. No clock.
+    2. *A picture that was waiting for its load and lands.* The weight
+       follows the time since it landed — the ramp
+       `r = smoothstep(clamp((t − t₀) / D, 0, 1))`, `t₀` the consumer's
+       first frame of it on top (laws 2 and 12) — capped by the scene:
+       `min(s, r)`. This is the only clock in the crossfade.
+
+    **How a fade is classed, from the budget's state alone.** At the step
+    where a mesh's worn drape changes, the change is a landing (case 2)
+    when the new drape came onto the GPU in this very step (an
+    `Event::Drawable` among the step's arrivals), or when the level the
+    footprint asks did not move at this step and only what is worn did
+    (`DrapeChoice::need` the same before and after: the worn drape caught
+    up with a need that was already there, so the picture was waiting).
+    Otherwise it is the camera's (case 1): the need moved this step and
+    the drape for it was already resident. A zoom's swap (law 11) is a
+    landing when the taking mesh, or a drape it wears, came onto the GPU
+    this step (a zoom-in's children, waited for), and the camera's when
+    every piece was resident (a zoom-out onto a parent the fallback chain
+    kept). A layer switched for its substitute follows the same rule.
+    The class travels with the entry (`Underlay::landed`) and is part of
+    the digest.
+
+    **The junction** (a landing while `0 < s < 1`). `min(s, r)` starts at
+    0 — the old picture, no jump on landing — rises with the ramp, meets
+    the scene's weight wherever it is by then, and from there is the
+    scene's: never above it, never a jump, and a camera that moves during
+    the ramp moves the cap with it. One refinement: for a landing, the
+    band is counted from the **old** picture's level (`scene_anchor`:
+    `o + 1` going in, `o − 1` going out) rather than the new one's. The
+    two are the same for neighbouring levels. They differ when what is
+    replaced is a stand-in several levels coarser (the globe loading at
+    rest, a teleport): no band of the camera's joins that stand-in to the
+    new picture, the camera is far past where it would have stopped being
+    asked, so its scene weight is 1 and the ramp alone brings the new
+    picture in. Counted from the new level, the scene's weight would be
+    anywhere from 0 to ½ at rest, and a globe loaded at rest would stay
+    half on its stand-ins for good.
+
+    The options weighed for a landing, and why the others are out: its
+    scene weight at once (no clock, but a jump of `s`, the whole picture
+    after a fast zoom); a band anchored where it landed (no clock, no
+    jump, but a camera at rest never moves it: the ground would never
+    sharpen at rest); holding the old picture until the scene comes back
+    to 0 (the same fault).
+
+    **The one number left** is the ramp's duration `D`,
+    `BudgetConfig::imagery_fade`, 250 ms by default: long enough that a
+    picture landing is not a flash at 60 Hz (fifteen frames), short
+    enough that a landing is visibly done within a glance; a configuration
+    value, the same in every mode, carried to the consumer with the draw
+    set (`DrawSet::fade`), never a constant in the shader or the pump. The
+    budget covers it as before: a drape under a landing is released only
+    once `D + M` of the budget's time have passed since the landing
+    (`M` = `imagery_fade_lag`, the consumer's lag), as well as `s = 1`
+    (S2). A camera's change is released on `s = 1` alone.
+
+S4. **Determinism.** What enters `decide` is the step's input: the view
+    (from which the footprints come), the arrivals, the budget's time.
+    Every release is a function of those: the footprint ratio (`f64`,
+    computed with correctly rounded operations), the levels, and the
+    budget's time for S3's cover. Nothing the executor measures — not the
+    host's time, not a weight it computed, not a frame count — enters it.
+    The draw set carries each stack's footprint ratio (`Underlay::ratio`)
+    with the levels, so the consumer computes `s` from the step's own
+    numbers; the digest hashes them. `log2`, which is not correctly rounded
+    everywhere, is only ever taken by the consumer, for the weight drawn.
+
+S5. **What is left open.** The pair need of the evaluated direction above
+    (both levels asked across the band, so that a zoom-in's finer picture
+    is resident before its weight leaves 0 and S3's ramp is almost never
+    used) is the next step, after #380. S1's law stays as it is: only the
+    request moves earlier.
+
 ## What was measured (2026-11-30)
 
 The zoom of the budget's simulation (`budget_sim`, `fade::a_zoom_fades_the_imagery_both_ways`:
@@ -159,10 +349,58 @@ from the budget's own statistics (`BudgetStats::drapes_changed`,
 `fades_yielded`, `fades_inherited`). See the PR for the numbers. The
 statistics stay: a board reads them like the others.
 
+
+### The scene's weight on the same zoom (second request)
+
+`fade::a_zoom_fades_the_imagery_both_ways`, seed 4, with the new column
+`landed` (`BudgetStats::fades_landed`), `fading` the most stacks held in a
+step, `bytes` the most bytes held apart for fades in a step
+(`fading_bytes`), and what is held at the phase's last step.
+
+Desktop, before (time-keyed weight, laws 1–12):
+
+| phase | started | fading | bytes most | held at end |
+|---|---|---|---|---|
+| approach | 239 | 104 | 53.5 MB | 56 stacks, 32.9 MB |
+| zoom out | 502 | 145 | 76.5 MB | 138, 47.5 MB |
+| hold | 184 | 279 | 49.6 MB | 202, 17.1 MB |
+| zoom in | 385 | 292 | 71.7 MB | 39, 15.0 MB |
+| rest | 40 | 41 | 56.6 MB | 0, 0 |
+
+Desktop, after (laws S1–S5):
+
+| phase | started | of which landed | fading | bytes most | held at end |
+|---|---|---|---|---|---|
+| approach | 251 | 218 | 176 | 36.7 MB | 151 stacks, 34.3 MB |
+| zoom out | 483 | 132 | 354 | 152.7 MB | 354, 101.4 MB |
+| hold | 27 | 3 | 680 | 103.8 MB | 659, 59.8 MB |
+| zoom in | 385 | 26 | 690 | 147.5 MB | 359, 147.5 MB |
+| rest | 20 | 20 | 373 | 164.6 MB | 373, 164.6 MB |
+
+Handheld, after: the most held in a step 18.2, 31.8, 19.2, 36.7 and
+13.6 MB by phase (before: 12.6, 17.1, 5.9, 16.1, 2.8 MB); 77 stacks and
+12.6 MB still held at rest. No step had the drape class over its target in
+either profile, before or after, so no stack gave way to pressure.
+
+What it says: the residency of S2 costs what it says it costs. A camera
+that stops inside a band keeps both pictures, so at rest the desktop holds
+373 stacks and 165 MB apart for blends the scene holds half way, where the
+time-keyed fade had let all of them go; the most held during a zoom
+doubles (76.5 → 152.7 MB). It is counted in the drape class, in the shared
+pool, with no reservation: under pressure it all goes at once (law 8), and
+the budget's own loads and preloads may take a blend's drape when they find
+no room (S2) — how often that happened on this run is not counted. And
+most of the zoom's fades are the camera's (zoom out 351 of 483, zoom in 359
+of 385): at the step the need moved, the picture it moved to was
+already resident — on the way in too, which this run does not explain by
+itself (preloading is the likely reason; not measured) — so the scene
+drives them, not the clock.
+
 ## What the code is
 
-- `tuile_core::fade::weight`: the law of `w`, one function, evaluated every
-  frame for the drapes fading in (a few tiles at a time). `blend_layer` in
+- `tuile_core::fade::scene` (the scene's weight, S1), `weight` / `weight_at`
+  (the landing's ramp, S3) and `drawn` (the two together): the law of `w`,
+  evaluated by the consumer for the drapes fading. `blend_layer` in
   `raster.wgsl` takes it as the layer's opacity and multiplies the layer's
   mask by it, on the GPU. At opacity 1 the arithmetic is the same as before,
   operation for operation.
@@ -185,8 +423,8 @@ statistics stay: a board reads them like the others.
   only on change keeps drawing until the fade is over. Every host that
   draws through the pump — the native viewer, the web page (WebGPU and
   WebGL2 alike), Bevy, a film made on the interactive path — gets it.
-- `tuile-web`'s wire carries `under` (with `since` and `over`) and `D` to
-  the page.
+- `tuile-web`'s wire carries `under` (with `since`, `over`, `landed` and
+  `ratio`) and `D` to the page.
 
 ## Not in this note
 

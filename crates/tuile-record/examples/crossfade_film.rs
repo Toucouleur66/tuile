@@ -222,6 +222,8 @@ fn draw_set(frame: u64, fade: Micros) -> DrawSet {
                         // above fades in from.
                         since: at(h[k + 1].1),
                         over: false,
+                        landed: true,
+                        ratio: 0.0,
                     });
                 }
             }

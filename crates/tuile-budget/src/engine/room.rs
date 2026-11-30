@@ -25,11 +25,34 @@ impl Budget {
             || self.fades.holds(self.arena.id(s))
     }
 
+    /// Kept from the room the step's own work makes (`room`, `make_room`):
+    /// [`Self::kept`], but a blend the scene holds — which may stay for as
+    /// long as the camera does — gives its drape way to what the view needs
+    /// or preloads; a landing's ramp keeps its own (imagery crossfade, law
+    /// S2). The sweep keeps them all.
+    pub(super) fn kept_from_work(&self, s: Slot) -> bool {
+        self.arena.marked(s, Mark::Drawn)
+            || self.arena.marked(s, Mark::Swap)
+            || self.fades.holds_firm(self.arena.id(s))
+    }
+
     /// What holds the GPU copy of `s` this step (`claim`): what every
     /// eviction asks of the law before it takes it.
     pub(crate) fn standing(&self, s: Slot, wants: Wants<'_>) -> Standing {
+        self.standing_kept(s, wants, self.kept(s))
+    }
+
+    /// [`Self::standing`] for the step's own work — the present need's and
+    /// work ahead of the view (`Taker::Present`, `Taker::Ahead`): a blend
+    /// the scene holds does not fix a copy against it (`kept_from_work`).
+    fn standing_for_work(&self, s: Slot, wants: Wants<'_>) -> Standing {
+        self.standing_kept(s, wants, self.kept_from_work(s))
+    }
+
+    /// [`Self::standing`], `kept` saying whether the copy is kept.
+    fn standing_kept(&self, s: Slot, wants: Wants<'_>, kept: bool) -> Standing {
         let a = &self.arena;
-        if self.kept(s) || self.is_floor(a.class(s), a.level(s)) || a.has_transit(s) {
+        if kept || self.is_floor(a.class(s), a.level(s)) || a.has_transit(s) {
             return Standing::Fixed;
         }
         let r = a.id(s);
@@ -57,11 +80,11 @@ impl Budget {
 
     /// Whether `taker` may take the place of the GPU copy of `s` (`claim`).
     pub(super) fn takes(&self, taker: Taker, s: Slot, wants: Wants<'_>) -> bool {
-        claim::takes(
-            taker,
-            self.standing(s, wants),
-            self.spec.params.margin_permille,
-        )
+        let standing = match taker {
+            Taker::Present(_) | Taker::Ahead { .. } => self.standing_for_work(s, wants),
+            Taker::Envelope | Taker::Sweep | Taker::Fit => self.standing(s, wants),
+        };
+        claim::takes(taker, standing, self.spec.params.margin_permille)
     }
 
     /// Returns whether the hard limit held anything back.
@@ -193,7 +216,7 @@ impl Budget {
                 break;
             };
             st.work = st.work.saturating_add(1);
-            let standing = self.standing(s, wants);
+            let standing = self.standing_for_work(s, wants);
             let Some(g) = self.arena.gpu(s).filter(|_| standing != Standing::Fixed) else {
                 continue;
             };
@@ -388,7 +411,7 @@ impl Budget {
             .filter(|&s| {
                 a.has_gpu(s)
                     && !a.has_transit(s)
-                    && !self.kept(s)
+                    && !self.kept_from_work(s)
                     && !self.is_floor(a.class(s), a.level(s))
             })
             .map(|s| (a.evict_key(s), s))
@@ -411,14 +434,16 @@ impl Budget {
         }
     }
 
-    /// By class, the idle bytes a crossfade holds: the drapes it keeps under
-    /// the new ones that are filed, on the GPU, outside the floor. The
-    /// arena counts them idle — nothing wants them — and no eviction takes
-    /// them (`kept`).
+    /// By class, the idle bytes a landing's ramp holds: the drapes it keeps
+    /// under the new ones that are filed, on the GPU, outside the floor.
+    /// The arena counts them idle — nothing wants them — and the step's
+    /// work takes none of them (`kept_from_work`); a blend the scene holds
+    /// gives its drape way, so its bytes stay freeable.
     fn fading_idle(&self) -> PerClass<Bytes> {
         let a = &self.arena;
         let mut held = PerClass::splat(Bytes::ZERO);
-        for s in self.fades.held().filter_map(|r| a.find(r)) {
+        let firm = self.fades.held().filter(|&r| self.fades.holds_firm(r));
+        for s in firm.filter_map(|r| a.find(r)) {
             if !a.grouped(s) && !a.has_transit(s) && !a.is_floor(s) {
                 let c = a.class(s);
                 held[c] = held[c].plus(a.gpu(s).map_or(Bytes::ZERO, |g| g.bytes));
@@ -429,7 +454,7 @@ impl Budget {
 
     /// What `make_room` can evict of `class` for the view's work of
     /// `urgency`: every idle byte (nothing filed is wanted this step) but
-    /// those a crossfade holds, and of the grouped ones those not wanted,
+    /// those a landing's ramp holds, and of the grouped ones those not wanted,
     /// or wanted less than the work.
     fn freeable(&self, room: &Room, class: Class, urgency: Urgency) -> Bytes {
         let b = &room.bytes[class];

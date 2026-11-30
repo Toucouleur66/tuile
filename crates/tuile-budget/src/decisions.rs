@@ -116,6 +116,20 @@ pub struct Underlay {
     pub since: crate::types::Micros,
     /// Drawn over the worn drape, fading out, rather than under it.
     pub over: bool,
+    /// Whether the fade it is part of is a picture landing after it was
+    /// asked (law S3): under the worn drape, the drape over it landed;
+    /// over it, the swap that put it there waited on a load. Its weight
+    /// then also follows the time since the consumer first drew it, up to
+    /// the scene's; otherwise the camera's motion made the change among
+    /// resident pictures, and the weight is the scene's alone.
+    pub landed: bool,
+    /// The texel footprint ratio of the mesh this step
+    /// ([`TexelFootprint::ratio`](crate::imagery::TexelFootprint::ratio),
+    /// under the LOD's relaxation): what the crossfade's scene weight is
+    /// read from (law S1), with the levels of the drapes. The same on every
+    /// entry of a mesh's stack; 0 where the step does not know it, which
+    /// has no scene weight.
+    pub ratio: f64,
 }
 
 impl Underlay {
@@ -401,6 +415,8 @@ impl Decisions {
                 }
                 h.u64(u.since.0);
                 h.u64(u64::from(u.over));
+                h.u64(u64::from(u.landed));
+                h.u64(u.ratio.to_bits());
             }
         }
         // Only when something is compressed (CB9): a digest without
