@@ -1271,14 +1271,23 @@ impl Sim {
             self.levels.clear();
             return;
         }
+        // A wanted tile not drawable yet may be served by several meshes in
+        // one step — the finer ones held on screen and the ancestor that
+        // fills what they leave (`Role::Held`, `Role::Fallback`): it is
+        // shown at its coarsest server's levels, one entry a step.
+        let mut shown: BTreeMap<TileId, (u32, u32)> = BTreeMap::new();
         for i in &d.draw.items {
             let mesh = i.mesh.tile().terrain_coord().0;
             let drape = i.drapes.first().map(|x| x.level).unwrap_or(0);
             for t in &i.serves {
-                let h = self.levels.entry(*t).or_default();
-                if h.last().is_none_or(|x| x.1 != (mesh, drape)) {
-                    h.push((self.now, (mesh, drape)));
-                }
+                let e = shown.entry(*t).or_insert((mesh, drape));
+                *e = (*e).min((mesh, drape));
+            }
+        }
+        for (t, level) in shown {
+            let h = self.levels.entry(t).or_default();
+            if h.last().is_none_or(|x| x.1 != level) {
+                h.push((self.now, level));
             }
         }
     }
