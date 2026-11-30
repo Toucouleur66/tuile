@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! A session in the terminal: the terminal taken over and asked what it
+//! shows, the viewer brought up off screen at the frame that fits, and then
+//! the loop — the person's gestures to the viewer, the viewer's finished
+//! frames to the terminal — until the person quits.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::Context as _;
+use tuile_viewer::offscreen::{self, Asked, OffscreenStart, OffscreenViewer};
+use tuile_viewer::ViewerHost;
+
+use crate::encode::{Encoder, Frame, Span};
+use crate::input::{gesture, Gesture};
+use crate::options::{Options, USAGE};
+use crate::output::{layout, Layout, Output, TerminalSize};
+use crate::pace::{Pace, Sent};
+use crate::screen::{Guard, ProcessModes};
+
+/// Synchronized output: the terminal shows nothing of a frame until all of
+/// it has arrived. A terminal without it ignores both.
+const BEGIN_FRAME: &[u8] = b"\x1b[?2026h";
+const END_FRAME: &[u8] = b"\x1b[?2026l";
+
+/// Exit codes, as the window's viewer has them.
+const EXIT_FAILED: i32 = 1;
+const EXIT_USAGE: i32 = 2;
+
+/// Runs the globe in this terminal for `host`, from the command line to the
+/// terminal given back, and ends the process.
+pub fn main(host: impl ViewerHost + 'static) -> ! {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let host: Arc<dyn ViewerHost> = Arc::new(host);
+    let (options, rest) = match crate::options::split(&args) {
+        Ok(split) => split,
+        Err(why) => usage_error(&why),
+    };
+    let start = match offscreen::from_command_line(host, &rest) {
+        Ok(Asked::Start(start)) if !options.help => *start,
+        Ok(Asked::Start(_)) => help(&[]),
+        Ok(Asked::Help(viewer)) => help(viewer.as_bytes()),
+        Err(why) => usage_error(&why),
+    };
+    match run(&options, start) {
+        Ok(()) => std::process::exit(0),
+        Err(error) => {
+            eprintln!("Error: {error:#}");
+            std::process::exit(EXIT_FAILED)
+        }
+    }
+}
+
+fn help(viewer: &[u8]) -> ! {
+    print!("{USAGE}");
+    let _ = std::io::stdout().write_all(viewer);
+    std::process::exit(0)
+}
+
+fn usage_error(why: &str) -> ! {
+    eprintln!("{why}\n\n{USAGE}");
+    std::process::exit(EXIT_USAGE)
+}
+
+/// The session: see the module.
+fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
+    let log = open_log(options.log.as_deref())?;
+    let mut guard = Guard::take(std::io::stdout(), ProcessModes).context("the terminal")?;
+    crate::screen::give_back_on_panic();
+    #[cfg(unix)]
+    crate::screen::divert_stderr(&log).context("stderr")?;
+    let answers = ask_the_terminal(options);
+    let output = crate::probe::choose(
+        &answers,
+        &crate::probe::Hints::from_environment(),
+        options.output,
+        options.colours,
+    );
+    tracing::info!(?answers, output = output.name(), "the terminal");
+    let mut layout = layout(output, measure(&answers), options.max_size);
+    status(
+        guard.out(),
+        &layout,
+        &format!("starting the globe · {}", output.name()),
+    )?;
+    start.size = layout.frame;
+    start.adapter = options.adapter;
+    let mut viewer = OffscreenViewer::start(start).context("the viewer")?;
+    let adapter = viewer.adapter().unwrap_or_else(|| "an adapter".to_owned());
+    tracing::info!(%adapter, frame = ?layout.frame, "drawing");
+    let mut stream = Stream {
+        encoder: Encoder::new(output),
+        pace: Pace::new(options.max_fps),
+        bytes: Vec::new(),
+        frame: Vec::new(),
+        adapter,
+        dump: options.dump_frames.clone(),
+    };
+    let ended = loop {
+        let measured = Measured {
+            output,
+            answers: &answers,
+            options,
+        };
+        if let Some(why) = take_gestures(&mut viewer, &mut layout, &measured)? {
+            break why;
+        }
+        if stream.pace.due(Instant::now()) {
+            if let Some(picture) = viewer.turn() {
+                stream.send(guard.out(), picture, &layout)?;
+            }
+        }
+        if let Some(why) = viewer.ended() {
+            break why;
+        }
+        crossterm::event::poll(viewer.refresh())?;
+    };
+    tracing::info!(ended, frames = stream.pace.frames, "the session ends");
+    status(guard.out(), &layout, "closing the session")?;
+    drop(viewer);
+    guard.give_back();
+    crate::screen::restore_stderr();
+    Ok(())
+}
+
+/// The log file, or nowhere.
+fn open_log(path: Option<&Path>) -> anyhow::Result<std::fs::File> {
+    let Some(path) = path else {
+        return std::fs::OpenOptions::new()
+            .write(true)
+            .open(null_device())
+            .context("the null device");
+    };
+    let file = std::fs::File::create(path).with_context(|| format!("{}", path.display()))?;
+    let writer = file.try_clone()?;
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_ansi(false)
+        .with_writer(std::sync::Mutex::new(writer))
+        .init();
+    Ok(file)
+}
+
+fn null_device() -> PathBuf {
+    PathBuf::from(if cfg!(windows) { "NUL" } else { "/dev/null" })
+}
+
+#[cfg(unix)]
+fn ask_the_terminal(options: &Options) -> crate::probe::Answers {
+    crate::probe::ask(&mut crate::probe::Stdio, options.patience)
+}
+
+#[cfg(not(unix))]
+fn ask_the_terminal(_options: &Options) -> crate::probe::Answers {
+    crate::probe::Answers::default()
+}
+
+/// The terminal's cells and pixels: the kernel's window size, else what the
+/// terminal answered.
+fn measure(answers: &crate::probe::Answers) -> TerminalSize {
+    let window = crossterm::terminal::window_size().ok();
+    let (cols, rows) = window
+        .as_ref()
+        .map(|w| (w.columns, w.rows))
+        .or_else(|| crossterm::terminal::size().ok())
+        .unwrap_or((1, 1));
+    let said = window
+        .as_ref()
+        .map(|w| (u32::from(w.width), u32::from(w.height)))
+        .filter(|(w, h)| *w > 0 && *h > 0);
+    let from_cells = answers
+        .cell
+        .map(|(w, h)| (w * u32::from(cols), h * u32::from(rows)));
+    TerminalSize {
+        cols,
+        rows,
+        pixels: said.or(answers.text_area).or(from_cells),
+    }
+}
+
+/// Every gesture waiting, carried out; why the session ends, if one ends it.
+/// What a new layout is made from on a resize.
+struct Measured<'a> {
+    output: Output,
+    answers: &'a crate::probe::Answers,
+    options: &'a Options,
+}
+
+fn take_gestures(
+    viewer: &mut OffscreenViewer,
+    layout: &mut Layout,
+    measured: &Measured<'_>,
+) -> anyhow::Result<Option<&'static str>> {
+    while crossterm::event::poll(std::time::Duration::ZERO)? {
+        let event = crossterm::event::read()?;
+        let Some(gesture) = gesture(&event) else {
+            continue;
+        };
+        if gesture == Gesture::Quit {
+            return Ok(Some("the person quit"));
+        }
+        carry_out(viewer, layout, gesture, measured);
+    }
+    Ok(None)
+}
+
+fn carry_out(
+    viewer: &mut OffscreenViewer,
+    layout: &mut Layout,
+    gesture: Gesture,
+    measured: &Measured<'_>,
+) {
+    let at = |cell: (u16, u16)| layout.pixel_of(cell.0, cell.1);
+    let centre = (
+        f64::from(layout.frame.0) * 0.5,
+        f64::from(layout.frame.1) * 0.5,
+    );
+    match gesture {
+        Gesture::Press(button, cell) => viewer.press(button, at(cell)),
+        Gesture::Release(button) => viewer.release(button),
+        Gesture::MoveTo(cell) => viewer.move_to(at(cell)),
+        Gesture::Wheel(lines, cell) => viewer.wheel(lines, cell.map_or(centre, at)),
+        Gesture::Pan(x, y) => viewer.pan((x, y)),
+        Gesture::Tilt(radians) => viewer.tilt(radians),
+        Gesture::Turn(radians) => viewer.turn_heading(radians),
+        Gesture::Key(key) => viewer.key(key),
+        Gesture::Resize(cols, rows) => {
+            let size = TerminalSize {
+                cols,
+                rows,
+                ..measure(measured.answers)
+            };
+            *layout = crate::output::layout(measured.output, size, measured.options.max_size);
+            viewer.resize(layout.frame);
+        }
+        Gesture::Quit => {}
+    }
+}
+
+/// Frames on their way to the terminal.
+struct Stream {
+    encoder: Encoder,
+    pace: Pace,
+    /// The bytes of a frame, reused.
+    bytes: Vec<u8>,
+    /// The frame, made opaque, reused.
+    frame: Vec<u8>,
+    adapter: String,
+    dump: Option<PathBuf>,
+}
+
+impl Stream {
+    /// Sends a finished frame over the last one, with the status line, as
+    /// one synchronized update.
+    fn send(
+        &mut self,
+        out: &mut impl std::io::Write,
+        picture: offscreen::Picture<'_>,
+        layout: &Layout,
+    ) -> anyhow::Result<()> {
+        let began = Instant::now();
+        opaque(picture.pixels, &mut self.frame);
+        let frame = Frame {
+            rgba: &self.frame,
+            size: picture.size,
+        };
+        self.bytes.clear();
+        self.bytes.extend_from_slice(BEGIN_FRAME);
+        let span = Span {
+            cols: layout.cols,
+            rows: layout.rows,
+        };
+        self.encoder.encode(frame, span, &mut self.bytes)?;
+        let line = format!(
+            "{} · {} · {} · q quits",
+            self.encoder.output().name(),
+            self.adapter,
+            self.pace.summary()
+        );
+        status_line(&mut self.bytes, layout, &line);
+        self.bytes.extend_from_slice(END_FRAME);
+        let encoded = Instant::now();
+        out.write_all(&self.bytes)?;
+        out.flush()?;
+        let written = Instant::now();
+        let sent = Sent {
+            encode: encoded - began,
+            write: written - encoded,
+            bytes: self.bytes.len(),
+        };
+        self.pace.note(sent, written);
+        tracing::info!(
+            target: "tuile_terminal::frame",
+            n = self.pace.frames,
+            output = self.encoder.output().name(),
+            width = frame.size.0,
+            height = frame.size.1,
+            bytes = sent.bytes,
+            encode_ms = sent.encode.as_secs_f64() * 1e3,
+            write_ms = sent.write.as_secs_f64() * 1e3,
+            "frame sent"
+        );
+        if let Some(dir) = &self.dump {
+            dump(dir, self.pace.frames, frame)?;
+        }
+        Ok(())
+    }
+}
+
+/// `pixels` with every alpha full: the terminal composites nothing.
+fn opaque(pixels: &[u8], into: &mut Vec<u8>) {
+    into.clear();
+    into.extend_from_slice(pixels);
+    for alpha in into.iter_mut().skip(3).step_by(4) {
+        *alpha = u8::MAX;
+    }
+}
+
+fn dump(dir: &Path, n: u64, frame: Frame<'_>) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let png = crate::encode::png_of(frame)?;
+    std::fs::write(dir.join(format!("engine-{n:05}.png")), png)?;
+    Ok(())
+}
+
+/// Writes a status line on its own, outside a frame.
+fn status(out: &mut impl std::io::Write, layout: &Layout, text: &str) -> std::io::Result<()> {
+    let mut bytes = Vec::new();
+    status_line(&mut bytes, layout, text);
+    out.write_all(&bytes)?;
+    out.flush()
+}
+
+/// The status line's bytes: reversed video, the width of the picture.
+fn status_line(out: &mut Vec<u8>, layout: &Layout, text: &str) {
+    let width = usize::from(layout.cols);
+    let mut line: String = format!(" {text}").chars().take(width).collect();
+    let pad = width.saturating_sub(line.chars().count());
+    line.extend(std::iter::repeat_n(' ', pad));
+    out.extend_from_slice(format!("\x1b[{};1H\x1b[0;7m", layout.status_row + 1).as_bytes());
+    out.extend_from_slice(line.as_bytes());
+    out.extend_from_slice(b"\x1b[0m");
+}
