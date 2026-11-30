@@ -2941,6 +2941,64 @@ mod tests {
         assert!(a.active_consistent());
     }
 
+    /// The transit the compaction test puts on resource `i`.
+    fn transit_of(i: u64) -> Transit {
+        Transit {
+            gen: Generation(2),
+            cost: Cost::flat(Bytes(i + 7)),
+            epoch: 1,
+        }
+    }
+
+    /// The load the compaction test gives resource `i`.
+    fn load_of(i: u64) -> Load {
+        Load::Loading {
+            gen: Generation(3),
+            source: Source::Network,
+            started: Micros(i),
+            epoch: 2,
+        }
+    }
+
+    /// The rank the compaction test gives resource `i`.
+    fn rank_of(i: u64) -> Rank {
+        Rank {
+            urgency: Urgency::Hole,
+            score: Reverse(i64::try_from(i).unwrap()),
+            tier: Tier::Remote,
+        }
+    }
+
+    /// Resource `i`, kept through a compaction from slot `old`: found
+    /// again at its dense slot, with its transit, its load and its rank.
+    /// Returns that slot.
+    fn check_moved(a: &Arena, map: &[u32], old: Slot, i: u64) -> Slot {
+        let r = mesh(i);
+        let s = a.find(r).unwrap();
+        assert_eq!(a.id(s), r);
+        assert_eq!(Arena::moved_slot(map, old), Some(s));
+        assert_eq!(s, Slot(u32::try_from(i / 10).unwrap()), "in order, dense");
+        assert_eq!(a.transit(s), i.is_multiple_of(30).then(|| transit_of(i)));
+        assert_eq!(
+            a.load(s),
+            if i % 20 == 10 { load_of(i) } else { Load::Idle }
+        );
+        assert_eq!(a.priority(s), i.is_multiple_of(5).then(|| rank_of(i)));
+        assert_eq!(a.urgency(s), i.is_multiple_of(5).then_some(Urgency::Hole));
+        s
+    }
+
+    /// The resources filed in the eviction index, in its order.
+    fn filed_order(a: &Arena) -> Vec<ResourceId> {
+        let mut out = Vec::new();
+        let mut after = None;
+        while let Some(e) = a.next_filed(after.as_ref(), |_| true, &Held::ALL, Scope::Every) {
+            out.push(e.0 .3);
+            after = Some(e);
+        }
+        out
+    }
+
     #[test]
     fn a_compacted_arena_keeps_every_resource_and_its_order() {
         let mut a = Arena::new(Some(1));
@@ -2971,45 +3029,21 @@ mod tests {
         a.advance(Micros(3), &[]);
         // The maps keyed by slot: a transit, a load, a rank on some of the
         // slots that stay (and on some that go).
-        let transit = |i: u64| Transit {
-            gen: Generation(2),
-            cost: Cost::flat(Bytes(i + 7)),
-            epoch: 1,
-        };
-        let load = |i: u64| Load::Loading {
-            gen: Generation(3),
-            source: Source::Network,
-            started: Micros(i),
-            epoch: 2,
-        };
-        let rank = |i: u64| Rank {
-            urgency: Urgency::Hole,
-            score: Reverse(i64::try_from(i).unwrap()),
-            tier: Tier::Remote,
-        };
         for (i, &s) in slots.iter().enumerate() {
             let i = i as u64;
             if i.is_multiple_of(30) {
-                a.put_transit(s, &mut l, transit(i));
+                a.put_transit(s, &mut l, transit_of(i));
             }
             if i % 20 == 10 {
-                a.set_load(s, load(i));
+                a.set_load(s, load_of(i));
             }
             if i.is_multiple_of(5) {
-                a.set_rank(s, Some(Urgency::Hole), Some(rank(i)));
+                a.set_rank(s, Some(Urgency::Hole), Some(rank_of(i)));
             }
         }
         let gpu_before: Vec<Option<Gpu>> = slots.iter().map(|&s| a.gpu(s)).collect();
         let ledger_before = l;
-        let filed_before: Vec<ResourceId> = {
-            let mut out = Vec::new();
-            let mut after = None;
-            while let Some(e) = a.next_filed(after.as_ref(), |_| true, &Held::ALL, Scope::Every) {
-                out.push(e.0 .3);
-                after = Some(e);
-            }
-            out
-        };
+        let filed_before: Vec<ResourceId> = filed_order(&a);
         // Most go: a sparse arena.
         for (i, &s) in slots.iter().enumerate() {
             if i % 10 != 0 {
@@ -3037,32 +3071,16 @@ mod tests {
         assert_eq!(ids, want);
         for (at, &old) in slots.iter().enumerate() {
             let i = at as u64;
-            let r = mesh(i);
             if !i.is_multiple_of(10) {
-                assert_eq!(a.find(r), None);
+                assert_eq!(a.find(mesh(i)), None);
                 assert_eq!(Arena::moved_slot(&map, old), None);
                 continue;
             }
-            let s = a.find(r).unwrap();
-            assert_eq!(a.id(s), r);
-            assert_eq!(Arena::moved_slot(&map, old), Some(s));
-            assert_eq!(s, Slot(u32::try_from(i / 10).unwrap()), "in order, dense");
+            let s = check_moved(&a, &map, old, i);
             assert_eq!(a.gpu(s), gpu_before[at]);
-            assert_eq!(a.transit(s), i.is_multiple_of(30).then(|| transit(i)));
-            assert_eq!(a.load(s), if i % 20 == 10 { load(i) } else { Load::Idle });
-            assert_eq!(a.priority(s), i.is_multiple_of(5).then(|| rank(i)));
-            assert_eq!(a.urgency(s), i.is_multiple_of(5).then_some(Urgency::Hole));
         }
         assert!(l.gpu[Class::TerrainMesh] < ledger_before.gpu[Class::TerrainMesh]);
-        let filed_after: Vec<ResourceId> = {
-            let mut out = Vec::new();
-            let mut after = None;
-            while let Some(e) = a.next_filed(after.as_ref(), |_| true, &Held::ALL, Scope::Every) {
-                out.push(e.0 .3);
-                after = Some(e);
-            }
-            out
-        };
+        let filed_after: Vec<ResourceId> = filed_order(&a);
         let kept: Vec<ResourceId> = filed_before
             .into_iter()
             .filter(|r| want.contains(r) && a.gpu(a.find(*r).unwrap()).is_some())

@@ -3969,6 +3969,13 @@ mod tests {
                 false
             }
         }
+
+        /// `n` prunes in a row, none of which compacts (`why`).
+        fn prunes_without_compacting(&mut self, n: u32, why: &str) {
+            for _ in 0..n {
+                assert!(!self.prune(), "{why}");
+            }
+        }
     }
 
     /// The compaction has hysteresis: the set must stay under a quarter of
@@ -3988,17 +3995,13 @@ mod tests {
         let quarter = room / SHRINK_BELOW;
         rig.take(1_200 - (quarter - 1));
         assert!(rig.b.arena.sparse());
-        for _ in 0..SHRINK_AFTER - 1 {
-            assert!(!rig.prune());
-        }
+        rig.prunes_without_compacting(SHRINK_AFTER - 1, "no compaction");
         rig.add(2);
         assert!(!rig.b.arena.sparse(), "at the quarter: not sparse");
         assert!(!rig.prune());
         assert_eq!(rig.b.down.sparse_prunes, 0, "the count started over");
         rig.take(2);
-        for _ in 0..SHRINK_AFTER - 1 {
-            assert!(!rig.prune(), "a set back under the quarter waits again");
-        }
+        rig.prunes_without_compacting(SHRINK_AFTER - 1, "a set back under the quarter waits again");
         assert_eq!(rig.room(), room, "no compaction yet");
         // The eighth sparse prune in a row compacts, to twice the set.
         assert!(rig.prune());
@@ -4009,27 +4012,19 @@ mod tests {
         // Growing back fills the room without a compaction, then grows it.
         let compact_room = rig.room();
         rig.add(compact_room - live);
-        for _ in 0..2 * SHRINK_AFTER {
-            assert!(!rig.prune());
-        }
+        rig.prunes_without_compacting(2 * SHRINK_AFTER, "no compaction");
         assert_eq!(rig.room(), compact_room, "filled, not grown");
         rig.add(compact_room);
         assert!(rig.room() >= 2 * compact_room, "grown by eighths");
-        for _ in 0..2 * SHRINK_AFTER {
-            assert!(!rig.prune(), "a full arena never compacts");
-        }
+        rig.prunes_without_compacting(2 * SHRINK_AFTER, "a full arena never compacts");
         // Shrunk again: eight sparse prunes, then one compaction, no more.
         let room = rig.room();
         rig.take(rig.live.len() - room / SHRINK_BELOW / 2);
-        for _ in 0..SHRINK_AFTER - 1 {
-            assert!(!rig.prune());
-        }
+        rig.prunes_without_compacting(SHRINK_AFTER - 1, "no compaction");
         assert!(rig.prune());
         let live = rig.b.arena.len();
         assert_eq!(rig.room(), (SHRINK_TO * live).max(SHRINK_FLOOR));
-        for _ in 0..4 * SHRINK_AFTER {
-            assert!(!rig.prune(), "nothing to give back: no thrash");
-        }
+        rig.prunes_without_compacting(4 * SHRINK_AFTER, "nothing to give back: no thrash");
         assert_eq!(rig.b.arena.len(), live);
         assert_eq!(rig.b.audit(), Ok(()));
     }
