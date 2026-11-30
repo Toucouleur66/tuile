@@ -47,6 +47,9 @@ pub mod table;
 
 pub use alloc::Counting;
 pub use catalogue::{Device, Network, Scenario, CATALOGUE_VERSION};
-pub use objective::{run, run_ahead, Ahead, HorizonError, Measures, Outcome};
+pub use objective::{
+    run, run_ahead, run_with, Ahead, HorizonError, Measures, Options, Outcome, WallClock,
+};
 pub use server::{Profile, Sim};
+pub use soak::tour;
 pub use world::{Camera, SIDE};

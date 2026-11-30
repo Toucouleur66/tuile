@@ -42,6 +42,8 @@ pub fn write(path: &std::path::Path, runs: &[Outcome]) -> Result<(), String> {
         ("network", s(&|o, _| o.network.to_owned())),
         ("spec", s(&|o, _| o.spec.to_owned())),
         ("query", s(&|o, _| o.query.clone())),
+        ("seed", u(&|o, _| o.seed)),
+        ("memory_mib", u(&|o, _| o.memory_mib)),
         (
             "catalogue",
             Arc::new(UInt32Array::from(
@@ -77,6 +79,81 @@ pub fn write(path: &std::path::Path, runs: &[Outcome]) -> Result<(), String> {
             )),
         ),
         ("thrash", u(&|o, _| o.thrash)),
+        ("rest_tail_starts", u(&|o, _| o.measures.rest_tail_starts)),
+        (
+            "rest_tail_releases",
+            u(&|o, _| o.measures.rest_tail_releases),
+        ),
+        (
+            "rest_tail_evictions",
+            u(&|o, _| o.measures.rest_tail_evictions),
+        ),
+        (
+            "rest_tail_work_max",
+            u(&|o, _| o.measures.rest_tail_work_max),
+        ),
+        (
+            "cancels_at_rest_out_of_need",
+            u(&|o, _| o.measures.cancels_at_rest[0]),
+        ),
+        (
+            "cancels_at_rest_unanswered",
+            u(&|o, _| o.measures.cancels_at_rest[1]),
+        ),
+        (
+            "cancels_at_rest_preempted",
+            u(&|o, _| o.measures.cancels_at_rest[2]),
+        ),
+        (
+            "underdraped_tile_steps",
+            u(&|o, _| o.measures.underdraped_tile_steps),
+        ),
+        ("over_target_steps", u(&|o, _| o.measures.over_target_steps)),
+        (
+            "scale_max_milli",
+            u(&|o, _| u64::from(o.measures.scale_max_milli)),
+        ),
+        (
+            "scale_end_milli",
+            u(&|o, _| u64::from(o.measures.scale_end_milli)),
+        ),
+        (
+            "mesh_under_at_end",
+            u(&|o, _| u64::from(o.measures.under_at_end[0])),
+        ),
+        (
+            "imagery_under_at_end",
+            u(&|o, _| u64::from(o.measures.under_at_end[1])),
+        ),
+        (
+            "imagery_short_at_end",
+            u(&|o, _| u64::from(o.measures.under_at_end[2])),
+        ),
+        ("protected_end", u(&|o, _| o.measures.protected_end)),
+        ("gpu_end", u(&|o, _| o.measures.gpu_end)),
+        ("target_end", u(&|o, _| o.measures.target_end)),
+        ("decoded_end", u(&|o, _| o.measures.decoded_end)),
+        ("drawn_meshes_end", u(&|o, _| o.measures.drawn_end[0])),
+        ("drawn_mesh_levels_end", u(&|o, _| o.measures.drawn_end[1])),
+        ("drawn_drapes_end", u(&|o, _| o.measures.drawn_end[2])),
+        ("drawn_drape_levels_end", u(&|o, _| o.measures.drawn_end[3])),
+        (
+            "needed_behind_preload_steps",
+            u(&|o, _| o.measures.needed_behind_preload_steps),
+        ),
+        (
+            "needed_behind_preload_tile_steps",
+            u(&|o, _| o.measures.needed_behind_preload_tile_steps),
+        ),
+        (
+            "needed_behind_preload_slot_steps",
+            u(&|o, _| o.measures.needed_behind_preload_slot_steps),
+        ),
+        (
+            "preload_starts_over_needed",
+            u(&|o, _| o.measures.preload_starts_over_needed),
+        ),
+        ("decide_us_p99", x(&|o, _| o.measures.decide_us.0[1])),
         ("j", x(&|o, _| o.j)),
         (
             "broke",

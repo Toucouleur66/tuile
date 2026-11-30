@@ -86,12 +86,9 @@ fn predicted_views_ahead_leave_fewer_tiles_under_their_need() {
     ignore = "release only: cargo test --release -p tuile-budget-sim"
 )]
 fn the_models_error_on_the_sequence_grows_with_the_horizon() {
-    let on = sequence(
-        Device::Desktop,
-        Network::Fast,
-        0,
-        &Ahead::Model(PredictConfig::default()),
-    );
+    let config = PredictConfig::default();
+    let horizons = config.horizons_s.len();
+    let on = sequence(Device::Desktop, Network::Fast, 0, &Ahead::Model(config));
     for e in &on.ahead_errors {
         eprintln!(
             "{:.2} s: n {} · ground km {:.3}/{:.3} · heading ° {:.2}/{:.2} · pitch ° {:.2}/{:.2} · height ×{:.3}/{:.3}",
@@ -108,7 +105,8 @@ fn the_models_error_on_the_sequence_grows_with_the_horizon() {
         );
     }
     let p90: Vec<f64> = on.ahead_errors.iter().map(|e| e.ground_km[1]).collect();
-    assert_eq!(p90.len(), 4);
+    assert!(horizons >= 2, "one horizon orders nothing");
+    assert_eq!(p90.len(), horizons, "an error per horizon of the forecast");
     for w in p90.windows(2) {
         assert!(w[1] >= w[0], "{p90:?}");
     }

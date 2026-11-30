@@ -51,9 +51,9 @@ fn the_scores_before_and_after() {
                 m.drawn_tile_steps as f64 / steps,
                 m.drawn_off_view_tile_steps as f64 / steps,
                 m.preempted_at_rest,
-                m.decide_us[0],
-                m.decide_us[1],
-                m.decide_us[2],
+                m.decide_us.0[0],
+                m.decide_us.0[1],
+                m.decide_us.0[2],
                 o.broke
                     .as_deref()
                     .map(|b| format!(" BROKE: {b}"))

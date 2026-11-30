@@ -14,7 +14,8 @@
 //! ```
 //!
 //! `<scenario>` is a name of the catalogue (`aggressive-sequence`,
-//! `still-low`, `climb-to-orbit`…) or `cold-climb`: three seconds cold at
+//! `still-low`, `climb-to-orbit`…), `approach` (the five-second approach
+//! the simulation settles its views by, then at rest) or `cold-climb`: three seconds cold at
 //! 200 m, a five-second climb to 50 km, then at rest — the session the
 //! simulation's `a_cold_climb_never_shows_a_hole` plays. The profiles are
 //! the simulation's own, their network stalls off unless `--stalls`.
@@ -22,7 +23,7 @@
 //! One line a window. Counts are the window's worst step unless said
 //! otherwise; `need/pre` reads the present need, then the preloads.
 
-use tuile_budget::stats::WORK_PASSES;
+use tuile_budget::stats::{UPKEEP_MAPS, WORK_PASSES};
 use tuile_budget::{
     Budget, BudgetStats, Class, Decisions, ResourceId, ResourceState, Source, Urgency,
     BLOCKED_LABELS,
@@ -49,6 +50,20 @@ fn cold_climb(t: f64) -> Camera {
         x: 0.6 * SIDE,
         y: 0.5 * SIDE,
         h: (200.0 * k.exp2()).min(50_000.0),
+        heading: 0.0,
+        pitch: 30f64.to_radians(),
+    }
+}
+
+/// The five-second approach to the simulation's home (`scenarios::approach`,
+/// twenty kilometres at 2 km), where its settled views then stand: the
+/// session `decide_work_grows_with_changes_not_with_the_view` measures.
+fn approach(t: f64) -> Camera {
+    let k = (t / 5.0).min(1.0);
+    Camera {
+        x: 0.6 * SIDE - 20_000.0 * (1.0 - k),
+        y: 0.5 * SIDE,
+        h: 2_000.0,
         heading: 0.0,
         pitch: 30f64.to_radians(),
     }
@@ -131,6 +146,7 @@ struct Window {
     gpu_permille: [u64; 2],
     work: u32,
     work_by_pass: [u32; WORK_PASSES.len()],
+    upkeep_by_map: [u32; UPKEEP_MAPS.len()],
     converged: u32,
     /// The network loads started, by the urgency they are wanted at
     /// ([`URGENCIES`]' order, then no longer wanted).
@@ -172,6 +188,60 @@ fn by_urgency(counts: &[u32; 8]) -> String {
         out.push(format!("unwanted {}", counts[URGENCIES.len()]));
     }
     out.join(" ")
+}
+
+/// What the budget tracks, by where each resource's copies are, a resource
+/// counted once at its most advanced place — on the GPU, on its way there,
+/// decoded only (parked: delivered when the view wants it or its class's
+/// room grows; held back until a time; ready: a delivery waiting its turn),
+/// loading, backing off, or tracked with no copy at all — and the decoded
+/// bytes the parked and the ready hold.
+fn tracked_by_state(budget: &Budget, now: tuile_budget::Micros) -> String {
+    let snap = budget.snapshot();
+    let (mut gpu, mut transit, mut loading, mut backoff, mut bare) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut parked, mut later, mut ready) = ((0u32, 0u64), (0u32, 0u64), (0u32, 0u64));
+    let mut wanted = [0u32; 3];
+    for v in &snap.resources {
+        if v.transit.is_some() {
+            transit += 1;
+        } else if v.gpu.is_some() {
+            gpu += 1;
+        } else if let Some((_, cost, _, _)) = v.cpu {
+            let (slot, k) = if v.deliver_after.0 == u64::MAX {
+                (&mut parked, 0)
+            } else if v.deliver_after > now {
+                (&mut later, 1)
+            } else {
+                (&mut ready, 2)
+            };
+            slot.0 += 1;
+            slot.1 += cost.transfer.0;
+            if budget.want_reason(v.id).is_some() {
+                wanted[k] += 1;
+            }
+        } else if v.load.is_some() {
+            loading += 1;
+        } else if v.failures > 0 {
+            backoff += 1;
+        } else {
+            bare += 1;
+        }
+    }
+    format!(
+        "tracked {}: gpu {gpu}, transit {transit}, decoded only: parked {} ({} KiB, {} wanted) \
+         held back {} ({} KiB, {} wanted) ready {} ({} KiB, {} wanted), loading {loading}, \
+         backing off {backoff}, no copy {bare}",
+        snap.resources.len(),
+        parked.0,
+        parked.1 >> 10,
+        wanted[0],
+        later.0,
+        later.1 >> 10,
+        wanted[1],
+        ready.0,
+        ready.1 >> 10,
+        wanted[2],
+    )
 }
 
 /// The two classes a globe loads: its meshes and its drapes.
@@ -248,6 +318,7 @@ impl Window {
         if s.work >= self.work {
             self.work = s.work;
             self.work_by_pass = s.work_by_pass;
+            self.upkeep_by_map = s.upkeep_by_map;
         }
         self.converged += u32::from(s.converged);
     }
@@ -262,12 +333,29 @@ impl Window {
         let mut passes: Vec<(u32, &str)> =
             self.work_by_pass.iter().copied().zip(WORK_PASSES).collect();
         passes.sort_by_key(|a| std::cmp::Reverse(a.0));
-        let top: Vec<String> = passes
+        let mut top: Vec<String> = passes
             .iter()
-            .take(3)
+            .take(6)
             .filter(|(n, _)| *n > 0)
             .map(|(n, pass)| format!("{pass} {n}"))
             .collect();
+        // The upkeep by the kept map that spent it, its three largest.
+        let mut maps: Vec<(u32, &str)> = self
+            .upkeep_by_map
+            .iter()
+            .copied()
+            .zip(UPKEEP_MAPS)
+            .collect();
+        maps.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let kept: Vec<String> = maps
+            .iter()
+            .take(3)
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, map)| format!("{map} {n}"))
+            .collect();
+        if !kept.is_empty() {
+            top.push(format!("upkeep of {}", kept.join(" / ")));
+        }
         format!(
             "{t:6.2} s  h {h:8.0}  deepest {:2}  drawn {:3}/{:3}/{:3}  lost {}  under {:3}/{:3}  underdraped {:3}  \
              mesh fly {:2}/{:2} queue {:4}/{:5} slots {:2}  drape fly {:2}/{:2} queue {:4}/{:5} slots {:2}  \
@@ -349,13 +437,18 @@ fn main() {
     let Some(name) = std::env::args().nth(1).filter(|a| !a.starts_with("--")) else {
         let names: Vec<&str> = scenarios().iter().map(|s| s.name).collect();
         eprintln!(
-            "usage: tuile-budget-trace <scenario> [--profile p] [--seed n] [--window s] [--rest s] [--stalls] [--net fast] [--detail t]\n\
-             scenarios: cold-climb, hard-ceiling, fast-zoom-out, zoom-in-slow, {}",
+            "usage: tuile-budget-trace <scenario> [--profile p] [--seed n] [--window s] [--rest s] [--stalls] [--net fast] [--detail t] [--states]\n\
+             scenarios: approach, tour [--seconds s], cold-climb, hard-ceiling, fast-zoom-out, zoom-in-slow, {}",
             names.join(", ")
         );
         std::process::exit(2);
     };
-    let (path, seconds): (Box<dyn Fn(f64) -> Camera>, f64) = if name == "cold-climb" {
+    let (path, seconds): (Box<dyn Fn(f64) -> Camera>, f64) = if name == "approach" {
+        (Box::new(approach), 5.0)
+    } else if name == "tour" {
+        // The endurance test's tour (`soak::tour`): four minutes a loop.
+        (Box::new(tuile_budget_sim::tour), number("--seconds", 300.0))
+    } else if name == "cold-climb" {
         (Box::new(cold_climb), 10.0)
     } else if name == "hard-ceiling" {
         (Box::new(hard_ceiling), 11.0)
@@ -411,6 +504,7 @@ fn main() {
     let mut flying: Vec<ResourceId> = Vec::new();
     let mut edge = window;
     let detail = number("--detail", f64::INFINITY);
+    let states = std::env::args().any(|a| a == "--states");
     let mut detailed = 0u32;
     // The window's score events by side, reason, class and level, and how
     // often each resource was delivered in it.
@@ -461,6 +555,68 @@ fn main() {
                 d.stats.gpu,
                 d.stats.target
             );
+            // What is on its way to the GPU, by what wants it now, and what
+            // the frame's plan sends of it: a delivery waits on the credit
+            // these bytes hold.
+            let mut transit = [(0u32, 0u64); 3];
+            for v in &sim.budget.snapshot().resources {
+                if let Some((_, cost, _)) = v.transit {
+                    // By the want of the step (`Budget::want_urgency`), not by the
+                    // rank kept: nothing in transit is a job, so none has a
+                    // rank.
+                    let k = match sim.budget.want_urgency(v.id) {
+                        Some(u) if tuile_budget::stats::prefetch_index(Some(u)) == 0 => 0,
+                        Some(_) => 1,
+                        None => 2,
+                    };
+                    transit[k].0 += 1;
+                    transit[k].1 += cost.transfer.0;
+                    if k == 2 && transit[2].0 <= 3 {
+                        println!(
+                            "    in transit, unwanted: {:?} L{} cost {:?} last needed {:?} unneeded since {:?} deliver_after {:?} discards {}",
+                            v.id, v.level, cost, v.last_needed, v.unneeded_since, v.deliver_after, v.discards
+                        );
+                    }
+                }
+            }
+            // In transit by tile — what the plan sends whole: the largest.
+            let mut by_tile: std::collections::BTreeMap<tuile_budget::TileId, (u32, u64, u32)> =
+                std::collections::BTreeMap::new();
+            for v in &sim.budget.snapshot().resources {
+                if let Some((_, cost, _)) = v.transit {
+                    let e = by_tile.entry(v.id.tile()).or_insert((0, 0, v.level));
+                    e.0 += 1;
+                    e.1 += cost.transfer.0;
+                }
+            }
+            let mut largest: Vec<_> = by_tile.into_iter().collect();
+            largest.sort_by_key(|(_, e)| std::cmp::Reverse(e.1));
+            let largest: Vec<String> = largest
+                .iter()
+                .take(4)
+                .map(|(t, e)| {
+                    let want = sim
+                        .budget
+                        .want_reason(ResourceId::Mesh(*t))
+                        .map(|w| format!("{w:?}"))
+                        .unwrap_or_else(|| "-".to_owned());
+                    format!("L{} {} items {} KiB ({want})", e.2, e.0, e.1 >> 10)
+                })
+                .collect();
+            println!("    in transit by tile, largest: {}", largest.join("; "));
+            println!(
+                "    in transit {:?}: need {} ({} KiB) preload {} ({} KiB) unwanted {} ({} KiB); plan {} items {} KiB; in flight {:?}",
+                d.stats.in_transit,
+                transit[0].0,
+                transit[0].1 >> 10,
+                transit[1].0,
+                transit[1].1 >> 10,
+                transit[2].0,
+                transit[2].1 >> 10,
+                d.upload_plan.items.len(),
+                d.upload_plan.bytes.0 >> 10,
+                d.stats.in_flight,
+            );
             for (r, _) in &d.deliver {
                 println!("    deliver {r:?}: {}", seen(*r));
             }
@@ -492,6 +648,9 @@ fn main() {
                 delivered.len(),
                 again
             );
+            if states {
+                println!("    {}", tracked_by_state(&sim.budget, sim.now));
+            }
             why.clear();
             delivered.clear();
             current = Window::default();
