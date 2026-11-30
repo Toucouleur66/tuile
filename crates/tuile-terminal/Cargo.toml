@@ -31,7 +31,7 @@ anstyle-lossy = "1.1.5"
 png = "0.18.1"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-tuile-viewer = { version = "0.18.0", path = "../tuile-viewer", default-features = false, features = ["offscreen"] }
+tuile-viewer = { version = "0.19.0", path = "../tuile-viewer", default-features = false, features = ["offscreen"] }
 # The terminal's answers parsed as a terminal parses them: the escape-sequence
 # state machine of the alacritty project, used by the replay.
 vte = "0.15.0"
