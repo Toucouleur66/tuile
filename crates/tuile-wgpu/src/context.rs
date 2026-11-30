@@ -25,6 +25,51 @@ pub enum ContextError {
     NoDevice(String),
 }
 
+/// Which adapter an offscreen context is drawn by.
+///
+/// The machine's best by default — and where it has no GPU, its software
+/// rasterizer: wgpu ranks a CPU adapter (lavapipe, llvmpipe, WARP) last but
+/// still returns it when it is all there is. [`Self::Software`] asks for the
+/// software one even beside a GPU: what a test bench without a GPU runs on,
+/// asked for on a machine that has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AdapterChoice {
+    /// The fastest adapter the machine has; a software one only when it has
+    /// nothing else.
+    #[default]
+    Preferred,
+    /// A software rasterizer only, or no adapter at all.
+    Software,
+}
+
+impl AdapterChoice {
+    /// The choice a command line names: `auto` or `software`.
+    pub fn named(name: &str) -> Result<Self, String> {
+        match name {
+            "auto" => Ok(Self::Preferred),
+            "software" => Ok(Self::Software),
+            other => Err(format!("unknown adapter `{other}` (auto, software)")),
+        }
+    }
+
+    fn only_software(self) -> bool {
+        self == Self::Software
+    }
+}
+
+/// An adapter as a person reads it: its name, its backend, and whether it
+/// draws on a GPU or in software.
+pub fn adapter_summary(info: &wgpu::AdapterInfo) -> String {
+    let kind = match info.device_type {
+        wgpu::DeviceType::DiscreteGpu => "discrete GPU",
+        wgpu::DeviceType::IntegratedGpu => "integrated GPU",
+        wgpu::DeviceType::VirtualGpu => "virtual GPU",
+        wgpu::DeviceType::Cpu => "software (CPU)",
+        wgpu::DeviceType::Other => "unknown kind",
+    };
+    format!("{} — {:?}, {kind}", info.name, info.backend)
+}
+
 /// Texture format used for all base-color textures.
 /// How many samples every attachment and every pipeline uses.
 ///
@@ -239,6 +284,9 @@ pub struct GpuContext {
     /// The frame's uploads, recorded and not yet submitted: see
     /// [`crate::upload`].
     uploads: Mutex<crate::upload::Uploads>,
+    /// The adapter the device came from, when the context made it
+    /// ([`Self::headless_choosing`]); a host's own device says nothing.
+    adapter: Option<wgpu::AdapterInfo>,
 }
 
 impl GpuContext {
@@ -447,7 +495,14 @@ impl GpuContext {
             ops: crate::ops::OpCounters::default(),
             chains: crate::chains::Chains::default(),
             uploads: Mutex::new(uploads),
+            adapter: None,
         }
+    }
+
+    /// The adapter this context's device came from, when the context made
+    /// the device itself.
+    pub fn adapter_info(&self) -> Option<&wgpu::AdapterInfo> {
+        self.adapter.as_ref()
     }
 
     /// Holds imagery as `plan` says: the consumer's
@@ -693,7 +748,7 @@ impl GpuContext {
     /// adapter found: the device is created with the features the plan
     /// needs, and only those. Off is exactly [`Self::headless`].
     pub async fn headless_with(compression: ImageryCompression) -> Result<Self, ContextError> {
-        Self::headless_on(compression, false).await
+        Self::headless_choosing(compression, false, AdapterChoice::Preferred).await
     }
 
     /// [`Self::headless_with`], on a device that can also hold imagery as
@@ -703,18 +758,22 @@ impl GpuContext {
     pub async fn headless_switchable(
         compression: ImageryCompression,
     ) -> Result<Self, ContextError> {
-        Self::headless_on(compression, true).await
+        Self::headless_choosing(compression, true, AdapterChoice::Preferred).await
     }
 
-    async fn headless_on(
+    /// [`Self::headless_with`] — able to switch, when `switchable`, as
+    /// [`Self::headless_switchable`] is — on the adapter `adapter` chooses.
+    /// The adapter found is kept: [`Self::adapter_info`].
+    pub async fn headless_choosing(
         compression: ImageryCompression,
         switchable: bool,
+        adapter: AdapterChoice,
     ) -> Result<Self, ContextError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
+                force_fallback_adapter: adapter.only_software(),
                 compatible_surface: None,
                 apply_limit_buckets: false,
             })
@@ -736,9 +795,11 @@ impl GpuContext {
             })
             .await
             .map_err(|e| ContextError::NoDevice(e.to_string()))?;
-        Ok(Self::new(device, queue)
+        let mut context = Self::new(device, queue)
             .with_texture_caps(crate::compress::texture_caps(&adapter))
-            .with_imagery_plan(plan))
+            .with_imagery_plan(plan);
+        context.adapter = Some(adapter.get_info());
+        Ok(context)
     }
 }
 
