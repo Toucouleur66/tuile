@@ -13,7 +13,7 @@ pub mod android;
 pub(crate) mod android_signals;
 mod configured;
 pub(crate) mod launch;
-mod open;
+pub(crate) mod open;
 pub(crate) mod settings;
 pub(crate) mod store;
 

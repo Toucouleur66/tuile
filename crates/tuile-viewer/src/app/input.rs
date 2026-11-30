@@ -95,13 +95,8 @@ impl App {
                     // these.
                     Key::Character(ref c) if !self.pointer.chord => {
                         let mut typed = c.chars();
-                        let ask = match (typed.next(), typed.next()) {
-                            (Some(only), None) => crate::menu::key(only),
-                            _ => None,
-                        };
-                        if let Some(ask) = ask {
-                            let command = ask.command(&self.published());
-                            self.apply(command);
+                        if let (Some(only), None) = (typed.next(), typed.next()) {
+                            self.typed(only);
                         }
                     }
                     Key::Named(NamedKey::Escape) if self.profile.owns_its_window => {
@@ -116,61 +111,10 @@ impl App {
                 self.pointer.chord = held.super_key() || held.control_key() || held.alt_key();
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let pressed = state == ElementState::Pressed;
-                // A hand on the globe ends any glide, and any coast; let go,
-                // the camera coasts on what the hand was doing.
-                if pressed {
-                    self.flight = None;
-                }
-                if matches!(button, MouseButton::Left | MouseButton::Right) {
-                    if pressed {
-                        self.controller.press();
-                    } else {
-                        self.controller.let_go();
-                    }
-                }
-                match button {
-                    MouseButton::Left if pressed => {
-                        // The control gets first refusal; only what it declines
-                        // becomes a globe drag.
-                        let ui = self.ui_frame();
-                        let cursor = ui.to(self.pointer.cursor);
-                        self.pointer.dragging = !(self.controls
-                            && self.nav.press(cursor, ui.size, &mut self.controller));
-                    }
-                    MouseButton::Left => {
-                        self.pointer.dragging = false;
-                        // A ring let go where it was pressed was clicked, not
-                        // turned — and a click on a compass means north up.
-                        if self.nav.release() == Some(tuile_ui::Part::Ring) {
-                            self.apply(Command::NorthUp);
-                        }
-                    }
-                    MouseButton::Right => self.pointer.tilting = pressed,
-                    _ => {}
-                }
+                self.button(button, state == ElementState::Pressed);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let vp = self.viewport();
-                let ui = self.ui_frame();
-                let prev = self.pointer.cursor;
-                let cur = (position.x, position.y);
-                if self.controls
-                    && self
-                        .nav
-                        .drag(ui.to(prev), ui.to(cur), ui.size, &mut self.controller)
-                {
-                    // The control owns this gesture.
-                } else if self.pointer.dragging {
-                    // Drag the globe: the grabbed point follows the cursor.
-                    self.controller.drag(prev, cur, vp);
-                } else if self.pointer.tilting {
-                    // Right-drag: vertical = tilt, horizontal = heading.
-                    self.controller.tilt((cur.1 - prev.1) * 0.005, vp);
-                    self.controller.rotate_heading((cur.0 - prev.0) * 0.005, vp);
-                }
-                self.nav.hover(ui.to(cur), ui.size);
-                self.pointer.cursor = cur;
+                self.pointer_moved((position.x, position.y));
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let amount = match delta {
@@ -186,6 +130,84 @@ impl App {
             WindowEvent::RedrawRequested => self.render(),
             _ => {}
         }
+    }
+
+    /// A key typed alone: the application's key table, the menu's
+    /// (`crate::menu`). A key it has no entry for does nothing.
+    pub(crate) fn typed(&mut self, only: char) {
+        if let Some(ask) = crate::menu::key(only) {
+            let command = ask.command(&self.published());
+            self.apply(command);
+        }
+    }
+
+    /// A mouse button pressed or let go: the left drags the globe, the
+    /// right tilts and turns it — once the on-screen control has declined
+    /// the press.
+    pub(crate) fn button(&mut self, button: MouseButton, pressed: bool) {
+        // A hand on the globe ends any glide, and any coast; let go, the
+        // camera coasts on what the hand was doing.
+        if pressed {
+            self.flight = None;
+        }
+        if matches!(button, MouseButton::Left | MouseButton::Right) {
+            if pressed {
+                self.controller.press();
+            } else {
+                self.controller.let_go();
+            }
+        }
+        match button {
+            MouseButton::Left if pressed => {
+                // The control gets first refusal; only what it declines
+                // becomes a globe drag.
+                let ui = self.ui_frame();
+                let cursor = ui.to(self.pointer.cursor);
+                self.pointer.dragging =
+                    !(self.controls && self.nav.press(cursor, ui.size, &mut self.controller));
+            }
+            MouseButton::Left => {
+                self.pointer.dragging = false;
+                // A ring let go where it was pressed was clicked, not
+                // turned — and a click on a compass means north up.
+                if self.nav.release() == Some(tuile_ui::Part::Ring) {
+                    self.apply(Command::NorthUp);
+                }
+            }
+            MouseButton::Right => self.pointer.tilting = pressed,
+            _ => {}
+        }
+    }
+
+    /// The pointer moved to `cur`, device pixels: the gesture a held
+    /// button is making goes on.
+    pub(crate) fn pointer_moved(&mut self, cur: (f64, f64)) {
+        let vp = self.viewport();
+        let ui = self.ui_frame();
+        let prev = self.pointer.cursor;
+        if self.controls
+            && self
+                .nav
+                .drag(ui.to(prev), ui.to(cur), ui.size, &mut self.controller)
+        {
+            // The control owns this gesture.
+        } else if self.pointer.dragging {
+            // Drag the globe: the grabbed point follows the cursor.
+            self.controller.drag(prev, cur, vp);
+        } else if self.pointer.tilting {
+            // Right-drag: vertical = tilt, horizontal = heading.
+            self.controller.tilt((cur.1 - prev.1) * 0.005, vp);
+            self.controller.rotate_heading((cur.0 - prev.0) * 0.005, vp);
+        }
+        self.nav.hover(ui.to(cur), ui.size);
+        self.pointer.cursor = cur;
+    }
+
+    /// Something the person did that a frame must show at once: the turns
+    /// come at the display's rate while a hand acts.
+    #[cfg(feature = "offscreen")]
+    pub(crate) fn acted(&mut self) {
+        self.demand.poke();
     }
 
     /// The display's density changed: how many device pixels a point is

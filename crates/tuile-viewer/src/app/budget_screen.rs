@@ -192,7 +192,7 @@ enum Target {
     },
     /// A texture, read back: a page's window or a headless run's picture.
     #[cfg_attr(
-        not(any(feature = "control", target_arch = "wasm32")),
+        not(any(feature = "offscreen", target_arch = "wasm32")),
         allow(dead_code)
     )]
     Texture {
@@ -289,7 +289,7 @@ impl PanelScreen {
     /// each picture: waited for with `wait` (headless), taken when ready
     /// otherwise (a page).
     #[cfg_attr(
-        not(any(feature = "control", target_arch = "wasm32")),
+        not(any(feature = "offscreen", target_arch = "wasm32")),
         allow(dead_code)
     )]
     pub(super) fn texture(gpu: &GpuContext, size: (u32, u32), scale: f64, wait: bool) -> Self {
@@ -707,7 +707,7 @@ impl App {
                 let _ = (event_loop, natural);
                 Ok(None)
             }
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             super::screen::Screen::Offscreen(_) => {
                 let _ = event_loop;
                 Ok(Some(PanelScreen::texture(

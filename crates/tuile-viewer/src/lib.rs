@@ -44,6 +44,13 @@ mod telemetry;
 #[cfg(feature = "control")]
 pub mod control;
 
+#[cfg(all(feature = "offscreen", not(target_arch = "wasm32")))]
+pub mod offscreen;
+
+// Off screen is native: a page draws on its canvas.
+#[cfg(all(feature = "offscreen", target_arch = "wasm32"))]
+compile_error!("the `offscreen` feature is native; a browser's viewer draws on its canvas");
+
 // The control API is native: a page is driven through its own debug
 // namespace, and has no thread a socket could be served from.
 #[cfg(all(feature = "control", target_arch = "wasm32"))]

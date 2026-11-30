@@ -46,6 +46,36 @@ impl App {
         self.speaker = speaker;
     }
 
+    /// Tilts the view by `radians` about the ground under the centre (+
+    /// tilts up), as a right-drag does: through the controller, eased.
+    pub(crate) fn tilt_by(&mut self, radians: f64) {
+        self.flight = None;
+        let vp = self.viewport();
+        self.controller.tilt(radians, vp);
+    }
+
+    /// Turns the heading by `radians` about the ground under the centre.
+    pub(crate) fn turn_by(&mut self, radians: f64) {
+        self.flight = None;
+        let vp = self.viewport();
+        self.controller.rotate_heading(radians, vp);
+    }
+
+    /// Moves the ground under the centre by `share` of the view (x right,
+    /// y down), as a drag from the centre does.
+    pub(crate) fn pan_by(&mut self, share: (f64, f64)) {
+        self.flight = None;
+        let vp = self.viewport();
+        let centre = (vp.0 * 0.5, vp.1 * 0.5);
+        let to = (centre.0 + share.0 * vp.0, centre.1 + share.1 * vp.1);
+        self.controller.drag(centre, to, vp);
+    }
+
+    /// The adapter the frames are drawn by.
+    pub(crate) fn adapter_info(&self) -> Option<&wgpu::AdapterInfo> {
+        self.active.as_ref()?.gpu.adapter_info()
+    }
+
     /// The camera as drawn.
     pub(crate) fn camera(&self) -> GlobeCamera {
         self.controller.camera

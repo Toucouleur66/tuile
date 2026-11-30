@@ -413,7 +413,7 @@ impl App {
     /// Opens the headless viewer's screen: `eyes` textures of `size` device
     /// pixels at `scale` device pixels per point, on `gpu`. Everything the
     /// frame draws with is built as a window's is.
-    #[cfg(feature = "control")]
+    #[cfg(feature = "offscreen")]
     pub(crate) fn start_offscreen(
         &mut self,
         gpu: GpuContext,
@@ -468,7 +468,7 @@ impl App {
         // The render origin tracks the eye (set each frame); start there.
         // The display's refresh, which each frame's upload deadline is made
         // of; sixty when the window cannot say.
-        #[cfg_attr(not(feature = "control"), allow(irrefutable_let_patterns))]
+        #[cfg_attr(not(feature = "offscreen"), allow(irrefutable_let_patterns))]
         if let super::screen::Screen::Window(windowed) = &screen {
             if let Some(hz) = windowed
                 .window
