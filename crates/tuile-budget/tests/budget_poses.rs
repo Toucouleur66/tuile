@@ -381,6 +381,76 @@ fn under_a_tight_budget_the_coarsest_survives_last() {
     assert!(evicted > 0, "nothing released: the test proves nothing");
 }
 
+/// Within the camera's reach, coverage before detail (`claim`): its class
+/// full of the fine tiles a pose lists there, a coarser tile of the reach
+/// takes the place of the finest one — when a pose names it likelier than
+/// that one by more than the margin. Named no likelier it exchanges nothing
+/// (the next step would undo it), and out of the reach it takes none of
+/// what the reach keeps.
+#[test]
+fn within_the_reach_a_coarser_likelier_tile_takes_the_finest_listed_there() {
+    use tuile_budget::Class::TerrainMesh;
+    let named = |id: TileId, permille: u32| {
+        need(id).with_use(PoseUse {
+            kind: UseKind::Predicted,
+            p: p(permille),
+            due: Micros::ZERO,
+        })
+    };
+    let fine: Vec<TileId> = (0..8).map(|x| t(8, x, 0)).collect();
+    let coarse = t(5, 9, 9);
+    // The fine tiles held before the coarse one is named, then whether it
+    // is held and how many of them are, once it is — at `permille`, the
+    // reach listing it or not.
+    let exchanged = |permille: u32, reached: bool| {
+        let mut c = Rig::interactive_config();
+        c.target[TerrainMesh] = Bytes(MESH.0 * 4);
+        c.overflow[TerrainMesh] = Bytes::ZERO;
+        let mut r = Rig::new(c);
+        r.reach = fine.iter().copied().collect();
+        if reached {
+            r.reach.insert(coarse);
+        }
+        let ahead = |with: bool| {
+            let mut candidates: Vec<_> = fine.iter().map(|f| (*f, named(*f, 300))).collect();
+            if with {
+                candidates.push((coarse, named(coarse, permille)));
+            }
+            candidates.sort_by_key(|(t, _)| *t);
+            NeedSet {
+                candidates,
+                ..NeedSet::new()
+            }
+        };
+        let held = |r: &Rig| {
+            fine.iter()
+                .filter(|f| r.b.residency().drawable(**f))
+                .count()
+        };
+        r.settle(&ahead(false), 60);
+        let before = held(&r);
+        r.settle(&ahead(true), 60);
+        (before, r.b.residency().drawable(coarse), held(&r))
+    };
+    let (before, took, left) = exchanged(600, true);
+    assert!(
+        (2..8).contains(&before),
+        "the fixture: the class full of fine tiles, more named than it holds ({before})"
+    );
+    assert!(took, "likelier and coarser, within the reach: not loaded");
+    assert_eq!(left, before - 1, "it takes one place, the finest's");
+    assert_eq!(
+        exchanged(300, true),
+        (before, false, before),
+        "no likelier: an exchange the next step would undo"
+    );
+    assert_eq!(
+        exchanged(600, false),
+        (before, false, before),
+        "out of the reach: it took what the reach keeps"
+    );
+}
+
 /// A prediction never delays the present need: with every slot of the
 /// class taken by a candidate's load, a swap's blocker preempts it (and a
 /// hole preempts any preload), even while a pose still names the

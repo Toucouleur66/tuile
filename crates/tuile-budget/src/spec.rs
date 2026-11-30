@@ -326,19 +326,6 @@ pub const HEADROOM: u16 = 0;
 pub const FLOOR_VALUE: u16 = 10;
 /// The copies the floor value's release looks at a step.
 pub const RELEASE_VISITS: u16 = 16;
-/// How many camera poses the proactive sweep keeps what the view needed
-/// (`Params::sweep_keep_poses`; Laurent, 2026-11-24: the decider's timers
-/// count camera poses, not seconds). A pose is a step: one camera handed
-/// to the decider. 300 is the five seconds this horizon was in time at
-/// the rate the viewers decide: a viewer sends its camera every frame and
-/// the geometry server steps on each (the arrivals between two frames add
-/// steps of their own), 60 a second on a 60 Hz display — the simulation's
-/// step too. Five seconds was measured (P4.1 (b)): ten kept so much of a
-/// settled headset's recent past between the watermarks that its preloads
-/// could not load, and a 20° flick found ground covered eight levels up;
-/// at two and five it is covered within three, and the five-minute soak's
-/// waits are the same at 0, 2 and 5 seconds (0, 120 and 300 poses).
-pub const SWEEP_KEEP_POSES: u32 = 300;
 /// An over-need gap weighs half an under-need one.
 pub const FINER_GAP: u16 = 500;
 /// The margin between levels, ‰: 15 %, the traversal's deadband before it
@@ -385,14 +372,6 @@ pub struct Params {
     /// copies the sweep passes over before it leaves the rest to the next
     /// step (`sweep`): the bound of a frame's proactive releases.
     pub release_visits: u16,
-    /// How many camera poses what the view stopped showing is not counted
-    /// as a preload (`Mark::Lately`): the envelope does not let it go and
-    /// no likelier preload replaces it meanwhile. It was the proactive
-    /// sweep's horizon too (Laurent, 2026-11-24); the sweep now keeps what
-    /// the camera can reach (`claim`, `reach` — a law of the scene,
-    /// 2026-11-30) and counts no poses. This is the decider's last count
-    /// of poses: the reach's mark replaces it.
-    pub sweep_keep_poses: u32,
     /// The reachable floor's gap `G`, levels (§2.2 b of
     /// `docs/explorations/budget-preload-by-expected-value.md`): the
     /// synthetic pose the host lists beyond the present view wants, around
@@ -503,7 +482,6 @@ impl Specification {
                 headroom_permille: HEADROOM,
                 floor_value_permille: FLOOR_VALUE,
                 release_visits: RELEASE_VISITS,
-                sweep_keep_poses: SWEEP_KEEP_POSES,
                 reach_gap_levels: REACH_GAP,
                 finer_gap_permille: FINER_GAP,
                 compress: COMPRESS,
@@ -560,7 +538,6 @@ impl Specification {
                 headroom_permille: HEADROOM,
                 floor_value_permille: FLOOR_VALUE,
                 release_visits: RELEASE_VISITS,
-                sweep_keep_poses: SWEEP_KEEP_POSES,
                 reach_gap_levels: REACH_GAP,
                 finer_gap_permille: FINER_GAP,
                 compress: COMPRESS,
@@ -621,7 +598,6 @@ impl Specification {
                 headroom_permille: HEADROOM,
                 floor_value_permille: FLOOR_VALUE,
                 release_visits: RELEASE_VISITS,
-                sweep_keep_poses: SWEEP_KEEP_POSES,
                 reach_gap_levels: REACH_GAP,
                 finer_gap_permille: FINER_GAP,
                 compress: COMPRESS,
@@ -728,7 +704,6 @@ impl Specification {
             ("headroom", u64::from(p.headroom_permille), 500),
             ("floor_value", u64::from(p.floor_value_permille), 1_000),
             ("release_visits", u64::from(p.release_visits), 4_096),
-            ("sweep_keep_poses", u64::from(p.sweep_keep_poses), 36_000),
             ("reach_gap", u64::from(p.reach_gap_levels), 8),
             ("finer_gap", u64::from(p.finer_gap_permille), 1_000),
             (
@@ -790,7 +765,7 @@ impl Specification {
              &restore_decoded_ms={}&restore_stored_ms={}&restore_http_cache_ms={}\
              &restore_remote_ms={}&headroom={}&floor_value={}\
              &release_visits={}&reach_gap={}&finer_gap={}\
-             &sweep_keep_poses={}&compress_p={}&compress_decisions={}&compress_still_poses={}&compress_visits={}\
+             &compress_p={}&compress_decisions={}&compress_still_poses={}&compress_visits={}\
              &compress_flight_tiles={}&level_margin={}&envelope_fall={}",
             self.kind.label(),
             p.margin_permille,
@@ -809,7 +784,6 @@ impl Specification {
             p.release_visits,
             p.reach_gap_levels,
             p.finer_gap_permille,
-            p.sweep_keep_poses,
             p.compress.probability_permille,
             p.compress.decisions,
             p.compress.still_poses,
@@ -871,7 +845,6 @@ impl Specification {
                 "headroom" => p.headroom_permille = n16,
                 "floor_value" => p.floor_value_permille = n16,
                 "release_visits" => p.release_visits = n16,
-                "sweep_keep_poses" => p.sweep_keep_poses = n32,
                 "reach_gap" => p.reach_gap_levels = n16,
                 "finer_gap" => p.finer_gap_permille = n16,
                 "compress_p" => p.compress.probability_permille = n16,

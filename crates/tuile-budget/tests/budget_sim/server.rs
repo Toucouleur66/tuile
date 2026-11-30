@@ -24,6 +24,12 @@ use super::world::{
 /// `max_visits / AHEAD_VISITS_DIVISOR`).
 const REACHABLE_VISITS: u32 = 50_000 / 4;
 
+/// How many idle steps in a row are a rest ([`Sim::run_to_rest`]): seven
+/// seconds of the simulation's steps — longer than the slowest of its
+/// networks takes to answer a load and than a failed one waits before its
+/// retry, so that nothing the view asked for is still on its way.
+const REST_STEPS: usize = 420;
+
 /// One pose ahead ([`Sim::ahead`]): the camera, when it is due, how
 /// likely (thousandths), and its angular spread (radians).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -652,27 +658,32 @@ impl Sim {
         });
     }
 
-    /// The camera's reach this step (`tuile_budget::Reach`), with the
-    /// numbers the reachable floor is listed with; none for a
-    /// specification that does not speculate.
-    fn reach_of<'a>(&self, need: &NeedSet, cam: Camera, views: &'a [View]) -> Option<SimReach<'a>> {
+    /// The camera's reach this step (`NeedSet::reach`), by the numbers the
+    /// reachable floor is listed with; nothing for a specification that
+    /// does not speculate, or while the view draws no ground.
+    fn reach_of(&self, need: &NeedSet, cam: Camera, views: &[View]) -> Vec<TileId> {
         if !self.budget.specification().kind.speculates() {
-            return None;
+            return Vec::new();
         }
-        let need_level = need
-            .drawn
-            .iter()
-            .map(|(t, _)| *t)
-            .filter(|t| !super::world::is_city(*t))
-            .map(|t| t.terrain_coord().0)
-            .max()?;
+        let finest = |city: bool| {
+            need.drawn
+                .iter()
+                .map(|(t, _)| *t)
+                .filter(|t| super::world::is_city(*t) == city)
+                .map(|t| t.terrain_coord().0)
+                .max()
+        };
+        let Some(need_level) = finest(false) else {
+            return Vec::new();
+        };
         let landing = self.budget.restore_costs().remote;
-        Some(SimReach {
+        super::world::reach(
             views,
-            tau: super::world::TAU * self.sse_scale,
-            reach_m: 3.0 * cam.h.max(1.0) * landing.0 as f64 / 1e6,
+            super::world::TAU * self.sse_scale,
+            3.0 * cam.h.max(1.0) * landing.0 as f64 / 1e6,
             need_level,
-        })
+            finest(true),
+        )
     }
 
     fn pinned(&self) -> u32 {
@@ -746,6 +757,8 @@ impl Sim {
         if self.no_preloads {
             need.candidates.clear();
         }
+        // What the camera can reach, by the reachable floor's own numbers.
+        need.reach = self.reach_of(&need, cam, &views);
         // The first step reads the whole need; every later one what changed
         // since the step before (built outside what is timed and counted).
         let input = match &self.need_last {
@@ -759,13 +772,6 @@ impl Sim {
             None => FrameInput::new(self.frame, self.now, &need),
         }
         .with_presence(&self.net.store);
-        // What the camera can reach, by the reachable floor's own numbers:
-        // asked by the budget of a copy whose place is about to be taken.
-        let reach = self.reach_of(&need, cam, &views);
-        let input = match &reach {
-            Some(r) => input.with_reach(r),
-            None => input,
-        };
         self.step_events = self.fed - self.fed_at_decide;
         self.fed_at_decide = self.fed;
         // The budget's call alone is timed and counted, into the last
@@ -811,7 +817,7 @@ impl Sim {
             acks = self.execute(old, self.frame - self.profile.lag as u64);
         }
         self.check(&need, &d, &views);
-        self.check_sweep(&need, &d, reach.as_ref());
+        self.check_sweep(&need, &d);
         for (r, g) in &d.cancel {
             self.net.cancel(*r, *g);
         }
@@ -1039,11 +1045,10 @@ impl Sim {
 
     /// I19 (Laurent, 2026-11-24, by the scene since 2026-11-30): the
     /// proactive sweep never takes a mesh the need lists this step, nor
-    /// one the camera can reach (`tuile_budget::Reach`). Meshes only: a
+    /// one the camera can reach (`NeedSet::reach`). Meshes only: a
     /// drape's tile listed says nothing of which of its levels is wanted.
-    fn check_sweep(&self, need: &NeedSet, d: &Decisions, reach: Option<&SimReach<'_>>) {
+    fn check_sweep(&self, need: &NeedSet, d: &Decisions) {
         use tuile_budget::score::{Reason, Side};
-        use tuile_budget::Reach;
         let listed: BTreeSet<TileId> = need
             .drawn
             .iter()
@@ -1059,7 +1064,7 @@ impl Sim {
             if e.side != Side::Evict || e.reason != Reason::Sweep {
                 continue;
             }
-            let reached = reach.is_some_and(|r| r.reaches(t));
+            let reached = need.reach.binary_search(&t).is_ok();
             if listed.contains(&t) || reached {
                 self.fail(&format!(
                     "I19: the sweep took {t:?}, {}",
@@ -1343,13 +1348,10 @@ impl Sim {
 
     /// Steps a still camera at `cam` until the budget is at rest, and
     /// returns when that rest began: nothing decided (the step's log is
-    /// `idle`) for longer than what the view stopped showing is kept out
-    /// of the preloads (`Params::sweep_keep_poses`) — within it, what is
-    /// asked ahead of the view may only be waiting for that room. Panics
-    /// when `most` seconds do not bring it.
+    /// `idle`) for `REST_STEPS`. Panics when `most` seconds do not bring
+    /// it.
     pub fn run_to_rest(&mut self, cam: Camera, most: f64) -> Micros {
-        let keep = self.budget.specification().params.sweep_keep_poses;
-        let quiet = keep as usize + 120;
+        let quiet = REST_STEPS;
         let end = self.now.plus(Micros((most * 1e6) as u64));
         loop {
             let idle = self.log.iter().rev().take_while(|l| l.idle).count();
@@ -1512,18 +1514,4 @@ fn i4_a_return_to_a_level_left_is_flapping() {
     // The same return after 10 s is not within the window.
     let late = [(s(0), (11, 12)), (s(2), (11, 11)), (s(13), (11, 12))];
     assert_eq!(flapping_of(&late), 0, "a return after 10 s counted");
-}
-
-/// The simulated host's answer to the budget's question of reach.
-struct SimReach<'a> {
-    views: &'a [View],
-    tau: f64,
-    reach_m: f64,
-    need_level: u32,
-}
-
-impl tuile_budget::Reach for SimReach<'_> {
-    fn reaches(&self, tile: TileId) -> bool {
-        super::world::reaches(self.views, self.tau, self.reach_m, self.need_level, tile)
-    }
 }

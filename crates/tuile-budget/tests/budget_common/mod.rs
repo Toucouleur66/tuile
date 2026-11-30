@@ -195,17 +195,9 @@ pub struct Rig {
     /// geometry server does, and a copy is returned.
     pub reuse: Option<Decisions>,
     /// The tiles the host says the camera can reach before a load started
-    /// now lands (`tuile_budget::Reach`): none unless a test lists them.
+    /// now lands: listed in every step's need (`NeedSet::reach`) when a test
+    /// names some, over what the need lists itself.
     pub reach: BTreeSet<TileId>,
-}
-
-/// The rig's host answering for the camera's reach: the tiles it listed.
-struct Within<'a>(&'a BTreeSet<TileId>);
-
-impl tuile_budget::Reach for Within<'_> {
-    fn reaches(&self, tile: TileId) -> bool {
-        self.0.contains(&tile)
-    }
 }
 
 impl Rig {
@@ -248,8 +240,17 @@ impl Rig {
     /// reads the whole need; every later one what changed since the step
     /// before, as the geometry server does.
     pub fn step(&mut self, need: &NeedSet) -> Decisions {
+        let within;
+        let need = if self.reach.is_empty() {
+            need
+        } else {
+            within = NeedSet {
+                reach: self.reach.iter().copied().collect(),
+                ..need.clone()
+            };
+            &within
+        };
         let mut delta = NeedDelta::new();
-        let reach = Within(&self.reach);
         let input = match &self.need_last {
             Some(last) => {
                 delta.diff(last, need);
@@ -257,8 +258,7 @@ impl Rig {
             }
             None => FrameInput::new(self.frame, self.now, need),
         }
-        .with_presence(&self.store)
-        .with_reach(&reach);
+        .with_presence(&self.store);
         let d = match &mut self.reuse {
             Some(out) => {
                 self.b.decide_into(input, out);

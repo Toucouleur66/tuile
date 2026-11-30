@@ -763,22 +763,43 @@ fn visit(
     }
 }
 
-/// Whether some pose within the camera's reach draws `id` at its own level
-/// (`tuile_budget::Reach`): the reachable floor's rule at no gap — the
-/// ground no finer than the present need (`need_level`) whose parent's
-/// error, at its distance shortened by `reach_m` from the eye it is worst
-/// from (any heading, any pitch), exceeds `tau`.
-pub fn reaches(views: &[View], tau: f64, reach_m: f64, need_level: u32, id: TileId) -> bool {
-    if is_city(id) || id.terrain_coord().0 > need_level {
-        return false;
+/// The camera's reach (`NeedSet::reach`): what some pose within it draws at
+/// its own level, by tile. The reachable floor's rule at no gap, with no
+/// bound of room, and for every source of the scene — the ground no finer
+/// than the present need (`need_level`), the city's tiles no finer than
+/// those the view draws (`city_level`; none while it draws none) — under
+/// every tile whose error, at its distance shortened by `reach_m` from the
+/// eye it is worst from (any heading, any pitch), exceeds its threshold.
+pub fn reach(
+    views: &[View],
+    tau: f64,
+    reach_m: f64,
+    need_level: u32,
+    city_level: Option<u32>,
+) -> Vec<TileId> {
+    let mut out = Vec::new();
+    let mut next = vec![tile(0, 0, 0)];
+    next.extend(city_level.map(|_| city_tile(0, 0, 0)));
+    while let Some(id) = next.pop() {
+        out.push(id);
+        let (finest, tau) = if is_city(id) {
+            (city_level.unwrap_or(0), tau * CITY_FACTOR)
+        } else {
+            (need_level, tau)
+        };
+        if id.terrain_coord().0 >= finest || !has_children(id) {
+            continue;
+        }
+        let refines = views.iter().any(|v| {
+            let d = (sight(v, id, 0.0).distance - reach_m).max(1.0);
+            sse(id, d, v.lens.focal()) > tau
+        });
+        if refines {
+            next.extend(children(id));
+        }
     }
-    let Some(p) = parent(id) else {
-        return true;
-    };
-    views.iter().any(|v| {
-        let d = (sight(v, p, 0.0).distance - reach_m).max(1.0);
-        sse(p, d, v.lens.focal()) > tau
-    })
+    out.sort_unstable();
+    out
 }
 
 /// The reachable floor's tiles (`docs/explorations/budget-preload-by-expected-value.md`

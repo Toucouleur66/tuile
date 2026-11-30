@@ -57,7 +57,7 @@ use super::priority::{score, PriorityKey, Quantised, Urgency};
 use super::score::{Reason, ScoreEvent, Side, Terms};
 use super::sorted::SortedMap;
 use super::state::{
-    Ahead, Arena, CpuCopy, EvictKey, Gpu, Held, Load, Mark, Rank, Slot, Spare, Transit,
+    Ahead, Arena, CpuCopy, EvictKey, Gpu, Held, Load, Mark, Rank, Scope, Slot, Spare, Transit,
 };
 use super::stats::{
     layer_index, level_index, prefetch_index, BudgetStats, CancelReason, EvictReason,
@@ -456,6 +456,8 @@ pub(super) struct Scratch {
     /// copies a swap found (`make_room_ahead`).
     swap_looks: PerClass<u32>,
     weaker: Vec<Slot>,
+    /// The GPU drapes of a tile whose reach changed (`mark_reach`).
+    reached: Vec<ResourceId>,
     /// The decoded tier's release: the decoded copies the need has just
     /// left, which no index files yet, and those a crossfade holds under
     /// its top, each sorted by key (`release_decoded`).
@@ -510,14 +512,15 @@ struct Walk {
 
 impl Walk {
     /// The next entry of a class `class` takes, holding one of `held` if
-    /// filed: the grouped ones are taken as they are, their holdings left to
-    /// the caller.
+    /// filed, among the filed ones of `scope`: the grouped ones are taken
+    /// as they are, their holdings left to the caller.
     fn next(
         &mut self,
         a: &Arena,
         grouped: &[(EvictKey, Slot)],
         class: impl Fn(Class) -> bool + Copy,
         held: &[Held],
+        scope: Scope,
     ) -> Option<(EvictKey, Slot)> {
         while grouped
             .get(self.next)
@@ -526,7 +529,7 @@ impl Walk {
             self.next += 1;
         }
         let g = grouped.get(self.next).copied();
-        let f = a.next_filed(self.after.as_ref(), class, held);
+        let f = a.next_filed(self.after.as_ref(), class, held, scope);
         match (f, g) {
             (Some(f), Some(g)) if g < f => {
                 self.next += 1;
@@ -975,6 +978,9 @@ impl Budget {
                     } else {
                         st.stale += 1;
                     }
+                    if self.arena.has_gpu(s) {
+                        self.landed_in_reach(s);
+                    }
                     if let Some(cost) = landed {
                         self.compress_admit(r, g, cost, actual);
                     }
@@ -1053,6 +1059,46 @@ impl Budget {
         }
         st.rejected_inputs = st.rejected_inputs.saturating_add(sat_u32(need.rejected()));
         st.work = st.work.saturating_add(named);
+        self.mark_reach(need);
+    }
+
+    /// The camera's reach on the copies the GPU holds (`Mark::Reach`): the
+    /// tiles that entered it or left it at this step mark their mesh and
+    /// their drapes there, or stop marking them. A copy that lands is
+    /// marked as it lands (`landed_in_reach`); a copy that leaves loses its
+    /// mark with it. The mark is all a walk reads of the reach
+    /// afterwards: what the reach keeps is in orders of its own, and costs
+    /// a step only when it changes.
+    fn mark_reach(&mut self, need: &NeedState) {
+        let moved = need.reached();
+        self.walk(moved.len());
+        let mut drapes = std::mem::take(&mut self.scratch.reached);
+        for &(t, within) in moved {
+            if let Some(s) = self.arena.find(ResourceId::Mesh(t)) {
+                self.arena.mark(s, Mark::Reach, within);
+            }
+            // Its drapes on the GPU, whatever their layer and level: a
+            // range of the arena's ordered index.
+            let lo = ResourceId::drape(t, LayerId(0), 0);
+            let hi = ResourceId::drape(t, LayerId(u16::MAX), u32::MAX);
+            drapes.clear();
+            drapes.extend(self.arena.gpu_drapes(lo..=hi));
+            self.walk(drapes.len());
+            for r in &drapes {
+                if let Some(s) = self.arena.find(*r) {
+                    self.arena.mark(s, Mark::Reach, within);
+                }
+            }
+        }
+        drapes.clear();
+        self.scratch.reached = drapes;
+    }
+
+    /// A copy of `s` landed on the GPU: it is within the camera's reach, or
+    /// not, as the need last listed its tile.
+    fn landed_in_reach(&mut self, s: Slot) {
+        let within = self.need.reach().contains_key(&self.arena.id(s).tile());
+        self.arena.mark(s, Mark::Reach, within);
     }
 
     /// Whether `tn` asks for drapes at its own levels this step, with
@@ -1349,7 +1395,7 @@ impl Budget {
         if wants.reaches(&r) {
             return Standing::Reach {
                 level: a.level(s),
-                listed: want.is_some(),
+                listed: want.map(|_| a.place(s).1),
             };
         }
         match want {
@@ -2379,7 +2425,7 @@ impl Budget {
         // wants: what may have changed read again (`downstream`).
         let taken = self.downstream(tiles, named, input.presence, &mut st);
         self.pass_done(1, &mut counted, &mut st);
-        let wants = taken.wants(input.reach);
+        let wants = taken.wants(need.reach());
         let coarsening = taken.coarsening();
         // 3b. The crossfade: the drapes the draw set stopped wearing stay
         // under the ones it wears, kept, while those fade in — before the
@@ -2583,20 +2629,9 @@ impl Budget {
         // too long asks for what finds no place: it is not started
         // (`EnvUse::admits`). A pressure, a retarget, a view that takes the
         // room move it by more than the margin, at the next step.
-        // PROTOTYPE: what is there of the reach and no pose lists holds
-        // its room; the list is cut to what it leaves.
-        let mut kept = PerClass::splat(Bytes::ZERO);
-        {
-            let mut walk = Walk::default();
-            while let Some((_, s)) = walk.next(&self.arena, &[], |_| true, &Held::GPU) {
-                if let Standing::Reach { listed: false, .. } = self.standing(s, wants) {
-                    let c = self.arena.class(s);
-                    let b = self.arena.gpu(s).map_or(Bytes::ZERO, |g| g.bytes);
-                    kept[c] = kept[c].plus(b);
-                }
-            }
-        }
-        let room = self.reach_room_now(kept);
+        // What is there of the reach and no pose lists holds its room
+        // (`Arena::kept_in_reach`): the list is cut to what it leaves.
+        let room = self.reach_room_now(self.arena.kept_in_reach());
         let held = u64::from(self.reach_room);
         let margin = held * u64::from(self.spec.params.margin_permille) / 1_000;
         if u64::from(room).saturating_add(margin) < held
@@ -3721,9 +3756,13 @@ impl Budget {
             return false;
         }
         let mut walk = Walk::default();
-        while let Some(((.., r), s)) =
-            walk.next(&self.arena, &room.grouped, |c| c == class, &Held::GPU)
-        {
+        while let Some(((.., r), s)) = walk.next(
+            &self.arena,
+            &room.grouped,
+            |c| c == class,
+            &Held::GPU,
+            Scope::Every,
+        ) {
             if self.ledger.gpu[class].plus(bytes) <= limit {
                 break;
             }
@@ -3781,12 +3820,20 @@ impl Budget {
         let mut gives = std::mem::take(&mut self.scratch.weaker);
         gives.clear();
         let mut found = Bytes::ZERO;
-        // What is free, in eviction order: the oldest first, so the walk
-        // ends at the recent past, which it passes over as the sweep does.
+        // What is free, in eviction order, the oldest first: of the filed
+        // copies, those out of the camera's reach — nothing wants a filed
+        // copy, so work ahead takes none of the others (`claim`) and the
+        // walk does not visit them.
         let mut law = self.sweep_law();
         let mut walk = Walk::default();
         while found < need {
-            let Some((_, s)) = walk.next(&self.arena, &[], |c| c == class, &Held::GPU) else {
+            let Some((_, s)) = walk.next(
+                &self.arena,
+                &[],
+                |c| c == class,
+                &Held::GPU,
+                Scope::Unreached,
+            ) else {
                 break;
             };
             st.work = st.work.saturating_add(1);
@@ -3827,6 +3874,31 @@ impl Budget {
                         break;
                     }
                     let Some(s) = a.find(r) else {
+                        continue;
+                    };
+                    if let Some(g) = a.gpu(s).filter(|_| self.takes(taker, s, wants)) {
+                        found = found.plus(g.bytes);
+                        gives.push(s);
+                    }
+                }
+            }
+            // Within the camera's reach, coverage before detail: a tile of
+            // the reach takes the place of the finer ones a pose lists
+            // there less likely than it by more than the margin (`claim`),
+            // the finest first (`Arena::next_in_reach`) — the first that
+            // is not finer ends the look.
+            if let Some(level) = within {
+                let mut after = None;
+                while found < need && looked < looks {
+                    let Some(k) = a.next_in_reach(class, after.as_ref()) else {
+                        break;
+                    };
+                    if k.0 .0 <= level {
+                        break;
+                    }
+                    after = Some(k);
+                    looked += 1;
+                    let Some(s) = a.find(k.1) else {
                         continue;
                     };
                     if let Some(g) = a.gpu(s).filter(|_| self.takes(taker, s, wants)) {
@@ -4488,8 +4560,11 @@ impl Budget {
                 false => None,
             };
             let grouped: &[_] = room.as_ref().map_or(&[], |r| &r.grouped);
+            let scope = law.scope();
             let mut walk = Walk::default();
-            while let Some((_, s)) = walk.next(&self.arena, grouped, |c| c == class, &Held::GPU) {
+            while let Some((_, s)) =
+                walk.next(&self.arena, grouped, |c| c == class, &Held::GPU, scope)
+            {
                 if self.settled().gpu[class] <= low {
                     break;
                 }
@@ -4532,9 +4607,13 @@ impl Budget {
                     None => self.take_room(wants, st),
                 };
                 let mut walk = Walk::default();
-                while let Some((_, s)) =
-                    walk.next(&self.arena, &all.grouped, |c| c == class, &Held::GPU)
-                {
+                while let Some((_, s)) = walk.next(
+                    &self.arena,
+                    &all.grouped,
+                    |c| c == class,
+                    &Held::GPU,
+                    Scope::Every,
+                ) {
                     if self.ledger.gpu[class] <= high {
                         break;
                     }
@@ -4693,7 +4772,7 @@ impl Budget {
             if self.ledger.decoded <= target {
                 return true;
             }
-            let Some((_, s)) = walk.next(&self.arena, left, |_| true, &[held]) else {
+            let Some((_, s)) = walk.next(&self.arena, left, |_| true, &[held], Scope::Every) else {
                 return false;
             };
             st.work = st.work.saturating_add(1);
@@ -4787,7 +4866,10 @@ impl Budget {
         let visits = self.spec.params.release_visits;
         let mut looked = 0u32;
         for _ in 0..visits {
-            let Some(e) = self.arena.next_filed(after.as_ref(), |_| true, &Held::GPU) else {
+            let Some(e) = self
+                .arena
+                .next_filed(after.as_ref(), |_| true, &Held::GPU, Scope::Every)
+            else {
                 break;
             };
             looked += 1;
@@ -4813,9 +4895,9 @@ impl Budget {
         let mut after: Option<(EvictKey, Slot)> = None;
         let mut low_cpu: Vec<Slot> = Vec::new();
         for _ in 0..visits {
-            let Some(e) = self
-                .arena
-                .next_filed(after.as_ref(), |_| true, &[Held::Cpu])
+            let Some(e) =
+                self.arena
+                    .next_filed(after.as_ref(), |_| true, &[Held::Cpu], Scope::Every)
             else {
                 break;
             };
@@ -4960,8 +5042,10 @@ impl Budget {
                 room = Some(self.take_room(wants, st));
             }
             let grouped: &[_] = room.as_ref().map_or(&[], |r| &r.grouped);
+            // The way back within the target takes the law's keepers too.
+            let scope = if lawful { law.scope() } else { Scope::Every };
             let mut walk = Walk::default();
-            while let Some((_, s)) = walk.next(&self.arena, grouped, member, &Held::GPU) {
+            while let Some((_, s)) = walk.next(&self.arena, grouped, member, &Held::GPU, scope) {
                 st.work = st.work.saturating_add(1);
                 if !candidate(self, s) {
                     continue;
@@ -5034,7 +5118,9 @@ impl Budget {
                 None => self.take_room(wants, st),
             };
             let mut walk = Walk::default();
-            while let Some((_, s)) = walk.next(&self.arena, &all.grouped, member, &Held::GPU) {
+            while let Some((_, s)) =
+                walk.next(&self.arena, &all.grouped, member, &Held::GPU, Scope::Every)
+            {
                 if Class::ALL.iter().all(|c| !short(&self.ledger, *c)) {
                     break;
                 }
@@ -5252,7 +5338,9 @@ impl Budget {
         grouped.dedup();
         let mut out = super::Released::default();
         let mut walk = Walk::default();
-        while let Some(((.., r), s)) = walk.next(&self.arena, &grouped, |_| true, &Held::ALL) {
+        while let Some(((.., r), s)) =
+            walk.next(&self.arena, &grouped, |_| true, &Held::ALL, Scope::Every)
+        {
             if total(&self.ledger) <= target && self.ledger.decoded <= target {
                 break;
             }

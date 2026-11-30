@@ -247,6 +247,7 @@ impl Observer for BudgetTopics {
                 "reachable": m.reachable_tiles.get(),
                 "room": m.reach_room_tiles.get(),
                 "gap_milli": m.reach_gap_milli.get(),
+                "within_reach": m.within_reach_tiles.get(),
             },
             "levels": {
                 "gpu_tiles": s.levels.gpu_tiles.0,

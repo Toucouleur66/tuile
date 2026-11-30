@@ -363,6 +363,10 @@ pub fn describe() {
         "tuile_reach_gap_levels",
         "Levels under its need a reachable pose may find the ground at."
     );
+    describe_gauge!(
+        "tuile_within_reach_tiles",
+        "Tiles the camera can reach at their own level: kept on the GPU once the view leaves them."
+    );
     describe_gauge!("tuile_gaps", "Ground drawn by nothing. Zero on a globe.");
     describe_gauge!(
         "tuile_terrain_offline",
@@ -620,6 +624,7 @@ pub fn publish(m: &Metrics) {
     gauge!("tuile_reachable_tiles").set(m.reachable_tiles.get() as f64);
     gauge!("tuile_reach_room_tiles").set(m.reach_room_tiles.get() as f64);
     gauge!("tuile_reach_gap_levels").set(m.reach_gap_milli.get() as f64 / 1_000.0);
+    gauge!("tuile_within_reach_tiles").set(m.within_reach_tiles.get() as f64);
     gauge!("tuile_gaps").set(m.gaps.get() as f64);
     gauge!("tuile_terrain_offline").set(m.terrain_offline.get() as f64);
     gauge!("tuile_imagery_offline").set(m.imagery_offline.get() as f64);

@@ -648,6 +648,7 @@ mod requests {
             blockers: vec![(b, need(b))],
             candidates: vec![(g, posed(need(g)))],
             ancestors: vec![(a, need(a))],
+            reach: vec![],
         };
         let mut order = Vec::new();
         for _ in 0..8 {
@@ -680,6 +681,7 @@ mod requests {
             blockers: vec![(a, need(a))],
             ancestors: vec![(a, need(a))],
             candidates: vec![],
+            reach: vec![],
         };
         let d = r.step(&need);
         assert_eq!(d.start.len(), 1, "{RED}");
@@ -1793,6 +1795,91 @@ mod protection {
     fn a_copy_out_of_the_cameras_reach_is_swept_however_recently() {
         let held = swept_after(false, Micros(1_000), 0);
         assert_eq!(held, Bytes(MESH.0 * 8), "{RED}");
+    }
+
+    /// A crossing's first step — its two loads start, their room is made
+    /// ahead — with `kept` meshes of a row the camera can still reach held
+    /// from before, then three of a row it cannot, needed after them: the
+    /// step's decisions, the GPU meshes after it, and the sweep's work.
+    fn crossing_behind(kept: u64) -> (Decisions, Bytes, u32) {
+        let mut r = Rig::new(small(kept + 5));
+        let row = |y: u64, n: u64| (0..n).map(|x| t(6, x, y)).collect::<Vec<_>>();
+        r.reach = row(0, kept).into_iter().collect();
+        r.settle(&drawn(&row(0, kept)), 200);
+        r.settle(&drawn(&row(1, 3)), 30);
+        r.settle(&drawn(&row(2, 2)), 30);
+        assert_eq!(
+            r.b.ledger().gpu[Class::TerrainMesh],
+            Bytes(MESH.0 * (kept + 5)),
+            "the class sits at its target"
+        );
+        let d = r.step(&drawn(&row(3, 2)));
+        let pass = tuile_budget::stats::WORK_PASSES
+            .iter()
+            .position(|p| *p == "evict")
+            .expect("the sweep's pass");
+        let work = d.stats.work_by_pass[pass];
+        (d, r.b.ledger().gpu[Class::TerrainMesh], work)
+    }
+
+    /// C3: what the camera can reach is not on the sweep's path. A free
+    /// copy needed after twenty-five kept ones — later in the order — goes
+    /// for the crossing's room at the step that asks for it, none of the
+    /// kept ones does, and the sweep's work is the same behind twenty-five
+    /// kept copies or sixty (the release under the floor value looks at
+    /// `release_visits` filed copies a step, 16, whatever is held: the same
+    /// in both). Red with the kept copies walked and passed over: the walk
+    /// stops on them (`release_visits`) and the free copy stays.
+    #[test]
+    fn the_sweep_reaches_a_free_copy_behind_what_the_reach_keeps() {
+        let row1: Vec<ResourceId> = (0..3).map(|x| mesh(t(6, x, 1))).collect();
+        let (d, held, work) = crossing_behind(25);
+        assert_eq!(held, Bytes(MESH.0 * 28), "{RED}: the room of two meshes");
+        assert_eq!(d.evict.len(), 2, "{RED}");
+        assert!(
+            d.evict.iter().all(|e| row1.contains(e)),
+            "{RED}: a copy within reach went: {:?}",
+            d.evict
+        );
+        let (_, more, work_more) = crossing_behind(60);
+        assert_eq!(more, Bytes(MESH.0 * 63), "{RED}");
+        assert_eq!(
+            work, work_more,
+            "{RED}: the sweep's work grew with what is kept"
+        );
+    }
+
+    /// C3: the reach is followed as it changes. A row the view left, out
+    /// of the camera's reach, is kept from the step the host lists it, and
+    /// swept again for a crossing's room from the step it no longer does.
+    #[test]
+    fn a_copy_is_kept_from_the_step_its_tile_enters_the_reach_and_no_longer() {
+        let mut r = Rig::new(small(10));
+        let row = |y: u64, n: u64| (0..n).map(|x| t(4, x, y)).collect::<Vec<_>>();
+        let held = |r: &Rig| r.b.ledger().gpu[Class::TerrainMesh];
+        r.settle(&drawn(&row(0, 9)), 30);
+        r.settle(&drawn(&row(1, 2)), 30);
+        assert_eq!(held(&r), Bytes(MESH.0 * 10), "{RED}");
+        // Row 0 enters the reach, its copies long on the GPU.
+        r.reach = row(0, 9).into_iter().collect();
+        r.step(&drawn(&row(1, 2)));
+        let d = r.step(&drawn(&row(2, 2)));
+        assert!(
+            d.evict.is_empty(),
+            "{RED}: within reach, swept: {:?}",
+            d.evict
+        );
+        assert_eq!(held(&r), Bytes(MESH.0 * 10), "{RED}");
+        r.settle(&drawn(&row(2, 2)), 30);
+        // It leaves the reach: free, and swept for the next crossing's room.
+        r.reach.clear();
+        r.step(&drawn(&row(2, 2)));
+        let d = r.step(&drawn(&row(3, 2)));
+        assert!(
+            d.evict.iter().any(|e| row(0, 9).contains(&e.tile())),
+            "{RED}: out of reach, kept"
+        );
+        assert_eq!(held(&r), Bytes(MESH.0 * 8), "{RED}");
     }
 
     /// C9, I2: eviction outpaces admission: after every step, what is not

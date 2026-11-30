@@ -462,11 +462,57 @@ pub fn reachable_floor(
     tau: f64,
     r: &Reachable,
 ) -> (Vec<TileId>, bool, f64) {
+    listed_within(tree, view, tau, r, &|t| {
+        tree.mesh_class(t).is_ground().then_some(r.need_level)
+    })
+}
+
+/// The camera's reach ([`tuile_budget::NeedSet::reach`]): what some pose
+/// within the envelope — the eye carried `reach_m` over the ground, any
+/// heading, any pitch — draws at its own level, of every source of the
+/// scene the view draws. The reachable floor's rule at no gap and with no
+/// bound of room, each source refined no finer than the present view
+/// draws it (`finest`, by tile; `None`: a source the view draws nothing
+/// of, not listed) — a zoom in is the forecast's. The pinned floor is not
+/// listed: it is always there.
+///
+/// Returns the tiles, a tile after its ancestors, and whether the bound on
+/// visits cut the walk (then nothing is to be used of it).
+pub fn within_reach(
+    tree: &dyn TileTree,
+    view: &ViewState,
+    tau: f64,
+    reach_m: f64,
+    floor_level: Option<u32>,
+    max_visits: u32,
+    finest: &dyn Fn(TileId) -> Option<u32>,
+) -> (Vec<TileId>, bool) {
+    let whole = Reachable {
+        gap_levels: 0,
+        reach_m,
+        need_level: 0,
+        floor_level,
+        max_visits,
+        max_tiles: u32::MAX,
+    };
+    let (tiles, cut, _) = listed_within(tree, view, tau, &whole, finest);
+    (tiles, cut)
+}
+
+/// The walk of [`reachable_floor`] and [`within_reach`]: the tiles of the
+/// sources `finest` lists, each no finer than the level it gives.
+fn listed_within(
+    tree: &dyn TileTree,
+    view: &ViewState,
+    tau: f64,
+    r: &Reachable,
+    finest: &dyn Fn(TileId) -> Option<u32>,
+) -> (Vec<TileId>, bool, f64) {
     let mut out = Vec::new();
     let mut heap: std::collections::BinaryHeap<Next> = tree
         .roots()
         .into_iter()
-        .filter(|t| tree.mesh_class(*t).is_ground())
+        .filter(|t| finest(*t).is_some())
         .map(|t| Next {
             key: f64::INFINITY,
             level: tree.level(t),
@@ -489,7 +535,9 @@ pub fn reachable_floor(
             return (Vec::new(), true, gap);
         }
         let props = tree.properties(t);
-        if props.has_content && r.floor_level.is_none_or(|p| level > p) {
+        // The pinned floor is the ground's: always there, not listed.
+        let pinned = tree.mesh_class(t).is_ground() && r.floor_level.is_some_and(|p| level <= p);
+        if props.has_content && !pinned {
             if out.len() >= room {
                 // Every tile left is listed under no larger a gap.
                 gap = key.log2().clamp(gap, 31.0);
@@ -497,7 +545,7 @@ pub fn reachable_floor(
             }
             out.push(t);
         }
-        if level >= r.need_level || (props.has_content && !tree.can_refine(t)) {
+        if finest(t).is_none_or(|n| level >= n) || (props.has_content && !tree.can_refine(t)) {
             continue;
         }
         let d = (props.bounding_volume.distance_to_point(eye) - r.reach_m).max(SSE_NEAR_DEPTH);
@@ -508,7 +556,7 @@ pub fn reachable_floor(
             heap.extend(
                 tree.children(t)
                     .into_iter()
-                    .filter(|c| tree.mesh_class(*c).is_ground())
+                    .filter(|c| finest(*c).is_some())
                     .map(|c| Next {
                         key,
                         level: tree.level(c),
@@ -693,6 +741,112 @@ mod tests {
         let mid = gap_in(((gap2.len() + gap3.len()) / 2) as u32);
         assert!((2.0..=3.0).contains(&mid), "{mid} levels");
         assert!(gap_in((gap3.len() / 2) as u32) >= 3.0);
+    }
+
+    /// [`Plane`] twice: the ground, and a tileset of its own source (tag 1,
+    /// its meshes 3D Tiles') laid over it.
+    struct Scene;
+
+    fn tileset(t: TileId) -> TileId {
+        t.with_tag(1)
+    }
+
+    impl TileTree for Scene {
+        fn roots(&self) -> Vec<TileId> {
+            vec![id(0, 0, 0), tileset(id(0, 0, 0))]
+        }
+        fn children(&self, t: TileId) -> Vec<TileId> {
+            let children = Plane.children(t.payload());
+            children.into_iter().map(|c| c.with_tag(t.tag())).collect()
+        }
+        fn parent(&self, t: TileId) -> Option<TileId> {
+            Plane.parent(t.payload()).map(|p| p.with_tag(t.tag()))
+        }
+        fn level(&self, t: TileId) -> u32 {
+            Plane.level(t.payload())
+        }
+        fn properties(&self, t: TileId) -> crate::source::TileProperties {
+            Plane.properties(t.payload())
+        }
+        fn mesh_class(&self, t: TileId) -> crate::budget::Class {
+            match t.tag() {
+                0 => crate::budget::Class::TerrainMesh,
+                _ => crate::budget::Class::Tiles3dMesh,
+            }
+        }
+    }
+
+    /// The camera's reach lists every source the view draws, each no finer
+    /// than the view draws it: the ground as the reachable floor's rule
+    /// lists it at no gap; a tileset beside it, its coarse tiles too (the
+    /// pinned floor is the ground's); and nothing of a source the view
+    /// draws nothing of. Red with the ground alone walked, with the floor
+    /// held against every source, and with one level for all of them.
+    #[test]
+    fn the_reach_lists_every_source_the_view_draws() {
+        let set =
+            |v: Vec<TileId>| -> std::collections::BTreeSet<TileId> { v.into_iter().collect() };
+        let reach = |city: Option<u32>| {
+            let (tiles, cut) = within_reach(
+                &Scene,
+                &above(2_000.0),
+                2.0,
+                6_000.0,
+                Some(2),
+                1_000_000,
+                &|t| match t.tag() {
+                    0 => Some(14),
+                    _ => city,
+                },
+            );
+            assert!(!cut);
+            set(tiles)
+        };
+        let ground = set(reachable_floor(
+            &Plane,
+            &above(2_000.0),
+            2.0,
+            &Reachable {
+                gap_levels: 0,
+                reach_m: 6_000.0,
+                need_level: 14,
+                floor_level: Some(2),
+                max_visits: 1_000_000,
+                max_tiles: u32::MAX,
+            },
+        )
+        .0);
+        assert!(!ground.is_empty());
+        assert_eq!(
+            reach(None),
+            ground,
+            "the ground alone, as its floor lists it"
+        );
+        let both = reach(Some(9));
+        let (of_ground, of_city): (Vec<TileId>, Vec<TileId>) =
+            both.iter().copied().partition(|t| t.tag() == 0);
+        assert_eq!(set(of_ground), ground, "the ground is listed as before");
+        let levels: Vec<u32> = of_city.iter().map(|t| coord(t.payload()).0).collect();
+        assert_eq!(levels.iter().min(), Some(&0), "the tileset from its root");
+        assert_eq!(
+            levels.iter().max(),
+            Some(&9),
+            "no finer than the view draws it"
+        );
+        // What the same poses draw of it: the ground's own tiles of those
+        // levels, the pinned ones too.
+        for t in &of_city {
+            let l = coord(t.payload()).0;
+            assert!(
+                l <= 2 || ground.contains(&t.payload()),
+                "{t:?} out of the reach"
+            );
+        }
+        assert_eq!(
+            of_city.iter().filter(|t| coord(t.payload()).0 > 2).count(),
+            ground.iter().filter(|t| coord(**t).0 <= 9).count(),
+            "every tile of the reach, of both sources"
+        );
     }
 
     /// The reachable floor (D8): above the pinned floor and never finer

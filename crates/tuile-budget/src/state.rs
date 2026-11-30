@@ -193,7 +193,7 @@ const CHAIN: u16 = 1 << 10;
 const ACTIVE: u16 = 1 << 11;
 const FLOOR_SET: u16 = 1 << 12;
 const WANTED: u16 = 1 << 13;
-const LATELY: u16 = 1 << 14;
+const REACH: u16 = 1 << 14;
 
 /// The sets a step keeps from one step to the next, as marks on the slots
 /// of their members: what protects a resource, and what the view wanted.
@@ -212,11 +212,13 @@ pub(super) enum Mark {
     FloorSet,
     /// Wanted or drawn at the last step (`Budget::wanted_last`).
     Wanted,
-    /// Shown — drawn, or in a swap — within the sweep's horizon, and no
-    /// longer: the view's own until the horizon passes, whatever wants it
-    /// now (`Budget::shown_moved`). Neither the envelope nor a preload
-    /// takes its place meanwhile.
-    Lately,
+    /// A copy on the GPU whose tile is within the camera's reach, as the
+    /// need lists it (`NeedSet::reach`, `Budget::mark_reach`): put when the
+    /// copy lands or its tile enters the reach, taken off when its tile
+    /// leaves it, and gone with the copy. What carries it is kept apart in
+    /// the orders eviction reads ([`Scope`], `held_reach`): no walk passes
+    /// over it to find what it may take.
+    Reach,
 }
 
 impl Mark {
@@ -228,7 +230,7 @@ impl Mark {
             Mark::Active => ACTIVE,
             Mark::FloorSet => FLOOR_SET,
             Mark::Wanted => WANTED,
-            Mark::Lately => LATELY,
+            Mark::Reach => REACH,
         }
     }
 }
@@ -286,6 +288,17 @@ pub(crate) enum Held {
     Cpu,
 }
 
+/// Which filed copies a walk of the eviction order visits, by the camera's
+/// reach ([`Mark::Reach`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scope {
+    /// Those out of the camera's reach: all a proactive release and work
+    /// ahead of the view may take of what nothing wants (`claim`).
+    Unreached,
+    /// Every one: the present need's work, the way back within the target.
+    Every,
+}
+
 impl Held {
     /// Those with a GPU copy: what eviction walks.
     pub const GPU: [Held; 2] = [Held::Both, Held::Gpu];
@@ -311,13 +324,18 @@ struct Group {
     slots: Vec<Slot>,
 }
 
+/// One `T` by copies held, by class, for the filed resources out of the
+/// camera's reach then for those within it ([`Scope`]).
+type Filed<T> = [PerClass<[T; 3]>; 2];
+
 /// The eviction order, kept up to date (see the module documentation).
 #[derive(Debug)]
 struct EvictIndex {
-    /// The filed resources, by class and copies held, each set ordered by
-    /// `(EvictKey, Slot)`: the standard library's ordered set, no
-    /// structure of our own.
-    filed: PerClass<[BTreeSet<(EvictKey, Slot)>; 3]>,
+    /// The filed resources, those out of the camera's reach then those
+    /// within it ([`Mark::Reach`]), by class and copies held, each set
+    /// ordered by `(EvictKey, Slot)`: the standard library's ordered set,
+    /// no structure of our own.
+    filed: Filed<BTreeSet<(EvictKey, Slot)>>,
     /// By class, the GPU bytes of the filed resources outside the floor:
     /// none of them was needed this step, so all of them can be evicted.
     idle: PerClass<Bytes>,
@@ -334,7 +352,7 @@ struct EvictIndex {
 impl Default for EvictIndex {
     fn default() -> Self {
         EvictIndex {
-            filed: PerClass::default(),
+            filed: Default::default(),
             idle: PerClass::splat(Bytes::ZERO),
             cur: Group::default(),
             prev: Group::default(),
@@ -470,20 +488,29 @@ pub(super) enum Spare {
     Present = 3,
 }
 
+/// The place of a GPU copy wanted ahead of the view within the camera's
+/// reach among its class's: finer first, then its resource — coverage
+/// before detail there (`claim`).
+pub(super) type ReachKey = (Reverse<u32>, ResourceId);
+
 /// Where a slot is in the orders kept of what the view wants: among the
-/// GPU copies wanted ahead, among the decoded copies.
+/// GPU copies wanted ahead — out of the camera's reach, or within it —
+/// among the decoded copies.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Places {
     held: Option<(Ahead, AheadKey)>,
+    reach: Option<ReachKey>,
     spare: Option<(Spare, EvictKey)>,
 }
 
 /// What a slot adds to the arena's tallies of decoded bytes that give way
-/// to no preload and of GPU copies held ahead of the view.
+/// to no preload, of GPU copies held ahead of the view and of those the
+/// camera's reach alone keeps.
 #[derive(Clone, Copy)]
 struct Tally {
     firm: Bytes,
     ahead: Option<Bytes>,
+    kept: Bytes,
     places: Places,
 }
 
@@ -624,6 +651,17 @@ pub(super) struct Arena {
     /// decoded tier releases of them, first to last. `held_upkeep`: the
     /// entries moved in both since the step last took the count.
     held_ahead: PerClass<[BTreeSet<AheadKey>; 2]>,
+    /// Those wanted ahead of the view within the camera's reach
+    /// ([`Mark::Reach`]), by class, the finer first
+    /// ([`Arena::next_in_reach`]): the envelope lets none of them go, and
+    /// of work ahead only a coarser tile of the reach takes one's place
+    /// (`claim`) — it finds the finest at the head, without a look at the
+    /// others. In neither order of `held_ahead`.
+    held_reach: PerClass<BTreeSet<ReachKey>>,
+    /// By class, the GPU bytes the camera's reach alone keeps: of the
+    /// copies within it that nothing wants and nothing protects
+    /// ([`Arena::kept_in_reach`]).
+    kept: PerClass<Bytes>,
     spares: [BTreeSet<EvictKey>; 4],
     held_upkeep: u64,
     /// The GPU copies by class, layer and content epoch: whether any is of
@@ -708,6 +746,8 @@ impl Default for Arena {
             ahead: PerClass::splat(Bytes::ZERO),
             ahead_tiles: PerClass::splat(0),
             held_ahead: PerClass::default(),
+            held_reach: PerClass::default(),
+            kept: PerClass::splat(Bytes::ZERO),
             spares: Default::default(),
             held_upkeep: 0,
             gpu_epochs: BTreeMap::new(),
@@ -927,8 +967,8 @@ impl Arena {
         }
         self.load.rekey(to);
         self.ranks.rekey(to);
-        for c in Class::ALL {
-            for set in &mut self.evict.filed[c] {
+        for (w, c) in [0, 1].into_iter().flat_map(|w| Class::ALL.map(|c| (w, c))) {
+            for set in &mut self.evict.filed[w][c] {
                 moved += set.len() as u64;
                 *set = std::mem::take(set)
                     .into_iter()
@@ -1356,10 +1396,12 @@ impl Arena {
             return 0;
         }
         let mut filed: Vec<Slot> = Vec::new();
-        for c in Class::ALL {
-            for h in Held::ALL {
-                filed.extend(self.evict.filed[c][h.i()].iter().map(|(_, s)| *s));
-                self.evict.filed[c][h.i()].clear();
+        for sets in &mut self.evict.filed {
+            for c in Class::ALL {
+                for set in &mut sets[c] {
+                    filed.extend(set.iter().map(|(_, s)| *s));
+                    set.clear();
+                }
             }
         }
         let spares: Vec<ResourceId> = self
@@ -1372,7 +1414,8 @@ impl Arena {
         for &s in &filed {
             let (k, class, h) = (self.node_key(s.0), self.class(s), self.held(s));
             if let Some(h) = h {
-                self.evict.filed[class][h.i()].insert(k);
+                let w = self.within(s);
+                self.evict.filed[w][class][h.i()].insert(k);
             }
         }
         for &r in &spares {
@@ -1432,8 +1475,14 @@ impl Arena {
         }
     }
 
-    /// Takes a filed `s` out of the index, before its copies or its key
-    /// change.
+    /// Which of the index's two halves files `s`: 1 within the camera's
+    /// reach, 0 out of it.
+    fn within(&self, s: Slot) -> usize {
+        usize::from(self.has(s, REACH))
+    }
+
+    /// Takes a filed `s` out of the index, before its copies, its key or
+    /// its reach change.
     fn unfile(&mut self, s: Slot) {
         if self.grouped(s) {
             return;
@@ -1442,8 +1491,9 @@ impl Arena {
             return;
         };
         let (k, class, idle) = (self.node_key(s.0), self.class(s), self.idle_bytes(s, h));
+        let w = self.within(s);
         let e = &mut self.evict;
-        let was = e.filed[class][h.i()].remove(&k);
+        let was = e.filed[w][class][h.i()].remove(&k);
         debug_assert!(was, "a filed slot is in the index");
         e.idle[class] = e.idle[class].minus(idle);
     }
@@ -1457,8 +1507,9 @@ impl Arena {
             return;
         };
         let (k, class, idle) = (self.node_key(s.0), self.class(s), self.idle_bytes(s, h));
+        let w = self.within(s);
         let e = &mut self.evict;
-        e.filed[class][h.i()].insert(k);
+        e.filed[w][class][h.i()].insert(k);
         e.idle[class] = e.idle[class].plus(idle);
     }
 
@@ -1468,26 +1519,35 @@ impl Arena {
     }
 
     /// The first filed resource after `after` in the eviction order, of a
-    /// class `class` takes, holding one of `held`.
+    /// class `class` takes, holding one of `held`, among those of `scope`:
+    /// a walk of those out of the camera's reach costs nothing for what is
+    /// kept within it.
     pub fn next_filed(
         &self,
         after: Option<&(EvictKey, Slot)>,
         class: impl Fn(Class) -> bool,
         held: &[Held],
+        scope: Scope,
     ) -> Option<(EvictKey, Slot)> {
+        let halves = match scope {
+            Scope::Unreached => &self.evict.filed[..1],
+            Scope::Every => &self.evict.filed[..],
+        };
         let mut best: Option<(EvictKey, Slot)> = None;
-        for c in Class::ALL.into_iter().filter(|c| class(*c)) {
-            for h in held {
-                let set = &self.evict.filed[c][h.i()];
-                let n = match after {
-                    Some(a) => set
-                        .range((std::ops::Bound::Excluded(a), std::ops::Bound::Unbounded))
-                        .next(),
-                    None => set.first(),
-                }
-                .copied();
-                if let Some(n) = n.filter(|n| best.as_ref().is_none_or(|b| n < b)) {
-                    best = Some(n);
+        for sets in halves {
+            for c in Class::ALL.into_iter().filter(|c| class(*c)) {
+                for h in held {
+                    let set = &sets[c][h.i()];
+                    let n = match after {
+                        Some(a) => set
+                            .range((std::ops::Bound::Excluded(a), std::ops::Bound::Unbounded))
+                            .next(),
+                        None => set.first(),
+                    }
+                    .copied();
+                    if let Some(n) = n.filter(|n| best.as_ref().is_none_or(|b| n < b)) {
+                        best = Some(n);
+                    }
                 }
             }
         }
@@ -1517,7 +1577,7 @@ impl Arena {
             return false;
         }
         let mut idle = PerClass::splat(Bytes::ZERO);
-        let mut want: PerClass<[Vec<(EvictKey, Slot)>; 3]> = PerClass::default();
+        let mut want: Filed<Vec<(EvictKey, Slot)>> = Default::default();
         for s in self.iter() {
             let class = self.class(s);
             if self.grouped(s) {
@@ -1525,15 +1585,17 @@ impl Arena {
                     return false;
                 }
             } else if let Some(h) = self.held(s) {
-                want[class][h.i()].push(self.node_key(s.0));
+                want[self.within(s)][class][h.i()].push(self.node_key(s.0));
                 idle[class] = idle[class].plus(self.idle_bytes(s, h));
             }
         }
-        for c in Class::ALL {
-            for h in Held::ALL {
-                want[c][h.i()].sort_unstable();
-                if !self.evict.filed[c][h.i()].iter().eq(want[c][h.i()].iter()) {
-                    return false;
+        for (kept, found) in self.evict.filed.iter().zip(&mut want) {
+            for c in Class::ALL {
+                for h in Held::ALL {
+                    found[c][h.i()].sort_unstable();
+                    if !kept[c][h.i()].iter().eq(found[c][h.i()].iter()) {
+                        return false;
+                    }
                 }
             }
         }
@@ -1548,6 +1610,8 @@ impl Arena {
         let mut ahead = PerClass::splat(Bytes::ZERO);
         let mut ahead_tiles = PerClass::splat(0u32);
         let mut held_ahead: PerClass<[Vec<AheadKey>; 2]> = PerClass::default();
+        let mut held_reach: PerClass<Vec<ReachKey>> = PerClass::default();
+        let mut kept = PerClass::splat(Bytes::ZERO);
         let mut spares: [Vec<EvictKey>; 4] = Default::default();
         let mut epochs: BTreeMap<(Class, Option<LayerId>, u64), u32> = BTreeMap::new();
         let mut gpu_tiles = PerClass::splat([0u32; LEVELS]);
@@ -1564,9 +1628,17 @@ impl Arena {
                 ahead[c] = ahead[c].plus(b);
                 ahead_tiles[c] += 1;
             }
+            kept[c] = kept[c].plus(self.kept_bytes(s));
+            // The reach is a GPU copy's.
+            if self.has(s, REACH) && !self.has(s, GPU) {
+                return false;
+            }
             let places = self.places(s);
             if let Some((kind, k)) = places.held {
                 held_ahead[c][kind as usize].push(k);
+            }
+            if let Some(k) = places.reach {
+                held_reach[c].push(k);
             }
             if let Some((kind, k)) = places.spare {
                 spares[kind as usize].push(k);
@@ -1592,6 +1664,10 @@ impl Arena {
                     return false;
                 }
             }
+            held_reach[c].sort_unstable();
+            if !self.held_reach[c].iter().eq(held_reach[c].iter()) {
+                return false;
+            }
         }
         for (kept, found) in self.spares.iter().zip(&mut spares) {
             found.sort_unstable();
@@ -1602,6 +1678,7 @@ impl Arena {
         if firm != self.firm
             || ahead != self.ahead
             || ahead_tiles != self.ahead_tiles
+            || kept != self.kept
             || gpu_tiles != self.gpu_tiles_by_level
             || layer_tiles != self.gpu_layer_tiles
             || layer_bytes != self.gpu_layer_bytes
@@ -1730,14 +1807,24 @@ impl Arena {
         self.has(s, m.bit())
     }
 
-    /// Puts `m` on `s`, or takes it off; the protected bytes follow.
+    /// Puts `m` on `s`, or takes it off; the protected bytes, the tallies
+    /// and the orders follow. The reach is a GPU copy's
+    /// ([`Mark::Reach`]): put on nothing else, and it moves a filed copy
+    /// to the index's other half.
     pub fn mark(&mut self, s: Slot, m: Mark, on: bool) {
+        let on = on && (m != Mark::Reach || self.has(s, GPU));
         if self.has(s, m.bit()) == on {
             return;
         }
         let before = self.protection_bytes(s);
         let tally = self.tally(s);
+        if m == Mark::Reach {
+            self.unfile(s);
+        }
         self.set(s, m.bit(), on);
+        if m == Mark::Reach {
+            self.file(s);
+        }
         self.reprotect(s, before);
         self.retally(s, tally);
     }
@@ -1801,22 +1888,24 @@ impl Arena {
     }
 
     /// Where `s` is in the orders kept of what the view wants
-    /// (`held_ahead`, `spares`). Among the GPU copies wanted ahead: held
-    /// ahead (`ahead_of`), for a reason that is not the present view's,
-    /// and not shown lately ([`Mark::Lately`]) — what the view showed
-    /// within the sweep's horizon is its own, not a preload.
+    /// (`held_ahead`, `held_reach`, `spares`). Among the GPU copies wanted
+    /// ahead: held ahead (`ahead_of`), for a reason that is not the
+    /// present view's — out of the camera's reach by its probability of
+    /// use, within it ([`Mark::Reach`]) by its level.
     /// Among the decoded copies: outside transit, of what the view is
     /// shown or wants.
     fn places(&self, s: Slot) -> Places {
         let f = self.flags[s.i()];
         let o = self.order[s.i()];
         let ahead = self.wanted_ahead_as(s);
-        let held = match (self.ahead_of(s), ahead) {
-            (Some(_), Some(kind)) if f & LATELY == 0 => {
-                Some((kind, (o.prob, Reverse(o.level()), self.id[s.i()])))
-            }
-            _ => None,
-        };
+        let wanted_ahead = self.ahead_of(s).and(ahead);
+        let within = f & REACH != 0;
+        let held = wanted_ahead
+            .filter(|_| !within)
+            .map(|kind| (kind, (o.prob, Reverse(o.level()), self.id[s.i()])));
+        let reach = wanted_ahead
+            .filter(|_| within)
+            .map(|_| (Reverse(o.level()), self.id[s.i()]));
         let spare = if f & CPU == 0 || f & TRANSIT != 0 {
             None
         } else if f & GPU != 0 && f & (DRAWN | SWAP) != 0 {
@@ -1832,6 +1921,7 @@ impl Arena {
         };
         Places {
             held,
+            reach,
             spare: spare.map(|kind| (kind, self.standing_key(s))),
         }
     }
@@ -1847,6 +1937,17 @@ impl Arena {
             }
             if let Some((kind, k)) = after.held {
                 self.held_ahead[c][kind as usize].insert(k);
+                self.held_upkeep += 1;
+            }
+        }
+        if after.reach != before.reach {
+            let c = self.class(s);
+            if let Some(k) = before.reach {
+                self.held_reach[c].remove(&k);
+                self.held_upkeep += 1;
+            }
+            if let Some(k) = after.reach {
+                self.held_reach[c].insert(k);
                 self.held_upkeep += 1;
             }
         }
@@ -1923,12 +2024,50 @@ impl Arena {
             .copied()
     }
 
+    /// The GPU copy wanted ahead of the view within the camera's reach
+    /// that comes after `after` — the first, after none — among those of
+    /// `class`, the finer first, then its resource.
+    pub fn next_in_reach(&self, class: Class, after: Option<&ReachKey>) -> Option<ReachKey> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let set = &self.held_reach[class];
+        match after {
+            Some(a) => set.range((Excluded(a), Unbounded)).next(),
+            None => set.first(),
+        }
+        .copied()
+    }
+
+    /// The GPU bytes `s` holds that the camera's reach alone keeps: within
+    /// it ([`Mark::Reach`]), wanted by nothing, protected by nothing and
+    /// not of the floor.
+    fn kept_bytes(&self, s: Slot) -> Bytes {
+        let f = self.flags[s.i()];
+        if f & GPU != 0
+            && f & REACH != 0
+            && f & WANTED == 0
+            && !self.is_floor(s)
+            && self.protection_bytes(s) == Bytes::ZERO
+        {
+            self.gpu[s.i()].bytes
+        } else {
+            Bytes::ZERO
+        }
+    }
+
+    /// By class, the GPU bytes the camera's reach alone keeps
+    /// (`kept_bytes`), summed: the room they hold is not the reachable
+    /// floor's to ask for again.
+    pub fn kept_in_reach(&self) -> PerClass<Bytes> {
+        self.kept
+    }
+
     /// What `s` adds to the tallies kept beside the protected bytes, read
     /// before a change of what it holds or of its marks.
     fn tally(&self, s: Slot) -> Tally {
         Tally {
             firm: self.firm_bytes(s),
             ahead: self.ahead_of(s),
+            kept: self.kept_bytes(s),
             places: self.places(s),
         }
     }
@@ -1948,6 +2087,11 @@ impl Arena {
                 self.ahead[c] = self.ahead[c].plus(b);
                 self.ahead_tiles[c] += 1;
             }
+        }
+        let kept = self.kept_bytes(s);
+        if kept != before.kept {
+            let c = self.class(s);
+            self.kept[c] = self.kept[c].minus(before.kept).plus(kept);
         }
         self.replace(s, before.places);
     }
@@ -2389,6 +2533,8 @@ impl Arena {
         self.gpu_by_level[class][at] = self.gpu_by_level[class][at].minus(g.bytes);
         self.gpu_tiles_by_level[class][at] = self.gpu_tiles_by_level[class][at].saturating_sub(1);
         self.set(s, GPU, false);
+        // The reach is the copy's: it goes with it.
+        self.set(s, REACH, false);
         self.count_epoch(s, g.epoch, false);
         if let r @ ResourceId::Drape { layer, .. } = self.id(s) {
             self.gpu_drapes.remove(&r);
@@ -2574,7 +2720,7 @@ mod tests {
     fn filed(a: &Arena, class: Class, held: &[Held]) -> Vec<ResourceId> {
         let mut out = Vec::new();
         let mut after = None;
-        while let Some(n) = a.next_filed(after.as_ref(), |c| c == class, held) {
+        while let Some(n) = a.next_filed(after.as_ref(), |c| c == class, held, Scope::Every) {
             out.push(n.0 .3);
             after = Some(n);
         }
@@ -2858,7 +3004,7 @@ mod tests {
         let filed_before: Vec<ResourceId> = {
             let mut out = Vec::new();
             let mut after = None;
-            while let Some(e) = a.next_filed(after.as_ref(), |_| true, &Held::ALL) {
+            while let Some(e) = a.next_filed(after.as_ref(), |_| true, &Held::ALL, Scope::Every) {
                 out.push(e.0 .3);
                 after = Some(e);
             }
@@ -2911,7 +3057,7 @@ mod tests {
         let filed_after: Vec<ResourceId> = {
             let mut out = Vec::new();
             let mut after = None;
-            while let Some(e) = a.next_filed(after.as_ref(), |_| true, &Held::ALL) {
+            while let Some(e) = a.next_filed(after.as_ref(), |_| true, &Held::ALL, Scope::Every) {
                 out.push(e.0 .3);
                 after = Some(e);
             }
@@ -2973,7 +3119,7 @@ mod tests {
         let walked: Vec<_> = {
             let mut out = Vec::new();
             let mut after = None;
-            while let Some(e) = a.next_filed(after.as_ref(), |_| true, &Held::GPU) {
+            while let Some(e) = a.next_filed(after.as_ref(), |_| true, &Held::GPU, Scope::Every) {
                 out.push(e);
                 after = Some(e);
             }

@@ -35,16 +35,20 @@
 //!
 //! The walk it bounds: the copies needed at the step's time or the step
 //! before (the grouped ones) are the present need's or what it has just
-//! left, the sweep's a step or two later; it walks the filed copies alone.
-//! And it passes over at most the specification's `release_visits` copies
-//! the law keeps before it leaves the rest to the next step — a still
-//! view's step does not grow with what it holds.
+//! left, the sweep's a step or two later; it walks the filed copies alone,
+//! and of those only the ones out of the camera's reach (`Scope`): what the
+//! reach keeps carries a mark and is filed apart, so the walk neither
+//! visits it nor stops on it, however much of it there is. Of what it does
+//! visit, it passes over at most the specification's `release_visits`
+//! copies the law keeps before it leaves the rest to the next step — a
+//! still view's step does not grow with what it holds.
 //!
 //! Not bound by it: a memory signal (the sweep is then the answer to the
 //! system's demand, reason `pressure`), the way back within the target, and
 //! I2's pass (the unprotected bytes fit in the target), laws of their own.
 
 use super::claim::Taker;
+use super::state::Scope;
 
 /// The sweep's verdict on a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +84,17 @@ impl SweepLaw {
     /// step before: only when the law does not bind.
     pub(super) fn walks_grouped(&self) -> bool {
         !self.binds
+    }
+
+    /// The filed copies its walk visits: while the law binds, those out of
+    /// the camera's reach — it takes none of the others (`claim`), and
+    /// pays nothing to pass over them; under a memory signal, every one.
+    pub(super) fn scope(&self) -> Scope {
+        if self.binds {
+            Scope::Unreached
+        } else {
+            Scope::Every
+        }
     }
 
     /// What the sweep takes as (`claim`): the proactive sweep while the
@@ -122,6 +137,12 @@ mod tests {
     fn only_a_memory_signal_walks_the_copies_of_the_step_before() {
         assert!(!SweepLaw::new(16, true).walks_grouped());
         assert!(SweepLaw::new(16, false).walks_grouped());
+    }
+
+    #[test]
+    fn only_a_memory_signal_walks_what_the_camera_can_reach() {
+        assert_eq!(SweepLaw::new(16, true).scope(), Scope::Unreached);
+        assert_eq!(SweepLaw::new(16, false).scope(), Scope::Every);
     }
 
     #[test]

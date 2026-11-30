@@ -433,12 +433,6 @@ pub(super) struct Downstream {
     fresh: Vec<ResourceId>,
     /// The newest group's leavers, while no touch moved the time on.
     pub(super) leavers: Vec<Slot>,
-    /// The resources the view stopped showing within the sweep's horizon
-    /// (`Mark::Lately`): the step each was last shown at, and the same in
-    /// the order they stopped — an entry of the queue that is no longer
-    /// its resource's step is passed over.
-    lately_at: SortedMap<ResourceId, u64>,
-    lately: VecDeque<(u64, ResourceId)>,
     /// Whether this step's time is the newest group's.
     advanced: bool,
     /// This step plays a time that went back (`state::Arena::regress`).
@@ -624,8 +618,9 @@ impl StepLists {
 pub(super) struct Wants<'a> {
     tiles: &'a SortedMap<ByTile, Want>,
     refresh: &'a SortedMap<ByTile, Want>,
-    /// What the camera can reach this step (`reach`).
-    reach: &'a dyn super::reach::Reach,
+    /// What the camera can reach this step: the need's list
+    /// ([`NeedSet::reach`](crate::NeedSet::reach)).
+    reach: &'a Set<TileId>,
 }
 
 impl<'a> Wants<'a> {
@@ -640,7 +635,7 @@ impl<'a> Wants<'a> {
 
     /// Whether the camera can reach `r`'s tile this step (`reach`).
     pub fn reaches(&self, r: &ResourceId) -> bool {
-        self.reach.reaches(r.tile())
+        self.reach.contains_key(&r.tile())
     }
 
     /// Every want, the tiles' then the refreshes', each by tile.
@@ -664,7 +659,7 @@ pub(super) struct Taken {
 }
 
 impl Taken {
-    pub fn wants<'a>(&'a self, reach: &'a dyn super::reach::Reach) -> Wants<'a> {
+    pub fn wants<'a>(&'a self, reach: &'a Set<TileId>) -> Wants<'a> {
         Wants {
             tiles: &self.wants,
             refresh: &self.refresh,
@@ -1851,9 +1846,7 @@ impl Budget {
         if old.is_some() != new.is_some() {
             let on = new.is_some();
             if let Some(s) = self.arena.find(m) {
-                let was = self.shows(s);
                 self.arena.mark(s, Mark::Drawn, on);
-                self.shown_moved(s, was);
             }
             l.drawn.push(m);
         }
@@ -1883,9 +1876,7 @@ impl Budget {
             );
             if (before > 0) != (after > 0) {
                 if let Some(s) = self.arena.find(r) {
-                    let was = self.shows(s);
                     self.arena.mark(s, Mark::Drawn, after > 0);
-                    self.shown_moved(s, was);
                 }
                 l.drawn.push(r);
             }
@@ -2443,62 +2434,6 @@ impl Budget {
         }
     }
 
-    /// Whether the view shows `s`: drawn, or the drawable half of a swap it
-    /// waits on.
-    fn shows(&self, s: Slot) -> bool {
-        self.arena.marked(s, Mark::Drawn) || self.arena.marked(s, Mark::Swap)
-    }
-
-    /// The drawn and swap marks of `s` were set; it was shown or not
-    /// (`was`). What the view stops showing is its own for the sweep's
-    /// horizon yet (`Mark::Lately`) — the old draw set stays while the new
-    /// one comes in, whatever wants it meanwhile: an ancestor's drape or a
-    /// pose's candidate drawn a step ago is not a preload the envelope
-    /// lets go (E3) or another preload replaces. The present need still
-    /// takes its place when it has none, and so does a class over its
-    /// target.
-    fn shown_moved(&mut self, s: Slot, was: bool) {
-        let is = self.shows(s);
-        if was == is {
-            return;
-        }
-        let r = self.arena.id(s);
-        self.walk(1);
-        if is {
-            if self.down.lately_at.remove(&r).is_some() {
-                self.arena.mark(s, Mark::Lately, false);
-            }
-        } else if self.spec.params.sweep_keep_poses > 0 {
-            self.down.lately_at.insert(r, self.steps);
-            self.down.lately.push_back((self.steps, r));
-            self.arena.mark(s, Mark::Lately, true);
-        }
-    }
-
-    /// The horizon passes for what the view stopped showing
-    /// `sweep_keep_poses` steps ago: at most the specification's
-    /// `release_visits` a step, the oldest first — a view that changed
-    /// whole does not hand a whole draw set back on one step.
-    fn shown_lately_passes(&mut self) {
-        let keep = u64::from(self.spec.params.sweep_keep_poses);
-        let mut left = self.spec.params.release_visits;
-        while let Some(&(at, r)) = self.down.lately.front() {
-            if left == 0 || at.saturating_add(keep) > self.steps {
-                break;
-            }
-            self.down.lately.pop_front();
-            self.walk(1);
-            if self.down.lately_at.get(&r) != Some(&at) {
-                continue;
-            }
-            left -= 1;
-            self.down.lately_at.remove(&r);
-            if let Some(s) = self.arena.find(r) {
-                self.arena.mark(s, Mark::Lately, false);
-            }
-        }
-    }
-
     /// The mark (step 4): each resource whose want, drawn mark or slot
     /// changed — or whose tile's distance may have — is marked needed now,
     /// or unneeded since when; the swap and chain marks follow the wants
@@ -2511,7 +2446,6 @@ impl Budget {
         named: &[Named],
         wants: Wants<'_>,
     ) {
-        self.shown_lately_passes();
         let mut l = std::mem::take(&mut self.down.step);
         l.marks.clear();
         add(&mut l.marks, l.wants.iter().copied());
@@ -2619,10 +2553,8 @@ impl Budget {
             };
             let u = wants.get(&r).map(|w| w.urgency);
             let (swap, chain) = swap_chain(r, self.arena.has_gpu(s), u);
-            let was = self.shows(s);
             self.arena.mark(s, Mark::Swap, swap);
             self.arena.mark(s, Mark::Chain, chain);
-            self.shown_moved(s, was);
         }
         // The newest group. Those that left the view since it last moved,
         // and still members, leave it.
@@ -3831,10 +3763,10 @@ impl Budget {
                 active,
                 "the active mark of {r:?}"
             );
-            assert!(
-                !a.marked(s, Mark::Lately)
-                    || (!self.shows(s) && self.down.lately_at.contains_key(&r)),
-                "{r:?}, marked shown lately, is not shown and its horizon is kept"
+            assert_eq!(
+                a.marked(s, Mark::Reach),
+                a.has_gpu(s) && wants.reaches(&r),
+                "the reach mark of {r:?} is its GPU copy's, its tile listed within reach"
             );
         }
     }
@@ -4067,10 +3999,11 @@ mod tests {
         }
         let tiles = SortedMap::default();
         let (t, r) = (SortedMap::default(), SortedMap::default());
+        let none = SortedMap::default();
         let wants = Wants {
             tiles: &t,
             refresh: &r,
-            reach: &crate::reach::NoReach,
+            reach: &none,
         };
         b.steps = 8;
         b.prune_tracked(now, &tiles, wants);
@@ -4137,10 +4070,11 @@ mod tests {
         let n = BACKOFF_KEEP_MAX;
         let tiles = SortedMap::default();
         let (t, r) = (SortedMap::default(), SortedMap::default());
+        let none = SortedMap::default();
         let wants = Wants {
             tiles: &t,
             refresh: &r,
-            reach: &crate::reach::NoReach,
+            reach: &none,
         };
         // Unneeded since one millisecond per slot ago: the lowest ids
         // longest.
@@ -4222,10 +4156,11 @@ mod tests {
             }
             let tiles = SortedMap::default();
             let (t, r) = (SortedMap::default(), SortedMap::default());
+            let none = SortedMap::default();
             let wants = Wants {
                 tiles: &t,
                 refresh: &r,
-                reach: &crate::reach::NoReach,
+                reach: &none,
             };
             b.steps = 8;
             b.prune_tracked(now, &tiles, wants);

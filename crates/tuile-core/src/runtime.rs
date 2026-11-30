@@ -491,6 +491,7 @@ impl Drop for Gone {
             &m.reachable_tiles,
             &m.reach_room_tiles,
             &m.reach_gap_milli,
+            &m.within_reach_tiles,
             &m.gaps,
             &m.resident_bytes,
             &m.imagery_bytes,
@@ -1171,6 +1172,9 @@ struct State {
     /// walked, whether that walk was cut at its bound, and its deadline
     /// (the time a load takes to land).
     reachable: (Vec<TileId>, bool, Micros),
+    /// The camera's reach, by tile, as last walked: what the need lists
+    /// within it ([`NeedSet::reach`]).
+    within_reach: Vec<TileId>,
     /// The loads' times to land, per tier, for the budget's `R`.
     measuring: Measuring,
     priming_reported: Option<Priming>,
@@ -1235,6 +1239,7 @@ impl State {
             floor: Vec::new(),
             floor_revision: None,
             reachable: (Vec::new(), false, Micros::ZERO),
+            within_reach: Vec::new(),
             measuring: Measuring::default(),
             priming_reported: None,
             frame: 0,
@@ -1670,6 +1675,7 @@ impl State {
             blockers: list(&blockers, views),
             ancestors: list(&ancestors, views),
             candidates: Vec::new(),
+            reach: self.within_reach.clone(),
         };
         // The poses beyond it, each its own wants, joined: a tile the
         // present view lists keeps its place and takes the uses; the rest
@@ -1907,6 +1913,16 @@ impl State {
     /// speculates and when no exact path is given (D6: a film is its
     /// calendar, nothing else). The predicted poses and an exact path's are
     /// the present pass's own ([`traverse_ahead`]).
+    ///
+    /// And the camera's reach ([`NeedSet::reach`]), by the same rule and the
+    /// same numbers at no gap and with no bound of room: what some pose of
+    /// the envelope draws at its own level, of every source the view draws
+    /// — the ground, a tileset — which keeps its place on the GPU once the
+    /// view has left it. Under the same conditions, but
+    /// that a walk which cannot say — cut at its bound, or under a view
+    /// that draws no ground to take the need's level from (the sky) —
+    /// leaves the reach as it was last known: what is unknown is not out of
+    /// reach.
     fn walk_the_reachable_floor(&mut self, tree: &dyn TileTree, config: &Config) {
         let bounded = Config {
             max_visits: config.max_visits / AHEAD_VISITS_DIVISOR,
@@ -1920,10 +1936,12 @@ impl State {
         let speculates = self.budget.specification().kind.speculates();
         let Some(present) = self.views.first().copied() else {
             self.reachable = (Vec::new(), false, Micros::ZERO);
+            self.within_reach.clear();
             return;
         };
         if !speculates || exact_path {
             self.reachable = (Vec::new(), false, Micros::ZERO);
+            self.within_reach.clear();
             return;
         }
         let need_level = self
@@ -1966,6 +1984,31 @@ impl State {
             m.traversals_truncated.inc();
         }
         self.reachable = (tiles, cut, landing);
+        // Every source the view draws, each no finer than it is drawn.
+        let mut finest: Vec<(u8, u32)> = Vec::new();
+        for (t, _) in &self.out.selected {
+            let (source, level) = (t.tag(), tree.level(*t));
+            match finest.iter_mut().find(|(s, _)| *s == source) {
+                Some((_, l)) => *l = (*l).max(level),
+                None => finest.push((source, level)),
+            }
+        }
+        let (mut within, cut) = crate::pose::within_reach(
+            tree,
+            &present,
+            tau,
+            reach_m,
+            r.floor_level,
+            r.max_visits,
+            &|t| finest.iter().find(|(s, _)| *s == t.tag()).map(|(_, l)| *l),
+        );
+        if cut {
+            m.traversals_truncated.inc();
+        } else {
+            within.sort_unstable();
+            self.within_reach = within;
+        }
+        m.within_reach_tiles.set(self.within_reach.len() as u64);
     }
 
     /// One step: traverse, list the need, decide once, execute.
@@ -3585,6 +3628,139 @@ mod tests {
         for r in &consumer.evicted {
             assert!(!drawn.contains(r), "{r:?} released while drawn");
         }
+    }
+
+    /// **The session lists what the camera can reach** (`NeedSet::reach`),
+    /// by the reachable floor's rule at no gap: the ground some pose within
+    /// a gesture draws at its own level, whatever the heading.
+    ///
+    /// From 120 m over the fixture, read as ground, the four leaves are the
+    /// need's level and all within reach. Turned towards one side, the
+    /// leaves of the other leave the need and stay within reach — it is
+    /// what keeps their copies for the turn back. Looking at the sky draws
+    /// no ground, which says nothing of the reach: it stands. From far
+    /// away the root alone is the need's level, and the reach is the root.
+    /// A film speculates on nothing and lists none.
+    ///
+    /// Red with the reach left out of the need (nothing listed), with the
+    /// reach emptied under a view that draws no ground, and with the
+    /// reachable floor's list (one level short, the leaves missing) taken
+    /// for it.
+    #[test]
+    fn the_session_lists_what_the_camera_can_reach() {
+        type Seen = Arc<Mutex<Vec<(Vec<TileId>, Vec<TileId>)>>>;
+        struct Watch(Seen);
+        impl BudgetObserver for Watch {
+            fn step(&mut self, s: &StepRecord<'_>) {
+                let drawn = s.need.drawn.iter().map(|(t, _)| *t).collect();
+                self.0
+                    .lock()
+                    .expect("seen")
+                    .push((drawn, s.need.reach.clone()));
+            }
+        }
+        let session = |budget: BudgetConfig, dir: &std::path::Path| {
+            let tileset = deep_tileset(dir);
+            let (root, leaves) = (tileset.root(), leaves_of(&tileset));
+            let arena = Arc::new(RwLock::new(tileset));
+            let tree: Box<dyn TileTree> = Box::new(AsGround(TilesetTree::new(Arc::clone(&arena))));
+            let loader: Arc<dyn TileLoader> =
+                Arc::new(TilesetLoader::new(arena, Arc::new(FsFetcher)));
+            let (stream, server) =
+                in_process_with(tree, loader, Config::default(), budget).expect("budget");
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let server = server.with_observer(Box::new(Watch(Arc::clone(&seen))));
+            (stream, Box::pin(server.run()), seen, root, leaves)
+        };
+        let from_above = |towards: glam::DVec3| {
+            ViewState::perspective(
+                dvec3(0.0, 0.0, 120.0),
+                towards.normalize(),
+                dvec3(0.0, 1.0, 0.0),
+                dvec2(1024.0, 768.0),
+                std::f64::consts::FRAC_PI_3,
+            )
+        };
+        let last = |seen: &Seen| seen.lock().expect("seen").last().cloned().expect("a step");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut stream, mut server, seen, root, leaves) = session(roomy(), dir.path());
+        let mut consumer = Consumer::default();
+        look(&stream, near_view(), 1);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        let (drawn, reach) = last(&seen);
+        assert!(
+            leaves.iter().all(|l| drawn.contains(l)),
+            "the leaves are the need's: {drawn:?}"
+        );
+        assert!(
+            leaves.iter().all(|l| reach.contains(l)) && reach.contains(&root),
+            "the need's own level is within reach: {reach:?}"
+        );
+        assert!(reach.windows(2).all(|w| w[0] < w[1]), "by tile, each once");
+
+        // Turned to one side: the other side's leaves leave the need, not
+        // the reach.
+        look(&stream, from_above(dvec3(1.0, 0.0, -1.0)), 2);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        let (drawn, reach) = last(&seen);
+        let left: Vec<TileId> = leaves
+            .iter()
+            .copied()
+            .filter(|l| !drawn.contains(l))
+            .collect();
+        assert!(
+            !left.is_empty() && left.len() < leaves.len(),
+            "the turn drops some leaves and keeps some: {drawn:?}"
+        );
+        assert!(
+            left.iter().all(|l| reach.contains(l)),
+            "a leaf the view turned from is out of reach: {reach:?}"
+        );
+
+        // The sky: no ground drawn, the reach as it was last known.
+        look(&stream, from_above(dvec3(0.0, 0.0, 1.0)), 3);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        let (drawn, sky) = last(&seen);
+        assert!(drawn.is_empty(), "ground drawn looking up: {drawn:?}");
+        assert_eq!(sky, reach, "a view of no ground emptied the reach");
+
+        // From higher up the leaves are still the need's, each a few pixels
+        // of error over the threshold: within reach at the need's own
+        // level, where a list one level coarser stops above them.
+        let higher = ViewState::perspective(
+            dvec3(0.0, 0.0, 1_500.0),
+            dvec3(0.0, 0.0, -1.0),
+            dvec3(0.0, 1.0, 0.0),
+            dvec2(1024.0, 768.0),
+            std::f64::consts::FRAC_PI_3,
+        );
+        look(&stream, higher, 4);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        let (drawn, reach) = last(&seen);
+        assert!(
+            leaves
+                .iter()
+                .all(|l| drawn.contains(l) && reach.contains(l)),
+            "the leaves drawn from higher up are within reach: {drawn:?} {reach:?}"
+        );
+
+        // From afar the root is the need's level: nothing finer is within
+        // reach.
+        look(&stream, far_view(), 5);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        assert_eq!(last(&seen).1, [root]);
+
+        // A film lists none.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut batch = BudgetConfig::batch();
+        batch.pinned_level = None;
+        let (mut stream, mut server, seen, ..) = session(batch, dir.path());
+        let mut consumer = Consumer::default();
+        look(&stream, near_view(), 1);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        let seen = seen.lock().expect("seen");
+        assert!(!seen.is_empty() && seen.iter().all(|(_, reach)| reach.is_empty()));
     }
 
     /// A tileset whose tiles are draped: each tile's drape is one imagery

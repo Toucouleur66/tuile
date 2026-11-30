@@ -7,7 +7,7 @@
 //! A copy on the GPU that the present need does not want keeps its place
 //! against everything ahead of the view for as long as the camera can
 //! reach it — some pose within the envelope of its fastest gesture draws
-//! its tile — and is free once it cannot (`claim`: the standing *recent*).
+//! its tile — and is free once it cannot (`claim`: the standing *reach*).
 //! The envelope is the reachable floor's
 //! (`docs/explorations/budget-preload-by-expected-value.md` §2.2 b): the
 //! eye carried as far as the fastest gesture takes it before a load started
@@ -19,28 +19,10 @@
 //! what it can reach for as long as it stays, and one that leaves lets go
 //! of what it leaves as it leaves it.
 //!
-//! The host answers, by the traversal's own refinement rule: the budget
-//! knows no geometry. It is asked only about a copy whose place something
-//! is about to take.
-
-use super::TileId;
-
-/// The camera's reach this step, asked by the budget of the host.
-///
-/// Must be deterministic for the budget's decisions to be: a function of
-/// the step's views and of the tree.
-pub trait Reach {
-    /// Whether some pose within the camera's reach draws `tile` at its own
-    /// level.
-    fn reaches(&self, tile: TileId) -> bool;
-}
-
-/// No reach known: nothing is kept for the camera's return.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoReach;
-
-impl Reach for NoReach {
-    fn reaches(&self, _: TileId) -> bool {
-        false
-    }
-}
+//! The host lists it in the need ([`NeedSet::reach`](crate::NeedSet::reach)),
+//! by the traversal's own refinement rule: the budget knows no geometry. It
+//! lists every source the view draws — the ground, a tileset — each no
+//! finer than the view draws it.
+//! Listed, it is an input of the step like the rest of the need — recorded
+//! with it, and changed from one step to the next by the tiles that entered
+//! it and those that left ([`NeedDelta`](crate::NeedDelta)).

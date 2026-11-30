@@ -37,9 +37,11 @@
 //!   turn, a pan or a tilt brings it back on screen sooner than the
 //!   network would. A law of the scene (Laurent, 2026-11-30): no count of
 //!   poses, no clock. No proactive release takes it. Of work ahead, only a
-//!   coarser tile of the same reach does, and only the place of a copy a
-//!   pose ahead lists — coverage before detail; what no pose lists (the
-//!   other heading, the past of a turn) nothing ahead takes.
+//!   coarser tile of the same reach does, likelier than it by more than
+//!   the margin as between any two works ahead, and only the place of a
+//!   copy a pose ahead lists — coverage before detail, and no exchange
+//!   that the next step would undo; what no pose lists (the other heading,
+//!   the past of a turn) nothing ahead takes.
 //! - **free**: nothing wants it and the camera cannot reach it.
 //!
 //! A memory signal is not a taker of its own: the sweep then takes as the
@@ -69,12 +71,12 @@ pub(super) enum Standing {
     },
     /// Not wanted by the present need and within the camera's reach
     /// (`reach`), at this level; `listed`: a pose ahead wants it (the
-    /// reachable floor's own).
+    /// reachable floor's own), at this probability of use.
     Reach {
         /// Its level.
         level: u32,
-        /// Wanted ahead of the view.
-        listed: bool,
+        /// Its probability of use, wanted ahead of the view.
+        listed: Option<u32>,
     },
     /// Nothing wants it, and the camera cannot reach it.
     Free,
@@ -104,19 +106,22 @@ pub(super) enum Taker {
 /// The law: whether `taker` may take the place of a copy of `standing`,
 /// the margin between two works ahead being `margin_permille`.
 pub(super) fn takes(taker: Taker, standing: Standing, margin_permille: u32) -> bool {
+    // Likelier than what is held by more than the margin (law 7).
+    let likelier = |prob: u32, held: u32| {
+        u64::from(held) * (1_000 + u64::from(margin_permille)) < u64::from(prob) * 1_000
+    };
     match (taker, standing) {
         (_, Standing::Fixed) => false,
         (Taker::Fit, _) => true,
         (Taker::Present(work), Standing::Present(held)) => held > work,
         (Taker::Present(_), _) => true,
-        (Taker::Ahead { prob, .. }, Standing::Ahead { prob: held, .. }) => {
-            u64::from(held) * (1_000 + u64::from(margin_permille)) < u64::from(prob) * 1_000
-        }
+        (Taker::Ahead { prob, .. }, Standing::Ahead { prob: held, .. }) => likelier(prob, held),
         (Taker::Ahead { .. }, Standing::Free) => true,
         // Within the reach, coverage before detail: the coarser takes
-        // the finer's place, never the reverse.
-        (Taker::Ahead { within, .. }, Standing::Reach { level, listed }) => {
-            listed && within.is_some_and(|l| l < level)
+        // the finer's place, never the reverse — and, as between any two
+        // works ahead, only the likelier by more than the margin.
+        (Taker::Ahead { prob, within }, Standing::Reach { level, listed }) => {
+            within.is_some_and(|l| l < level) && listed.is_some_and(|held| likelier(prob, held))
         }
         (Taker::Ahead { .. }, Standing::Present(_)) => false,
         (Taker::Envelope, Standing::Ahead { chain, .. }) => !chain,
@@ -148,7 +153,7 @@ mod tests {
             },
             Standing::Reach {
                 level: 9,
-                listed: false,
+                listed: None,
             },
             Standing::Free,
         ]
@@ -237,16 +242,14 @@ mod tests {
     fn within_the_reach_the_coarser_takes_a_listed_finer_ones_place() {
         let r = Standing::Reach {
             level: 9,
-            listed: false,
+            listed: None,
         };
         let floor = Standing::Reach {
             level: 9,
-            listed: true,
+            listed: Some(P),
         };
-        let ahead = |within| Taker::Ahead {
-            prob: u32::MAX,
-            within,
-        };
+        let likely = |prob, within| Taker::Ahead { prob, within };
+        let ahead = |within| likely(u32::MAX, within);
         for within in [None, Some(8), Some(9), Some(10)] {
             assert!(!takes(ahead(within), r, 0), "{within:?}");
         }
@@ -256,6 +259,13 @@ mod tests {
         assert!(takes(ahead(Some(8)), floor, 0));
         assert!(!takes(ahead(Some(9)), floor, 0));
         assert!(!takes(ahead(Some(10)), floor, 0));
+        // And only the likelier by more than the margin, as between any
+        // two works ahead: an exchange of equals would be undone the next
+        // step.
+        assert!(!takes(likely(P, Some(8)), floor, 0));
+        assert!(takes(likely(P + 1, Some(8)), floor, 0));
+        assert!(!takes(likely(P + P / 20, Some(8)), floor, MARGIN));
+        assert!(takes(likely(2 * P, Some(8)), floor, MARGIN));
         for held in [r, floor] {
             assert!(!takes(Taker::Envelope, held, 0));
             assert!(!takes(Taker::Sweep, held, 0));

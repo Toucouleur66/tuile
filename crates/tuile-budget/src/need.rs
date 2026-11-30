@@ -34,6 +34,21 @@ pub struct NeedSet {
     /// ([`Need::uses`]), fused by the score; none is ever drawn, protected
     /// or allowed to delay the present view's lists.
     pub candidates: Vec<(TileId, Need)>,
+    /// The camera's reach: every ground tile some pose draws at its own
+    /// level, among the poses the camera's fastest gesture brings it to
+    /// before a load started now would land — any heading, any pitch —
+    /// whether the present view lists the tile or not. The host lists it by
+    /// the traversal's own refinement rule; the budget knows no geometry.
+    ///
+    /// It asks for nothing: no tile is loaded for being listed here. A copy
+    /// already on the GPU that the need no longer wants keeps its place
+    /// against everything ahead of the view while its tile is listed, and
+    /// is free once it is not (`claim`). A law of the scene: nothing in it
+    /// counts steps, poses or seconds.
+    ///
+    /// Each tile once, in any order; a list sorted by tile is read without
+    /// being sorted again.
+    pub reach: Vec<TileId>,
 }
 
 impl NeedSet {
@@ -42,12 +57,13 @@ impl NeedSet {
         NeedSet::default()
     }
 
-    /// How many entries it lists, every list counted.
+    /// How many entries it lists, every list counted. The reach is not a
+    /// list of entries.
     pub fn len(&self) -> usize {
         self.drawn.len() + self.blockers.len() + self.ancestors.len() + self.candidates.len()
     }
 
-    /// Whether it lists nothing.
+    /// Whether it lists no entry.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -163,6 +179,11 @@ impl Membership {
 /// records nothing (a tile goes by [`NeedDelta::leave`]); a tile that left
 /// and was not there stays away, one that "changed" and was not there
 /// enters.
+///
+/// The camera's reach ([`NeedSet::reach`]) changes beside the entries, tile
+/// by tile too: those that entered it and those that left it
+/// ([`NeedDelta::enter_reach`], [`NeedDelta::leave_reach`]). A tile named
+/// by both is within the reach.
 #[derive(Default)]
 pub struct NeedDelta {
     /// The entries of the tiles that entered: the first `entered_len` of
@@ -174,8 +195,14 @@ pub struct NeedDelta {
     changed: Vec<(TileId, Membership, Need)>,
     changed_len: usize,
     left: Vec<TileId>,
+    /// The tiles that entered the camera's reach.
+    reached: Vec<TileId>,
+    /// The tiles that left it.
+    unreached: Vec<TileId>,
     /// `diff`'s buffers: each need's entries grouped by tile.
     grouped: (Grouped, Grouped),
+    /// `diff`'s buffers: each need's reach, by tile.
+    reaches: (Vec<TileId>, Vec<TileId>),
 }
 
 /// A need's entries grouped by tile: each entry's tile and its place
@@ -190,7 +217,10 @@ impl Clone for NeedDelta {
             changed: self.changed().to_vec(),
             changed_len: self.changed_len,
             left: self.left.clone(),
+            reached: self.reached.clone(),
+            unreached: self.unreached.clone(),
             grouped: Default::default(),
+            reaches: Default::default(),
         }
     }
 }
@@ -201,14 +231,31 @@ impl std::fmt::Debug for NeedDelta {
             .field("entered", &self.entered())
             .field("changed", &self.changed())
             .field("left", &self.left)
+            .field("reached", &self.reached)
+            .field("unreached", &self.unreached)
             .finish()
     }
 }
 
-/// What a delta says: its three lists.
+/// What a delta says: its lists.
 impl PartialEq for NeedDelta {
     fn eq(&self, o: &Self) -> bool {
-        self.entered() == o.entered() && self.changed() == o.changed() && self.left == o.left
+        self.entered() == o.entered()
+            && self.changed() == o.changed()
+            && self.left == o.left
+            && self.reached == o.reached
+            && self.unreached == o.unreached
+    }
+}
+
+/// `tiles` by tile, each once, into `out` (its buffer kept): copied as it
+/// is when it comes so.
+pub(crate) fn tiles_in_order(tiles: &[TileId], out: &mut Vec<TileId>) {
+    out.clear();
+    out.extend_from_slice(tiles);
+    if !out.windows(2).all(|w| w[0] < w[1]) {
+        out.sort_unstable();
+        out.dedup();
     }
 }
 
@@ -310,6 +357,25 @@ impl NeedDelta {
             }
         }
         self.grouped = (a, b);
+        // The reach: what one lists and the other does not.
+        let (mut a, mut b) = std::mem::take(&mut self.reaches);
+        tiles_in_order(&before.reach, &mut a);
+        tiles_in_order(&after.reach, &mut b);
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() || j < b.len() {
+            match (a.get(i), b.get(j)) {
+                (Some(x), Some(y)) if x == y => (i, j) = (i + 1, j + 1),
+                (Some(x), y) if y.is_none_or(|y| x < y) => {
+                    self.unreached.push(*x);
+                    i += 1;
+                }
+                (_, y) => {
+                    self.reached.extend(y);
+                    j += 1;
+                }
+            }
+        }
+        self.reaches = (a, b);
     }
 
     /// `tile` entered the need, with these entries.
@@ -331,17 +397,33 @@ impl NeedDelta {
         self.left.push(tile);
     }
 
+    /// `tile` entered the camera's reach ([`NeedSet::reach`]).
+    pub fn enter_reach(&mut self, tile: TileId) {
+        self.reached.push(tile);
+    }
+
+    /// `tile` left the camera's reach.
+    pub fn leave_reach(&mut self, tile: TileId) {
+        self.unreached.push(tile);
+    }
+
     /// No change, its buffers kept (the entries' needs too, for their
     /// layers' buffers: the next change writes over them).
     pub fn clear(&mut self) {
         self.entered_len = 0;
         self.changed_len = 0;
         self.left.clear();
+        self.reached.clear();
+        self.unreached.clear();
     }
 
     /// Whether nothing changed.
     pub fn is_empty(&self) -> bool {
-        self.entered_len == 0 && self.changed_len == 0 && self.left.is_empty()
+        self.entered_len == 0
+            && self.changed_len == 0
+            && self.left.is_empty()
+            && self.reached.is_empty()
+            && self.unreached.is_empty()
     }
 
     /// The entries of the tiles that entered.
@@ -359,6 +441,21 @@ impl NeedDelta {
         &self.left
     }
 
+    /// The tiles that entered the camera's reach.
+    pub fn reached(&self) -> &[TileId] {
+        &self.reached
+    }
+
+    /// The tiles that left the camera's reach.
+    pub fn unreached(&self) -> &[TileId] {
+        &self.unreached
+    }
+
+    /// How many tiles it moves into or out of the camera's reach.
+    pub fn reach_changes(&self) -> usize {
+        self.reached.len() + self.unreached.len()
+    }
+
     /// The tiles it names: entered, changed or left.
     pub fn tiles(&self) -> usize {
         let runs = |l: &[(TileId, Membership, Need)]| {
@@ -372,8 +469,17 @@ impl NeedDelta {
 
     /// Applies it to `need`: the whole need it leads to. Each tile it names
     /// loses every entry it had, then gets its entries now, at the end of
-    /// their lists.
+    /// their lists. The reach comes out by tile: less the tiles that left
+    /// it, with those that entered it.
     pub fn apply_to(&self, need: &mut NeedSet) {
+        if self.reach_changes() > 0 {
+            let mut gone = Vec::new();
+            tiles_in_order(&self.unreached, &mut gone);
+            need.reach.retain(|t| gone.binary_search(t).is_err());
+            need.reach.extend_from_slice(&self.reached);
+            need.reach.sort_unstable();
+            need.reach.dedup();
+        }
         let mut ops = Vec::new();
         self.ops_into(&mut ops);
         let named: Vec<TileId> = ops.iter().map(|o| o.0).collect();
@@ -907,6 +1013,7 @@ mod tests {
             blockers: vec![(tile(2), n(3))],
             ancestors: vec![(tile(3), n(1))],
             candidates: vec![(tile(4), n(2)), (tile(0), n(2))],
+            reach: vec![tile(6), tile(0), tile(3)],
         }
     }
 
@@ -1057,6 +1164,51 @@ mod tests {
         let mut applied = a.clone();
         d.apply_to(&mut applied);
         assert_eq!(canon(&applied), canon(&c));
+    }
+
+    /// The camera's reach changes tile by tile, beside the entries: a delta
+    /// names the tiles that entered it and those that left, whatever order
+    /// either need lists them in, and leads from one reach to the other; a
+    /// reach listed in another order, or a tile twice, is no change. By
+    /// hand, a tile named by both lists is within. Red with the reach left
+    /// out of the delta: nothing entered, and the need it leads to keeps
+    /// the first one's.
+    #[test]
+    fn the_reach_changes_by_the_tiles_that_entered_it_and_left_it() {
+        let by_tile = |mut v: Vec<TileId>| {
+            v.sort_unstable();
+            v
+        };
+        let a = need();
+        let mut b = need();
+        b.reach = vec![tile(3), tile(7), tile(0)];
+        let d = NeedDelta::between(&a, &b);
+        assert_eq!(d.reached(), &[tile(7)]);
+        assert_eq!(d.unreached(), &[tile(6)]);
+        assert_eq!((d.tiles(), d.reach_changes()), (0, 2));
+        assert!(!d.is_empty(), "a reach that moved is a change");
+        let mut x = a.clone();
+        d.apply_to(&mut x);
+        assert_eq!(x.reach, by_tile(b.reach.clone()));
+        assert_eq!(canon(&x), canon(&a), "the entries are not touched");
+        // Another order, a tile twice: the same reach.
+        let mut c = need();
+        c.reach.reverse();
+        c.reach.push(tile(0));
+        assert!(NeedDelta::between(&a, &c).is_empty());
+        // Built again, it says only what changed since.
+        let mut again = d.clone();
+        again.diff(&b, &b);
+        assert!(again.is_empty());
+        assert_eq!(again.reach_changes(), 0);
+        // By hand: entered and left, it is within.
+        let mut h = NeedDelta::new();
+        h.enter_reach(tile(9));
+        h.leave_reach(tile(9));
+        h.leave_reach(tile(0));
+        let mut y = a.clone();
+        h.apply_to(&mut y);
+        assert_eq!(y.reach, by_tile(vec![tile(3), tile(6), tile(9)]));
     }
 
     /// By hand, a tile's last word counts: left, then entered, then

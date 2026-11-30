@@ -69,7 +69,6 @@ pub use observe::{
     Histogram, StepRecord, Violations,
 };
 pub use priority::{Precedence, PriorityKey, Quantised, Urgency};
-pub use reach::{NoReach, Reach};
 pub use spec::{
     Band, Facts, Params, Predicate, RestoreCosts, Rule, SpecError, SpecKind, Specification,
     Speculation, Term,
@@ -99,8 +98,6 @@ pub struct FrameInput<'a> {
     pub need: NeedInput<'a>,
     /// The local stores' presence index.
     pub presence: &'a dyn PresenceOracle,
-    /// What the camera can reach this step (`reach`).
-    pub reach: &'a dyn Reach,
 }
 
 /// What a step is told of the need.
@@ -117,7 +114,6 @@ pub enum NeedInput<'a> {
 }
 
 static NO_STORE: NoStore = NoStore;
-static NO_REACH: NoReach = NoReach;
 
 impl<'a> FrameInput<'a> {
     /// A step at `now` for the whole need `need`, with no local store.
@@ -127,7 +123,6 @@ impl<'a> FrameInput<'a> {
             now,
             need: NeedInput::Full(need),
             presence: &NO_STORE,
-            reach: &NO_REACH,
         }
     }
 
@@ -141,19 +136,12 @@ impl<'a> FrameInput<'a> {
             now,
             need: NeedInput::Delta(delta),
             presence: &NO_STORE,
-            reach: &NO_REACH,
         }
     }
 
     /// The same step, asking `presence` about local stores.
     pub fn with_presence(mut self, presence: &'a dyn PresenceOracle) -> Self {
         self.presence = presence;
-        self
-    }
-
-    /// The same step, asking `reach` what the camera can reach.
-    pub fn with_reach(mut self, reach: &'a dyn Reach) -> Self {
-        self.reach = reach;
         self
     }
 }

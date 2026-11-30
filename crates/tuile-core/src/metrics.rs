@@ -505,11 +505,14 @@ pub struct Metrics {
     /// room to keep ahead of the view (`Budget::reach_room`): where the
     /// reachable floor's list stops, and the gap it stops at — how many
     /// levels under its need a pose of the envelope may find the ground,
-    /// in thousandths of a level.
+    /// in thousandths of a level. And how many tiles the camera can reach
+    /// at their own level (`NeedSet::reach`): what keeps its place on the
+    /// GPU once the view has left it.
     pub ahead_tiles: Gauge,
     pub reachable_tiles: Gauge,
     pub reach_room_tiles: Gauge,
     pub reach_gap_milli: Gauge,
+    pub within_reach_tiles: Gauge,
     /// The numbers predicting the views ahead, as the consumer set them
     /// (`tuile_camera::predict::PredictConfig`): their digest, how many
     /// horizons and the farthest, the decays and the coast, milliseconds
@@ -1018,6 +1021,7 @@ snapshot! {
         reachable_tiles,
         reach_room_tiles,
         reach_gap_milli,
+        within_reach_tiles,
         gaps,
         loads_in_flight,
         meshes_in_flight,
