@@ -331,6 +331,54 @@ impl ViewState {
         &self.frustum
     }
 
+    /// The view's up, normalized.
+    pub fn up(&self) -> DVec3 {
+        self.up
+    }
+
+    /// The screen's half angles, radians, horizontal then vertical: the
+    /// field of view itself, not the culling margin's (the larger side of
+    /// an asymmetric lens).
+    pub fn half_angles(&self) -> (f64, f64) {
+        match self.fov {
+            Some(f) => (
+                f.left.abs().max(f.right.abs()),
+                f.up.abs().max(f.down.abs()),
+            ),
+            None => {
+                let half = self.fovy_rad / 2.0;
+                let aspect = (self.viewport_px.x / self.viewport_px.y).max(1e-6);
+                (libm::atan(aspect * libm::tan(half)), half)
+            }
+        }
+    }
+
+    /// The same view culling `extra` radians wider on every side
+    /// (`docs/explorations/budget-preload-by-expected-value.md` §2.2 a): a
+    /// predicted pose's frustum widened by its spread. Only what is culled
+    /// changes, never how finely a tile is priced: the focal, the depth
+    /// floor and the field of view kept are this view's.
+    pub fn widened_by(&self, extra: f64) -> ViewState {
+        let extra = if extra.is_finite() {
+            extra.max(0.0)
+        } else {
+            0.0
+        };
+        if extra == 0.0 {
+            return *self;
+        }
+        let limit = std::f64::consts::FRAC_PI_2 * 0.98;
+        let (h, v) = self.half_angles();
+        let wide = |a: f64| (a * (1.0 + CULL_MARGIN) + extra).min(limit);
+        let (th, tv) = (libm::tan(wide(h)), libm::tan(wide(v)));
+        let view = glam::dcamera::rh::view::look_to_mat4(self.position, self.direction, self.up);
+        let proj = off_center_rh(-th, th, -tv, tv, 0.05, 1.0e10);
+        ViewState {
+            frustum: Frustum::from_view_proj(&(proj * view)),
+            ..*self
+        }
+    }
+
     /// The classic SSE metric:
     /// `geometricError × viewportHeight / (distance × 2 tan(fovy/2))`.
     ///
@@ -790,17 +838,675 @@ pub fn traverse_with(
     residency: &dyn Residency,
     views: &[ViewState],
     config: &Config,
-    _frame: FrameNumber,
+    frame: FrameNumber,
     rendered_last: &HashSet<TileId>,
     chosen_before: &HashSet<TileId>,
     near: &mut NearestContent,
     out: &mut TraversalOutput,
 ) {
+    traverse_ahead(
+        tree,
+        residency,
+        views,
+        &[],
+        &[],
+        config,
+        frame,
+        rendered_last,
+        chosen_before,
+        near,
+        out,
+        &mut AheadNeeds::default(),
+    );
+}
+
+/// At most this many frames, and as many envelopes, in one pass: a tile's
+/// views are a mask in one machine word.
+pub const MAX_AHEAD_VIEWS: usize = 64;
+
+/// The tiles past the present views' frontier the views ahead may visit,
+/// as a fraction of [`Config::max_visits`].
+pub const AHEAD_VISITS_DIVISOR: u32 = 4;
+
+/// A predicted pose as the one pass carries it: its mean view, and how
+/// much wider its spread makes its field. Built from the pose by
+/// [`crate::pose::envelope`]. Its spread widens what it may see, never how
+/// finely it prices a tile: the level is its mean eye's.
+#[derive(Clone, Copy, Debug)]
+pub struct Envelope {
+    /// The pose's mean view.
+    pub view: ViewState,
+    /// Radians its field is widened by on every side.
+    pub widen_rad: f64,
+}
+
+/// One tile the views ahead want ([`AheadNeeds`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AheadTile {
+    pub tile: TileId,
+    /// The tile whose volume it is priced on (`volume`): itself, or its
+    /// parent.
+    pub on: TileId,
+    /// The frames that choose it: bit `j`, `frames[j]`.
+    pub frames: u64,
+    /// The envelopes that may choose it: bit `k`, `envelopes[k]`.
+    pub envelopes: u64,
+    /// The volume an envelope's chance of holding it is priced on: its
+    /// own, or for a tile listed unvisited under the present frontier, its
+    /// parent's — which holds it, so the chance is an upper bound.
+    pub volume: crate::math::BoundingVolume,
+}
+
+/// What the views ahead of a pass want ([`traverse_ahead`]), each tile
+/// with the masks of the views that want it. Their own preload, never what
+/// is drawn.
+#[derive(Debug, Default, Clone)]
+pub struct AheadNeeds {
+    /// Each tile some view ahead wants and the present views do not
+    /// choose, once: sorted by tile when frames are carried, in the pass's
+    /// order when only envelopes are.
+    pub tiles: Vec<AheadTile>,
+    /// Tiles visited for the views ahead alone, past the present views'
+    /// frontier.
+    pub visited: u32,
+    /// Exact view tests (a volume against a frustum, one per view per tile
+    /// tested).
+    pub tests: u64,
+    /// The envelopes' checks at the tiles the present pass prices: the
+    /// union's first, then each envelope's where the union diverges.
+    pub checks: u64,
+    /// Where each tile the envelopes were carried to went: see
+    /// [`AheadOutcomes`].
+    pub outcomes: AheadOutcomes,
+    /// The pass, or its part past the present frontier, was cut at its
+    /// bound: these needs are partial, and must not replace complete ones.
+    pub truncated: bool,
+}
+
+/// Which way each tile went for the envelopes: where the present views
+/// look, the union settled it (`agreed`) or each envelope was checked
+/// (`diverged`); where they cull, the union's cone left it out
+/// (`culled_out`) or each envelope was tested (`culled_band`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AheadOutcomes {
+    pub agreed: u32,
+    pub diverged: u32,
+    pub culled_out: u32,
+    pub culled_band: u32,
+}
+
+impl AheadNeeds {
+    /// Empty, keeping the buffer.
+    pub fn clear(&mut self) {
+        self.tiles.clear();
+        self.visited = 0;
+        self.tests = 0;
+        self.checks = 0;
+        self.outcomes = AheadOutcomes::default();
+        self.truncated = false;
+    }
+}
+
+/// A view's footprint, quantised: two frames with the same key choose the
+/// same tiles but for what a fraction of their quantum moves, and the pass
+/// tests them as one. Integers, the same on every target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FootprintKey {
+    /// The position's quantum, sixteenths of an octave of metres.
+    quantum: i32,
+    position: [i64; 3],
+    /// The frustum's plane normals, to 1/512.
+    planes: [[i32; 3]; 6],
+    /// The focal, sixteenths of an octave of pixels.
+    focal: i32,
+}
+
+impl FootprintKey {
+    fn of(tree: &dyn TileTree, roots: &[TileId], view: &ViewState) -> FootprintKey {
+        let p = view.position();
+        // How far the eye is from the content: its distance to the roots,
+        // or over the Earth its height (a root's volume may hold the eye).
+        let away = roots
+            .iter()
+            .map(|r| tree.properties(*r).bounding_volume.distance_to_point(p))
+            .fold(f64::INFINITY, f64::min);
+        let away = if away.is_finite() { away.max(0.0) } else { 0.0 };
+        let height = crate::geo::ecef_to_geodetic(p).height;
+        let away = if (-1.0e4..1.0e8).contains(&height) {
+            away.max(height)
+        } else {
+            away
+        };
+        // A hundredth of that, at least a quarter of a metre, on a
+        // logarithmic grid so that nearby distances share their quantum.
+        let quantum = (16.0 * (0.01 * away).max(0.25).log2()).round();
+        let q = (quantum / 16.0).exp2();
+        let cell = |v: f64| (v / q).round() as i64;
+        let normal = |n: DVec3| [n.x, n.y, n.z].map(|c| (c * 512.0).round() as i32);
+        FootprintKey {
+            quantum: quantum as i32,
+            position: [cell(p.x), cell(p.y), cell(p.z)],
+            planes: view.frustum().planes.map(|pl| normal(pl.normal)),
+            focal: (16.0 * view.focal_px().max(1e-9).log2()).round() as i32,
+        }
+    }
+}
+
+/// One envelope, prepared for the pass.
+#[derive(Clone, Copy, Debug)]
+struct Prepared {
+    /// Its mean view, and the same culling its whole widened field.
+    view: ViewState,
+    wide: ViewState,
+    /// Its eye from the present one.
+    delta: DVec3,
+}
+
+/// A cone that holds every envelope's widened field: the union, tested
+/// first at a tile the present views cull.
+#[derive(Clone, Copy, Debug)]
+struct Cone {
+    apex: DVec3,
+    axis: DVec3,
+    cos: f64,
+    sin: f64,
+}
+
+impl Cone {
+    /// The cone round `axis` from behind `eye` that holds every envelope's
+    /// field (`None`: wider than a half space, it holds everything).
+    fn of(eye: DVec3, axis: DVec3, envelopes: &[Prepared], widen: &[f64]) -> Option<Cone> {
+        let mut half = 0.0f64;
+        let mut back = 0.0f64;
+        for (e, w) in envelopes.iter().zip(widen) {
+            let (h, v) = e.view.half_angles();
+            let corner = libm::atan(libm::tan(h).hypot(libm::tan(v)));
+            let off = libm::acos(e.view.direction().dot(axis).clamp(-1.0, 1.0));
+            half = half.max(off + corner * (1.0 + CULL_MARGIN) + w);
+            back = back.max(e.delta.length());
+        }
+        if !half.is_finite() || half >= 1.4 {
+            return None;
+        }
+        // Every envelope's eye inside the cone: an eye `back` off the
+        // present one is inside when the apex is `back · (1 + 1/tan)`
+        // behind it.
+        let apex = eye - axis * (back * (1.0 + 1.0 / libm::tan(half.max(1e-3))));
+        Some(Cone {
+            apex,
+            axis,
+            cos: libm::cos(half),
+            sin: libm::sin(half),
+        })
+    }
+
+    /// Whether the volume may meet the cone (conservative: its bounding
+    /// sphere's distance to the cone's surface).
+    fn meets(&self, volume: &crate::math::BoundingVolume) -> bool {
+        let (centre, radius) = volume.bounding_sphere();
+        let v = centre - self.apex;
+        let along = v.dot(self.axis);
+        let lateral = (v - self.axis * along).length();
+        lateral * self.cos - along * self.sin <= radius || v.length() <= radius
+    }
+}
+
+/// The views ahead, carried through one pass: a film's frames (certain,
+/// tested exactly at every tile and refined to the end) and the predicted
+/// poses' envelopes (priced from the present pass's own numbers where it
+/// looks, tested exactly only where the present pass culls).
+struct Ahead<'a> {
+    frames: &'a [ViewState],
+    envelopes: Vec<Prepared>,
+    /// The present eye, and the envelopes' eyes as one cloud round it: the
+    /// cloud's centre from the present eye, and its radius.
+    eye: DVec3,
+    centre: DVec3,
+    radius: f64,
+    /// The envelopes' screen-space errors at one depth against the present
+    /// view's: the most and the least of their ratios.
+    gain: (f64, f64),
+    cone: Option<Cone>,
+    /// Each envelope's eye against the occluder they were last read for.
+    horizons: (Option<Occluder>, Vec<crate::math::Horizon>),
+    max_visits: u32,
+    needs: &'a mut AheadNeeds,
+}
+
+/// What the views ahead share with the present pass at each tile.
+#[derive(Clone, Copy)]
+struct Scene<'a> {
+    tree: &'a dyn TileTree,
+    config: &'a Config,
+    uniform_distance: Option<f64>,
+    occluder: Option<&'a Occluder>,
+}
+
+/// Which of `views` (the bits of `mask`) see the volume and want it finer,
+/// and which would choose it: `(finer, chosen)`.
+fn sort_views(
+    scene: Scene<'_>,
+    id: TileId,
+    props: &crate::source::TileProperties,
+    mask: u64,
+    views: &[ViewState],
+    tests: &mut u64,
+) -> (u64, u64) {
+    let config = scene.config;
+    let tau = config.maximum_screen_space_error * scene.tree.sse_factor(id);
+    let (mut finer, mut chosen) = (0u64, 0u64);
+    let mut bits = mask;
+    while bits != 0 {
+        let j = bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        let v = &views[j];
+        *tests += 1;
+        let seen = (!config.cull || props.bounding_volume.intersects_frustum(v.frustum()))
+            && !scene
+                .occluder
+                .is_some_and(|o| o.hides(&props.bounding_volume, v.position()));
+        if !seen {
+            continue;
+        }
+        let d = match scene.uniform_distance {
+            Some(near) => {
+                let d = props.bounding_volume.distance_to_point(v.position());
+                near.max(d - (config.uniform_detail_radius - 1.0).max(0.0) * near)
+            }
+            None => v.sse_depth(&props.bounding_volume),
+        };
+        let sse = v.screen_space_error(props.geometric_error, d);
+        if props.has_content && sse <= tau {
+            chosen |= 1 << j;
+        } else {
+            finer |= 1 << j;
+        }
+    }
+    (finer, chosen)
+}
+
+/// A volume as the occluder's test reads it, once for every envelope: a
+/// box's corners (none for a sphere), its bounding sphere.
+type VolumeRead = (Option<[DVec3; 8]>, (DVec3, f64));
+
+impl Ahead<'_> {
+    /// Lists `tile` for the `frames` and `envelopes` that want it, priced on
+    /// the volume of `on`.
+    fn push(
+        &mut self,
+        tile: TileId,
+        on: TileId,
+        frames: u64,
+        envelopes: u64,
+        volume: &crate::math::BoundingVolume,
+    ) {
+        if frames | envelopes != 0 {
+            self.needs.tiles.push(AheadTile {
+                tile,
+                on,
+                frames,
+                envelopes,
+                volume: *volume,
+            });
+        }
+    }
+
+    /// Which frames of `mask` see the tile and want it finer, and which
+    /// would choose it: `(finer, chosen)`.
+    fn frames_at(
+        &mut self,
+        scene: Scene<'_>,
+        id: TileId,
+        props: &crate::source::TileProperties,
+        mask: u64,
+    ) -> (u64, u64) {
+        sort_views(scene, id, props, mask, self.frames, &mut self.needs.tests)
+    }
+
+    /// Records the frames that choose `id` (those of `finer` that cannot
+    /// refine past it included), and returns those that descend.
+    fn settle(
+        &mut self,
+        tree: &dyn TileTree,
+        id: TileId,
+        props: &crate::source::TileProperties,
+        has_children: bool,
+        (finer, chosen): (u64, u64),
+    ) -> u64 {
+        let has_content = props.has_content;
+        let refinable = finer != 0 && has_children && (!has_content || tree.can_refine(id));
+        let (finer, chosen) = if refinable {
+            (finer, chosen)
+        } else if has_content {
+            (0, chosen | finer)
+        } else {
+            (0, chosen)
+        };
+        self.push(id, id, chosen, 0, &props.bounding_volume);
+        finer
+    }
+
+    /// Past the present views' frontier, for the frames alone: each child,
+    /// with the `mask` of frames still descending, to the end.
+    fn below(&mut self, scene: Scene<'_>, children: &[TileId], mask: u64) {
+        if mask == 0 {
+            return;
+        }
+        for &child in children {
+            if self.needs.visited >= self.max_visits {
+                self.needs.truncated = true;
+                return;
+            }
+            self.needs.visited += 1;
+            let props = scene.tree.properties(child);
+            let here = self.frames_at(scene, child, &props, mask);
+            if here.0 | here.1 == 0 {
+                continue;
+            }
+            let grandchildren = if here.0 != 0 {
+                scene.tree.children(child)
+            } else {
+                Vec::new()
+            };
+            let finer = self.settle(scene.tree, child, &props, !grandchildren.is_empty(), here);
+            self.below(scene, &grandchildren, finer);
+        }
+    }
+
+    /// Which envelopes of `mask` see the tile, tested exactly in their
+    /// widened fields — whether they see it, nothing of how finely. The
+    /// volume's corners and sphere are read once for all of them, each
+    /// envelope's eye against the occluder once a pass.
+    fn seen(&mut self, scene: Scene<'_>, props: &crate::source::TileProperties, mask: u64) -> u64 {
+        let volume = &props.bounding_volume;
+        if let Some(o) = scene.occluder {
+            if self.horizons.0 != Some(*o) {
+                self.horizons = (
+                    Some(*o),
+                    self.envelopes
+                        .iter()
+                        .map(|e| o.horizon(e.view.position()))
+                        .collect(),
+                );
+            }
+        }
+        let mut read: Option<VolumeRead> = None;
+        let mut seen = 0u64;
+        let mut bits = mask;
+        while bits != 0 {
+            let k = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            self.needs.tests += 1;
+            if scene.config.cull && !volume.intersects_frustum(self.envelopes[k].wide.frustum()) {
+                continue;
+            }
+            let hidden = scene.occluder.is_some_and(|o| {
+                let h = &self.horizons.1[k];
+                let (corners, sphere) = read.get_or_insert_with(|| {
+                    let corners = match volume {
+                        crate::math::BoundingVolume::Obb(b) => Some(b.corners()),
+                        crate::math::BoundingVolume::Sphere(_) => None,
+                    };
+                    (corners, volume.bounding_sphere())
+                });
+                corners.as_ref().is_some_and(|c| h.hides_corners(c)) || o.hides_sphere(h, *sphere)
+            });
+            if !hidden {
+                seen |= 1 << k;
+            }
+        }
+        seen
+    }
+
+    /// A tile the present views cull: the envelopes of `mask` the union
+    /// cone lets through are tested exactly, and those that see it choose
+    /// it — where the present views cull, they do at the level of the
+    /// ground beside it, and the envelopes go no finer.
+    fn culled(
+        &mut self,
+        scene: Scene<'_>,
+        id: TileId,
+        props: &crate::source::TileProperties,
+        mask: u64,
+    ) {
+        if mask == 0 || !props.has_content {
+            return;
+        }
+        self.needs.checks += 1;
+        if self.cone.is_some_and(|c| !c.meets(&props.bounding_volume)) {
+            self.needs.outcomes.culled_out += 1;
+            return;
+        }
+        self.needs.outcomes.culled_band += 1;
+        let seen = self.seen(scene, props, mask);
+        self.push(id, id, 0, seen, &props.bounding_volume);
+    }
+
+    /// The depth envelope `k` prices a tile at that the present views
+    /// price at depth `d`: the present one, moved by the envelope's eye
+    /// along the line to the tile (`toward`).
+    fn depth(&self, k: usize, d: f64, toward: DVec3) -> f64 {
+        (d - self.envelopes[k].delta.dot(toward)).max(SSE_NEAR_DEPTH)
+    }
+
+    /// The cloud of the envelopes' eyes seen from the present one along the
+    /// line to the tile (`toward`): how much nearer the tile it brings it,
+    /// at least and at most.
+    fn nearer(&self, toward: DVec3) -> (f64, f64) {
+        let along = self.centre.dot(toward);
+        (along - self.radius, along + self.radius)
+    }
+
+    /// The line from the present eye to the tile's volume.
+    fn toward(&self, props: &crate::source::TileProperties) -> DVec3 {
+        (props.bounding_volume.center() - self.eye).normalize_or_zero()
+    }
+
+    /// A tile the present views choose (`sse` at depth `d`, its children
+    /// `children`): the envelopes of `mask` that would want it finer list
+    /// its children, unvisited, priced on its volume. The union first: no
+    /// envelope's eye is nearer the tile than the cloud of their eyes
+    /// brings it, none prices it finer than the most of their gains.
+    #[allow(clippy::too_many_arguments)]
+    fn finer(
+        &mut self,
+        scene: Scene<'_>,
+        id: TileId,
+        props: &crate::source::TileProperties,
+        children: &[TileId],
+        tau: f64,
+        sse: f64,
+        d: f64,
+        mask: u64,
+    ) {
+        self.needs.checks += 1;
+        let toward = self.toward(props);
+        if sse * d * self.gain.0 <= tau * (d - self.nearer(toward).1).max(SSE_NEAR_DEPTH) {
+            self.needs.outcomes.agreed += 1;
+            return;
+        }
+        self.needs.outcomes.diverged += 1;
+        let mut finer = 0u64;
+        let mut bits = mask;
+        while bits != 0 {
+            let k = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            self.needs.checks += 1;
+            let dk = self.depth(k, d, toward);
+            if self.envelopes[k]
+                .view
+                .screen_space_error(props.geometric_error, dk)
+                > tau
+            {
+                finer |= 1 << k;
+            }
+        }
+        if finer == 0 || !scene.tree.can_refine(id) {
+            return;
+        }
+        for &child in children {
+            self.push(child, id, 0, finer, &props.bounding_volume);
+        }
+    }
+
+    /// A tile the present views refine past (`sse` at depth `d`): the
+    /// envelopes of `mask` that would choose it, carried farther than the
+    /// present eye, choose it and descend no more. The union first: none
+    /// does unless the tile, as far as the cloud of their eyes takes it and
+    /// at the least of their gains, is fine enough. Returns the envelopes
+    /// that descend.
+    fn coarser(
+        &mut self,
+        id: TileId,
+        props: &crate::source::TileProperties,
+        tau: f64,
+        sse: f64,
+        d: f64,
+        mask: u64,
+    ) -> u64 {
+        if !props.has_content {
+            return mask;
+        }
+        self.needs.checks += 1;
+        let toward = self.toward(props);
+        if sse * d * self.gain.1 > tau * (d - self.nearer(toward).0).max(SSE_NEAR_DEPTH) {
+            self.needs.outcomes.agreed += 1;
+            return mask;
+        }
+        self.needs.outcomes.diverged += 1;
+        let mut chosen = 0u64;
+        let mut bits = mask;
+        while bits != 0 {
+            let k = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            self.needs.checks += 1;
+            let dk = self.depth(k, d, toward);
+            if self.envelopes[k]
+                .view
+                .screen_space_error(props.geometric_error, dk)
+                <= tau
+            {
+                chosen |= 1 << k;
+            }
+        }
+        self.push(id, id, 0, chosen, &props.bounding_volume);
+        mask & !chosen
+    }
+}
+
+/// [`traverse_with`], with views ahead: the same one pass over the tree,
+/// which also lists what the views ahead want, into `needs` — a film's
+/// `frames` (certain to come, at most [`MAX_AHEAD_VIEWS`]) and the
+/// predicted poses' `envelopes` (as many).
+///
+/// - A frame is tested exactly at each tile the present views visit, and
+///   descends on its own past their frontier, to the end.
+/// - An envelope is priced from the present pass's own numbers where the
+///   present views look: its eye moved along the line to the tile, it
+///   wants a chosen tile's children (listed unvisited) when nearer, or
+///   chooses a refined one when farther — the union of the envelopes
+///   checked first, each one only where the union differs from the
+///   present. Where the present views cull, the cone that holds every
+///   envelope's widened field is tested first, then each envelope exactly;
+///   one that sees the tile chooses it.
+///
+/// A tile the present views choose is not listed: they want it already.
+///
+/// **What is drawn is the present views' alone.** `out` is exactly what
+/// [`traverse_with`] writes for `views`, bit for bit: the views ahead never
+/// cull, refine, hold, request or count anything of `out`. A tile is
+/// visited once whatever the number of views; past the present frontier
+/// at most `max_visits / AHEAD_VISITS_DIVISOR` tiles.
+///
+/// A pass cut at its bound marks `needs` truncated with `out`: both are
+/// partial.
+#[allow(clippy::too_many_arguments)]
+pub fn traverse_ahead(
+    tree: &dyn TileTree,
+    residency: &dyn Residency,
+    views: &[ViewState],
+    frames: &[ViewState],
+    envelopes: &[Envelope],
+    config: &Config,
+    _frame: FrameNumber,
+    rendered_last: &HashSet<TileId>,
+    chosen_before: &HashSet<TileId>,
+    near: &mut NearestContent,
+    out: &mut TraversalOutput,
+    needs: &mut AheadNeeds,
+) {
     out.clear();
+    needs.clear();
     let roots = tree.roots();
     if views.is_empty() || roots.is_empty() {
         return;
     }
+    // The frames whose footprints are the same to a fraction of their
+    // quantum are one frame in the pass: `groups[k]`, the original frames
+    // its bit stands for.
+    let frames = &frames[..frames.len().min(MAX_AHEAD_VIEWS)];
+    let (mut unique, mut keys, mut groups): (Vec<ViewState>, Vec<FootprintKey>, Vec<u64>) =
+        (Vec::new(), Vec::new(), Vec::new());
+    for (j, v) in frames.iter().enumerate() {
+        let key = FootprintKey::of(tree, &roots, v);
+        match keys.iter().position(|k| *k == key) {
+            Some(k) => groups[k] |= 1 << j,
+            None => {
+                keys.push(key);
+                unique.push(*v);
+                groups.push(1 << j);
+            }
+        }
+    }
+    let all = |n: usize| {
+        if n >= MAX_AHEAD_VIEWS {
+            u64::MAX
+        } else {
+            (1u64 << n) - 1
+        }
+    };
+    let envelopes = &envelopes[..envelopes.len().min(MAX_AHEAD_VIEWS)];
+    let eye = views[0].position();
+    let prepared: Vec<Prepared> = envelopes
+        .iter()
+        .map(|e| Prepared {
+            view: e.view,
+            wide: e.view.widened_by(e.widen_rad),
+            delta: e.view.position() - eye,
+        })
+        .collect();
+    let widen: Vec<f64> = envelopes.iter().map(|e| e.widen_rad.max(0.0)).collect();
+    // The envelopes' eyes as one cloud: its centre, the mean of their
+    // offsets from the present eye, and the radius that holds them all.
+    let centre = if prepared.is_empty() {
+        DVec3::ZERO
+    } else {
+        prepared.iter().map(|e| e.delta).sum::<DVec3>() / prepared.len() as f64
+    };
+    let radius = prepared
+        .iter()
+        .map(|e| (e.delta - centre).length())
+        .fold(0.0, f64::max);
+    let gain_of = |v: &ViewState| (v.sse_numerator_px / v.scale) / v.sse_denominator;
+    let gain = prepared
+        .iter()
+        .map(|e| gain_of(&e.view) / gain_of(&views[0]))
+        .fold((0.0f64, f64::INFINITY), |(hi, lo), g| {
+            (hi.max(g), lo.min(g))
+        });
+    let mut ahead = Ahead {
+        frames: &unique,
+        centre,
+        radius,
+        gain,
+        cone: Cone::of(eye, views[0].direction(), &prepared, &widen),
+        envelopes: prepared,
+        horizons: (None, Vec::new()),
+        eye,
+        max_visits: config.max_visits / AHEAD_VISITS_DIVISOR,
+        needs,
+    };
+    let (frames_all, envelopes_all) = (all(unique.len()), all(envelopes.len()));
 
     let uniform_distance = config
         .uniform_detail
@@ -838,9 +1544,46 @@ pub fn traverse_with(
             0,
             out,
             &mut requested,
+            &mut ahead,
+            (frames_all, envelopes_all),
         );
     }
+    ahead.needs.truncated |= out.truncated;
+    // The envelopes list each tile once, and never one the present views
+    // choose: a tile they refine past, a child of one they choose, one
+    // they cull. Only the frames, settled at the tiles the present views
+    // visit, need folding.
+    if unique.is_empty() {
+        finish(out);
+        return;
+    }
+    // One entry a tile, the frames' bits back to the frames they stand
+    // for; a tile the present views choose is theirs.
+    let chosen: HashSet<TileId> = out.chosen.iter().copied().collect();
+    let tiles = &mut ahead.needs.tiles;
+    tiles.retain(|t| !chosen.contains(&t.tile));
+    tiles.sort_by_key(|t| t.tile);
+    tiles.dedup_by(|later, kept| {
+        if later.tile != kept.tile {
+            return false;
+        }
+        kept.frames |= later.frames;
+        kept.envelopes |= later.envelopes;
+        true
+    });
+    for t in tiles.iter_mut() {
+        let (mut bits, mut original) = (t.frames, 0u64);
+        while bits != 0 {
+            original |= groups[bits.trailing_zeros() as usize];
+            bits &= bits - 1;
+        }
+        t.frames = original;
+    }
+    finish(out);
+}
 
+/// The pass's requests in order, its counts.
+fn finish(out: &mut TraversalOutput) {
     // Group first (Urgent before Normal before Preload), then nearest first;
     // tile id as the deterministic tie-break.
     out.requests.sort_by(|a, b| {
@@ -1152,6 +1895,8 @@ fn visit(
     depth: u32,
     out: &mut TraversalOutput,
     requested: &mut HashMap<TileId, usize>,
+    ahead: &mut Ahead<'_>,
+    (frames, envelopes): (u64, u64),
 ) -> Visit {
     // The bound on the work, before any of it: a tile past it is not looked at.
     // Reported as ready so that no ancestor holds on it; the pass is flagged
@@ -1163,6 +1908,18 @@ fn visit(
     let props = tree.properties(id);
     out.stats.visited += 1;
     out.stats.max_depth = out.stats.max_depth.max(depth);
+    // The frames at this tile: those still descending from above.
+    let scene = Scene {
+        tree,
+        config,
+        uniform_distance,
+        occluder,
+    };
+    let frames_here = if frames == 0 {
+        (0, 0)
+    } else {
+        ahead.frames_at(scene, id, &props, frames)
+    };
 
     // Culling: a tile invisible in every view contributes nothing and never
     // blocks an ancestor's REPLACE.
@@ -1207,6 +1964,16 @@ fn visit(
                 .fold(f64::INFINITY, f64::min);
             request(out, requested, id, PriorityGroup::Preload, distance);
         }
+        if frames_here.0 | frames_here.1 != 0 {
+            let children = if frames_here.0 != 0 {
+                tree.children(id)
+            } else {
+                Vec::new()
+            };
+            let finer = ahead.settle(tree, id, &props, !children.is_empty(), frames_here);
+            ahead.below(scene, &children, finer);
+        }
+        ahead.culled(scene, id, &props, envelopes);
         return Visit::READY;
     }
 
@@ -1231,25 +1998,29 @@ fn visit(
             off_axis * props.bounding_volume.distance_to_point(v.position())
         })
         .fold(f64::INFINITY, f64::min);
-    let sse = views
-        .iter()
-        .map(|v| {
-            // Uniform detail by threshold: inside `radius × d_near` every
-            // tile is priced at d_near (one level, no LOD wall in the
-            // foreground); beyond, the shifted true distance takes over,
-            // continuously. The batch decree keeps the distance its disc is
-            // measured in; the interactive pass prices by view depth
-            // (`ViewState::sse_depth`).
-            let d = match uniform_distance {
-                Some(near) => {
-                    let d = props.bounding_volume.distance_to_point(v.position());
-                    near.max(d - (config.uniform_detail_radius - 1.0).max(0.0) * near)
-                }
-                None => v.sse_depth(&props.bounding_volume),
-            };
-            v.screen_space_error(props.geometric_error, d)
-        })
-        .fold(0.0, f64::max);
+    // The error, the largest of the views', and the depth it is priced
+    // at (what the envelopes are priced from).
+    let (mut sse, mut sse_at) = (0.0f64, 0.0f64);
+    for v in views {
+        // Uniform detail by threshold: inside `radius × d_near` every
+        // tile is priced at d_near (one level, no LOD wall in the
+        // foreground); beyond, the shifted true distance takes over,
+        // continuously. The batch decree keeps the distance its disc is
+        // measured in; the interactive pass prices by view depth
+        // (`ViewState::sse_depth`).
+        let d = match uniform_distance {
+            Some(near) => {
+                let d = props.bounding_volume.distance_to_point(v.position());
+                near.max(d - (config.uniform_detail_radius - 1.0).max(0.0) * near)
+            }
+            None => v.sse_depth(&props.bounding_volume),
+        };
+        let e = v.screen_space_error(props.geometric_error, d);
+        if e > sse {
+            sse_at = d;
+        }
+        sse = sse.max(e);
+    }
 
     let children = tree.children(id);
     let has_content = props.has_content;
@@ -1319,6 +2090,29 @@ fn visit(
     if config.preload_ancestors && refines && has_content && !residency.is_resident(id) {
         request(out, requested, id, PriorityGroup::Preload, priority);
     }
+    // The frames that descend: with the present pass where it refines, on
+    // their own past its frontier.
+    let frames_down = if frames_here.0 | frames_here.1 == 0 {
+        0
+    } else {
+        ahead.settle(tree, id, &props, has_children, frames_here)
+    };
+    if !refines && frames_down != 0 {
+        ahead.below(scene, &children, frames_down);
+    }
+    // The envelopes: those that would choose a tile refined here stop; one
+    // that would refine a tile chosen here lists its children.
+    let envelopes_down = if envelopes == 0 {
+        0
+    } else if refines {
+        ahead.coarser(id, &props, tau, sse, sse_at, envelopes)
+    } else {
+        if has_children && has_content {
+            ahead.finer(scene, id, &props, &children, tau, sse, sse_at, envelopes);
+        }
+        0
+    };
+    let ahead_mask = (frames_down, envelopes_down);
 
     if !refines {
         if !has_content {
@@ -1394,6 +2188,8 @@ fn visit(
                     depth + 1,
                     out,
                     requested,
+                    ahead,
+                    ahead_mask,
                 );
                 waiting += below.not_yet_renderable;
                 drawn_below |= below.any_were_rendered_last_frame;
@@ -1431,6 +2227,8 @@ fn visit(
                     depth + 1,
                     out,
                     requested,
+                    ahead,
+                    ahead_mask,
                 );
                 all_ready &= child_visit.ready;
                 waiting += child_visit.not_yet_renderable;
@@ -3943,5 +4741,475 @@ pub(crate) mod tests {
              culling it punches a hole nothing downstream reports"
             );
         }
+    }
+}
+
+/// The views ahead in the one pass ([`traverse_ahead`]).
+#[cfg(test)]
+mod ahead_tests {
+    use super::tests::{Node, TestTree};
+    use super::*;
+    use glam::{dvec2, dvec3};
+
+    /// A quadtree over the plane `z = 0`, `depth` levels under its root of
+    /// side `size`, centred on `(x, y)`.
+    fn quad(x: f64, y: f64, size: f64, depth: u32) -> Node {
+        let error = if depth == 0 { 0.0 } else { size / 4.0 };
+        let node = Node::sphere(x, y, 0.0, size * 0.75, error);
+        if depth == 0 {
+            return node;
+        }
+        let h = size / 4.0;
+        node.with(vec![
+            quad(x - h, y - h, size / 2.0, depth - 1),
+            quad(x + h, y - h, size / 2.0, depth - 1),
+            quad(x - h, y + h, size / 2.0, depth - 1),
+            quad(x + h, y + h, size / 2.0, depth - 1),
+        ])
+    }
+
+    fn tree() -> TestTree {
+        TestTree::new(quad(0.0, 0.0, 1600.0, 8))
+    }
+
+    /// Looking straight down from `(x, 0, z)`.
+    fn down(x: f64, z: f64) -> ViewState {
+        ViewState::perspective(
+            dvec3(x, 0.0, z),
+            dvec3(0.0, 0.0, -1.0),
+            dvec3(0.0, 1.0, 0.0),
+            dvec2(1920.0, 1080.0),
+            60f64.to_radians(),
+        )
+    }
+
+    /// Every other tile resident, by id: holds, requests and stand-ins.
+    fn half_resident(tree: &TestTree) -> ResidentSet {
+        let mut r = ResidentSet::default();
+        let mut stack = tree.roots();
+        while let Some(t) = stack.pop() {
+            if t.0 % 2 == 0 || tree.parent(t).is_none() {
+                r.insert(t);
+            }
+            stack.extend(tree.children(t));
+        }
+        r
+    }
+
+    /// An envelope round `view`: its field widened by `widen` radians.
+    fn envelope(view: ViewState, widen: f64) -> Envelope {
+        Envelope {
+            view,
+            widen_rad: widen,
+        }
+    }
+
+    fn pass(
+        tree: &TestTree,
+        residency: &ResidentSet,
+        present: &[ViewState],
+        frames: &[ViewState],
+        envelopes: &[Envelope],
+        config: &Config,
+    ) -> (TraversalOutput, AheadNeeds) {
+        let (mut out, mut needs) = (TraversalOutput::default(), AheadNeeds::default());
+        let drawn: HashSet<TileId> = [TileId(0), TileId(2)].into_iter().collect();
+        traverse_ahead(
+            tree,
+            residency,
+            present,
+            frames,
+            envelopes,
+            config,
+            0,
+            &drawn,
+            &drawn,
+            &mut NearestContent::default(),
+            &mut out,
+            &mut needs,
+        );
+        (out, needs)
+    }
+
+    fn everything(tree: &TestTree) -> ResidentSet {
+        let mut residency = ResidentSet::default();
+        let mut stack = tree.roots();
+        while let Some(t) = stack.pop() {
+            residency.insert(t);
+            stack.extend(tree.children(t));
+        }
+        residency
+    }
+
+    fn same(a: &TraversalOutput, b: &TraversalOutput) {
+        assert_eq!(a.selected, b.selected);
+        assert_eq!(a.requests, b.requests);
+        assert_eq!(a.awaiting, b.awaiting);
+        assert_eq!(a.blockers, b.blockers);
+        assert_eq!(a.chosen, b.chosen);
+        assert_eq!(a.stats, b.stats);
+        assert_eq!(a.truncated, b.truncated);
+    }
+
+    fn levels(tree: &TestTree, needs: &AheadNeeds, of: impl Fn(&AheadTile) -> bool) -> Vec<u32> {
+        needs
+            .tiles
+            .iter()
+            .filter(|t| of(t))
+            .map(|t| tree.level(t.tile))
+            .collect()
+    }
+
+    /// What is drawn is the present view's alone: frames and envelopes that
+    /// zoom in, zoom out, pan away off the present footprint and look
+    /// elsewhere leave the present pass's output the same, bit for bit, as
+    /// the pass without them — and they do list needs of their own.
+    #[test]
+    fn the_views_ahead_never_change_what_is_drawn() {
+        let tree = tree();
+        let residency = half_resident(&tree);
+        let present = [down(0.0, 900.0)];
+        let views = [
+            down(0.0, 300.0),
+            down(0.0, 3000.0),
+            down(1200.0, 900.0),
+            down(-700.0, 500.0),
+        ];
+        let envelopes: Vec<Envelope> = views.iter().map(|v| envelope(*v, 0.2)).collect();
+        for config in [
+            Config::default(),
+            Config {
+                max_visits: 40,
+                ..Config::default()
+            },
+        ] {
+            let (alone, none) = pass(&tree, &residency, &present, &[], &[], &config);
+            assert!(none.tiles.is_empty());
+            for (frames, envelopes) in [(&views[..], &[][..]), (&[][..], &envelopes[..])] {
+                let (with, needs) = pass(&tree, &residency, &present, frames, envelopes, &config);
+                same(&alone, &with);
+                if !with.truncated {
+                    assert!(!needs.tiles.is_empty(), "the views ahead want nothing");
+                }
+            }
+        }
+    }
+
+    /// The envelopes list a tile once, and never one the present view
+    /// chooses — by the way the pass carries them, with nothing to fold
+    /// after it: zooming in and out, panning, half the tree resident.
+    #[test]
+    fn an_envelope_lists_a_tile_once_and_none_the_present_chooses() {
+        let tree = tree();
+        let residency = half_resident(&tree);
+        let present = [down(0.0, 900.0)];
+        let envelopes = [
+            envelope(down(0.0, 300.0), 0.1),
+            envelope(down(0.0, 3000.0), 0.1),
+            envelope(down(400.0, 900.0), 0.3),
+        ];
+        let (out, needs) = pass(
+            &tree,
+            &residency,
+            &present,
+            &[],
+            &envelopes,
+            &Config::default(),
+        );
+        assert!(needs.tiles.len() > 4, "{:?}", needs.tiles);
+        let chosen: HashSet<TileId> = out.chosen.iter().copied().collect();
+        let mut seen = HashSet::new();
+        for t in &needs.tiles {
+            assert!(seen.insert(t.tile), "{t:?} twice");
+            assert!(!chosen.contains(&t.tile), "{t:?} is the present's");
+        }
+    }
+
+    /// A view ahead where the present view is, exactly, wants nothing the
+    /// present view does not choose already — a frame or an envelope of no
+    /// spread (no hysteresis, everything resident).
+    #[test]
+    fn a_view_ahead_on_the_present_one_wants_nothing_more() {
+        let tree = tree();
+        let residency = everything(&tree);
+        let present = [down(200.0, 700.0)];
+        let config = Config::default();
+        let (mut out, mut needs) = (TraversalOutput::default(), AheadNeeds::default());
+        for (frames, envelopes) in [
+            (&present[..], &[][..]),
+            (&[][..], &[envelope(present[0], 0.0)][..]),
+        ] {
+            traverse_ahead(
+                &tree,
+                &residency,
+                &present,
+                frames,
+                envelopes,
+                &config,
+                0,
+                &HashSet::new(),
+                &HashSet::new(),
+                &mut NearestContent::default(),
+                &mut out,
+                &mut needs,
+            );
+            assert!(out.chosen.len() > 4, "{:?}", out.chosen);
+            assert!(needs.tiles.is_empty(), "{:?}", needs.tiles);
+        }
+    }
+
+    /// A frame refines on its own past the present frontier, to the end: a
+    /// frame low over the ground wants tiles several levels finer than the
+    /// present view chooses, each fine enough for it.
+    #[test]
+    fn a_frame_refines_to_the_end() {
+        let tree = tree();
+        let residency = half_resident(&tree);
+        let present = [down(0.0, 2000.0)];
+        let (out, needs) = pass(
+            &tree,
+            &residency,
+            &present,
+            &[down(0.0, 20.0)],
+            &[],
+            &Config::default(),
+        );
+        let present_deepest = out.chosen.iter().map(|t| tree.level(*t)).max().unwrap_or(0);
+        let deepest = levels(&tree, &needs, |t| t.frames & 1 != 0)
+            .into_iter()
+            .max()
+            .unwrap_or(0);
+        assert!(
+            deepest >= present_deepest + 2,
+            "{deepest} {present_deepest}"
+        );
+        assert!(needs.tiles.iter().all(|t| t.envelopes == 0));
+    }
+
+    /// An envelope that zooms out wants coarser tiles than the present
+    /// view, one that zooms in the children of the tiles it chooses under
+    /// the eye — one level past the present frontier, listed with their
+    /// parent's volume.
+    #[test]
+    fn an_envelope_refines_its_own_way_one_level_past_the_present() {
+        let tree = tree();
+        let residency = half_resident(&tree);
+        let present = [down(0.0, 2000.0)];
+        let envelopes = [
+            envelope(down(0.0, 20000.0), 0.0),
+            envelope(down(0.0, 20.0), 0.0),
+        ];
+        let (out, needs) = pass(
+            &tree,
+            &residency,
+            &present,
+            &[],
+            &envelopes,
+            &Config::default(),
+        );
+        let present_deepest = out.chosen.iter().map(|t| tree.level(*t)).max().unwrap_or(0);
+        let present_coarsest = out.chosen.iter().map(|t| tree.level(*t)).min().unwrap_or(0);
+        let outward = levels(&tree, &needs, |t| t.envelopes & 1 != 0);
+        let inward = levels(&tree, &needs, |t| t.envelopes & 2 != 0);
+        assert!(!outward.is_empty() && !inward.is_empty());
+        assert!(
+            outward.iter().all(|l| *l < present_coarsest.max(1)),
+            "zooming out: {outward:?} against {present_coarsest}"
+        );
+        // Zooming out, a tile an envelope chooses ends its descent: none of
+        // its children is listed for it.
+        for t in needs.tiles.iter().filter(|t| t.envelopes & 1 != 0) {
+            let parent = tree.parent(t.tile);
+            assert!(
+                !needs
+                    .tiles
+                    .iter()
+                    .any(|p| Some(p.tile) == parent && p.envelopes & 1 != 0),
+                "{t:?} under a tile the envelope chooses"
+            );
+        }
+        let deepest = inward.iter().copied().max().unwrap_or(0);
+        assert_eq!(deepest, present_deepest + 1, "{inward:?}");
+        for t in needs.tiles.iter().filter(|t| t.envelopes & 2 != 0) {
+            let parent = tree.parent(t.tile).expect("a parent");
+            assert!(out.chosen.contains(&parent), "{t:?}");
+            assert_eq!(t.volume, tree.properties(parent).bounding_volume);
+        }
+    }
+
+    /// Where the present view culls, an envelope looking there lists what
+    /// it sees; the union's cone spares the exact tests of the ground no
+    /// envelope's field reaches.
+    #[test]
+    fn an_envelope_sees_past_the_present_field_and_the_union_spares_the_rest() {
+        let tree = tree();
+        let residency = everything(&tree);
+        // A pan to the right: the envelope's eye 100 m on, its field over
+        // ground the present one does not reach.
+        let present = [down(-500.0, 100.0)];
+        let config = Config::default();
+        let (out, needs) = pass(
+            &tree,
+            &residency,
+            &present,
+            &[],
+            &[envelope(down(-400.0, 100.0), 0.05)],
+            &config,
+        );
+        let beyond = needs
+            .tiles
+            .iter()
+            .filter(|t| !t.volume.intersects_frustum(present[0].frustum()))
+            .count();
+        assert!(beyond > 0, "{:?}", needs.tiles);
+        assert!(out.stats.culled > 0);
+        let o = needs.outcomes;
+        assert!(o.culled_out > 0, "{o:?}");
+        assert_eq!(needs.tests, u64::from(o.culled_band), "{o:?}");
+    }
+
+    /// The union is priced at the envelopes' own lenses: one at the present
+    /// eye zoomed in by its field (a third of the present one's) wants the
+    /// children of the tiles the present view chooses under it.
+    #[test]
+    fn the_union_holds_a_narrower_lens() {
+        let tree = tree();
+        let residency = everything(&tree);
+        let present = [down(0.0, 900.0)];
+        let narrow = ViewState::perspective(
+            dvec3(0.0, 0.0, 900.0),
+            dvec3(0.0, 0.0, -1.0),
+            dvec3(0.0, 1.0, 0.0),
+            dvec2(1920.0, 1080.0),
+            20f64.to_radians(),
+        );
+        let (out, needs) = pass(
+            &tree,
+            &residency,
+            &present,
+            &[],
+            &[envelope(narrow, 0.0)],
+            &Config::default(),
+        );
+        let finer = needs
+            .tiles
+            .iter()
+            .filter(|t| tree.parent(t.tile).is_some_and(|p| out.chosen.contains(&p)))
+            .count();
+        assert!(finer > 0, "{:?}", needs.tiles);
+    }
+
+    /// The union holds every eye of the cloud, not only its centre: two
+    /// envelopes either side of the present eye, the nearer wants the
+    /// children of tiles the present view chooses, the farther chooses
+    /// tiles it refines past.
+    #[test]
+    fn the_union_holds_the_cloud_of_the_eyes() {
+        let tree = tree();
+        let residency = everything(&tree);
+        let present = [down(0.0, 900.0)];
+        let envelopes = [
+            envelope(down(0.0, 450.0), 0.0),
+            envelope(down(0.0, 1350.0), 0.0),
+        ];
+        let (out, needs) = pass(
+            &tree,
+            &residency,
+            &present,
+            &[],
+            &envelopes,
+            &Config::default(),
+        );
+        let under = |t: &AheadTile| tree.parent(t.tile).is_some_and(|p| out.chosen.contains(&p));
+        assert!(
+            needs.tiles.iter().any(|t| t.envelopes & 1 != 0 && under(t)),
+            "{:?}",
+            needs.tiles
+        );
+        assert!(
+            needs
+                .tiles
+                .iter()
+                .any(|t| t.envelopes & 2 != 0 && !under(t)),
+            "{:?}",
+            needs.tiles
+        );
+    }
+
+    /// The union of the envelopes is checked first: where it agrees with
+    /// the present view, no envelope is checked on its own — three
+    /// envelopes on the present pose cost the checks of one.
+    #[test]
+    fn the_union_is_checked_first() {
+        let tree = tree();
+        let residency = everything(&tree);
+        let present = [down(200.0, 700.0)];
+        let config = Config::default();
+        let on = envelope(present[0], 0.0);
+        // No memory of a pass before: no hysteresis to set them apart.
+        let checks = |envelopes: &[Envelope]| {
+            let (mut out, mut needs) = (TraversalOutput::default(), AheadNeeds::default());
+            traverse_ahead(
+                &tree,
+                &residency,
+                &present,
+                &[],
+                envelopes,
+                &config,
+                0,
+                &HashSet::new(),
+                &HashSet::new(),
+                &mut NearestContent::default(),
+                &mut out,
+                &mut needs,
+            );
+            needs.checks
+        };
+        let (one, three) = (checks(&[on]), checks(&[on, on, on]));
+        assert!(one > 0);
+        assert_eq!(three, one);
+    }
+
+    /// Frames with the same footprint are tested as one: two copies of a
+    /// frame cost the tests of one, and each tile carries both bits.
+    #[test]
+    fn frames_with_one_footprint_are_tested_once() {
+        let tree = tree();
+        let residency = half_resident(&tree);
+        let present = [down(0.0, 900.0)];
+        let v = down(150.0, 400.0);
+        let config = Config::default();
+        let (_, one) = pass(&tree, &residency, &present, &[v], &[], &config);
+        let (_, two) = pass(&tree, &residency, &present, &[v, v], &[], &config);
+        assert!(one.tests > 0);
+        assert_eq!(two.tests, one.tests);
+        assert_eq!(two.tiles.len(), one.tiles.len());
+        assert!(
+            two.tiles.iter().all(|t| t.frames == 0b11),
+            "{:?}",
+            two.tiles
+        );
+    }
+
+    /// The views ahead past the present frontier have their own bound: cut
+    /// there, their needs are marked partial; the present pass is not cut.
+    #[test]
+    fn the_views_ahead_have_their_own_bound() {
+        let tree = tree();
+        let residency = half_resident(&tree);
+        let present = [down(0.0, 6000.0)];
+        // Eight frames low over the ground, apart: each wants a few levels
+        // finer than the present frontier over a wide patch.
+        let frames: Vec<ViewState> = (0..8)
+            .map(|i| down(-700.0 + 200.0 * f64::from(i), 200.0))
+            .collect();
+        let config = Config {
+            max_visits: 400,
+            ..Config::default()
+        };
+        let (out, needs) = pass(&tree, &residency, &present, &frames, &[], &config);
+        assert!(!out.truncated, "{:?}", out.stats);
+        assert!(needs.visited <= config.max_visits / AHEAD_VISITS_DIVISOR);
+        assert!(needs.truncated, "{needs:?}");
     }
 }

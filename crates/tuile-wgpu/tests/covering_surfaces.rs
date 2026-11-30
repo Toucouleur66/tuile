@@ -100,7 +100,10 @@ fn select(
     shape.extend_from_slice(surface);
     shape.sort_by_key(|(t, _)| *t);
     ServerMessage::Select {
-        draw: DrawSet { items },
+        draw: DrawSet {
+            items,
+            ..Default::default()
+        },
         plan: UploadPlan::default(),
         ancestry: shape,
         stats: TraversalStats::default(),

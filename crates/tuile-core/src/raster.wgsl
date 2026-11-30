@@ -30,6 +30,7 @@ fn blend_layer(
     uv: vec2f,
     coverage: vec4f,
     placement: vec4f,
+    opacity: f32,
 ) -> vec4f {
     // The fragment is the tile's, so its place is in the tile's own uv
     // square, edges included, whatever the rasteriser hands over.
@@ -53,11 +54,21 @@ fn blend_layer(
     // the clamping sampler smears it — which never shows, because that is
     // exactly where the mask is zero.
     let texel = textureSample(tex, samp, inside * placement.zw + placement.xy);
-    // `w` accumulates how many layers actually covered this fragment. It costs
-    // one add and it is the only way to tell, at a pixel, "no imagery reached
-    // here" from "imagery reached here and is dark" — the two look identical
-    // and have nothing in common. `DIAGNOSTIC_COVERAGE` reads it.
-    return vec4f(mix(dst.rgb, texel.rgb, mask * texel.a), dst.a + mask);
+    // `opacity` is the layer's crossfade weight (`tuile_core::fade::weight`):
+    // 1 for every layer but a drape fading in over the one it replaces, on
+    // the same surface. At 1 the arithmetic is the one this function always
+    // had, operation for operation: a product by one is exact.
+    //
+    // `w` accumulates how much of a layer actually covered this fragment —
+    // a count of whole layers, outside a fade. It costs one add and it is
+    // the only way to tell, at a pixel, "no imagery reached here" from
+    // "imagery reached here and is dark" — the two look identical and have
+    // nothing in common. `DIAGNOSTIC_COVERAGE` reads it, and a later pass
+    // takes it as its alpha.
+    return vec4f(
+        mix(dst.rgb, texel.rgb, mask * texel.a * opacity),
+        dst.a + mask * opacity,
+    );
 }
 
 /// One slot, read out of the bound table.

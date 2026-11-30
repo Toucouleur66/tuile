@@ -13,12 +13,12 @@
 //! - **under the target, down to the low watermark: proactive.** Its law:
 //!   **a proactive release takes only from what the view will not need
 //!   soon** — never a copy the need wants this step, at any urgency (the
-//!   ring is the need's own prediction of what comes next), and never one
-//!   it wanted within the specification's horizon, its last camera poses
-//!   (`Params::sweep_keep_poses`), the likeliest to be wanted again within
-//!   it. A pose is a step of the decider, whatever its time: the law counts
-//!   steps and reads no clock (Laurent, 2026-11-24 — the horizon was five
-//!   seconds before; it is 300 poses, five seconds at 60 steps a second).
+//!   candidates are the poses' prediction of what comes next), and never one
+//!   the camera can reach before a load started now would land (`claim`,
+//!   `reach`): a turn, a pan or a tilt brings it back sooner than the
+//!   network would. A law of the scene (Laurent, 2026-11-30): the sweep
+//!   counts no poses and reads no clock — it kept what the view wanted
+//!   within five seconds at first, then within 300 camera poses.
 //!   What the law keeps stays; the room a delivery needs is made by
 //!   admission under its own law (worth less than the work), and the class
 //!   may sit between its watermarks meanwhile. Reason `headroom`.
@@ -27,23 +27,28 @@
 //! releases before anything it keeps goes.
 //!
 //! Before it (#289 at a7a4f720), the sweep walked the eviction order with no
-//! regard for the need: a ring preload or an ancestor wanted this step and
+//! regard for the need: a candidate's preload or an ancestor wanted this step and
 //! not drawn went first when its key was the lowest, and was loaded again
 //! the steps after — on a view swinging between two headings under a tight
 //! budget, every copy the sweep took was a tile the need listed, and nearly
 //! every one was loaded again (`budget_progressive`, the pendulum test).
 //!
 //! The walk it bounds: the copies needed at the step's time or the step
-//! before (the grouped ones) are within any horizon of two poses or more,
-//! so the sweep walks the filed copies alone; and it passes over at most the
-//! specification's `release_visits` copies the law keeps before it leaves
-//! the rest to the next step — a still view's step does not grow with
-//! what it holds. A kept copy at the head of the order leaves it once its
-//! horizon has run.
+//! before (the grouped ones) are the present need's or what it has just
+//! left, the sweep's a step or two later; it walks the filed copies alone,
+//! and of those only the ones out of the camera's reach (`Scope`): what the
+//! reach keeps carries a mark and is filed apart, so the walk neither
+//! visits it nor stops on it, however much of it there is. Of what it does
+//! visit, it passes over at most the specification's `release_visits`
+//! copies the law keeps before it leaves the rest to the next step — a
+//! still view's step does not grow with what it holds.
 //!
 //! Not bound by it: a memory signal (the sweep is then the answer to the
 //! system's demand, reason `pressure`), the way back within the target, and
 //! I2's pass (the unprotected bytes fit in the target), laws of their own.
+
+use super::claim::Taker;
+use super::state::Scope;
 
 /// The sweep's verdict on a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,9 +64,6 @@ pub(super) enum Verdict {
 /// The law, at one step, with what its walk has passed over.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SweepLaw {
-    /// How many camera poses a wanted copy is kept after the last that
-    /// wanted it.
-    keep: u64,
     /// Whether the law binds: no memory signal.
     binds: bool,
     /// The kept copies the walk may still pass over.
@@ -69,33 +71,47 @@ pub(super) struct SweepLaw {
 }
 
 impl SweepLaw {
-    /// The law keeping for `keep` poses, passing over at most `passes`
-    /// kept copies; it binds when `normal` (no memory signal).
-    pub(super) fn new(keep: u32, passes: u16, normal: bool) -> Self {
+    /// The law passing over at most `passes` kept copies; it binds when
+    /// `normal` (no memory signal).
+    pub(super) fn new(passes: u16, normal: bool) -> Self {
         SweepLaw {
-            keep: u64::from(keep),
             binds: normal,
             passes: u32::from(passes),
         }
     }
 
     /// Whether the walk visits the copies needed at the step's time or the
-    /// step before: only when the law does not bind, or keeps nothing past
-    /// the pose before.
+    /// step before: only when the law does not bind.
     pub(super) fn walks_grouped(&self) -> bool {
-        !self.binds || self.keep <= 1
+        !self.binds
     }
 
-    /// Whether the sweep may release a copy the need wants this step
-    /// (`wanted_now`) or not, last wanted `since` poses ago (`None`: longer
-    /// ago than the horizon).
-    pub(super) fn releases(&self, wanted_now: bool, since: Option<u64>) -> bool {
-        !self.binds || (!wanted_now && since.is_none_or(|n| n >= self.keep))
+    /// The filed copies its walk visits: while the law binds, those out of
+    /// the camera's reach — it takes none of the others (`claim`), and
+    /// pays nothing to pass over them; under a memory signal, every one.
+    pub(super) fn scope(&self) -> Scope {
+        if self.binds {
+            Scope::Unreached
+        } else {
+            Scope::Every
+        }
     }
 
-    /// The verdict on a copy, counting what the walk passes over.
-    pub(super) fn judge(&mut self, wanted_now: bool, since: Option<u64>) -> Verdict {
-        if self.releases(wanted_now, since) {
+    /// What the sweep takes as (`claim`): the proactive sweep while the
+    /// law binds; under a memory signal, as the way back within the target
+    /// does.
+    pub(super) fn taker(&self) -> Taker {
+        if self.binds {
+            Taker::Sweep
+        } else {
+            Taker::Fit
+        }
+    }
+
+    /// The walk's verdict on a copy the law lets go (`goes`) or keeps,
+    /// counting what the walk passes over.
+    pub(super) fn pass(&mut self, goes: bool) -> Verdict {
+        if goes {
             return Verdict::Release;
         }
         self.passes = self.passes.saturating_sub(1);
@@ -111,57 +127,31 @@ impl SweepLaw {
 mod tests {
     use super::*;
 
-    const KEEP: u32 = 10;
-
     #[test]
-    fn a_copy_wanted_now_is_never_released() {
-        let law = SweepLaw::new(KEEP, 16, true);
-        assert!(!law.releases(true, None));
-    }
-
-    /// Laurent, 2026-11-24: wanted N − 1 poses ago it stays, N + 1 it goes;
-    /// N is the first pose past the horizon.
-    #[test]
-    fn a_copy_wanted_within_the_horizon_poses_is_kept_and_released_after_it() {
-        let law = SweepLaw::new(KEEP, 16, true);
-        let n = u64::from(KEEP);
-        assert!(!law.releases(false, Some(0)));
-        assert!(!law.releases(false, Some(n - 1)));
-        assert!(law.releases(false, Some(n)));
-        assert!(law.releases(false, Some(n + 1)));
-        assert!(law.releases(false, None), "forgotten: past the horizon");
+    fn the_law_binds_but_under_a_memory_signal() {
+        assert_eq!(SweepLaw::new(16, true).taker(), Taker::Sweep);
+        assert_eq!(SweepLaw::new(16, false).taker(), Taker::Fit);
     }
 
     #[test]
-    fn a_memory_signal_is_not_bound() {
-        let law = SweepLaw::new(KEEP, 16, false);
-        assert!(law.releases(true, Some(0)));
+    fn only_a_memory_signal_walks_the_copies_of_the_step_before() {
+        assert!(!SweepLaw::new(16, true).walks_grouped());
+        assert!(SweepLaw::new(16, false).walks_grouped());
     }
 
     #[test]
-    fn a_zero_horizon_keeps_only_what_is_wanted_now() {
-        let law = SweepLaw::new(0, 16, true);
-        assert!(law.releases(false, Some(0)));
-        assert!(!law.releases(true, Some(0)));
-        assert!(law.walks_grouped());
-    }
-
-    #[test]
-    fn a_one_pose_horizon_walks_the_copies_of_the_pose_before() {
-        let law = SweepLaw::new(1, 16, true);
-        assert!(!law.releases(false, Some(0)));
-        assert!(law.releases(false, Some(1)));
-        assert!(law.walks_grouped());
-        assert!(!SweepLaw::new(2, 16, true).walks_grouped());
+    fn only_a_memory_signal_walks_what_the_camera_can_reach() {
+        assert_eq!(SweepLaw::new(16, true).scope(), Scope::Unreached);
+        assert_eq!(SweepLaw::new(16, false).scope(), Scope::Every);
     }
 
     #[test]
     fn the_walk_passes_over_a_bounded_number_of_kept_copies() {
-        let mut law = SweepLaw::new(KEEP, 3, true);
+        let mut law = SweepLaw::new(3, true);
         assert!(!law.walks_grouped());
-        assert_eq!(law.judge(true, None), Verdict::Keep);
-        assert_eq!(law.judge(false, None), Verdict::Release);
-        assert_eq!(law.judge(false, Some(1)), Verdict::Keep);
-        assert_eq!(law.judge(true, None), Verdict::Stop);
+        assert_eq!(law.pass(false), Verdict::Keep);
+        assert_eq!(law.pass(true), Verdict::Release);
+        assert_eq!(law.pass(false), Verdict::Keep);
+        assert_eq!(law.pass(false), Verdict::Stop);
     }
 }

@@ -941,7 +941,11 @@ fn the_violations_signal_names_the_invariant_broken() {
 /// every label of every series takes its value from its closed set.
 #[test]
 fn labels_stay_within_their_closed_sets() {
-    use tuile_budget::observe::labels;
+    use tuile_budget::observe::labels::{
+        self, CopyState, CopyTier, DeficitKind, Evicted, Flap, LayerLoad, LevelEvent, LevelState,
+        SpecSource, SwapKind, UploadLane,
+    };
+    use tuile_budget::{CancelReason, Failure, LoadKind, Role, Source};
     let mut m = Metered::new(floored());
     let root = t(0, 0, 0);
     for k in 0..200u64 {
@@ -963,49 +967,37 @@ fn labels_stay_within_their_closed_sets() {
     let allowed = |key: &str, value: &str| -> bool {
         let set: Vec<&str> = match key {
             "class" => classes.clone(),
-            "state" => labels::STATE
-                .iter()
-                .chain(&labels::LEVEL_STATE)
-                .copied()
-                .collect(),
-            "tier" => labels::TIER
-                .iter()
-                .chain(&labels::RESTORE_TIER)
-                .copied()
-                .collect(),
+            "state" => [&CopyState::labels()[..], &LevelState::labels()[..]].concat(),
+            "tier" => [&CopyTier::labels()[..], &labels::RESTORE_TIER[..]].concat(),
             "layer" => labels::LAYER.to_vec(),
-            "source" => labels::SOURCE
-                .iter()
-                .chain(&labels::SPEC_SOURCE)
-                .copied()
-                .collect(),
+            "source" => [&Source::labels()[..], &SpecSource::labels()[..]].concat(),
             "spec" => tuile_budget::SpecKind::ALL.map(|k| k.label()).to_vec(),
-            "role" => labels::ROLE.to_vec(),
-            "reason" => labels::CANCEL
-                .iter()
-                .chain(&labels::EVICT)
-                .chain(&labels::RELEASE)
-                .chain(&labels::RELOAD)
-                .copied()
-                .collect(),
-            "kind" => labels::FAILURE
-                .iter()
-                .chain(&labels::FLAP)
-                .chain(&labels::SWAP)
-                .chain(&labels::DEFICIT)
-                .chain(&labels::LOAD_KIND)
-                .chain(&labels::LEVEL_EVENT)
-                .chain(&labels::LAYER_LOAD)
-                .chain(&labels::WAIT_KIND)
-                .copied()
-                .collect(),
+            "role" => Role::labels().to_vec(),
+            "reason" => [
+                &CancelReason::labels()[..],
+                &Evicted::labels()[..],
+                &labels::RELEASE[..],
+                &labels::RELOAD[..],
+            ]
+            .concat(),
+            "kind" => [
+                &Failure::labels()[..],
+                &Flap::labels()[..],
+                &SwapKind::labels()[..],
+                &DeficitKind::labels()[..],
+                &LoadKind::labels()[..],
+                &LevelEvent::labels()[..],
+                &LayerLoad::labels()[..],
+                &labels::WAIT_KIND[..],
+            ]
+            .concat(),
             "gap" => labels::GAP.to_vec(),
             "level" => labels::LEVEL.to_vec(),
             "eye" => labels::EYE.to_vec(),
             "invariant" => labels::INVARIANT.to_vec(),
-            "lane" => labels::LANE.to_vec(),
+            "lane" => UploadLane::labels().to_vec(),
             "name" => labels::PARAM.to_vec(),
-            "distance" => labels::DISTANCE.to_vec(),
+            "due" => labels::DUE.to_vec(),
             "side" => labels::SIDE.to_vec(),
             "term" => labels::TERM.to_vec(),
             "q" => labels::QUANTILE.to_vec(),
@@ -1104,6 +1096,18 @@ fn the_step_per_level_sums_back_to_the_totals() {
     );
     assert_eq!(v.queued[mesh][4][0], 2, "{RED}: the two waiting for a slot");
     assert_eq!(v.under_need[mesh][4], 4, "{RED}: drawn by their parent");
+
+    // A step later the two are still in flight, and still the view's
+    // needs: a load is counted by what wants it now, not by the rank of
+    // the step it started on.
+    m.step(&need);
+    let v = m.s().levels;
+    assert_eq!(
+        v.in_flight[mesh][4],
+        [2, 0],
+        "{RED}: in flight a step later, still as needs"
+    );
+    assert_eq!(v.queued[mesh][4][0], 2, "{RED}: the two still waiting");
 }
 
 /// Why each tile under its need waits (`levels.blocked`,
@@ -1374,27 +1378,33 @@ fn the_drapes_are_counted_per_layer() {
     assert!(!named.is_empty(), "{RED}: exposed");
 }
 
-/// The progressive score's numbers have one source
-/// (`docs/explorations/budget-progressive-coarse-preload.md` §7): the
+/// The score's numbers have one source
+/// (`docs/explorations/budget-preload-by-expected-value.md` §7bis): the
 /// series the meter exports for a run are the decisions the steps returned
 /// with their terms — the count per level, band and side, and each term's
 /// sum — and the parameters are the budget's.
 #[test]
 fn the_score_series_are_the_decisions_terms() {
-    use tuile_budget::score::{distance_band, Side, TERM_LABELS};
+    use tuile_budget::score::{Side, TERM_LABELS};
     let mut c = Rig::interactive_config();
     c.pinned_level = Some(1);
-    c.reach_tiles = 3;
     let mut m = Metered::new(c);
-    // A view at level 6 with preloads placed around it.
+    // A view at level 6 with the poses' candidates around it, each due
+    // further out.
     let drawn_tiles: Vec<_> = (0..3).map(|x| t(6, 20 + x, 30)).collect();
     let mut need = drawn(&drawn_tiles);
     for l in 2..=7u32 {
         let k = 1u64 << (l - 2);
         for x in 0..3 {
             let id = t(l, 5 * k + x, 7 * k);
-            need.ring
-                .push((id, need_of(id).with_proximity(6, x as f32 * 1.5)));
+            need.candidates.push((
+                id,
+                need_of(id).with_use(tuile_budget::PoseUse {
+                    kind: tuile_budget::UseKind::Predicted,
+                    p: 16_000,
+                    due: tuile_budget::Micros::from_millis(250 * (x + 1)),
+                }),
+            ));
         }
     }
     let mut events = Vec::new();
@@ -1434,16 +1444,15 @@ fn the_score_series_are_the_decisions_terms() {
         );
         assert_eq!(summed as u64, score, "{side:?}");
         for e in &of_side {
-            let band = tuile_budget::score::DISTANCE_BAND_LABELS[usize::from(e.band)];
+            let band = tuile_budget::score::DUE_BAND_LABELS[usize::from(e.band)];
             assert!(
                 find(
                     "score_decisions_total",
-                    &[("side", side.label()), ("distance", band)]
+                    &[("side", side.label()), ("due", band)]
                 ) > 0.0
             );
         }
     }
-    let _ = distance_band(0);
     // λ: the highest score released for room since the last publish.
     let lambda = events
         .iter()
@@ -1457,7 +1466,6 @@ fn the_score_series_are_the_decisions_terms() {
     assert!(series.iter().any(|(n, _, _)| *n == "score_quantile"));
     // The waits of the drawn tiles, first loads.
     assert!(find("waits_total", &[("kind", "first")]) > 0.0);
-    assert_eq!(find("param", &[("name", "rho_tiles")]), 3.0);
+    assert_eq!(find("param", &[("name", "reach_gap_levels")]), 1.0);
     assert_eq!(find("param", &[("name", "floor_level")]), 1.0);
-    assert_eq!(find("need_level", &[]), 6.0);
 }

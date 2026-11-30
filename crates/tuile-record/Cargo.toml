@@ -35,3 +35,8 @@ tuile-film-native = { version = "0.18.0", path = "../tuile-film-native", feature
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# `examples/crossfade_film.rs`: the viewer's pump and renderer, filmed on a
+# scripted clock.
+pollster = { workspace = true }
+tuile-wgpu = { version = "0.18.0", path = "../tuile-wgpu" }
+wgpu = { workspace = true }

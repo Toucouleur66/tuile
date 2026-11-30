@@ -155,5 +155,5 @@ Comparer deux révisions : ajouter `vcs_ref_head_revision` aux `by (...)`.
   Dans le bruit : l'horloge de file est tenue là où l'ensemble du travail change
   (`update_jobs`), pas parcourue à chaque pas. Une première version qui parcourait toutes
   les tâches à chaque pas coûtait +30 à +45 % ; elle a été abandonnée.
-- Le champ `NeedSet::ring` garde son nom (API existante) ; cette PR n'ajoute ni métrique ni
-  étiquette qui le porte : les natures sont `need` et `prefetch`.
+- Cette PR n'ajoute ni métrique ni
+  étiquette propre aux candidats : les natures sont `need` et `prefetch`.

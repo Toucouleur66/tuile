@@ -18,7 +18,7 @@ use crate::world::{Camera, SIDE};
 
 /// The catalogue's version: bumped with any change of a path, a profile or a
 /// bound.
-pub const CATALOGUE_VERSION: u32 = 1;
+pub const CATALOGUE_VERSION: u32 = 2;
 
 /// A camera path: where the eye is at `t` seconds.
 pub type Path = fn(f64) -> Camera;
@@ -53,6 +53,9 @@ pub enum Device {
     Desktop,
     /// 512 MiB, a phone's.
     Phone,
+    /// 160 MiB, the phone's quotas: an older, small device at its low
+    /// clamp.
+    SmallPhone,
 }
 
 /// The network axis.
@@ -68,14 +71,20 @@ pub enum Network {
 
 impl Device {
     /// Every device.
-    pub const ALL: [Device; 2] = [Device::Desktop, Device::Phone];
+    pub const ALL: [Device; 3] = [Device::Desktop, Device::Phone, Device::SmallPhone];
 
     /// Its name in the tables.
     pub fn label(self) -> &'static str {
         match self {
             Device::Desktop => "desktop",
             Device::Phone => "phone",
+            Device::SmallPhone => "small-phone",
         }
+    }
+
+    /// The device named `label`.
+    pub fn from_label(label: &str) -> Option<Device> {
+        Device::ALL.into_iter().find(|d| d.label() == label)
     }
 }
 
@@ -91,6 +100,11 @@ impl Network {
             Network::Flaky => "flaky",
         }
     }
+
+    /// The network named `label`.
+    pub fn from_label(label: &str) -> Option<Network> {
+        Network::ALL.into_iter().find(|n| n.label() == label)
+    }
 }
 
 /// The simulation's profile for `device` on `network`, two eyes when
@@ -100,6 +114,7 @@ pub(crate) fn profile(device: Device, network: Network, headset: bool) -> Profil
         (_, true) => Profile::headset(90),
         (Device::Desktop, false) => Profile::desktop(),
         (Device::Phone, false) => Profile::handheld(),
+        (Device::SmallPhone, false) => Profile::handheld_low(),
     };
     for s in [&mut p.net.meshes, &mut p.net.imagery] {
         // No stalls: a stall is a timeout's matter, not the decider's.

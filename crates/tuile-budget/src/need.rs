@@ -27,8 +27,28 @@ pub struct NeedSet {
     pub blockers: Vec<(TileId, Need)>,
     /// Ancestors preloaded so that a zoom-out finds them resident.
     pub ancestors: Vec<(TileId, Need)>,
-    /// A coarse prefetch ring around the frustum (rotation).
-    pub ring: Vec<(TileId, Need)>,
+    /// The candidates of the poses beyond the present one
+    /// (`docs/explorations/budget-preload-by-expected-value.md` §7bis): the
+    /// tiles a predicted pose, an exact path's or the reachable floor's
+    /// wants, which the present view does not list. Each carries its uses
+    /// ([`Need::uses`]), fused by the score; none is ever drawn, protected
+    /// or allowed to delay the present view's lists.
+    pub candidates: Vec<(TileId, Need)>,
+    /// The camera's reach: every ground tile some pose draws at its own
+    /// level, among the poses the camera's fastest gesture brings it to
+    /// before a load started now would land — any heading, any pitch —
+    /// whether the present view lists the tile or not. The host lists it by
+    /// the traversal's own refinement rule; the budget knows no geometry.
+    ///
+    /// It asks for nothing: no tile is loaded for being listed here. A copy
+    /// already on the GPU that the need no longer wants keeps its place
+    /// against everything ahead of the view while its tile is listed, and
+    /// is free once it is not (`claim`). A law of the scene: nothing in it
+    /// counts steps, poses or seconds.
+    ///
+    /// Each tile once, in any order; a list sorted by tile is read without
+    /// being sorted again.
+    pub reach: Vec<TileId>,
 }
 
 impl NeedSet {
@@ -37,12 +57,13 @@ impl NeedSet {
         NeedSet::default()
     }
 
-    /// How many entries it lists, every list counted.
+    /// How many entries it lists, every list counted. The reach is not a
+    /// list of entries.
     pub fn len(&self) -> usize {
-        self.drawn.len() + self.blockers.len() + self.ancestors.len() + self.ring.len()
+        self.drawn.len() + self.blockers.len() + self.ancestors.len() + self.candidates.len()
     }
 
-    /// Whether it lists nothing.
+    /// Whether it lists no entry.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -53,7 +74,7 @@ impl NeedSet {
             Membership::Drawn => &self.drawn,
             Membership::Blocker => &self.blockers,
             Membership::Ancestor => &self.ancestors,
-            Membership::Ring => &self.ring,
+            Membership::Candidate => &self.candidates,
         }
     }
 
@@ -63,7 +84,7 @@ impl NeedSet {
             Membership::Drawn => &mut self.drawn,
             Membership::Blocker => &mut self.blockers,
             Membership::Ancestor => &mut self.ancestors,
-            Membership::Ring => &mut self.ring,
+            Membership::Candidate => &mut self.candidates,
         }
     }
 
@@ -99,7 +120,7 @@ impl NeedSet {
             (Membership::Drawn, &self.drawn),
             (Membership::Blocker, &self.blockers),
             (Membership::Ancestor, &self.ancestors),
-            (Membership::Ring, &self.ring),
+            (Membership::Candidate, &self.candidates),
         ];
         lists
             .into_iter()
@@ -116,8 +137,8 @@ pub enum Membership {
     Blocker,
     /// A preloaded ancestor.
     Ancestor,
-    /// The prefetch ring.
-    Ring,
+    /// A candidate of a pose beyond the present one.
+    Candidate,
 }
 
 impl Membership {
@@ -126,7 +147,7 @@ impl Membership {
         Membership::Drawn,
         Membership::Blocker,
         Membership::Ancestor,
-        Membership::Ring,
+        Membership::Candidate,
     ];
 }
 
@@ -158,6 +179,11 @@ impl Membership {
 /// records nothing (a tile goes by [`NeedDelta::leave`]); a tile that left
 /// and was not there stays away, one that "changed" and was not there
 /// enters.
+///
+/// The camera's reach ([`NeedSet::reach`]) changes beside the entries, tile
+/// by tile too: those that entered it and those that left it
+/// ([`NeedDelta::enter_reach`], [`NeedDelta::leave_reach`]). A tile named
+/// by both is within the reach.
 #[derive(Default)]
 pub struct NeedDelta {
     /// The entries of the tiles that entered: the first `entered_len` of
@@ -169,8 +195,14 @@ pub struct NeedDelta {
     changed: Vec<(TileId, Membership, Need)>,
     changed_len: usize,
     left: Vec<TileId>,
+    /// The tiles that entered the camera's reach.
+    reached: Vec<TileId>,
+    /// The tiles that left it.
+    unreached: Vec<TileId>,
     /// `diff`'s buffers: each need's entries grouped by tile.
     grouped: (Grouped, Grouped),
+    /// `diff`'s buffers: each need's reach, by tile.
+    reaches: (Vec<TileId>, Vec<TileId>),
 }
 
 /// A need's entries grouped by tile: each entry's tile and its place
@@ -185,7 +217,10 @@ impl Clone for NeedDelta {
             changed: self.changed().to_vec(),
             changed_len: self.changed_len,
             left: self.left.clone(),
+            reached: self.reached.clone(),
+            unreached: self.unreached.clone(),
             grouped: Default::default(),
+            reaches: Default::default(),
         }
     }
 }
@@ -196,14 +231,31 @@ impl std::fmt::Debug for NeedDelta {
             .field("entered", &self.entered())
             .field("changed", &self.changed())
             .field("left", &self.left)
+            .field("reached", &self.reached)
+            .field("unreached", &self.unreached)
             .finish()
     }
 }
 
-/// What a delta says: its three lists.
+/// What a delta says: its lists.
 impl PartialEq for NeedDelta {
     fn eq(&self, o: &Self) -> bool {
-        self.entered() == o.entered() && self.changed() == o.changed() && self.left == o.left
+        self.entered() == o.entered()
+            && self.changed() == o.changed()
+            && self.left == o.left
+            && self.reached == o.reached
+            && self.unreached == o.unreached
+    }
+}
+
+/// `tiles` by tile, each once, into `out` (its buffer kept): copied as it
+/// is when it comes so.
+pub(crate) fn tiles_in_order(tiles: &[TileId], out: &mut Vec<TileId>) {
+    out.clear();
+    out.extend_from_slice(tiles);
+    if !out.windows(2).all(|w| w[0] < w[1]) {
+        out.sort_unstable();
+        out.dedup();
     }
 }
 
@@ -305,6 +357,25 @@ impl NeedDelta {
             }
         }
         self.grouped = (a, b);
+        // The reach: what one lists and the other does not.
+        let (mut a, mut b) = std::mem::take(&mut self.reaches);
+        tiles_in_order(&before.reach, &mut a);
+        tiles_in_order(&after.reach, &mut b);
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() || j < b.len() {
+            match (a.get(i), b.get(j)) {
+                (Some(x), Some(y)) if x == y => (i, j) = (i + 1, j + 1),
+                (Some(x), y) if y.is_none_or(|y| x < y) => {
+                    self.unreached.push(*x);
+                    i += 1;
+                }
+                (_, y) => {
+                    self.reached.extend(y);
+                    j += 1;
+                }
+            }
+        }
+        self.reaches = (a, b);
     }
 
     /// `tile` entered the need, with these entries.
@@ -326,17 +397,33 @@ impl NeedDelta {
         self.left.push(tile);
     }
 
+    /// `tile` entered the camera's reach ([`NeedSet::reach`]).
+    pub fn enter_reach(&mut self, tile: TileId) {
+        self.reached.push(tile);
+    }
+
+    /// `tile` left the camera's reach.
+    pub fn leave_reach(&mut self, tile: TileId) {
+        self.unreached.push(tile);
+    }
+
     /// No change, its buffers kept (the entries' needs too, for their
     /// layers' buffers: the next change writes over them).
     pub fn clear(&mut self) {
         self.entered_len = 0;
         self.changed_len = 0;
         self.left.clear();
+        self.reached.clear();
+        self.unreached.clear();
     }
 
     /// Whether nothing changed.
     pub fn is_empty(&self) -> bool {
-        self.entered_len == 0 && self.changed_len == 0 && self.left.is_empty()
+        self.entered_len == 0
+            && self.changed_len == 0
+            && self.left.is_empty()
+            && self.reached.is_empty()
+            && self.unreached.is_empty()
     }
 
     /// The entries of the tiles that entered.
@@ -354,6 +441,21 @@ impl NeedDelta {
         &self.left
     }
 
+    /// The tiles that entered the camera's reach.
+    pub fn reached(&self) -> &[TileId] {
+        &self.reached
+    }
+
+    /// The tiles that left the camera's reach.
+    pub fn unreached(&self) -> &[TileId] {
+        &self.unreached
+    }
+
+    /// How many tiles it moves into or out of the camera's reach.
+    pub fn reach_changes(&self) -> usize {
+        self.reached.len() + self.unreached.len()
+    }
+
     /// The tiles it names: entered, changed or left.
     pub fn tiles(&self) -> usize {
         let runs = |l: &[(TileId, Membership, Need)]| {
@@ -367,8 +469,17 @@ impl NeedDelta {
 
     /// Applies it to `need`: the whole need it leads to. Each tile it names
     /// loses every entry it had, then gets its entries now, at the end of
-    /// their lists.
+    /// their lists. The reach comes out by tile: less the tiles that left
+    /// it, with those that entered it.
     pub fn apply_to(&self, need: &mut NeedSet) {
+        if self.reach_changes() > 0 {
+            let mut gone = Vec::new();
+            tiles_in_order(&self.unreached, &mut gone);
+            need.reach.retain(|t| gone.binary_search(t).is_err());
+            need.reach.extend_from_slice(&self.reached);
+            need.reach.sort_unstable();
+            need.reach.dedup();
+        }
         let mut ops = Vec::new();
         self.ops_into(&mut ops);
         let named: Vec<TileId> = ops.iter().map(|o| o.0).collect();
@@ -539,39 +650,192 @@ pub struct Need {
     pub imagery: Option<ImageryNeed>,
     /// The tile's footprint in longitude/latitude, for drape UV transforms.
     pub rect: Option<GeoRect>,
-    /// Where the tile lies against the view's present need
-    /// (`docs/explorations/budget-progressive-coarse-preload.md`): the
-    /// level the view needs at its nearest point and how many tiles of the
-    /// tile's own level separate it from there. `None` when the traversal
-    /// does not say: a preload is then worth the specification's flat
-    /// anticipation.
-    pub proximity: Option<Proximity>,
-    /// When a prediction expects the tile to be used, and how likely: set
-    /// on a tile of the ring the views ahead list, `None` elsewhere.
-    pub ahead: Option<AheadUse>,
+    /// The uses the poses beyond the present one expect of the tile
+    /// (`docs/explorations/budget-preload-by-expected-value.md` §7bis.4):
+    /// one per pose that wants it, each its kind, its probability and its
+    /// deadline, in [`PoseUse`]'s order. Fused when the budget reads it
+    /// ([`fuse`]): `P = 1 − Π(1 − Pⱼ)`, the earliest deadline. Empty for a
+    /// tile only the present view wants. Part of the need, so recorded with
+    /// every step and fed back the same by a replay.
+    pub uses: Vec<PoseUse>,
 }
 
-/// A tile's place against the view's present need: what the progressive
-/// score reads (`crate::value::probability`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Proximity {
-    /// The level the view needs at its nearest point (`n`).
-    pub need_level: u32,
-    /// The distance from the view's ground footprint to the tile, in tiles
-    /// of the tile's own level (`d`).
-    pub tiles_away: f32,
+/// What kind of pose a use comes from (D4 of the design): the present
+/// view's wants are the need's own lists and carry no use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum UseKind {
+    /// An exact path's pose (a film's frame, a glide, a replay): certain,
+    /// at a known instant, no speculation.
+    Exact,
+    /// A pose the camera's forecast predicts: its probability is the
+    /// pose's weight times the chance the tile is in its field.
+    Predicted,
+    /// The reachable floor's synthetic pose: what the fastest gesture the
+    /// envelope allows can uncover before a load started then arrives, at
+    /// most the specification's gap of levels under its need.
+    Reachable,
 }
 
-/// A predicted use of a ring tile: the views ahead that see it, the earliest
-/// of them and the likeliest (`ClientMessage::Ahead` in the geometry
-/// server's protocol). Part of the need, so recorded with every step and fed
-/// back the same by a replay.
+impl UseKind {
+    /// Its label, as the reports print it.
+    pub fn label(self) -> &'static str {
+        match self {
+            UseKind::Exact => "exact",
+            UseKind::Predicted => "predicted",
+            UseKind::Reachable => "reachable",
+        }
+    }
+}
+
+/// One pose's use of a tile: quantised once, by the host, before the
+/// budget reads it. Ordered by deadline, then likelier first, then kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct AheadUse {
-    /// The delay before the earliest view ahead that sees the tile.
-    pub next_use_in: Micros,
-    /// The likeliest of those views' probabilities, thousandths.
-    pub probability: u16,
+pub struct PoseUse {
+    /// The pose's kind.
+    pub kind: UseKind,
+    /// The probability the tile is drawn at the pose, [`crate::CERTAIN`]
+    /// units (1 for an exact pose).
+    pub p: u16,
+    /// How long from the step until the pose is displayed.
+    pub due: Micros,
+}
+
+impl PartialOrd for PoseUse {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for PoseUse {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (self.due, std::cmp::Reverse(self.p), self.kind).cmp(&(
+            o.due,
+            std::cmp::Reverse(o.p),
+            o.kind,
+        ))
+    }
+}
+
+/// A tile's uses fused (`docs/explorations/budget-preload-by-expected-value.md`
+/// §7bis.4): the probability that some pose uses it, `1 − Π(1 − Pⱼ)` for
+/// poses taken as independent, in [`crate::CERTAIN`] units, and the
+/// earliest deadline. Integers only: the complement's product is taken in
+/// `CERTAIN` units, rounded down, so the fused probability is never under
+/// any one pose's. `None` for no use.
+pub fn fuse(uses: &[PoseUse]) -> Option<(u32, Micros)> {
+    let certain = u64::from(crate::CERTAIN);
+    let mut miss = certain;
+    let mut due: Option<Micros> = None;
+    for u in uses {
+        let p = u64::from(u.p).min(certain);
+        miss = miss * (certain - p) / certain;
+        due = Some(due.map_or(u.due, |d| d.min(u.due)));
+    }
+    due.map(|d| (u32::try_from(certain - miss).unwrap_or(crate::CERTAIN), d))
+}
+
+/// One pose's wants beyond the present view
+/// (`docs/explorations/budget-preload-by-expected-value.md` §7bis.2): the
+/// tiles a traversal under that pose wants, each with the probability that
+/// the pose draws it and when. The present view is not a [`PoseWants`]:
+/// its wants are the need's own lists, computed first and changed by
+/// nothing here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PoseWants {
+    /// The tiles, each with its use's probability ([`crate::CERTAIN`]
+    /// units) and deadline.
+    pub tiles: Vec<(TileId, u16, Micros)>,
+    /// The pose's kind.
+    pub kind: Option<UseKind>,
+    /// The pass under the pose was cut at its bound: its wants are partial
+    /// and are dropped whole (a candidate lost, never the selection).
+    pub truncated: bool,
+}
+
+impl NeedSet {
+    /// Joins the poses' wants to the present view's lists (D4): a tile the
+    /// present view lists keeps its entries, its membership and so its
+    /// protection, the poses' uses attached to it; a tile only poses want
+    /// becomes a [`NeedSet::candidates`] entry, its need from `need_of`
+    /// (a tile it gives no need for is left out). A truncated pose adds
+    /// nothing, and a use under `floor_permille` of certainty (the value
+    /// under which a copy is not kept) is not listed. Deterministic: the
+    /// candidates in tile order, each tile's uses in [`PoseUse`]'s order.
+    ///
+    /// A coarse tile is the fallback of everything under it: each pose's
+    /// use of a tile is a use of every ancestor too (`parent_of` walks the
+    /// tree), the likeliest and earliest of the pose's tiles under it — so
+    /// a coarse tile's fused probability is at least any of its
+    /// descendants', over every pose that wants any of them.
+    pub fn join_poses(
+        &mut self,
+        poses: &[PoseWants],
+        floor_permille: u16,
+        mut parent_of: impl FnMut(TileId) -> Option<TileId>,
+        mut need_of: impl FnMut(TileId) -> Option<Need>,
+    ) {
+        use std::collections::btree_map::Entry;
+        let floor = u32::from(floor_permille) * (crate::CERTAIN / 1_000);
+        let mut uses: std::collections::BTreeMap<TileId, Vec<PoseUse>> =
+            std::collections::BTreeMap::new();
+        let mut one: std::collections::BTreeMap<TileId, (u16, Micros)> =
+            std::collections::BTreeMap::new();
+        for pose in poses.iter().filter(|p| !p.truncated) {
+            let Some(kind) = pose.kind else { continue };
+            one.clear();
+            for &(t, p, due) in &pose.tiles {
+                if u32::from(p) < floor.max(1) {
+                    continue;
+                }
+                // The tile, then its chain up, until a tile the pose
+                // already uses at least as much and as soon.
+                let mut cur = Some(t);
+                while let Some(c) = cur {
+                    match one.entry(c) {
+                        Entry::Vacant(v) => {
+                            v.insert((p, due));
+                        }
+                        Entry::Occupied(mut o) => {
+                            let (q, d) = *o.get();
+                            if q >= p && d <= due {
+                                break;
+                            }
+                            o.insert((q.max(p), d.min(due)));
+                        }
+                    }
+                    cur = parent_of(c);
+                }
+            }
+            for (&t, &(p, due)) in &one {
+                uses.entry(t).or_default().push(PoseUse { kind, p, due });
+            }
+        }
+        for list in [&mut self.drawn, &mut self.blockers, &mut self.ancestors] {
+            for (t, n) in list.iter_mut() {
+                if let Some(u) = uses.get(t) {
+                    n.uses.clone_from(u);
+                    n.uses.sort_unstable();
+                }
+            }
+        }
+        let present: std::collections::BTreeSet<TileId> = self
+            .drawn
+            .iter()
+            .chain(&self.blockers)
+            .chain(&self.ancestors)
+            .map(|(t, _)| *t)
+            .collect();
+        for (t, mut u) in uses {
+            if present.contains(&t) {
+                continue;
+            }
+            if let Some(mut n) = need_of(t) {
+                u.sort_unstable();
+                n.uses = u;
+                self.candidates.push((t, n));
+            }
+        }
+    }
 }
 
 // By hand for `clone_from`, which keeps the layers' buffer: the budget
@@ -587,8 +851,7 @@ impl Clone for Need {
             distance: self.distance,
             imagery: self.imagery.clone(),
             rect: self.rect,
-            proximity: self.proximity,
-            ahead: self.ahead,
+            uses: self.uses.clone(),
         }
     }
 
@@ -601,8 +864,7 @@ impl Clone for Need {
         self.distance = source.distance;
         self.imagery.clone_from(&source.imagery);
         self.rect = source.rect;
-        self.proximity = source.proximity;
-        self.ahead = source.ahead;
+        self.uses.clone_from(&source.uses);
     }
 }
 
@@ -628,13 +890,7 @@ impl Need {
             && self.distance.to_bits() == other.distance.to_bits()
             && imagery_same
             && self.rect.as_ref().map(rect_bits) == other.rect.as_ref().map(rect_bits)
-            && self
-                .proximity
-                .map(|p| (p.need_level, p.tiles_away.to_bits()))
-                == other
-                    .proximity
-                    .map(|p| (p.need_level, p.tiles_away.to_bits()))
-            && self.ahead == other.ahead
+            && self.uses == other.uses
     }
 
     /// A need for a tile at `level`, of mesh class `class`, with neutral
@@ -649,8 +905,7 @@ impl Need {
             distance: 0.0,
             imagery: None,
             rect: None,
-            proximity: None,
-            ahead: None,
+            uses: Vec::new(),
         }
     }
 
@@ -684,19 +939,10 @@ impl Need {
         self.rect = Some(v);
         self
     }
-    /// Sets the place against the present need: the level the view needs
-    /// at its nearest point, and the distance from there in tiles of this
-    /// tile's level.
-    pub fn with_proximity(mut self, need_level: u32, tiles_away: f32) -> Self {
-        self.proximity = Some(Proximity {
-            need_level,
-            tiles_away,
-        });
-        self
-    }
-    /// Sets the predicted use.
-    pub fn with_ahead(mut self, v: AheadUse) -> Self {
-        self.ahead = Some(v);
+    /// Adds a pose's use, kept in [`PoseUse`]'s order.
+    pub fn with_use(mut self, u: PoseUse) -> Self {
+        let at = self.uses.partition_point(|x| *x <= u);
+        self.uses.insert(at, u);
         self
     }
 }
@@ -766,7 +1012,8 @@ mod tests {
             drawn: vec![(tile(0), n(2)), (tile(1), n(2))],
             blockers: vec![(tile(2), n(3))],
             ancestors: vec![(tile(3), n(1))],
-            ring: vec![(tile(4), n(2)), (tile(0), n(2))],
+            candidates: vec![(tile(4), n(2)), (tile(0), n(2))],
+            reach: vec![tile(6), tile(0), tile(3)],
         }
     }
 
@@ -805,7 +1052,7 @@ mod tests {
                 "imagery",
                 Box::new(|n| {
                     let fp = crate::TexelFootprint::new(2.0, 1.0, 1.0, 1.0, 1.0).unwrap();
-                    n.ring[0].1.imagery = Some(ImageryNeed::base(fp, 4));
+                    n.candidates[0].1.imagery = Some(ImageryNeed::base(fp, 4));
                 }),
             ),
             (
@@ -825,7 +1072,10 @@ mod tests {
             ("gone", Box::new(|n| n.blockers.clear())),
             (
                 "new",
-                Box::new(|n| n.ring.push((tile(12), Need::new(2, Class::TerrainMesh)))),
+                Box::new(|n| {
+                    n.candidates
+                        .push((tile(12), Need::new(2, Class::TerrainMesh)))
+                }),
             ),
         ];
         for (what, edit) in edits {
@@ -851,7 +1101,8 @@ mod tests {
         let mut b = need();
         b.drawn.reverse();
         b.drawn[0].1.sse_excess = 2.0;
-        b.ring.push((tile(4), Need::new(9, Class::TerrainMesh)));
+        b.candidates
+            .push((tile(4), Need::new(9, Class::TerrainMesh)));
         b.ancestors.clear();
         b.blockers
             .push((tile(13), Need::new(3, Class::TerrainMesh)));
@@ -865,7 +1116,10 @@ mod tests {
         let mut changed: Vec<_> = d.changed().iter().map(|e| (e.0, e.1)).collect();
         changed.dedup();
         changed.sort();
-        let mut want = vec![(tile(1), Membership::Drawn), (tile(4), Membership::Ring)];
+        let mut want = vec![
+            (tile(1), Membership::Drawn),
+            (tile(4), Membership::Candidate),
+        ];
         want.sort();
         assert_eq!(changed, want);
         assert_eq!(d.tiles(), 4);
@@ -882,7 +1136,7 @@ mod tests {
     fn a_delta_built_again_says_only_what_changed_since() {
         let a = need();
         let mut b = need();
-        for (_, n) in b.drawn.iter_mut().chain(b.ring.iter_mut()) {
+        for (_, n) in b.drawn.iter_mut().chain(b.candidates.iter_mut()) {
             n.sse_excess = 3.0;
         }
         b.blockers
@@ -912,6 +1166,51 @@ mod tests {
         assert_eq!(canon(&applied), canon(&c));
     }
 
+    /// The camera's reach changes tile by tile, beside the entries: a delta
+    /// names the tiles that entered it and those that left, whatever order
+    /// either need lists them in, and leads from one reach to the other; a
+    /// reach listed in another order, or a tile twice, is no change. By
+    /// hand, a tile named by both lists is within. Red with the reach left
+    /// out of the delta: nothing entered, and the need it leads to keeps
+    /// the first one's.
+    #[test]
+    fn the_reach_changes_by_the_tiles_that_entered_it_and_left_it() {
+        let by_tile = |mut v: Vec<TileId>| {
+            v.sort_unstable();
+            v
+        };
+        let a = need();
+        let mut b = need();
+        b.reach = vec![tile(3), tile(7), tile(0)];
+        let d = NeedDelta::between(&a, &b);
+        assert_eq!(d.reached(), &[tile(7)]);
+        assert_eq!(d.unreached(), &[tile(6)]);
+        assert_eq!((d.tiles(), d.reach_changes()), (0, 2));
+        assert!(!d.is_empty(), "a reach that moved is a change");
+        let mut x = a.clone();
+        d.apply_to(&mut x);
+        assert_eq!(x.reach, by_tile(b.reach.clone()));
+        assert_eq!(canon(&x), canon(&a), "the entries are not touched");
+        // Another order, a tile twice: the same reach.
+        let mut c = need();
+        c.reach.reverse();
+        c.reach.push(tile(0));
+        assert!(NeedDelta::between(&a, &c).is_empty());
+        // Built again, it says only what changed since.
+        let mut again = d.clone();
+        again.diff(&b, &b);
+        assert!(again.is_empty());
+        assert_eq!(again.reach_changes(), 0);
+        // By hand: entered and left, it is within.
+        let mut h = NeedDelta::new();
+        h.enter_reach(tile(9));
+        h.leave_reach(tile(9));
+        h.leave_reach(tile(0));
+        let mut y = a.clone();
+        h.apply_to(&mut y);
+        assert_eq!(y.reach, by_tile(vec![tile(3), tile(6), tile(9)]));
+    }
+
     /// By hand, a tile's last word counts: left, then entered, then
     /// changed; a word with no entry is none.
     #[test]
@@ -920,14 +1219,17 @@ mod tests {
         let mut d = NeedDelta::new();
         d.leave(tile(0));
         d.enter(tile(0), [(Membership::Drawn, n())]);
-        d.change(tile(1), [(Membership::Ring, n())]);
+        d.change(tile(1), [(Membership::Candidate, n())]);
         d.enter(tile(1), [(Membership::Drawn, n())]);
         d.change(tile(2), []);
         let mut x = NeedSet::new();
         x.ancestors.push((tile(2), n()));
         d.apply_to(&mut x);
         assert_eq!(x.drawn.iter().map(|e| e.0).collect::<Vec<_>>(), [tile(0)]);
-        assert_eq!(x.ring.iter().map(|e| e.0).collect::<Vec<_>>(), [tile(1)]);
+        assert_eq!(
+            x.candidates.iter().map(|e| e.0).collect::<Vec<_>>(),
+            [tile(1)]
+        );
         assert_eq!(x.ancestors.len(), 1, "an empty word changes nothing");
         assert_eq!(d.tiles(), 4);
     }

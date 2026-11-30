@@ -46,6 +46,15 @@ fn small(target_meshes: u64) -> BudgetConfig {
     c
 }
 
+/// The present need's reserve follows its pending bytes exactly
+/// (`regulator`, E2): once it is served, the envelope's line is the target,
+/// as the low watermark at 100 % was.
+fn no_reserve(r: &mut Rig) {
+    let mut s = tuile_budget::spec::Specification::interactive();
+    s.params.envelope.fall_permille = 1_000;
+    r.b.specify(s).expect("a valid specification");
+}
+
 mod config {
     use super::*;
 
@@ -60,18 +69,6 @@ mod config {
         assert_eq!(c.failure, FailurePolicy::EndSession);
         assert_eq!(c.cancel_grace, Micros::NEVER);
         assert!(Budget::new(c).is_ok());
-    }
-
-    /// Engineering bar: incoherent numbers are refused with a typed error.
-    #[test]
-    fn incoherent_watermarks_are_refused_with_a_typed_error() {
-        let mut c = BudgetConfig::interactive(Bytes::mib(256));
-        c.watermarks.low_percent = 95;
-        c.watermarks.high_percent = 90;
-        assert_eq!(
-            Budget::new(c).err(),
-            Some(ConfigError::Watermarks { low: 95, high: 90 })
-        );
     }
 
     /// I13: a batch budget that would retry is refused.
@@ -638,10 +635,10 @@ mod requests {
         need(id)
     }
 
-    /// C11, C12: a hole outranks a blocker, which outranks the ring, which
+    /// C11, C12: a hole outranks a blocker, which outranks a pose's candidate, which
     /// outranks a preloaded ancestor.
     #[test]
-    fn a_hole_outranks_a_blocker_which_outranks_the_ring_then_ancestors() {
+    fn a_hole_outranks_a_blocker_which_outranks_a_candidate_then_ancestors() {
         let mut c = Rig::interactive_config();
         c.max_in_flight[Class::TerrainMesh] = 1;
         let mut r = Rig::new(c);
@@ -649,8 +646,9 @@ mod requests {
         let need = NeedSet {
             drawn: vec![(h, need(h))],
             blockers: vec![(b, need(b))],
-            ring: vec![(g, need(g))],
+            candidates: vec![(g, posed(need(g)))],
             ancestors: vec![(a, need(a))],
+            reach: vec![],
         };
         let mut order = Vec::new();
         for _ in 0..8 {
@@ -682,7 +680,8 @@ mod requests {
             drawn: vec![(a, need(a)), (a, need(a).with_sse_excess(4.0))],
             blockers: vec![(a, need(a))],
             ancestors: vec![(a, need(a))],
-            ring: vec![],
+            candidates: vec![],
+            reach: vec![],
         };
         let d = r.step(&need);
         assert_eq!(d.start.len(), 1, "{RED}");
@@ -798,13 +797,13 @@ mod requests {
         c.max_in_flight[Class::TerrainMesh] = 1;
         let mut r = Rig::new(c);
         let (g1, g2, h) = (t(3, 0, 0), t(3, 1, 0), t(3, 5, 5));
-        let ring = NeedSet {
-            ring: vec![(g1, need(g1)), (g2, need(g2))],
+        let ahead = NeedSet {
+            candidates: vec![(g1, posed(need(g1))), (g2, posed(need(g2)))],
             ..NeedSet::new()
         };
-        let d = r.step(&ring);
+        let d = r.step(&ahead);
         assert_eq!(d.start.len(), 1, "{RED}");
-        let mut urgent = ring.clone();
+        let mut urgent = ahead.clone();
         urgent.drawn.push((h, need(h)));
         let d = r.step(&urgent);
         assert!(d.start.iter().any(|s| s.resource == mesh(h)));
@@ -818,7 +817,8 @@ mod requests {
         let mut r = Rig::interactive();
         let tiles = children(t(1, 0, 0));
         let mut need = drawn(&tiles);
-        need.ring.push((t(2, 3, 3), need_of(t(2, 3, 3))));
+        need.candidates
+            .push((t(2, 3, 3), posed(need_of(t(2, 3, 3)))));
         let d = r.step(&need);
         assert_eq!(d.start.len(), 5, "{RED}");
     }
@@ -913,19 +913,19 @@ mod requests {
         assert!(drapes > 0, "the drapes were asked for");
     }
 
-    /// P4.1 (c): a ring tile entering the view is asked for as a hole, and
-    /// takes a slot from the ring's in-flight work.
+    /// P4.1 (c): a candidate entering the view is asked for as a hole, and
+    /// takes a slot from the candidates' in-flight work.
     #[test]
-    fn a_ring_tile_entering_the_view_is_requested_as_a_hole() {
+    fn a_candidate_entering_the_view_is_requested_as_a_hole() {
         let mut c = Rig::interactive_config();
         c.max_in_flight[Class::TerrainMesh] = 1;
         let mut r = Rig::new(c);
         let (g1, g2) = (t(3, 1, 1), t(3, 6, 6));
-        let ring = NeedSet {
-            ring: vec![(g1, need(g1)), (g2, need(g2))],
+        let ahead = NeedSet {
+            candidates: vec![(g1, posed(need(g1))), (g2, posed(need(g2)))],
             ..NeedSet::new()
         };
-        let d = r.step(&ring);
+        let d = r.step(&ahead);
         assert_eq!(
             d.start.iter().map(|s| s.resource).collect::<Vec<_>>(),
             vec![mesh(g1)],
@@ -933,14 +933,14 @@ mod requests {
         );
         let entered = NeedSet {
             drawn: vec![(g2, need(g2))],
-            ring: vec![(g1, need(g1))],
+            candidates: vec![(g1, posed(need(g1)))],
             ..NeedSet::new()
         };
         let d = r.step(&entered);
         assert!(d.start.iter().any(|s| s.resource == mesh(g2)));
         assert!(
             d.cancel.iter().any(|(x, _)| *x == mesh(g1)),
-            "the ring gave its slot"
+            "the candidates gave their slot"
         );
         assert_eq!(
             r.b.resource(mesh(g2)).and_then(|v| v.urgency),
@@ -1393,6 +1393,61 @@ mod tiers {
         assert!(r.b.ledger().decoded <= Bytes(MESH.0 * 8), "{RED}");
     }
 
+    /// The decoded tier over its target releases what a preload holds
+    /// before what the view waits to upload: the view's loads give way to
+    /// nothing held ahead of it. A draped view of two tiles arrives at once
+    /// and goes to the GPU one resource a step (the delivery credit): its
+    /// other copies wait decoded, beside a candidate's mesh parked there for
+    /// room, in a tier with room for the view's copies alone. Red when the
+    /// tier releases by value per byte alone: a drape the view waits on —
+    /// three and a half meshes, so worth less per byte than a likely mesh —
+    /// goes before the candidate's, and is fetched again.
+    #[test]
+    fn the_decoded_tier_releases_a_preloads_copy_before_the_views() {
+        let view = [t(6, 9, 9), t(6, 10, 9)];
+        let copies = Bytes(2 * (MESH.0 + est(dr(view[0], 6)).transfer.0));
+        let mut c = small(1);
+        c.decoded_target = copies;
+        c.delivery_credit = MESH;
+        let mut r = Rig::new(c);
+        let (a, ahead) = (t(6, 0, 0), t(3, 5, 5));
+        let with_candidate = |mut ns: NeedSet| {
+            ns.candidates.push((ahead, posed(need(ahead))));
+            ns
+        };
+        // The first view's tile, then the candidate once the reserve its
+        // load raised has fallen: parked decoded, the GPU's room taken.
+        let before = with_candidate(drawn(&[a]));
+        for _ in 0..30 {
+            let d = r.step(&before);
+            r.complete(&d);
+        }
+        let v = r.b.resource(mesh(ahead)).expect("the candidate is tracked");
+        assert!(
+            v.decoded > Bytes::ZERO && v.gpu == Bytes::ZERO,
+            "the candidate waits decoded for room on the GPU: {v:?}"
+        );
+        let need = with_candidate(drawn_draped(&view, 6));
+        let mut starts = std::collections::BTreeMap::<ResourceId, u32>::new();
+        for _ in 0..12 {
+            let d = r.step(&need);
+            for s in &d.start {
+                *starts.entry(s.resource).or_default() += 1;
+            }
+            r.complete(&d);
+            assert!(r.b.ledger().decoded <= copies);
+        }
+        let drapes = starts.keys().filter(|r| r.layer().is_some()).count();
+        assert_eq!(drapes, 2, "the view's drapes were asked for");
+        let again: Vec<_> = starts.iter().filter(|(_, n)| **n > 1).collect();
+        assert!(again.is_empty(), "fetched again: {again:?}");
+        let v = r.b.resource(mesh(ahead)).map(|v| v.decoded);
+        assert!(
+            v.is_none_or(|b| b == Bytes::ZERO),
+            "the candidate's copy is what the tier let go of"
+        );
+    }
+
     /// I15: a stored tile is read locally, without a network slot.
     #[test]
     fn a_stored_tile_is_read_locally_without_a_network_slot() {
@@ -1421,15 +1476,15 @@ mod tiers {
         let mut need = drawn(&[remote]);
         need.drawn[0].1.sse_excess = 8.0;
         for s in stored {
-            need.ring.push((s, need_ring(s)));
+            need.candidates.push((s, need_posed(s)));
         }
         let d = r.step(&need);
         let local = d.start.iter().filter(|s| s.source == Source::Local).count();
         assert_eq!(local, 3, "{RED}");
     }
 
-    fn need_ring(id: tuile_budget::TileId) -> tuile_budget::Need {
-        need(id)
+    fn need_posed(id: tuile_budget::TileId) -> tuile_budget::Need {
+        posed(need(id))
     }
 
     /// §4b: a wrong `Stored` hint degrades to the network exactly once.
@@ -1661,9 +1716,8 @@ mod protection {
     /// C8, S3 (M3.3): ancestors outlive their descendants.
     #[test]
     fn ancestors_outlive_their_descendants() {
-        let mut c = small(3);
-        c.watermarks.low_percent = 100;
-        let mut r = Rig::new(c);
+        let mut r = Rig::new(small(3));
+        no_reserve(&mut r);
         let p = t(2, 1, 1);
         let c = children(p)[0];
         r.settle(&drawn(&[p, c]), 10);
@@ -1673,69 +1727,50 @@ mod protection {
         assert!(r.b.residency().drawable(p));
     }
 
-    /// C3: a sweep starts above the high watermark and trims to the low one
-    /// — under the target, only what has been out of the need for the
-    /// horizon (`Params::sweep_keep_poses`); what was needed within it is
-    /// only brought back within the target.
+    /// C3, E3 (`regulator`): the sweep makes room ahead of the present
+    /// need — down to the target less what it has pending — under the
+    /// target, only of what the need left and the camera cannot reach
+    /// (`claim`); the rest is only brought back within the target. No
+    /// hysteresis: each crossing that asks for two meshes makes their room
+    /// (the watermarks waited for the high one).
     #[test]
-    fn eviction_trims_to_the_low_watermark_and_waits_for_the_high_one() {
-        let mut c = small(10);
-        c.watermarks.high_percent = 100;
-        c.watermarks.low_percent = 80;
-        let mut r = Rig::new(c);
+    fn eviction_trims_to_the_line_the_present_need_leaves() {
+        let mut r = Rig::new(small(10));
         let row = |y: u64, n: u64| (0..n).map(|x| t(4, x, y)).collect::<Vec<_>>();
         let held = Class::TerrainMesh;
         r.settle(&drawn(&row(0, 9)), 30);
         r.settle(&drawn(&row(1, 2)), 30);
-        // Row 0 was needed a step ago: back to the target, not under it.
+        // Row 0 left the need: back to the target, not under it.
         assert_eq!(r.b.ledger().gpu[held], Bytes(MESH.0 * 10), "{RED}");
-        let keep = tuile_budget::spec::Specification::interactive()
-            .params
-            .sweep_keep_poses;
-        for _ in 0..keep {
-            r.step(&drawn(&row(1, 2)));
-        }
-        // Past the horizon, the next crossing trims row 0 to the low mark.
-        r.settle(&drawn(&row(2, 2)), 30);
+        // Out of the camera's reach, the next crossing makes its two
+        // meshes' room ahead, as their loads start: row 0 trimmed to the
+        // target less them.
+        let d = r.step(&drawn(&row(2, 2)));
         assert_eq!(r.b.ledger().gpu[held], Bytes(MESH.0 * 8), "{RED}");
-        r.settle(&drawn(&row(3, 2)), 30);
-        assert_eq!(
-            r.b.ledger().gpu[held],
-            Bytes(MESH.0 * 10),
-            "no sweep at the high mark"
-        );
+        r.complete(&d);
+        // Served, the cache is back at the target: no room held once the
+        // need has it.
+        r.settle(&drawn(&row(2, 2)), 30);
+        assert_eq!(r.b.ledger().gpu[held], Bytes(MESH.0 * 10), "{RED}");
     }
 
-    /// The GPU meshes once a sweep crossed the high watermark `since`
-    /// poses of `dt` after the last pose that wanted row 0, under a horizon
-    /// of [`KEEP_POSES`] poses: 10 when row 0 was kept, 8 when it was swept
-    /// down to the low watermark.
-    fn swept_after(dt: Micros, since: u64) -> Bytes {
-        let mut c = small(10);
-        c.watermarks.high_percent = 100;
-        c.watermarks.low_percent = 80;
-        let mut r = Rig::new(c);
+    /// The GPU meshes once a crossing's loads started, `idle` steps of `dt`
+    /// after row 1 replaced row 0 in the need; `within`: the host says the
+    /// camera can still reach row 0. 10 when row 0 was kept, 8 when the
+    /// sweep made the crossing's room ahead.
+    fn swept_after(within: bool, dt: Micros, idle: u64) -> Bytes {
+        let mut r = Rig::new(small(10));
         r.dt = dt;
-        let mut s = tuile_budget::spec::Specification::interactive();
-        s.params.sweep_keep_poses = KEEP_POSES;
-        r.b.specify(s).expect("a valid specification");
         let row = |y: u64, n: u64| (0..n).map(|x| t(4, x, y)).collect::<Vec<_>>();
+        if within {
+            r.reach = row(0, 9).into_iter().collect();
+        }
         r.settle(&drawn(&row(0, 9)), 30);
-        // The last pose that wanted row 0.
-        let wanted = r.frame - 1;
         r.settle(&drawn(&row(1, 2)), 30);
-        // Row 2's first step starts its loads; the next one takes them in,
-        // over the high watermark, and sweeps: at `wanted + since`.
-        let sweep = wanted + since;
-        let idle = sweep
-            .checked_sub(r.frame + 1)
-            .expect("row 1 settled within the poses asked");
         for _ in 0..idle {
             r.step(&drawn(&row(1, 2)));
         }
-        let first = r.step(&drawn(&row(2, 2)));
-        r.complete(&first);
-        assert_eq!(r.frame, sweep, "the sweep's pose");
+        // Row 2's first step starts its loads and makes their room ahead.
         let d = r.step(&drawn(&row(2, 2)));
         assert!(
             !d.evict.iter().any(|e| row(2, 2).contains(&e.tile())),
@@ -1744,24 +1779,103 @@ mod protection {
         r.b.ledger().gpu[Class::TerrainMesh]
     }
 
-    /// The horizon of [`swept_after`].
-    const KEEP_POSES: u32 = 40;
-
-    /// C3 (Laurent, 2026-11-24): the sweep's horizon counts camera poses,
-    /// not seconds. A copy wanted N − 1 poses ago is not swept, though the
-    /// poses were a second apart: 39 s.
+    /// C3 (Laurent, 2026-11-30): what the view left stays while the camera
+    /// can reach it — a law of the scene, no count of poses, no clock. A
+    /// copy the need left a thousand poses ago, a second apart, is not
+    /// swept for the crossing's room.
     #[test]
-    fn a_copy_wanted_within_the_horizon_poses_is_not_swept_however_long_ago() {
-        let held = swept_after(Micros::from_secs(1), u64::from(KEEP_POSES) - 1);
+    fn a_copy_within_the_cameras_reach_is_not_swept_however_long_ago() {
+        let held = swept_after(true, Micros::from_secs(1), 1_000);
         assert_eq!(held, Bytes(MESH.0 * 10), "{RED}");
     }
 
-    /// C3: a copy wanted N + 1 poses ago is swept to the low watermark,
-    /// though the poses were a millisecond apart: 41 ms.
+    /// C3: out of the camera's reach it is swept for the crossing's room at
+    /// the next step, a millisecond later.
     #[test]
-    fn a_copy_wanted_beyond_the_horizon_poses_is_swept_however_recently() {
-        let held = swept_after(Micros(1_000), u64::from(KEEP_POSES) + 1);
+    fn a_copy_out_of_the_cameras_reach_is_swept_however_recently() {
+        let held = swept_after(false, Micros(1_000), 0);
         assert_eq!(held, Bytes(MESH.0 * 8), "{RED}");
+    }
+
+    /// A crossing's first step — its two loads start, their room is made
+    /// ahead — with `kept` meshes of a row the camera can still reach held
+    /// from before, then three of a row it cannot, needed after them: the
+    /// step's decisions, the GPU meshes after it, and the sweep's work.
+    fn crossing_behind(kept: u64) -> (Decisions, Bytes, u32) {
+        let mut r = Rig::new(small(kept + 5));
+        let row = |y: u64, n: u64| (0..n).map(|x| t(6, x, y)).collect::<Vec<_>>();
+        r.reach = row(0, kept).into_iter().collect();
+        r.settle(&drawn(&row(0, kept)), 200);
+        r.settle(&drawn(&row(1, 3)), 30);
+        r.settle(&drawn(&row(2, 2)), 30);
+        assert_eq!(
+            r.b.ledger().gpu[Class::TerrainMesh],
+            Bytes(MESH.0 * (kept + 5)),
+            "the class sits at its target"
+        );
+        let d = r.step(&drawn(&row(3, 2)));
+        let work = d.stats.work_by_pass[tuile_budget::Pass::Evict.index()];
+        (d, r.b.ledger().gpu[Class::TerrainMesh], work)
+    }
+
+    /// C3: what the camera can reach is not on the sweep's path. A free
+    /// copy needed after twenty-five kept ones — later in the order — goes
+    /// for the crossing's room at the step that asks for it, none of the
+    /// kept ones does, and the sweep's work is the same behind twenty-five
+    /// kept copies or sixty (the release under the floor value looks at
+    /// `release_visits` filed copies a step, 16, whatever is held: the same
+    /// in both). Red with the kept copies walked and passed over: the walk
+    /// stops on them (`release_visits`) and the free copy stays.
+    #[test]
+    fn the_sweep_reaches_a_free_copy_behind_what_the_reach_keeps() {
+        let row1: Vec<ResourceId> = (0..3).map(|x| mesh(t(6, x, 1))).collect();
+        let (d, held, work) = crossing_behind(25);
+        assert_eq!(held, Bytes(MESH.0 * 28), "{RED}: the room of two meshes");
+        assert_eq!(d.evict.len(), 2, "{RED}");
+        assert!(
+            d.evict.iter().all(|e| row1.contains(e)),
+            "{RED}: a copy within reach went: {:?}",
+            d.evict
+        );
+        let (_, more, work_more) = crossing_behind(60);
+        assert_eq!(more, Bytes(MESH.0 * 63), "{RED}");
+        assert_eq!(
+            work, work_more,
+            "{RED}: the sweep's work grew with what is kept"
+        );
+    }
+
+    /// C3: the reach is followed as it changes. A row the view left, out
+    /// of the camera's reach, is kept from the step the host lists it, and
+    /// swept again for a crossing's room from the step it no longer does.
+    #[test]
+    fn a_copy_is_kept_from_the_step_its_tile_enters_the_reach_and_no_longer() {
+        let mut r = Rig::new(small(10));
+        let row = |y: u64, n: u64| (0..n).map(|x| t(4, x, y)).collect::<Vec<_>>();
+        let held = |r: &Rig| r.b.ledger().gpu[Class::TerrainMesh];
+        r.settle(&drawn(&row(0, 9)), 30);
+        r.settle(&drawn(&row(1, 2)), 30);
+        assert_eq!(held(&r), Bytes(MESH.0 * 10), "{RED}");
+        // Row 0 enters the reach, its copies long on the GPU.
+        r.reach = row(0, 9).into_iter().collect();
+        r.step(&drawn(&row(1, 2)));
+        let d = r.step(&drawn(&row(2, 2)));
+        assert!(
+            d.evict.is_empty(),
+            "{RED}: within reach, swept: {:?}",
+            d.evict
+        );
+        assert_eq!(held(&r), Bytes(MESH.0 * 10), "{RED}");
+        r.settle(&drawn(&row(2, 2)), 30);
+        // It leaves the reach: free, and swept for the next crossing's room.
+        r.reach.clear();
+        r.step(&drawn(&row(2, 2)));
+        let d = r.step(&drawn(&row(3, 2)));
+        assert!(
+            d.evict.iter().any(|e| row(0, 9).contains(&e.tile())),
+            "{RED}: out of reach, kept"
+        );
+        assert_eq!(held(&r), Bytes(MESH.0 * 8), "{RED}");
     }
 
     /// C9, I2: eviction outpaces admission: after every step, what is not
@@ -1786,9 +1900,8 @@ mod protection {
     /// C9: needed-but-undrawn resources go only after unneeded ones.
     #[test]
     fn a_needed_blocker_is_evicted_only_after_unneeded_resources() {
-        let mut c = small(3);
-        c.watermarks.low_percent = 100;
-        let mut r = Rig::new(c);
+        let mut r = Rig::new(small(3));
+        no_reserve(&mut r);
         let (p, u) = (t(2, 0, 0), t(3, 7, 7));
         let b = children(p)[0];
         r.settle(&drawn(&[u]), 10);
@@ -1888,6 +2001,131 @@ mod pressure {
         assert!(down
             .windows(2)
             .all(|w| w[1].sse_scale_milli <= w[0].sse_scale_milli));
+    }
+
+    /// A view that follows the scale as the traversal does, a step late:
+    /// `near` alone from `at` thousandths up, `far` with it under.
+    fn following(
+        scale: u32,
+        at: u32,
+        near: &[tuile_budget::TileId],
+        far: &[tuile_budget::TileId],
+    ) -> NeedSet {
+        if scale >= at {
+            drawn(near)
+        } else {
+            drawn(&[near, far].concat())
+        }
+    }
+
+    /// Steps `secs` seconds on the view that follows the scale, from
+    /// `scale`, every load and upload completed: the scale and what each
+    /// step delivered and evicted.
+    fn follow(
+        r: &mut Rig,
+        mut scale: u32,
+        secs: u64,
+        near: &[tuile_budget::TileId],
+        far: &[tuile_budget::TileId],
+    ) -> Vec<(u32, usize)> {
+        let end = r.now.plus(Micros::from_secs(secs));
+        let mut out = Vec::new();
+        while r.now < end {
+            let d = r.step(&following(scale, 1_300, near, far));
+            r.complete(&d);
+            scale = d.sse_scale_milli;
+            out.push((scale, d.deliver.len() + d.evict.len()));
+        }
+        out
+    }
+
+    /// How many times the scale came down from a rise.
+    fn descents(steps: &[(u32, usize)]) -> usize {
+        let mut n = 0;
+        let mut rising = true;
+        for w in steps.windows(2) {
+            if w[1].0 < w[0].0 && rising {
+                n += 1;
+                rising = false;
+            } else if w[1].0 > w[0].0 {
+                rising = true;
+            }
+        }
+        n
+    }
+
+    /// I3: the finer view a descent of the scale asks for does not fit.
+    /// The scale comes down once, once more from the view seen to stand
+    /// still, and then stays where it rose to: a still camera at its limit
+    /// reaches rest. (Free to come down whenever calm, it came down, loaded
+    /// and uploaded the finer view, was pushed back and evicted it, every
+    /// few steps for as long as nothing moved.)
+    #[test]
+    fn a_descent_the_view_refuses_is_tried_twice_then_the_scale_stays() {
+        let mut r = Rig::new(small(2));
+        let near = [t(3, 0, 0)];
+        let far: Vec<_> = (1..4).map(|x| t(3, x, 0)).collect();
+        let steps = follow(&mut r, 1_000, 20, &near, &far);
+        let peak = steps.iter().map(|s| s.0).max().unwrap_or(0);
+        assert!(peak >= 1_300, "the view was relaxed: {peak}");
+        assert_eq!(
+            descents(&steps),
+            2,
+            "{RED}: a refused descent is tried once more from a still view, then held"
+        );
+        let rest = &steps[steps.len() - 600..];
+        assert!(
+            rest.iter().all(|s| s.0 == rest[0].0 && s.0 >= 1_300),
+            "{RED}: the scale moves at rest"
+        );
+        assert!(
+            rest.iter().all(|s| s.1 == 0),
+            "{RED}: deliveries and evictions at rest"
+        );
+    }
+
+    /// The hold is of one view: once the view moves, the scale comes down
+    /// again, all the way when the new view fits.
+    #[test]
+    fn a_view_that_moves_frees_the_scale() {
+        let mut r = Rig::new(small(2));
+        let near = [t(3, 0, 0)];
+        let far: Vec<_> = (1..4).map(|x| t(3, x, 0)).collect();
+        let held = follow(&mut r, 1_000, 20, &near, &far);
+        assert!(held.last().is_some_and(|s| s.0 >= 1_300), "held");
+        let elsewhere = drawn(&[t(3, 7, 7)]);
+        let mut last = r.step(&elsewhere);
+        let end = r.now.plus(Micros::from_secs(10));
+        while r.now < end {
+            r.complete(&last);
+            last = r.step(&elsewhere);
+        }
+        assert_eq!(
+            last.sse_scale_milli, 1_000,
+            "{RED}: the scale stays held on a view that moved"
+        );
+    }
+
+    /// And of one set of limits: more room frees it too, the view unmoved.
+    #[test]
+    fn a_limit_that_moves_frees_the_scale() {
+        let mut r = Rig::new(small(8));
+        // Half the target under the warning: four meshes, for a finer view
+        // of six.
+        r.b.set_pressure(Pressure::Warning);
+        let near = [t(3, 0, 0)];
+        let far: Vec<_> = (1..6).map(|x| t(3, x, 0)).collect();
+        let held = follow(&mut r, 1_000, 20, &near, &far);
+        let from = held.last().map_or(1_000, |s| s.0);
+        assert!(from >= 1_300, "held: {from}");
+        assert!(held[held.len() - 600..].iter().all(|s| s.0 == from));
+        r.b.set_pressure(Pressure::Normal);
+        let after = follow(&mut r, from, 10, &near, &far);
+        assert_eq!(
+            after.last().map(|s| s.0),
+            Some(1_000),
+            "{RED}: the scale stays held under limits that moved"
+        );
     }
 
     /// I8, I1: a memory warning brings bytes under the new target within a
@@ -2028,6 +2266,37 @@ mod upload {
         c.upload_bytes_per_frame = Bytes(1);
         let (_, d) = loaded(c, &drawn(&tiles));
         assert_eq!(d.upload_plan.items.len(), 1, "the first item always goes");
+    }
+
+    /// C23: a group larger than what is left of the frame's lane is passed
+    /// over, not waited on — what is behind it and fits goes this frame —
+    /// and it goes alone the frame it is first. Red with the plan stopping
+    /// at it: the copies behind it waited for as long as more urgent work
+    /// kept arriving ahead of it, and held the delivery credit meanwhile.
+    #[test]
+    fn the_upload_plan_passes_over_a_group_that_does_not_fit() {
+        let mut c = Rig::interactive_config();
+        c.upload_bytes_per_frame = Bytes(MESH.0 * 5 / 2);
+        let tiles = [t(4, 0, 0), t(4, 1, 0), t(4, 2, 0)];
+        let (first, large, last) = (mesh(tiles[0]), mesh(tiles[1]), mesh(tiles[2]));
+        let view = drawn(&tiles);
+        let mut r = Rig::new(c);
+        let d = r.step(&view);
+        // The second tile's mesh is four frames of the lane.
+        for s in &d.start {
+            let cost = if s.resource == large {
+                Cost::flat(Bytes(MESH.0 * 10))
+            } else {
+                est(s.resource)
+            };
+            r.pending.remove(&s.resource);
+            r.b.on_loaded(s.resource, s.gen, cost);
+        }
+        let d = r.step(&view);
+        assert_eq!(d.upload_plan.items, [first, last], "{RED}");
+        r.upload(&d);
+        let d = r.step(&view);
+        assert_eq!(d.upload_plan.items, [large], "first in the frame: alone");
     }
 
     /// C23, S2 (M2.6): the plan follows priority, not arrival.
@@ -2310,21 +2579,25 @@ mod draw {
     }
 
     /// The stand-in is the parent's drape one level under the drawn tile's
-    /// need, and nothing further up: a chain of ancestors listed with
-    /// imagery asks for one drape, not one per ancestor. Red with every
-    /// ancestor asking for its drapes (the grandparent's is loaded too: a
-    /// load per ancestor and per layer, whatever the children wear, which
-    /// `budget_sim` measured as still views that never converge) and red on
-    /// `main`, where no ancestor's drape is asked at all.
+    /// need; an ancestor further up asks for its own drape as a preload
+    /// (the chain arrives with its imagery), at the level it needs once
+    /// drawn and not the one its place asks now. Here the grandparent's
+    /// place asks level 6 (an ancestor under the eye) three levels over its
+    /// threshold: it loads level 3, never the finest its terrain allows (the
+    /// whole chain asking at its places was a load per ancestor and per
+    /// layer at the finest levels, which `budget_sim` measured as still
+    /// views that never converge). Red where no ancestor's drape is asked
+    /// but its children's stand-in, and red with the chain's drapes asked
+    /// at their places.
     #[test]
-    fn a_drawn_tile_asks_for_its_parents_drape_only_as_its_stand_in() {
+    fn a_drawn_tile_wears_its_parents_drape_as_its_stand_in_and_the_chain_preloads_its_own() {
         let mut r = Rig::interactive();
         let g = t(3, 2, 2);
         let a = children(g)[0];
         let k = children(a)[0];
         let need = NeedSet {
             drawn: vec![(k, draped(k, 5))],
-            ancestors: vec![(g, draped(g, 3)), (a, draped(a, 4))],
+            ancestors: vec![(g, draped(g, 6).with_sse_excess(3.0)), (a, draped(a, 4))],
             ..NeedSet::new()
         };
         let own = |res: ResourceId| matches!(res, ResourceId::Drape { tile, .. } if tile == k);
@@ -2340,11 +2613,15 @@ mod draw {
             started.contains(&dr(a, 4)),
             "{RED}: the parent's drape, one level under the need"
         );
-        assert!(
-            !started
-                .iter()
-                .any(|res| matches!(res, ResourceId::Drape { tile, .. } if *tile == g)),
-            "{RED}: no drape of an ancestor further up: {started:?}"
+        let further_up: Vec<ResourceId> = started
+            .iter()
+            .copied()
+            .filter(|res| matches!(res, ResourceId::Drape { tile, .. } if *tile == g))
+            .collect();
+        assert_eq!(
+            further_up,
+            vec![dr(g, 3)],
+            "{RED}: the ancestor further up preloads its drape at the level it needs once drawn"
         );
         let item = d.draw.get(mesh(k)).expect("the tile is drawn");
         assert_eq!(base_drape(item).map(|c| c.resource), Some(dr(a, 4)));
@@ -2911,20 +3188,20 @@ mod batch {
         }
     }
 
-    /// I13 with the frames ahead: the need's ring (what the views of the
+    /// I13 with the frames ahead: the need's candidates (what the views of the
     /// frames to come select, loaded beside the frame) loads meshes only.
     /// A frame ahead's selection is still settling, and batch never cancels
     /// a load it started, so a drape asked for it would be read whatever
     /// that frame draws; its drapes are asked when it is the frame. And the
-    /// ring's meshes, never drawn by this frame, do not hold the frame's own
+    /// candidates' meshes, never drawn by this frame, do not hold the frame's own
     /// drapes back.
     #[test]
-    fn a_batch_ring_loads_meshes_only_and_holds_no_drape_back() {
+    fn a_batch_candidate_loads_meshes_only_and_holds_no_drape_back() {
         let mut r = Rig::batch();
         let here = t(3, 2, 2);
         let ahead = t(3, 4, 4);
         let mut need = drawn_draped(&[here], 6);
-        need.ring.push((ahead, draped(ahead, 6)));
+        need.candidates.push((ahead, posed(draped(ahead, 6))));
         let first = r.step(&need);
         assert!(
             first
@@ -2934,7 +3211,7 @@ mod batch {
             "a drape started before the frame's meshes were in: {:?}",
             first.start
         );
-        // The frame's mesh lands; the ring's stays in flight.
+        // The frame's mesh lands; the candidate's stays in flight.
         r.load_where(|res| res == mesh(here));
         let mut started: Vec<ResourceId> = first.start.iter().map(|s| s.resource).collect();
         for _ in 0..10 {
@@ -2945,13 +3222,13 @@ mod batch {
         }
         assert!(
             started.contains(&mesh(ahead)),
-            "the ring's mesh was loaded ahead"
+            "the candidate's mesh was loaded ahead"
         );
         assert!(
             started.contains(&dr(here, 6)),
-            "the ring's mesh in flight held the frame's drape back: {started:?}"
+            "the candidate's mesh in flight held the frame's drape back: {started:?}"
         );
-        // The ring's mesh lands too: still no drape for it.
+        // The candidate's mesh lands too: still no drape for it.
         r.load_where(|res| res == mesh(ahead));
         for _ in 0..10 {
             let d = r.step(&need);
@@ -3792,17 +4069,17 @@ mod refresh {
         r.settle(&drawn(&[a]), 10);
         let g = t(3, 5, 5);
         let mut need = drawn(&[a]);
-        need.ring.push((g, need_ring(g)));
+        need.candidates.push((g, need_posed(g)));
         let d = r.step(&need);
         assert!(d.start.iter().any(|s| s.resource == mesh(g)), "{RED}");
         r.b.new_epoch(Class::TerrainMesh, None);
         let ds = r.idle_for(&need, Micros::from_secs(1));
         assert!(ds.iter().all(|d| d.cancel.is_empty()));
-        assert!(!started(&ds, mesh(a)), "the ring holds the only slot");
+        assert!(!started(&ds, mesh(a)), "the candidate holds the only slot");
     }
 
-    fn need_ring(id: tuile_budget::TileId) -> tuile_budget::Need {
-        need(id)
+    fn need_posed(id: tuile_budget::TileId) -> tuile_budget::Need {
+        posed(need(id))
     }
     /// D-A4: a layer's epoch refreshes that layer's drapes only.
     #[test]

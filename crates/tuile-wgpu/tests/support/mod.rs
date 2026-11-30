@@ -282,7 +282,10 @@ pub fn select(mut items: Vec<DrawItem>, generation: u64) -> ServerMessage {
         named.extend(item.drapes.iter().map(|d| d.resource.tile()));
     }
     ServerMessage::Select {
-        draw: DrawSet { items },
+        draw: DrawSet {
+            items,
+            ..Default::default()
+        },
         plan: UploadPlan::default(),
         ancestry: tree_shape(&named),
         stats: TraversalStats::default(),

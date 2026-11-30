@@ -58,12 +58,13 @@ use super::engine::{
 use super::held::{geometric_children, geometric_parent, morton, Morton};
 use super::need::Membership;
 use super::need_state::{Named, TileNeed};
-use super::priority::Urgency;
+use super::origin::Origin;
+use super::priority::{PriorityKey, Urgency};
 use super::sorted::SortedMap;
 use super::state::{Advance, Arena, Change, Mark, Slot, SHRINK_AFTER};
-use super::stats::{BudgetStats, GAP_BUCKETS};
+use super::stats::{level_index, BudgetStats, KeptMap, Upkeep, GAP_BUCKETS, LEVELS};
 use super::tier::PresenceOracle;
-use super::types::{sat_u32, LayerId, Micros, Pressure, ResourceId, TileId};
+use super::types::{sat_u32, Class, LayerId, Micros, PerClass, Pressure, ResourceId, TileId};
 use super::TileInfo;
 use super::{Budget, Policy, BACKOFF_KEEP_MAX, RECENT_CAP, THRASH_WINDOW};
 
@@ -282,6 +283,54 @@ struct Support {
     whole: bool,
 }
 
+/// What work ahead of the view — a load, a preload's delivery — waits on
+/// beside its own turn: its class's room and slots, its origin, where it
+/// reads from, and whether it is a preload
+/// ([`super::engine::is_preload`]). The work of one lane goes on the same
+/// terms, so the first one refused closes its lane for the step
+/// (`Budget::start_ahead`, `Budget::deliver_ahead`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Lane {
+    pub class: Class,
+    pub origin: Origin,
+    pub read: Read,
+    pub preload: bool,
+}
+
+/// Where a lane's work reads from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Read {
+    /// A local store, under the local reads' quota.
+    Stored,
+    /// The network, under its class's slots and its origin's health.
+    Remote,
+    /// The network, after a local store missed it: its origin never holds
+    /// it back (`Budget::origin_holds_back`).
+    Missed,
+    /// The decoded tier: a delivery, waiting for a place on the GPU.
+    Decoded,
+}
+
+/// Where work ahead is kept: its lane and its turn there, and the class
+/// and level the queue counts a load at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Filed {
+    pub lane: Lane,
+    /// What comes before its key in its lane's order. A delivery's: how
+    /// far its probability of use is from certain, so that the most likely
+    /// used is the first — the order the swap for a place compares in
+    /// (`Budget::make_room_ahead`): where the first finds no place, none
+    /// behind it does. A load's: 0, its key alone.
+    pub turn: u32,
+    pub key: PriorityKey,
+    pub class: Class,
+    pub level: u32,
+}
+
+/// The place of work ahead in its lane's order ([`Filed::turn`], then its
+/// key).
+pub(super) type Turn = (u32, PriorityKey);
+
 /// What the passes after the need keep from one step to the next.
 #[derive(Debug, Default)]
 pub(super) struct Downstream {
@@ -343,9 +392,28 @@ pub(super) struct Downstream {
     /// tile ([`ByTile`]).
     wants: SortedMap<ByTile, Want>,
     refresh: SortedMap<ByTile, Want>,
-    /// The wanted resources with work, those waiting on a time, and those
-    /// the view waits on in flight or in transit.
+    /// The wanted resources with work the step ranks — the present need's
+    /// loads, every delivery —, those waiting on a time, and those the view
+    /// waits on in flight or in transit.
     jobs: Set<ResourceId>,
+    /// The work ahead of the view: the loads of an anticipation
+    /// ([`super::priority::Precedence::Anticipation`]) — a pose's
+    /// candidate, a preloaded ancestor, a refresh — and the preloads'
+    /// deliveries, in the order they go, lane by lane. No time moves their
+    /// places, so they are kept, and read from the head of each lane, not
+    /// ranked again each step: what a step spends on them is what it
+    /// starts and delivers, not what waits. `filed`: where each one is;
+    /// `lanes`: how many each lane holds; `ahead_queued`: how many loads
+    /// wait, by class and level.
+    ahead: SortedMap<(Lane, u32, PriorityKey), ()>,
+    filed: SortedMap<ResourceId, Filed>,
+    lanes: SortedMap<Lane, u32>,
+    ahead_queued: PerClass<[u32; LEVELS]>,
+    /// The loads ahead read again at the next step: every one, when what
+    /// their keys are made of changed (the specification, a tier's measured
+    /// cost); those whose store answered otherwise than their key says.
+    ahead_stale: bool,
+    refile: Vec<ResourceId>,
     /// The time each waits on; `wakes`, the same by time, read as they
     /// fall due (an entry whose time is no longer its resource's is stale).
     waiting: SortedMap<ResourceId, Micros>,
@@ -364,7 +432,7 @@ pub(super) struct Downstream {
     /// Resources given a slot by the last step's loads: marked next step.
     fresh: Vec<ResourceId>,
     /// The newest group's leavers, while no touch moved the time on.
-    leavers: Vec<Slot>,
+    pub(super) leavers: Vec<Slot>,
     /// Whether this step's time is the newest group's.
     advanced: bool,
     /// This step plays a time that went back (`state::Arena::regress`).
@@ -380,12 +448,18 @@ pub(super) struct Downstream {
     /// a time that went back left them out of order.
     recent: VecDeque<(Micros, ResourceId)>,
     recent_disordered: bool,
+    /// The evictions of one time, taken off the queue's front over the
+    /// cap (`expire_recent`): a buffer kept across steps.
+    recent_group: Vec<(Micros, ResourceId)>,
     /// Empty slots a prune kept, with the time from which it may let each
     /// go (`Micros(u64::MAX)`: when its want goes, which reads it again);
     /// `kept_due`, the same by time, looked at again as they fall due (an
-    /// entry whose time is no longer its slot's is stale).
+    /// entry whose time is no longer its slot's is stale); `kept_timed`,
+    /// how many are kept until a time ([`timed`]): every one whose want
+    /// went is among them, the ones the cap is for.
     kept_empty: SortedMap<Slot, Micros>,
     kept_due: BinaryHeap<Reverse<(Micros, Slot)>>,
+    kept_timed: usize,
     /// When a load or transit may next be cancelled: a load's timeout, an
     /// unneeded resource's grace (`Budget::cancel`), earliest first.
     deadlines: BinaryHeap<Reverse<(Micros, ResourceId)>>,
@@ -479,6 +553,8 @@ struct StepLists {
     c_worn: Changes<ResourceId, u32>,
     c_wants: Changes<ByTile, Want>,
     c_set: Changes<ResourceId, ()>,
+    c_filed: Changes<ResourceId, Filed>,
+    c_ahead: Changes<(Lane, u32, PriorityKey), ()>,
     c_wait: Changes<ResourceId, Micros>,
     c_kept: Changes<Slot, Micros>,
     /// The kept slots whose want went, with the time it went and their
@@ -542,6 +618,9 @@ impl StepLists {
 pub(super) struct Wants<'a> {
     tiles: &'a SortedMap<ByTile, Want>,
     refresh: &'a SortedMap<ByTile, Want>,
+    /// What the camera can reach this step: the need's list
+    /// ([`NeedSet::reach`](crate::NeedSet::reach)).
+    reach: &'a Set<TileId>,
 }
 
 impl<'a> Wants<'a> {
@@ -552,6 +631,11 @@ impl<'a> Wants<'a> {
 
     pub fn contains_key(&self, r: &ResourceId) -> bool {
         self.get(r).is_some()
+    }
+
+    /// Whether the camera can reach `r`'s tile this step (`reach`).
+    pub fn reaches(&self, r: &ResourceId) -> bool {
+        self.reach.contains_key(&r.tile())
     }
 
     /// Every want, the tiles' then the refreshes', each by tile.
@@ -575,10 +659,11 @@ pub(super) struct Taken {
 }
 
 impl Taken {
-    pub fn wants(&self) -> Wants<'_> {
+    pub fn wants<'a>(&'a self, reach: &'a Set<TileId>) -> Wants<'a> {
         Wants {
             tiles: &self.wants,
             refresh: &self.refresh,
+            reach,
         }
     }
 
@@ -666,6 +751,12 @@ fn kept_until(a: &super::state::Arena, s: Slot, now: Micros, wants: Wants<'_>) -
 /// How long the prune keeps an empty slot backing off once its want went.
 const UNNEEDED_KEEP: Micros = Micros::from_secs(30);
 
+/// Whether a kept slot's time is one the clock reaches: it is kept backing
+/// off, or due for another look — not for its want alone.
+fn timed(t: Micros) -> bool {
+    t != Micros(u64::MAX)
+}
+
 /// Two sorted lists' differences: `f(x, false)` for what only `old` has,
 /// `f(x, true)` for what only `new` has; equal entries skipped.
 fn diff<T: Ord + Copy>(old: &[T], new: &[T], mut f: impl FnMut(T, bool)) {
@@ -731,38 +822,44 @@ impl Downstream {
         self.again = true;
     }
 
-    /// What its maps spent keeping their order since the last call.
-    pub fn take_upkeep(&mut self) -> u64 {
-        let mut n = self.sums.depths.take_upkeep();
-        if let Some(c) = self.capped_sel.as_mut() {
-            n = n.saturating_add(c.depths.take_upkeep());
-        }
-        for m in [
-            &mut self.levels_far,
-            &mut self.levels_moved,
-            &mut self.coarsening,
-            &mut self.capped_coarsening,
-        ] {
-            n = n.saturating_add(m.take_upkeep());
-        }
-        for m in [&mut self.jobs, &mut self.inflight] {
-            n = n.saturating_add(m.take_upkeep());
-        }
-        n.saturating_add(self.entries.take_upkeep())
-            .saturating_add(self.contrib.take_upkeep())
-            .saturating_add(self.floor.take_upkeep())
-            .saturating_add(self.sel.take_upkeep())
-            .saturating_add(self.reach.take_upkeep())
-            .saturating_add(self.readers.take_upkeep())
-            .saturating_add(self.items.take_upkeep())
-            .saturating_add(self.worn.take_upkeep())
-            .saturating_add(self.wants.take_upkeep())
-            .saturating_add(self.refresh.take_upkeep())
-            .saturating_add(self.waiting.take_upkeep())
-            .saturating_add(self.held_regular.take_upkeep())
-            .saturating_add(self.held_irregular.take_upkeep())
-            .saturating_add(self.kept_empty.take_upkeep())
-            .saturating_add(self.support.kids.take_upkeep())
+    /// Files what its maps spent keeping their order since the last call.
+    pub fn file_upkeep(&mut self, by: &mut Upkeep) {
+        by.file(KeptMap::Sums, self.sums.depths.take_upkeep());
+        by.file(
+            KeptMap::CappedSums,
+            self.capped_sel
+                .as_mut()
+                .map_or(0, |c| c.depths.take_upkeep()),
+        );
+        by.file(KeptMap::LevelsFar, self.levels_far.take_upkeep());
+        by.file(KeptMap::LevelsMoved, self.levels_moved.take_upkeep());
+        by.file(KeptMap::Coarsening, self.coarsening.take_upkeep());
+        by.file(
+            KeptMap::CappedCoarsening,
+            self.capped_coarsening.take_upkeep(),
+        );
+        by.file(KeptMap::Jobs, self.jobs.take_upkeep());
+        // The kept order of the work ahead: its three maps as one.
+        by.file(
+            KeptMap::Ahead,
+            self.ahead.take_upkeep() + self.filed.take_upkeep() + self.lanes.take_upkeep(),
+        );
+        by.file(KeptMap::Inflight, self.inflight.take_upkeep());
+        by.file(KeptMap::Entries, self.entries.take_upkeep());
+        by.file(KeptMap::Contrib, self.contrib.take_upkeep());
+        by.file(KeptMap::Floor, self.floor.take_upkeep());
+        by.file(KeptMap::Sel, self.sel.take_upkeep());
+        by.file(KeptMap::Reach, self.reach.take_upkeep());
+        by.file(KeptMap::Readers, self.readers.take_upkeep());
+        by.file(KeptMap::Items, self.items.take_upkeep());
+        by.file(KeptMap::Worn, self.worn.take_upkeep());
+        by.file(KeptMap::Wants, self.wants.take_upkeep());
+        by.file(KeptMap::Refresh, self.refresh.take_upkeep());
+        by.file(KeptMap::Waiting, self.waiting.take_upkeep());
+        by.file(KeptMap::HeldRegular, self.held_regular.take_upkeep());
+        by.file(KeptMap::HeldIrregular, self.held_irregular.take_upkeep());
+        by.file(KeptMap::KeptEmpty, self.kept_empty.take_upkeep());
+        by.file(KeptMap::Kids, self.support.kids.take_upkeep());
     }
 
     /// Drops the step's lists and batches and the indexes the next step
@@ -773,6 +870,12 @@ impl Downstream {
         self.reach = SortedMap::default();
         self.readers = SortedMap::default();
         self.jobs = SortedMap::default();
+        self.ahead = SortedMap::default();
+        self.filed = SortedMap::default();
+        self.lanes = SortedMap::default();
+        self.ahead_queued = PerClass::default();
+        self.ahead_stale = false;
+        self.refile = Vec::new();
         self.waiting = SortedMap::default();
         self.wakes = BinaryHeap::new();
         self.inflight = SortedMap::default();
@@ -864,6 +967,52 @@ impl Downstream {
     /// The work the step ranks.
     pub fn jobs(&self) -> impl Iterator<Item = ResourceId> + '_ {
         self.jobs.keys().copied()
+    }
+
+    /// The lanes that hold work ahead, in order.
+    pub fn lanes(&self) -> impl Iterator<Item = Lane> + '_ {
+        self.lanes.keys().copied()
+    }
+
+    /// The work ahead of `lane` that goes after `after`: its first, after
+    /// none.
+    pub fn ahead_next(&self, lane: Lane, after: Option<Turn>) -> Option<Turn> {
+        let from = after.unwrap_or((0, PriorityKey::FIRST));
+        self.ahead
+            .range((lane, from.0, from.1)..=(lane, u32::MAX, PriorityKey::LAST))
+            .map(|(k, _)| (k.1, k.2))
+            .find(|k| Some(*k) != after)
+    }
+
+    /// Where `r`'s work ahead is kept, when it has some.
+    pub fn filed(&self, r: ResourceId) -> Option<&Filed> {
+        self.filed.get(&r)
+    }
+
+    /// The loads ahead that wait, by class and level.
+    pub fn ahead_queued(&self) -> &PerClass<[u32; LEVELS]> {
+        &self.ahead_queued
+    }
+
+    /// All the work ahead is read again at the next step.
+    pub fn ahead_again(&mut self) {
+        self.ahead_stale = true;
+    }
+
+    /// `r`'s work ahead is read again at the next step.
+    pub fn refile(&mut self, r: ResourceId) {
+        self.refile.push(r);
+    }
+
+    /// Applies `changes` to the empty slots kept, those kept until a time
+    /// counted (`kept_timed`).
+    fn keep(&mut self, changes: &mut Changes<Slot, Micros>) {
+        for &(s, to) in changes.iter() {
+            let from = self.kept_empty.get(&s).copied();
+            self.kept_timed -= usize::from(from.is_some_and(timed));
+            self.kept_timed += usize::from(to.is_some_and(timed));
+        }
+        self.kept_empty.apply(changes, |_| {});
     }
 
     /// The resources the tiles want, in order (the refreshes left out:
@@ -1061,7 +1210,7 @@ impl Budget {
                     &mut l.lev,
                     tiles
                         .iter()
-                        .filter(|(_, tn)| Self::draped(tn))
+                        .filter(|(_, tn)| self.draped(tn))
                         .map(|(t, _)| *t),
                 );
             }
@@ -1181,6 +1330,16 @@ impl Budget {
             .map(|w| w.urgency)
     }
 
+    /// Why the last step wanted `r`, if it did ([`crate::Budget::want_reason`]).
+    pub(super) fn want_reason_impl(&self, r: ResourceId) -> Option<super::score::WantReason> {
+        let k = ByTile(r);
+        self.down
+            .wants
+            .get(&k)
+            .or_else(|| self.down.refresh.get(&k))
+            .map(|w| super::score::WantReason::of(w.urgency, w.q.use_kind))
+    }
+
     /// Puts back what the step took.
     pub(super) fn put_back(&mut self, t: Taken) {
         self.down.wants = t.wants;
@@ -1221,7 +1380,7 @@ impl Budget {
         for i in 0..l.lev.len() {
             let t = l.lev[i];
             let (mut asked, mut moved) = (false, false);
-            if let Some(tn) = tiles.get(&t).filter(|tn| Self::draped(tn)) {
+            if let Some(tn) = tiles.get(&t).filter(|tn| self.draped(tn)) {
                 let capped = self.drape_levels(
                     t,
                     tn,
@@ -1659,6 +1818,19 @@ impl Budget {
         };
         if same {
             return;
+        }
+        // A drape it wore that the new item replaces, for the same layer:
+        // where the crossfade may start (`fade`). Only the drapes that
+        // changed, so the bookkeeping is the transitions', not the items'.
+        if let (Some(o), Some(b), Some(_)) = (old, &l.built, stats) {
+            for was in o.drapes() {
+                let replaced = b.drape(was.layer).is_some_and(|now| {
+                    now.resource != was.resource || !crate::fade::same_uv(now.uv, was.uv)
+                });
+                if replaced {
+                    self.fades.note(m, *was);
+                }
+            }
         }
         let new = match (stats, &l.built) {
             (Some(st), Some(b)) => Some(Item::of(b, st)),
@@ -2282,6 +2454,47 @@ impl Budget {
         wants: Wants<'_>,
     ) {
         let mut l = std::mem::take(&mut self.down.step);
+        self.marks_to_read(&mut l, tiles, named, wants);
+        l.slots.clear();
+        // The finest level of the present view's meshes named this step:
+        // what the view needs now, when it changed.
+        let mut finest: Option<u32> = None;
+        for &r in &l.marks {
+            let Some(s) = self.arena.find(r) else {
+                continue;
+            };
+            let in_wants = wants.contains_key(&r);
+            let in_drawn = self.arena.marked(s, Mark::Drawn);
+            if in_wants {
+                finest = finest.max(self.mark_wanted(now, r, s, tiles, wants));
+            } else if in_drawn {
+                self.mark_stand_in(s);
+            } else if self.arena.marked(s, Mark::Wanted) {
+                self.mark_left(now, r, s);
+            }
+            self.arena.mark(s, Mark::Wanted, in_wants || in_drawn);
+            if in_wants || in_drawn {
+                l.slots.push(s);
+            }
+        }
+        if finest.is_some() {
+            self.need_level = finest;
+        }
+        self.mark_swaps(&l, wants);
+        self.move_newest(now, &mut l, wants);
+        self.down.step = l;
+    }
+
+    /// The resources the mark reads again, sorted and distinct: those whose
+    /// want or drawn mark changed, those whose slot was made, and those of
+    /// the tiles the need named (their distance may have moved).
+    fn marks_to_read(
+        &mut self,
+        l: &mut StepLists,
+        tiles: &SortedMap<TileId, TileNeed>,
+        named: &[Named],
+        wants: Wants<'_>,
+    ) {
         l.marks.clear();
         add(&mut l.marks, l.wants.iter().copied());
         add(&mut l.marks, l.drawn.iter().copied());
@@ -2295,80 +2508,89 @@ impl Budget {
         l.marks.sort_unstable();
         l.marks.dedup();
         self.walk(l.marks.len());
-        l.slots.clear();
-        let grace = self.cfg.cancel_grace;
-        let rho = self.reach_tiles();
-        for &r in &l.marks {
-            let Some(s) = self.arena.find(r) else {
-                continue;
-            };
-            let a = &mut self.arena;
-            let in_wants = wants.contains_key(&r);
-            let in_drawn = a.marked(s, Mark::Drawn);
-            if in_wants {
-                let cold = a.cold_mut(s);
-                cold.set_unneeded_since(None);
-                cold.first_wanted_or(now);
-                if let Some(tn) = tiles.get(&r.tile()) {
-                    a.set_distance(s, tn.q.distance);
-                }
-                if let Some(w) = wants.get(&r) {
-                    // The progressive score's place: what the release key
-                    // weighs the restore credit by.
-                    // A preload the traversal did not place (the views
-                    // ahead without a probability, a refresh) keeps the
-                    // release order's full credit: its flat anticipation
-                    // orders loads only.
-                    let p = if w.q.placed() {
-                        super::value::probability(&self.spec, rho, w.urgency, w.level, &w.q)
-                    } else {
-                        super::value::CERTAIN
-                    };
-                    let placed = w.q.placed().then_some(u32::from(w.q.need_level));
-                    a.set_place(s, placed, p, super::score::distance_band(w.q.away));
-                    self.places = self.places.saturating_add(1);
-                    if placed.is_some() {
-                        self.need_level = placed;
-                    }
-                }
-            } else if in_drawn {
-                // Drawn (a stand-in for another tile) without being wanted:
-                // in use, of a certain probability.
-                let (need, _, band) = a.place(s);
-                a.set_place(s, need, super::value::CERTAIN, band);
-                let cold = a.cold_mut(s);
-                cold.set_unneeded_since(None);
-                cold.set_first_wanted(None);
-            } else if a.marked(s, Mark::Wanted) {
-                // Left the need: it keeps a 64th of its probability of use
-                // (`LEFT_SHIFT`) — a copy drawn a moment ago stays above
-                // the floor value, a preload left behind falls under it and
-                // goes (`docs/explorations/budget-progressive-coarse-preload.md` §3).
-                let (need, p, band) = a.place(s);
-                a.set_place(s, need, p >> LEFT_SHIFT, band);
-                let cold = a.cold_mut(s);
-                let since = cold.unneeded_since();
-                cold.unneeded_since_or(now);
-                cold.set_first_wanted(None);
-                add(&mut self.down.departed, [r]);
-                if self.down.kept_empty.contains_key(&s) {
-                    // Kept empty while wanted: the next prune looks at it
-                    // again, whatever its time (a time may go back).
-                    self.down.kept_empty.insert(s, Micros::ZERO);
-                    self.down.kept_due.push(Reverse((Micros::ZERO, s)));
-                }
-                if since.is_none() {
-                    // Unneeded from now: past its grace, its load or transit
-                    // is cancelled.
-                    self.down.deadline(now.plus(grace), r);
-                }
-            }
-            a.mark(s, Mark::Wanted, in_wants || in_drawn);
-            if in_wants || in_drawn {
-                l.slots.push(s);
-            }
+    }
+
+    /// `r` is wanted: needed now, at its tile's distance and at its score's
+    /// place. Returns its level when it is a mesh the present view waits
+    /// on.
+    fn mark_wanted(
+        &mut self,
+        now: Micros,
+        r: ResourceId,
+        s: Slot,
+        tiles: &SortedMap<TileId, TileNeed>,
+        wants: Wants<'_>,
+    ) -> Option<u32> {
+        let a = &mut self.arena;
+        let cold = a.cold_mut(s);
+        cold.set_unneeded_since(None);
+        cold.first_wanted_or(now);
+        if let Some(tn) = tiles.get(&r.tile()) {
+            a.set_distance(s, tn.q.distance);
         }
-        // Swap and chain: drawable members of the view's swaps.
+        let w = wants.get(&r)?;
+        // The score's place: what the release key weighs the restore credit
+        // by — the want's probability of use, its poses' uses fused — and
+        // why it is wanted.
+        let p = super::value::probability(&self.spec, w.urgency, &w.q);
+        let why = super::score::WantReason::of(w.urgency, w.q.use_kind);
+        a.set_place(s, why, p, super::score::due_band(w.q.due));
+        self.places = self.places.saturating_add(1);
+        let waited_on = matches!(r, ResourceId::Mesh(_))
+            && matches!(w.urgency, Urgency::Hole | Urgency::Blocker);
+        waited_on.then_some(w.level)
+    }
+
+    /// `s` is drawn (a stand-in for another tile) without being wanted: in
+    /// use, of a certain probability.
+    fn mark_stand_in(&mut self, s: Slot) {
+        let a = &mut self.arena;
+        let (_, _, band) = a.place(s);
+        a.set_place(
+            s,
+            super::score::WantReason::Present,
+            super::value::CERTAIN,
+            band,
+        );
+        let cold = a.cold_mut(s);
+        cold.set_unneeded_since(None);
+        cold.set_first_wanted(None);
+    }
+
+    /// `r` left the need: it keeps a 64th of its probability of use
+    /// (`LEFT_SHIFT`) — a copy drawn a moment ago stays above the floor
+    /// value, a preload left behind falls under it and goes
+    /// (`docs/explorations/budget-preload-by-expected-value.md` §3). It
+    /// keeps why it was wanted, for the reports. Unneeded from now, its
+    /// load or transit is cancelled past its grace.
+    fn mark_left(&mut self, now: Micros, r: ResourceId, s: Slot) {
+        let a = &mut self.arena;
+        let (why, p, band) = a.place(s);
+        a.set_place(
+            s,
+            why.unwrap_or(super::score::WantReason::Present),
+            p >> LEFT_SHIFT,
+            band,
+        );
+        let cold = a.cold_mut(s);
+        let since = cold.unneeded_since();
+        cold.unneeded_since_or(now);
+        cold.set_first_wanted(None);
+        add(&mut self.down.departed, [r]);
+        if let Some(t) = self.down.kept_empty.get_mut(&s) {
+            // Kept empty while wanted: the next prune looks at it again,
+            // whatever its time (a time may go back).
+            self.down.kept_timed += usize::from(!timed(*t));
+            *t = Micros::ZERO;
+            self.down.kept_due.push(Reverse((Micros::ZERO, s)));
+        }
+        if since.is_none() {
+            self.down.deadline(now.plus(self.cfg.cancel_grace), r);
+        }
+    }
+
+    /// The swap and chain marks: the drawable members of the view's swaps.
+    fn mark_swaps(&mut self, l: &StepLists, wants: Wants<'_>) {
         self.walk(l.wants.len() + l.logged.len());
         for &r in l.wants.iter().chain(&l.logged) {
             let Some(s) = self.arena.find(r) else {
@@ -2379,56 +2601,42 @@ impl Budget {
             self.arena.mark(s, Mark::Swap, swap);
             self.arena.mark(s, Mark::Chain, chain);
         }
-        // The newest group. Those that left the view since it last moved,
-        // and still members, leave it.
+    }
+
+    /// The newest group moves on to `now` with the resources marked needed
+    /// (`l.slots`); those that left the view since it last moved, and are
+    /// still its members, leave it. A time gone back is played as before:
+    /// every resource the view needs is touched, then and the step after.
+    fn move_newest(&mut self, now: Micros, l: &mut StepLists, wants: Wants<'_>) {
         let mut leavers = std::mem::take(&mut self.down.leavers);
         leavers.clear();
         self.walk(self.down.departed.len());
-        for &r in &self.down.departed {
-            if let Some(s) = self.arena.find(r) {
-                if self.arena.is_newest(s) && !self.arena.marked(s, Mark::Wanted) {
-                    leavers.push(s);
-                }
-            }
-        }
+        let a = &self.arena;
+        let left = |s: &Slot| a.is_newest(*s) && !a.marked(*s, Mark::Wanted);
+        let departed = self.down.departed.iter();
+        leavers.extend(departed.filter_map(|r| a.find(*r)).filter(left));
         leavers.sort_unstable();
         leavers.dedup();
         self.down.advanced = false;
         if self.arena.newest().is_some_and(|t0| now < t0) {
-            // A time gone back: played as before, every resource the view
-            // needs touched.
             let n = self.arena.regress();
             self.walk(n);
             self.down.explicit = true;
-            let mut all = std::mem::take(&mut l.done);
-            all.clear();
-            all.extend(wants.iter().map(|(r, _)| r));
-            all.extend(self.down.items.keys().copied());
-            all.extend(self.down.worn.keys().copied());
-            all.sort_unstable();
-            all.dedup();
-            self.walk(all.len());
-            for &r in &all {
+            self.needed_now(l, wants);
+            for &r in &l.done {
                 if let Some(s) = self.arena.find(r) {
                     self.arena.touch(s, now);
                 }
             }
-            l.done = all;
             self.down.advanced = true;
-        } else if std::mem::take(&mut self.down.touch_all) {
-            // After a time gone back: every resource the view needs.
-            let mut all = std::mem::take(&mut l.done);
-            all.clear();
-            all.extend(wants.iter().map(|(r, _)| r));
-            all.extend(self.down.items.keys().copied());
-            all.extend(self.down.worn.keys().copied());
-            all.sort_unstable();
-            all.dedup();
-            self.walk(all.len());
-            l.slots.clear();
-            l.slots
-                .extend(all.iter().filter_map(|r| self.arena.find(*r)));
-            l.done = all;
+        } else {
+            if std::mem::take(&mut self.down.touch_all) {
+                // After a time gone back: every resource the view needs.
+                self.needed_now(l, wants);
+                l.slots.clear();
+                l.slots
+                    .extend(l.done.iter().filter_map(|r| self.arena.find(*r)));
+            }
             if !l.slots.is_empty() || self.arena.newest_len() > leavers.len() {
                 if self.arena.advance(now, &leavers) == Advance::Moved {
                     self.down.departed.clear();
@@ -2438,17 +2646,21 @@ impl Budget {
                 }
                 self.down.advanced = true;
             }
-        } else if !l.slots.is_empty() || self.arena.newest_len() > leavers.len() {
-            if self.arena.advance(now, &leavers) == Advance::Moved {
-                self.down.departed.clear();
-            }
-            for &s in &l.slots {
-                self.arena.touch(s, now);
-            }
-            self.down.advanced = true;
         }
         self.down.leavers = leavers;
-        self.down.step = l;
+    }
+
+    /// Every resource the view needs — wanted, drawn or worn — into
+    /// `l.done`, sorted and distinct.
+    fn needed_now(&self, l: &mut StepLists, wants: Wants<'_>) {
+        let all = &mut l.done;
+        all.clear();
+        all.extend(wants.iter().map(|(r, _)| r));
+        all.extend(self.down.items.keys().copied());
+        all.extend(self.down.worn.keys().copied());
+        all.sort_unstable();
+        all.dedup();
+        self.walk(all.len());
     }
 
     /// Before a slot is made at `now`: the newest group is `now`'s (the
@@ -2479,12 +2691,49 @@ impl Budget {
 
     /// The work: each wanted resource whose want, copies or load changed,
     /// or that waits on a time, is read again — a load, a delivery, none —
-    /// and whether the view waits on it in flight.
-    pub(super) fn update_jobs(&mut self, now: Micros, wants: Wants<'_>, full: bool) {
+    /// and whether the view waits on it in flight. Work ahead of the view
+    /// is filed in its lane's order, at its place (`Budget::ahead_place`);
+    /// any other work in the set the step ranks.
+    pub(super) fn update_jobs(
+        &mut self,
+        now: Micros,
+        wants: Wants<'_>,
+        presence: &dyn PresenceOracle,
+        full: bool,
+    ) {
         let mut l = std::mem::take(&mut self.down.step);
+        let read = self.jobs_to_read(now, &mut l, wants, full);
+        let marks = std::mem::take(&mut l.marks);
+        for &r in &marks {
+            self.read_work(now, r, wants, presence, &mut l);
+        }
+        l.marks = marks;
+        let d = &mut self.down;
+        d.jobs.apply(&mut l.c_set, |_| {});
+        d.inflight.apply(&mut l.c_set3, |_| {});
+        d.apply_filed(&mut l);
+        d.apply_waits(&mut l);
+        #[cfg(debug_assertions)]
+        self.check_jobs(now, wants, presence);
+        // The changes read are forgotten.
+        self.arena.forget_changes(read);
+        self.down.seen = 0;
+        self.down.step = l;
+    }
+
+    /// The resources whose work is read again, sorted and distinct, into
+    /// `l.marks`: what changed in the arena since the passes read it (the
+    /// cancels), what the passes read, the waits fallen due, the work
+    /// ahead to file again — and every want, on a `full` read. Returns how
+    /// many of the arena's changes were read.
+    fn jobs_to_read(
+        &mut self,
+        now: Micros,
+        l: &mut StepLists,
+        wants: Wants<'_>,
+        full: bool,
+    ) -> usize {
         l.marks.clear();
-        // What changed since the passes read the arena (the cancels), and
-        // what they read.
         let changes = self.arena.changes();
         let since = &changes[self.down.seen.min(changes.len())..];
         self.walk(since.len());
@@ -2508,114 +2757,136 @@ impl Budget {
             add(&mut l.marks, self.down.jobs.keys().copied());
             add(&mut l.marks, self.down.inflight.keys().copied());
         }
+        if full || std::mem::take(&mut self.down.ahead_stale) {
+            add(&mut l.marks, self.down.filed.keys().copied());
+        }
+        let mut refile = std::mem::take(&mut self.down.refile);
+        add(&mut l.marks, refile.drain(..));
+        self.down.refile = refile;
         l.marks.sort_unstable();
         l.marks.dedup();
         self.walk(l.marks.len());
-        for &r in &l.marks {
-            let w = wants.get(&r);
-            // The slot looked up once for the work and the flight.
-            let e = w.map(|_| self.arena.find(r));
-            let (job, wait) = match (w, e) {
-                (Some(w), Some(e)) => self.job_of_at(r, w, now, e),
-                _ => (None, None),
-            };
-            // The queue's clock (`timings`), for the measures only.
-            match (job, w) {
-                (Some(Job::Load), Some(w)) => self.queue_clock.ranked(
-                    now,
-                    r,
-                    w.class,
-                    super::stats::prefetch_index(Some(w.urgency)) == 0,
-                ),
-                _ => self.queue_clock.left(&r),
+        read
+    }
+
+    /// `r`'s work, read again — a load, a delivery, none; the time it waits
+    /// on; its place ahead of the view; whether the view waits on it in
+    /// flight — and what of it differs from what is kept, into the step's
+    /// batches of changes.
+    fn read_work(
+        &mut self,
+        now: Micros,
+        r: ResourceId,
+        wants: Wants<'_>,
+        presence: &dyn PresenceOracle,
+        l: &mut StepLists,
+    ) {
+        let w = wants.get(&r);
+        // The slot looked up once for the work and the flight.
+        let e = w.map(|_| self.arena.find(r));
+        let (job, wait) = match (w, e) {
+            (Some(w), Some(e)) => self.job_of_at(r, w, now, e),
+            _ => (None, None),
+        };
+        let ahead = match (job, w, e) {
+            (Some(job), Some(w), Some(e)) => self.ahead_place(r, w, job, now, e, presence),
+            _ => None,
+        };
+        // The queue's clock (`timings`), for the measures only.
+        match (job, w) {
+            (Some(Job::Load), Some(w)) => self.queue_clock.ranked(
+                now,
+                r,
+                w.class,
+                super::stats::LoadKind::of(Some(w.urgency)) == super::stats::LoadKind::Need,
+            ),
+            _ => self.queue_clock.left(&r),
+        }
+        let flying = w.is_some_and(|w| w.urgency <= Urgency::Drape)
+            && e.flatten()
+                .is_some_and(|s| self.arena.has_transit(s) || self.arena.loading(s));
+        let d = &self.down;
+        let set = |m: &Set<ResourceId>, c: &mut Changes<ResourceId, ()>, on: bool| {
+            if m.contains_key(&r) != on {
+                c.push((r, on.then_some(())));
             }
-            let flying = w.is_some_and(|w| w.urgency <= Urgency::Drape)
-                && e.flatten()
-                    .is_some_and(|s| self.arena.has_transit(s) || self.arena.loading(s));
-            let d = &self.down;
-            let set = |m: &Set<ResourceId>, c: &mut Changes<ResourceId, ()>, on: bool| {
-                if m.contains_key(&r) != on {
-                    c.push((r, on.then_some(())));
-                }
-            };
-            set(&d.jobs, &mut l.c_set, job.is_some());
-            set(&d.inflight, &mut l.c_set3, flying);
-            if d.waiting.get(&r).copied() != wait {
-                l.c_wait.push((r, wait));
+        };
+        set(&d.jobs, &mut l.c_set, job.is_some() && ahead.is_none());
+        set(&d.inflight, &mut l.c_set3, flying);
+        if d.waiting.get(&r).copied() != wait {
+            l.c_wait.push((r, wait));
+        }
+        if d.filed.get(&r).copied() != ahead {
+            l.c_filed.push((r, ahead));
+        }
+    }
+
+    /// The debug build's check: the work kept — ranked, filed ahead,
+    /// waiting, in flight — is the work found by reading every want again.
+    #[cfg(debug_assertions)]
+    fn check_jobs(&self, now: Micros, wants: Wants<'_>, presence: &dyn PresenceOracle) {
+        let mut jobs = Vec::new();
+        let mut waiting = Vec::new();
+        let mut inflight = Vec::new();
+        let mut ahead = 0usize;
+        for (r, w) in wants.iter() {
+            let e = self.arena.find(r);
+            let (job, wait) = self.job_of_at(r, w, now, e);
+            let place = job.and_then(|job| self.ahead_place(r, w, job, now, e, presence));
+            self.check_place(r, place);
+            ahead += usize::from(place.is_some());
+            if job.is_some() && place.is_none() {
+                jobs.push(r);
+            }
+            waiting.extend(wait.map(|t| (r, t)));
+            let flying = e.is_some_and(|s| self.arena.has_transit(s) || self.arena.loading(s));
+            if w.urgency <= Urgency::Drape && flying {
+                inflight.push(r);
             }
         }
-        let d = &mut self.down;
-        d.jobs.apply(&mut l.c_set, |_| {});
-        d.inflight.apply(&mut l.c_set3, |_| {});
-        for &(r, t) in &l.c_wait {
-            if let Some(t) = t {
-                d.wakes.push(Reverse((t, r)));
-            }
+        for v in [&mut jobs, &mut inflight] {
+            v.sort_unstable();
         }
-        d.waiting.apply(&mut l.c_wait, |_| {});
-        if d.wakes.len() > 2 * d.waiting.len() + 64 {
-            // Mostly stale: the waits kept, again.
-            d.wakes.clear();
-            d.wakes
-                .extend(d.waiting.iter().map(|(r, t)| Reverse((*t, *r))));
-        }
-        #[cfg(debug_assertions)]
-        {
-            let mut jobs = Vec::new();
-            let mut waiting = Vec::new();
-            let mut inflight = Vec::new();
-            for (r, w) in wants.iter() {
-                let (job, wait) = self.job_of_at(r, w, now, self.arena.find(r));
-                if job.is_some() {
-                    jobs.push(r);
-                }
-                if let Some(t) = wait {
-                    waiting.push((r, t));
-                }
-                if w.urgency <= Urgency::Drape
-                    && self
-                        .arena
-                        .find(r)
-                        .is_some_and(|s| self.arena.has_transit(s) || self.arena.loading(s))
-                {
-                    inflight.push(r);
-                }
-            }
-            for v in [&mut jobs, &mut inflight] {
-                v.sort_unstable();
-            }
-            waiting.sort_unstable();
-            let keys = |m: &Set<ResourceId>| m.keys().copied().collect::<Vec<_>>();
-            assert_eq!(
-                keys(&self.down.jobs),
-                jobs,
-                "the work kept is the work found"
-            );
-            assert_eq!(
-                self.down
-                    .waiting
-                    .iter()
-                    .map(|(r, t)| (*r, *t))
-                    .collect::<Vec<_>>(),
-                waiting,
-                "the waits kept are those found"
-            );
-            for (r, t) in self.down.waiting.iter() {
-                assert!(
-                    self.down.wakes.iter().any(|w| w.0 == (*t, *r)),
-                    "{r:?}'s wait is queued"
-                );
-            }
-            assert_eq!(
-                keys(&self.down.inflight),
-                inflight,
-                "what the view waits on in flight"
+        waiting.sort_unstable();
+        let keys = |m: &Set<ResourceId>| m.keys().copied().collect::<Vec<_>>();
+        let d = &self.down;
+        assert_eq!(keys(&d.jobs), jobs, "the work kept is the work found");
+        d.check_filed(ahead);
+        assert_eq!(
+            d.waiting.iter().map(|(r, t)| (*r, *t)).collect::<Vec<_>>(),
+            waiting,
+            "the waits kept are those found"
+        );
+        for (r, t) in d.waiting.iter() {
+            assert!(
+                d.wakes.iter().any(|w| w.0 == (*t, *r)),
+                "{r:?}'s wait is queued"
             );
         }
-        // The changes read are forgotten.
-        self.arena.forget_changes(read);
-        self.down.seen = 0;
-        self.down.step = l;
+        assert_eq!(
+            keys(&d.inflight),
+            inflight,
+            "what the view waits on in flight"
+        );
+    }
+
+    /// The debug build's check of `r`'s place ahead of the view, kept
+    /// against `found`. A place is read again when its resource changes,
+    /// not when its store's answer does: that one is asked again at the
+    /// head of its lane (`Budget::start_ahead`).
+    #[cfg(debug_assertions)]
+    fn check_place(&self, r: ResourceId, found: Option<Filed>) {
+        match (found, self.down.filed.get(&r)) {
+            (Some(found), Some(kept)) => assert!(
+                found == *kept || found.key.tier != kept.key.tier,
+                "{r:?}'s work ahead is kept at {kept:?}, found at {found:?}"
+            ),
+            (None, None) => {}
+            (found, kept) => assert!(
+                found.is_some() == kept.is_some(),
+                "{r:?}'s work ahead: kept {kept:?}, found {found:?}"
+            ),
+        }
     }
 
     /// The step's end: the held set takes this step's draw set (its
@@ -2695,7 +2966,7 @@ impl Budget {
         let keeps = |b: &Budget, t: TileId, l: LayerId| {
             b.held_last.contains_key(&t)
                 || tiles.get(&t).is_some_and(|tn| {
-                    Self::draped(tn)
+                    b.draped(tn)
                         && tn
                             .need
                             .imagery
@@ -2800,17 +3071,20 @@ impl Budget {
                 c_kept.push((s, until));
             }
         }
-        self.down.kept_empty.apply(&mut c_kept, |_| {});
+        self.down.keep(&mut c_kept);
         // The kept slots whose want went are bounded (`BACKOFF_KEEP_MAX`):
         // past the cap, the ones whose want went longest ago are let go,
         // their failure history with them. The wanted ones are the view's,
-        // counted with the need, never let go for the cap. The kept slots
-        // are walked only when they outnumber the cap together, wanted ones
-        // included, into a step buffer (its room persists across steps, as
-        // every step list's does; no index is kept for it): what the cap is
-        // for happens rarely, and the walk is bounded by the need, the cap
-        // and what a prune adds.
-        if self.down.kept_empty.len() > BACKOFF_KEEP_MAX {
+        // counted with the need, never let go for the cap — and never
+        // walked for it: a view whose preloads wait for room keeps as many
+        // empty slots as it wants, for as long as it stands. The kept slots
+        // are walked only when those kept until a time (`kept_timed`: every
+        // one whose want went is among them) outnumber the cap, into a step
+        // buffer (its room persists across steps, as every step list's
+        // does; no index is kept for it): what the cap is for happens
+        // rarely, and the walk is bounded by the need, the cap and what a
+        // prune adds.
+        if self.down.kept_timed > BACKOFF_KEEP_MAX {
             let mut unneeded = std::mem::take(&mut self.down.step.unneeded_kept);
             unneeded.clear();
             unneeded.reserve(self.down.kept_empty.len());
@@ -2842,7 +3116,7 @@ impl Budget {
                 }
             }
             self.down.step.unneeded_kept = unneeded;
-            self.down.kept_empty.apply(&mut c_kept, |_| {});
+            self.down.keep(&mut c_kept);
         }
         self.down.step.c_kept = c_kept;
         let d = &mut self.down;
@@ -2870,6 +3144,15 @@ impl Budget {
                 "{unneeded_kept} kept slots whose want went, over the cap of {BACKOFF_KEEP_MAX} \
                  ({} kept in all)",
                 self.down.kept_empty.len()
+            );
+            assert_eq!(
+                self.down.kept_timed,
+                self.down
+                    .kept_empty
+                    .iter()
+                    .filter(|(_, t)| timed(**t))
+                    .count(),
+                "the kept slots counted as kept until a time"
             );
         }
         self.down.step.slots = slots;
@@ -2974,17 +3257,36 @@ impl Budget {
             // removal.
             visited = visited.saturating_add(self.drain_recent(usize::MAX));
         }
-        if self.recent.len() > RECENT_CAP {
-            visited = visited.saturating_add(sat_u32(self.recent.len()));
-            let q = &mut self.down.recent;
-            q.clear();
-            q.extend(self.recent.iter().map(|(r, t)| (*t, *r)));
-            q.make_contiguous().sort_unstable();
-            let excess = q.len() - RECENT_CAP;
-            for (_, r) in q.drain(..excess) {
+        // Still over: the oldest by (time, resource) go, from the queue's
+        // front — the evictions of one time taken together, in the
+        // resources' order — each entry looked at once, where sorting the
+        // whole map again cost its size on every step it stayed over.
+        let mut group = std::mem::take(&mut self.down.recent_group);
+        while self.recent.len() > RECENT_CAP {
+            let Some(&(at, _)) = self.down.recent.front() else {
+                break;
+            };
+            group.clear();
+            while let Some(&(t, r)) = self.down.recent.front().filter(|(t, _)| *t == at) {
+                self.down.recent.pop_front();
+                visited = visited.saturating_add(1);
+                if self.recent.get(&r) == Some(&t) {
+                    group.push((t, r));
+                }
+            }
+            group.sort_unstable();
+            group.dedup();
+            let excess = self.recent.len() - RECENT_CAP;
+            let goes = excess.min(group.len());
+            for (_, r) in group.drain(..goes) {
                 self.recent.remove(&r);
             }
+            // What stays of that time is the queue's oldest again.
+            for e in group.drain(..).rev() {
+                self.down.recent.push_front(e);
+            }
         }
+        self.down.recent_group = group;
         visited
     }
 
@@ -3045,6 +3347,94 @@ impl Budget {
 }
 
 impl Downstream {
+    /// The work ahead that left its place, and the places taken: the
+    /// lanes' counts and the loads that wait follow, then the places kept.
+    fn apply_filed(&mut self, l: &mut StepLists) {
+        for &(r, to) in &l.c_filed {
+            if let Some(from) = self.filed.get(&r).copied() {
+                l.c_ahead.push(((from.lane, from.turn, from.key), None));
+                self.leave_lane(from);
+            }
+            if let Some(to) = to {
+                l.c_ahead.push(((to.lane, to.turn, to.key), Some(())));
+                self.enter_lane(to);
+            }
+        }
+        self.filed.apply(&mut l.c_filed, |_| {});
+        self.ahead.apply_unordered(&mut l.c_ahead, |_| {});
+    }
+
+    /// Work ahead leaves the place `from`: its lane counts one less (and
+    /// goes with its last), and so do the loads that wait at its level.
+    fn leave_lane(&mut self, from: Filed) {
+        if from.lane.read != Read::Decoded {
+            let n = &mut self.ahead_queued[from.class][level_index(from.level)];
+            *n = n.saturating_sub(1);
+        }
+        match self.lanes.get_mut(&from.lane) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => {
+                self.lanes.remove(&from.lane);
+            }
+        }
+    }
+
+    /// Work ahead takes the place `to`: its lane counts one more, and so
+    /// do the loads that wait at its level.
+    fn enter_lane(&mut self, to: Filed) {
+        if to.lane.read != Read::Decoded {
+            self.ahead_queued[to.class][level_index(to.level)] += 1;
+        }
+        match self.lanes.get_mut(&to.lane) {
+            Some(n) => *n += 1,
+            None => {
+                self.lanes.insert(to.lane, 1);
+            }
+        }
+    }
+
+    /// The waits that changed: each new one is queued to wake at its time,
+    /// and the queue, once mostly stale, is built again from the waits
+    /// kept.
+    fn apply_waits(&mut self, l: &mut StepLists) {
+        let wakes = l.c_wait.iter().filter_map(|&(r, t)| Some(Reverse((t?, r))));
+        self.wakes.extend(wakes);
+        self.waiting.apply(&mut l.c_wait, |_| {});
+        if self.wakes.len() > 2 * self.waiting.len() + 64 {
+            self.wakes.clear();
+            self.wakes
+                .extend(self.waiting.iter().map(|(r, t)| Reverse((*t, *r))));
+        }
+    }
+
+    /// The debug build's check of the work filed ahead: one place each,
+    /// `ahead` of them, and the lanes' counts and the loads that wait are
+    /// those a count finds.
+    #[cfg(debug_assertions)]
+    fn check_filed(&self, ahead: usize) {
+        assert_eq!(self.filed.len(), ahead, "no work ahead is kept unwanted");
+        assert_eq!(self.ahead.len(), ahead, "one place each");
+        let mut lanes = std::collections::BTreeMap::new();
+        let mut queued = PerClass::<[u32; LEVELS]>::default();
+        for (r, f) in self.filed.iter() {
+            assert_eq!(f.key.resource, *r);
+            assert!(
+                self.ahead.contains_key(&(f.lane, f.turn, f.key)),
+                "{r:?}'s place"
+            );
+            *lanes.entry(f.lane).or_insert(0u32) += 1;
+            if f.lane.read != Read::Decoded {
+                queued[f.class][level_index(f.level)] += 1;
+            }
+        }
+        assert_eq!(
+            self.lanes.iter().map(|(l, n)| (*l, *n)).collect::<Vec<_>>(),
+            lanes.into_iter().collect::<Vec<_>>(),
+            "the lanes' counts"
+        );
+        assert_eq!(self.ahead_queued, queued, "the loads ahead that wait");
+    }
+
     /// `h` filed at `key` (`on`), or taken out of it.
     fn held_put(&mut self, h: TileId, key: Option<(Morton, u8)>, on: bool) {
         let d = self;
@@ -3172,7 +3562,7 @@ impl Budget {
         // An index that tells its generation is asked again: its answers
         // hold. One that does not is not asked twice in a step.
         let stable = presence.generation().is_some();
-        for (t, tn) in tiles.iter().filter(|(_, tn)| Self::draped(tn)) {
+        for (t, tn) in tiles.iter().filter(|(_, tn)| self.draped(tn)) {
             let far = self.down.levels_far.contains_key(t);
             if far && !stable {
                 continue;
@@ -3464,6 +3854,11 @@ impl Budget {
                 active,
                 "the active mark of {r:?}"
             );
+            assert_eq!(
+                a.marked(s, Mark::Reach),
+                a.has_gpu(s) && wants.reaches(&r),
+                "the reach mark of {r:?} is its GPU copy's, its tile listed within reach"
+            );
         }
     }
 }
@@ -3574,6 +3969,13 @@ mod tests {
                 false
             }
         }
+
+        /// `n` prunes in a row, none of which compacts (`why`).
+        fn prunes_without_compacting(&mut self, n: u32, why: &str) {
+            for _ in 0..n {
+                assert!(!self.prune(), "{why}");
+            }
+        }
     }
 
     /// The compaction has hysteresis: the set must stay under a quarter of
@@ -3593,17 +3995,13 @@ mod tests {
         let quarter = room / SHRINK_BELOW;
         rig.take(1_200 - (quarter - 1));
         assert!(rig.b.arena.sparse());
-        for _ in 0..SHRINK_AFTER - 1 {
-            assert!(!rig.prune());
-        }
+        rig.prunes_without_compacting(SHRINK_AFTER - 1, "no compaction");
         rig.add(2);
         assert!(!rig.b.arena.sparse(), "at the quarter: not sparse");
         assert!(!rig.prune());
         assert_eq!(rig.b.down.sparse_prunes, 0, "the count started over");
         rig.take(2);
-        for _ in 0..SHRINK_AFTER - 1 {
-            assert!(!rig.prune(), "a set back under the quarter waits again");
-        }
+        rig.prunes_without_compacting(SHRINK_AFTER - 1, "a set back under the quarter waits again");
         assert_eq!(rig.room(), room, "no compaction yet");
         // The eighth sparse prune in a row compacts, to twice the set.
         assert!(rig.prune());
@@ -3614,27 +4012,19 @@ mod tests {
         // Growing back fills the room without a compaction, then grows it.
         let compact_room = rig.room();
         rig.add(compact_room - live);
-        for _ in 0..2 * SHRINK_AFTER {
-            assert!(!rig.prune());
-        }
+        rig.prunes_without_compacting(2 * SHRINK_AFTER, "no compaction");
         assert_eq!(rig.room(), compact_room, "filled, not grown");
         rig.add(compact_room);
         assert!(rig.room() >= 2 * compact_room, "grown by eighths");
-        for _ in 0..2 * SHRINK_AFTER {
-            assert!(!rig.prune(), "a full arena never compacts");
-        }
+        rig.prunes_without_compacting(2 * SHRINK_AFTER, "a full arena never compacts");
         // Shrunk again: eight sparse prunes, then one compaction, no more.
         let room = rig.room();
         rig.take(rig.live.len() - room / SHRINK_BELOW / 2);
-        for _ in 0..SHRINK_AFTER - 1 {
-            assert!(!rig.prune());
-        }
+        rig.prunes_without_compacting(SHRINK_AFTER - 1, "no compaction");
         assert!(rig.prune());
         let live = rig.b.arena.len();
         assert_eq!(rig.room(), (SHRINK_TO * live).max(SHRINK_FLOOR));
-        for _ in 0..4 * SHRINK_AFTER {
-            assert!(!rig.prune(), "nothing to give back: no thrash");
-        }
+        rig.prunes_without_compacting(4 * SHRINK_AFTER, "nothing to give back: no thrash");
         assert_eq!(rig.b.arena.len(), live);
         assert_eq!(rig.b.audit(), Ok(()));
     }
@@ -3695,9 +4085,11 @@ mod tests {
         }
         let tiles = SortedMap::default();
         let (t, r) = (SortedMap::default(), SortedMap::default());
+        let none = SortedMap::default();
         let wants = Wants {
             tiles: &t,
             refresh: &r,
+            reach: &none,
         };
         b.steps = 8;
         b.prune_tracked(now, &tiles, wants);
@@ -3711,6 +4103,38 @@ mod tests {
         b.prune_tracked(now.plus(Micros::from_millis(100)), &tiles, wants);
         assert_eq!(b.arena.len(), BACKOFF_KEEP_MAX);
         assert_eq!(b.audit(), Ok(()));
+    }
+
+    /// Over their cap the recent evictions lose the oldest by (time,
+    /// resource) — the evictions of one time in the resources' order,
+    /// whatever order they were made in — at the cost of what goes: the
+    /// entries of the times it takes from, not the map's size on every step
+    /// it stays over. Red before the walk from the queue's front: the whole
+    /// map was sorted again (4 102 entries looked at for six that go).
+    #[test]
+    fn the_recent_evictions_over_their_cap_lose_the_oldest_at_the_cost_of_what_goes() {
+        let mut b = Budget::new(BudgetConfig::interactive(Bytes::mib(64))).unwrap();
+        let now = Micros::from_secs(100);
+        // Four evictions a millisecond, the highest id first within one:
+        // six more than the cap.
+        let n = RECENT_CAP + 6;
+        let id = |i: usize| (i / 4 * 4 + (3 - i % 4)) as u64;
+        for i in 0..n {
+            let at = Micros(now.0 + 1_000 * (i / 4) as u64);
+            b.evicted(ResourceId::Mesh(TileId(id(i))), at);
+        }
+        let last = Micros(now.0 + 1_000 * (n / 4) as u64);
+        let looked = b.expire_recent(last);
+        assert_eq!(b.recent.len(), RECENT_CAP, "the cap holds");
+        // The first time's four, and the two lowest ids of the second's.
+        for i in 0..n {
+            let r = ResourceId::Mesh(TileId(id(i)));
+            assert_eq!(b.recent.contains_key(&r), id(i) >= 6, "{r:?}");
+        }
+        assert_eq!(looked, 8, "the entries of the two times it took from");
+        // Within the cap again: nothing more is looked at.
+        assert_eq!(b.expire_recent(last), 0);
+        assert_eq!(b.recent.len(), RECENT_CAP);
     }
 
     /// A kept slot loading again when the cap looks — its want came back
@@ -3732,9 +4156,11 @@ mod tests {
         let n = BACKOFF_KEEP_MAX;
         let tiles = SortedMap::default();
         let (t, r) = (SortedMap::default(), SortedMap::default());
+        let none = SortedMap::default();
         let wants = Wants {
             tiles: &t,
             refresh: &r,
+            reach: &none,
         };
         // Unneeded since one millisecond per slot ago: the lowest ids
         // longest.
@@ -3816,9 +4242,11 @@ mod tests {
             }
             let tiles = SortedMap::default();
             let (t, r) = (SortedMap::default(), SortedMap::default());
+            let none = SortedMap::default();
             let wants = Wants {
                 tiles: &t,
                 refresh: &r,
+                reach: &none,
             };
             b.steps = 8;
             b.prune_tracked(now, &tiles, wants);

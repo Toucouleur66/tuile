@@ -943,7 +943,13 @@ pub fn ground_wgsl(slots: u32) -> String {
     // Two vec4 per slot: coverage, then placement. One array rather than an
     // array of structs, because that is the layout with no padding to reason
     // about — see `tuile_core::raster::imagery_layer_table`, which packs it.
-    bindings.push_str(&format!("    layers: array<vec4f, {}>,\n}}\n", 2 * slots));
+    bindings.push_str(&format!("    layers: array<vec4f, {}>,\n", 2 * slots));
+    // Then the slots' crossfade weights, four to a vec4
+    // (`tuile_core::raster::opacity_table`).
+    bindings.push_str(&format!(
+        "    fade: array<vec4f, {}>,\n}}\n",
+        tuile_core::raster::opacity_lanes(slots)
+    ));
     bindings.push_str("@group(2) @binding(3) var<uniform> imagery: ImageryUniform;\n");
     let mut samples = String::new();
     for slot in 0..slots {

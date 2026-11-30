@@ -1,8 +1,8 @@
 # The preload reservoir view
 
 A view of what the graphics budget holds, and where, around and under the eye:
-to see the ring as the decider produces it today, so as to judge a new score
-against it. It decides nothing and changes no decision.
+to see the preload as the decider produces it, each held tile with the reason
+the budget publishes for it, so as to judge a score against it. It decides nothing and changes no decision.
 
 ## What it shows
 
@@ -31,8 +31,9 @@ everywhere.
 - **Colour**: drawn is green; in flight sky blue; queued grey; missing (a hole)
   vermilion; held and not drawn is on a fixed score ramp (indigo cold, pale
   yellow hot, `log2` of the score, 2^20 and above hottest). The ramp is
-  monotone in luminance. A frame says why a held tile is held: white for the
-  ring, orange for ancestors, a dark square for what is left over.
+  monotone in luminance. A frame says why a held tile is held, by the reason the budget
+  publishes: white for predicted, blue for exact, green for reachable, orange
+  for ancestors, a dark square for what is left over, grey for any other.
 - **Header**: counts by state, the left-over count against the preloads held on
   purpose, resources by class, drawn tiles out of the present view,
   traversals truncated, held tiles by reason.
@@ -44,9 +45,12 @@ everywhere.
 
 ## Where the data comes from
 
-Only what the budget publishes: `HeldReport` gains `ring`, a list of
-`RingTile` (resource, class, level, band, terms, state, and the urgency tier
-the tile was wanted at — the want's tier, else its load rank). It is built by
+Only what the budget publishes: `HeldReport` gains `reservoir`, a list of
+`ReservoirTile` (resource, class, level, deadline band, terms, state, `why` —
+the `WantReason` the budget wants it for: present, ancestor, floor, predicted,
+exact, reachable, refresh — and `reason`, that reason's open label, or "left
+over", or "unranked"). A view marks the labels it knows and any other one
+neutrally; it never relies on the set of names. It is built by
 `Budget::reservoir_report`, a read-only walk of the arena that the runtime asks
 for only while a window shows the reservoir (`metrics::want_reservoir`); with
 the window closed `held_report` runs as before and nothing is added. `decide`

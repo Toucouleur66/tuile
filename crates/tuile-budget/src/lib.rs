@@ -8,8 +8,12 @@
 // `types::sat_u32`).
 #![deny(clippy::iter_over_hash_type)]
 #![deny(clippy::cast_possible_truncation)]
+// Readability guard: a function past clippy's default cognitive complexity
+// is cut into named parts, not grown.
+#![warn(clippy::cognitive_complexity)]
 
 pub mod blocked;
+mod claim;
 pub mod compress;
 mod compress_pass;
 pub mod config;
@@ -19,15 +23,19 @@ pub mod decisions;
 mod downstream;
 mod engine;
 pub mod error;
+mod fade;
 pub mod fallback;
 mod held;
 pub mod imagery;
 pub mod inputs;
+pub mod labelled;
 pub mod need;
 mod need_state;
 pub mod observe;
 mod origin;
 pub mod priority;
+pub mod reach;
+pub mod regulator;
 pub mod score;
 #[doc(hidden)]
 pub mod snapshot;
@@ -46,19 +54,20 @@ pub mod view;
 pub mod waits;
 
 pub use blocked::{Blocked, BLOCKED, BLOCKED_LABELS, REASONS as BLOCKED_REASONS};
-pub use config::{
-    BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation, Watermarks,
-};
+pub use config::{BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation};
 pub use deadline::{swap_unit, EncodeBucket, FrameDeadline};
 pub use decisions::{
-    Decisions, DrapeChoice, Drapes, DrawItem, DrawSet, Role, Serves, Start, SwapGroup, UploadPlan,
+    Decisions, DrapeChoice, Drapes, DrawItem, DrawSet, Role, Serves, Start, SwapGroup, Underlay,
+    UploadPlan,
 };
 pub use error::{AuditError, ConfigError, SessionError};
 pub use fallback::{FallbackContext, FallbackReport, FallbackRule, FallbackSpec, FallbackState};
 pub use imagery::{DrapeCandidate, GeoRect, LevelClamp, TexelFootprint, UvTransform};
 pub use inputs::{Measured, Prediction, Smoothed, TierSample};
+pub use labelled::Labelled;
 pub use need::{
-    AheadUse, ImageryNeed, LayerReach, Membership, Need, NeedDelta, NeedSet, Proximity,
+    fuse, ImageryNeed, LayerReach, Membership, Need, NeedDelta, NeedSet, PoseUse, PoseWants,
+    UseKind,
 };
 pub use observe::{
     check, BudgetEvent, BudgetMeter, BudgetObserver, BudgetSignals, EyeCoverage, FrameRecord,
@@ -66,12 +75,12 @@ pub use observe::{
 };
 pub use priority::{Precedence, PriorityKey, Quantised, Urgency};
 pub use spec::{
-    Anticipation, Band, Facts, Params, Predicate, Progressive, RestoreCosts, Rule, SpecError,
-    SpecKind, Specification, Speculation, Term,
+    Band, Facts, Params, Predicate, RestoreCosts, Rule, SpecError, SpecKind, Specification,
+    Speculation, Term,
 };
 pub use stats::{
-    layer_index, level_index, prefetch_index, BudgetStats, CancelReason, Deficit, EvictReason,
-    LayerStats, LevelStats, LAYERS, LEVELS,
+    layer_index, level_index, BudgetStats, CancelReason, Deficit, EvictReason, KeptMap, LayerStats,
+    LevelStats, LoadKind, Pass, Recycled, LAYERS, LEVELS,
 };
 pub use tier::{NoStore, Presence, PresenceOracle, Source, Tier};
 pub use tiers::{ByLevel, DiskTiers};
@@ -79,7 +88,7 @@ pub use types::{
     Bytes, Class, Failure, Generation, LayerId, Micros, PerClass, Policy, Pressure, ResourceId,
     Thermal, TileId,
 };
-pub use value::{progressive, progressive_terms, CERTAIN};
+pub use value::{served, CERTAIN};
 pub use view::{Protection, ResourceState, ResourceView};
 
 /// One decision step's input.
@@ -140,6 +149,29 @@ impl<'a> FrameInput<'a> {
         self.presence = presence;
         self
     }
+}
+
+/// Where the detail scale's way back down stands (`engine::relax`).
+///
+/// A descent is a trial: the budget cannot tell what a finer view weighs
+/// before the traversal has asked for it. A descent the budget had to take
+/// back — the scale came down, the view it gave did not fit, the scale rose
+/// again — would be taken back the same way every few steps for as long as
+/// neither the view nor a limit moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScaleHold {
+    /// The scale comes down whenever what must be held fits.
+    #[default]
+    Free,
+    /// A descent was taken back while the view may have been moving: the
+    /// scale waits where it rose to until the view is seen to move (free
+    /// again) or to stand still (one more descent).
+    Waiting,
+    /// The one descent from a view seen to stand still.
+    Probing,
+    /// That descent was taken back too: the scale stays where it rose to
+    /// until the view or a limit moves.
+    Held,
 }
 
 /// The ledger: bytes charged, per tier.
@@ -326,15 +358,20 @@ pub struct Budget {
     queue_clock: timings::QueueClock,
     /// Steps taken, for the amortised prune.
     steps: u64,
-    /// The level the view needs at its nearest point, as the last placed
-    /// want gave it (`docs/explorations/budget-progressive-coarse-preload.md`):
-    /// statistics only.
+    /// The finest level the present view wants a mesh at, as the last
+    /// step's wants gave it: statistics, and the line past which a copy
+    /// no longer wanted is far finer than the view (`far_finer`).
     need_level: Option<u32>,
     /// Places set this step (`score::ScoreStats::places`).
     places: u32,
     /// The bytes delivered this step, and their rate, bytes a second,
     /// smoothed: the dynamic headroom's measure.
     delivered_bytes: Bytes,
+    /// The preload envelope's reserve and size estimates (`regulator`).
+    envelope: regulator::Envelope,
+    /// What the present need has pending this step and not yet delivered:
+    /// the room the sweep makes ahead of it (E3).
+    ahead: PerClass<Bytes>,
     upload_rate: inputs::Ema,
     /// What the passes after the need keep from one step to the next: the
     /// draw set, the wants, the work, and what changed (O1.4).
@@ -361,10 +398,33 @@ pub struct Budget {
     recycle: bool,
     next_gen: u64,
     last_now: Option<Micros>,
+    /// How many ground tiles the device has room to keep ahead of the view
+    /// (`engine`'s `reach_room_now`), as the last step left it: it falls
+    /// at once and rises only past the margin, so a list cut to it does not
+    /// change with every delivery.
+    reach_room: u32,
     scale: u32,
     scale_fine: u64,
+    /// Where the scale's way back down stands (`engine::relax`).
+    scale_hold: ScaleHold,
+    /// Whether the scale has come down since it last rose: a strain then
+    /// is the descent's.
+    scale_descended: bool,
+    /// The steps the scale has stood, saturating.
+    scale_quiet: u8,
+    /// The steps the need has stood at a scale that stood, saturating.
+    need_quiet: u8,
     ledger: Ledger,
     in_flight: PerClass<u32>,
+    /// Per class, the network loads in flight for a moving pose's
+    /// prediction (`engine::predicted`) as the last step left them, plus
+    /// those started since: the gate of the present need's preemption
+    /// (`engine::start`), which looks for a victim among the active loads
+    /// only when there may be one.
+    preloads_in_flight: PerClass<u32>,
+    /// The preloads being loaded, per class, as the step's envelope counted
+    /// them: the decoded copies they will bring (`engine::envelope_use`).
+    preloads_loading: PerClass<u32>,
     local_reads: u32,
     /// Load slots freed below zero (`engine::release`): never, unless an
     /// invariant broke; `audit` reports it.
@@ -393,6 +453,9 @@ pub struct Budget {
     /// The copies that may be compressed in place, and the compressions
     /// in flight (CB9, [`compress`]).
     compress: compress::Compressions,
+    /// The imagery crossfade's stacks: the drapes drawn meshes still wear
+    /// under the ones they wear now, while those fade in (`fade`).
+    fades: fade::Fades,
 }
 
 impl Budget {
@@ -424,10 +487,13 @@ impl Budget {
             need_level: None,
             places: 0,
             delivered_bytes: Bytes::ZERO,
+            envelope: regulator::Envelope::default(),
+            ahead: PerClass::splat(Bytes::ZERO),
             upload_rate: inputs::Ema::default(),
             down: Default::default(),
             scratch: Default::default(),
             compress: Default::default(),
+            fades: Default::default(),
             recent: Default::default(),
             recent_horizon: Micros::ZERO,
             epochs: PerClass::splat(0),
@@ -435,10 +501,17 @@ impl Budget {
             recycle: false,
             next_gen: 1,
             last_now: None,
+            reach_room: 0,
             scale: 1_000,
             scale_fine: 1_000_000_000,
+            scale_hold: ScaleHold::Free,
+            scale_descended: false,
+            scale_quiet: 0,
+            need_quiet: 0,
             ledger: Ledger::default(),
             in_flight: PerClass::splat(0),
+            preloads_in_flight: PerClass::splat(0),
+            preloads_loading: PerClass::splat(0),
             local_reads: 0,
             underflows: 0,
             fatal: None,
@@ -453,6 +526,7 @@ impl Budget {
         .map(|mut b: Budget| {
             let v = value::Valuation::of(&b.costed, b.cfg.pinned_level);
             b.arena.set_valuation(v);
+            b.reach_room = b.reach_room_now(PerClass::splat(Bytes::ZERO));
             b
         })
     }
@@ -461,6 +535,17 @@ impl Budget {
     /// (`docs/explorations/budget-eviction-prefetch-spec.md` §3).
     pub fn specification(&self) -> &spec::Specification {
         &self.spec
+    }
+
+    /// How many ground tiles this device has room to keep ahead of the
+    /// view, on the GPU and decoded in memory: where a host that lists the
+    /// reachable floor stops, coarse levels first. Not a setting: what the
+    /// present view leaves of the targets, at the size tiles are delivered
+    /// at — it follows the device's memory, the pressure it is under, a
+    /// retarget and the view itself, step after step. Asking for more than
+    /// this would be asking for what cannot be kept.
+    pub fn reach_room(&self) -> u32 {
+        self.reach_room
     }
 
     /// Gives the decider another specification, from the next step on: the
@@ -505,6 +590,8 @@ impl Budget {
             let v = value::Valuation::of(&self.costed, self.cfg.pinned_level);
             let refiled = self.arena.set_valuation(v);
             self.walk(refiled);
+            // The loads ahead are keyed by their gain, which these price.
+            self.down.ahead_again();
         }
     }
 
@@ -543,15 +630,6 @@ impl Budget {
         self.origins.down()
     }
 
-    /// The neighbourhood's radius `ρ` in force, tiles: the specification's
-    /// when it sets one, the configuration's (the profile's) otherwise.
-    pub fn reach_tiles(&self) -> u32 {
-        match self.spec.params.rho_tiles {
-            0 => self.cfg.reach_tiles,
-            r => u32::from(r),
-        }
-    }
-
     /// The GPU-held set by the progressive score
     /// (`docs/explorations/budget-progressive-coarse-preload.md` §7): its
     /// aggregates by level and distance band, and the lowest and highest
@@ -561,11 +639,26 @@ impl Budget {
         self.held_report_impl(false)
     }
 
-    /// [`Budget::held_report`] with, in [`score::HeldReport::ring`], every
+    /// [`Budget::held_report`] with, in [`score::HeldReport::reservoir`], every
     /// resource the reservoir view shows: held, in flight, wanted. Read
     /// only; a host asks for it while the view is open, never in a step.
     pub fn reservoir_report(&self) -> score::HeldReport {
         self.held_report_impl(true)
+    }
+
+    /// Why the last step wanted `r`, if it did: the pose that wants it or
+    /// the part of the present view's need it is
+    /// ([`score::WantReason`]). Read only, for a report.
+    pub fn want_reason(&self, r: ResourceId) -> Option<score::WantReason> {
+        self.want_reason_impl(r)
+    }
+
+    /// The urgency the last step wanted `r` at, if it did — its want's, not
+    /// the rank kept for a job ([`ResourceView::urgency`]): a resource in
+    /// flight or on its way to the GPU has a want and no rank. Read only,
+    /// for a report.
+    pub fn want_urgency(&self, r: ResourceId) -> Option<Urgency> {
+        self.wanted_urgency(r)
     }
 
     /// One decision step: applies the recorded arrivals, then decides.
@@ -660,6 +753,7 @@ impl Budget {
     /// The platform's memory signal; takes effect at the next step.
     pub fn set_pressure(&mut self, p: Pressure) {
         self.pressure = p;
+        self.scale_hold = ScaleHold::Free;
     }
 
     /// Re-derives every class's target, overflow and hard limit, and the
@@ -688,6 +782,7 @@ impl Budget {
         .0
         .max(1);
         self.factor = (total.0, den);
+        self.scale_hold = ScaleHold::Free;
     }
 
     /// What the executor holds of `class`'s memory outside any resource
@@ -701,12 +796,14 @@ impl Budget {
             return Err(ConfigError::Reserved(class));
         }
         self.cfg.reserved[class] = bytes;
+        self.scale_hold = ScaleHold::Free;
         Ok(())
     }
 
     /// The platform's thermal state; takes effect at the next step.
     pub fn set_thermal(&mut self, t: Thermal) {
         self.thermal = t;
+        self.scale_hold = ScaleHold::Free;
     }
 
     /// Batch, between frames: lets go of what the last step did not need,
@@ -885,6 +982,10 @@ impl Budget {
             last_now: self.last_now,
             scale: self.scale,
             scale_fine: self.scale_fine,
+            scale_hold: self.scale_hold,
+            scale_descended: self.scale_descended,
+            scale_quiet: self.scale_quiet,
+            need_quiet: self.need_quiet,
             ledger: self.ledger,
             in_flight: self.in_flight,
             local_reads: self.local_reads,

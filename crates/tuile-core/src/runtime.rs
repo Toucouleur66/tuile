@@ -46,7 +46,8 @@ use crate::source::{Composite, LoadError, Loaded, TileId, TileLoader, TileTree};
 use crate::tiles3d::{TilesetLoader, TilesetTree};
 use crate::tileset::Tileset;
 use crate::traversal::{
-    traverse_with, Config, NearestContent, PriorityGroup, TraversalOutput, ViewState,
+    traverse_ahead, AheadNeeds, Config, Envelope, NearestContent, PriorityGroup, TraversalOutput,
+    ViewState,
 };
 use futures_channel::mpsc::UnboundedSender;
 use futures_core::Stream;
@@ -365,13 +366,17 @@ pub type SharedMeter = Arc<Mutex<BudgetMeter>>;
 /// How often the session copies its signals to the process's metrics.
 const PUBLISH_EVERY: Micros = Micros::from_millis(500);
 
-/// How often, in steps, the pass over the views ahead runs again while they
-/// hold still: their ring grows a level each time its tiles arrive, and a
-/// pass over many views is not to be paid at every arrival.
+/// How often, in steps, the reachable floor's walk runs again while the
+/// poses hold still: its wants grow a level each time its tiles arrive,
+/// and a walk is not to be paid at every arrival.
 const AHEAD_EVERY: u64 = 4;
-/// The views ahead are traversed with this fraction of
-/// [`Config::max_visits`].
+/// The reachable floor's walk is bounded by this fraction of
+/// [`Config::max_visits`] (D7).
 const AHEAD_VISITS_DIVISOR: u32 = 4;
+/// The fastest pan over the ground, in heights a second, when the consumer
+/// gives no envelope ([`crate::protocol::Reach`]): the camera's default
+/// (`tuile_camera::predict`'s `reach_heights_per_s`).
+const DEFAULT_PAN_HEIGHTS_PER_S: f64 = 3.0;
 
 /// Creates a geometry server for a **3D Tiles** tileset, bound in-process to
 /// one consumer. Convenience over [`in_process_with`]: it wraps the tileset in
@@ -482,6 +487,11 @@ impl Drop for Gone {
             &m.tiles_visited,
             &m.tiles_culled,
             &m.tiles_selected,
+            &m.ahead_tiles,
+            &m.reachable_tiles,
+            &m.reach_room_tiles,
+            &m.reach_gap_milli,
+            &m.within_reach_tiles,
             &m.gaps,
             &m.resident_bytes,
             &m.imagery_bytes,
@@ -1112,28 +1122,31 @@ struct State {
     /// Set when the camera moved since the last step.
     view_moved: bool,
     out: TraversalOutput,
-    /// The views of the frames to come ([`ClientMessage::Ahead`]), and the
-    /// pass over them that lists the need's ring: a pass of its own, with
-    /// its own memo, reading the current pass's hysteresis memory and
-    /// writing nothing the current pass reads.
-    ahead: Vec<ViewState>,
-    /// Each view ahead's delay and probability, in their order.
-    ahead_when: Vec<(Micros, u16)>,
+    /// The poses of the frames to come ([`ClientMessage::Ahead`]), and the
+    /// passes over them that list the need's candidates: one pass for the
+    /// predicted poses (their frustums widened by their spread), one for an
+    /// exact path's, each with its own memo, reading the present pass's
+    /// hysteresis memory and writing nothing the present pass reads (D4).
+    ahead: Vec<crate::protocol::AheadView>,
     /// The reachable envelope the consumer gave with them.
     reach: crate::protocol::Reach,
     /// The digest of the numbers that predicted them.
     ahead_model: u64,
-    /// The ring tiles a prediction named and when it expects them, until
+    /// The candidates a prediction named and when it expects them, until
     /// they are drawn (a prediction used) or their time is past (unused).
     predicted: BTreeMap<TileId, Micros>,
-    ahead_out: TraversalOutput,
+    /// What the poses beyond the present one want, from the present pass
+    /// itself ([`traverse_ahead`]): each tile with the masks of the frames
+    /// and the predicted poses that want it. Written into `ahead_work` and
+    /// swapped in only when whole.
+    ahead_needs: AheadNeeds,
+    ahead_work: AheadNeeds,
     /// Where the present pass is written, swapped with `out` only when the
     /// pass is complete: a pass cut at its bound must leave the previous
     /// selection on screen.
     out_work: TraversalOutput,
     /// The last present pass was cut at its bound (logged once per run).
     truncating: bool,
-    ahead_near: NearestContent,
     /// Set when the views ahead changed since the pass over them.
     ahead_moved: bool,
     /// What the last step drew, for the traversal's hold logic.
@@ -1155,10 +1168,13 @@ struct State {
     /// above the pinned level that has content.
     floor: Vec<TileId>,
     floor_revision: Option<Option<u64>>,
-    /// The neighbourhood preloaded around the view
-    /// (`docs/explorations/budget-progressive-coarse-preload.md`), walked
-    /// again only when what it depends on moved.
-    hood: crate::neighbourhood::Neighbourhood,
+    /// The reachable floor's synthetic pose (D8): its tiles, as last
+    /// walked, whether that walk was cut at its bound, and its deadline
+    /// (the time a load takes to land).
+    reachable: (Vec<TileId>, bool, Micros),
+    /// The camera's reach, by tile, as last walked: what the need lists
+    /// within it ([`NeedSet::reach`]).
+    within_reach: Vec<TileId>,
     /// The loads' times to land, per tier, for the budget's `R`.
     measuring: Measuring,
     priming_reported: Option<Priming>,
@@ -1207,14 +1223,13 @@ impl State {
             view_moved: false,
             out: TraversalOutput::default(),
             ahead: Vec::new(),
-            ahead_when: Vec::new(),
             reach: crate::protocol::Reach::default(),
             ahead_model: 0,
             predicted: BTreeMap::new(),
-            ahead_out: TraversalOutput::default(),
+            ahead_needs: AheadNeeds::default(),
+            ahead_work: AheadNeeds::default(),
             out_work: TraversalOutput::default(),
             truncating: false,
-            ahead_near: NearestContent::default(),
             ahead_moved: false,
             rendered_last: HashSet::new(),
             cover: Cover::default(),
@@ -1223,7 +1238,8 @@ impl State {
             sse_scale_milli: 1_000,
             floor: Vec::new(),
             floor_revision: None,
-            hood: Default::default(),
+            reachable: (Vec::new(), false, Micros::ZERO),
+            within_reach: Vec::new(),
             measuring: Measuring::default(),
             priming_reported: None,
             frame: 0,
@@ -1258,11 +1274,7 @@ impl State {
                     self.ahead_model = model;
                     self.events.push(BudgetEvent::Predictor(model));
                 }
-                self.ahead_when = views
-                    .iter()
-                    .map(|a| (Micros(a.in_us), a.p_permille.min(1_000)))
-                    .collect();
-                self.ahead = views.into_iter().map(|a| a.view).collect();
+                self.ahead = views;
                 self.reach = reach;
                 self.ahead_moved = true;
             }
@@ -1618,24 +1630,13 @@ impl State {
         }
         let blockers: BTreeSet<TileId> = blockers.difference(&drawn).copied().collect();
         let mut ancestors: BTreeSet<TileId> = BTreeSet::new();
-        // Under each ancestor of the drawn ground, the finest level drawn:
-        // the level the view needs at that place, from the actual pose — a
-        // grazing view's far ground needs coarse levels, and the ancestors
-        // there are scored against that, not against the eye's
-        // (`docs/explorations/budget-progressive-coarse-preload.md` §2).
-        let mut need_under: HashMap<TileId, u32> = HashMap::new();
+        // The chain above everything the view draws or waits on: free, what
+        // a fallback climbs to (the present protects the tiles it wants,
+        // not their ancestors).
         for t in drawn.iter().chain(&blockers) {
-            let level = tree.level(*t);
             let mut cur = tree.parent(*t);
             while let Some(p) = cur {
-                if drawn.contains(&p) || blockers.contains(&p) {
-                    break;
-                }
-                let finer = need_under.get(&p).is_none_or(|n| level > *n);
-                if finer {
-                    need_under.insert(p, level);
-                }
-                if !ancestors.insert(p) && !finer {
+                if drawn.contains(&p) || blockers.contains(&p) || !ancestors.insert(p) {
                     break;
                 }
                 cur = tree.parent(p);
@@ -1657,47 +1658,6 @@ impl State {
                 ancestors.insert(t);
             }
         }
-        // The neighbourhood: per level from the floor down to one under the
-        // eye's, the tiles nearest the view's footprint, preloaded by the
-        // progressive score.
-        if let Some(eye) = self.views.first().map(ViewState::position) {
-            let (rho, pinned) = (self.budget.reach_tiles(), self.budget.config().pinned_level);
-            self.hood
-                .update(tree, drawn.iter().copied(), eye, rho, pinned);
-        }
-        // The neighbourhood's tiles outside the chain: the ring around the
-        // view, never protected — the chain of what is drawn stays the
-        // fallback, the rest is best effort.
-        let hood: BTreeSet<TileId> = self
-            .hood
-            .tiles()
-            .iter()
-            .map(|(t, _)| *t)
-            .filter(|t| {
-                !drawn.contains(t)
-                    && !blockers.contains(t)
-                    && !ancestors.contains(t)
-                    && tree.properties(*t).has_content
-            })
-            .collect();
-        // The ring: what the views ahead select and ask for, beyond what
-        // the current ones need — loaded when they leave a slot, never drawn.
-        let ring: BTreeSet<TileId> = if self.ahead.is_empty() {
-            BTreeSet::new()
-        } else {
-            self.ahead_out
-                .selected
-                .iter()
-                .map(|(t, _)| *t)
-                .chain(self.ahead_out.requests.iter().map(|r| r.tile))
-                .filter(|t| {
-                    !drawn.contains(t)
-                        && !blockers.contains(t)
-                        && !ancestors.contains(t)
-                        && tree.properties(*t).has_content
-                })
-                .collect()
-        };
         let by_depth = !self.config.uniform_detail;
         let list = |set: &BTreeSet<TileId>, views: &[ViewState]| -> Vec<(TileId, Need)> {
             set.iter()
@@ -1708,77 +1668,130 @@ impl State {
                 .collect()
         };
         let views = &self.views;
-        let mut ancestors = list(&ancestors, views);
-        let ring_set = ring;
-        let mut ring = list(&ring_set, &self.ahead);
-        // Each ring tile's predicted use: the views ahead that see it, the
-        // earliest and the likeliest of them; a tile none of them sees (an
-        // ancestor their pass asked for) the likeliest of all. Only the
-        // views ahead's own tiles: the neighbourhood's are no prediction.
-        for (t, need) in &mut ring {
-            let volume = &tree.properties(*t).bounding_volume;
-            let seeing = self
-                .ahead
-                .iter()
-                .zip(&self.ahead_when)
-                .filter(|(v, _)| volume.intersects_frustum(v.frustum()))
-                .map(|(_, w)| *w);
-            let (mut when, mut p) = (None::<Micros>, 0u16);
-            for (w, q) in seeing {
-                when = Some(when.map_or(w, |x| x.min(w)));
-                p = p.max(q);
-            }
-            let (when, p) = match when {
-                Some(w) => (w, p),
-                None => self
-                    .ahead_when
-                    .iter()
-                    .fold((Micros(u64::MAX), 0), |(w, p), (x, q)| {
-                        (w.min(*x), p.max(*q))
-                    }),
-            };
-            if p > 0 {
-                need.ahead = Some(crate::budget::AheadUse {
-                    next_use_in: when,
-                    probability: p,
-                });
-            }
-        }
-        let hood: BTreeSet<TileId> = hood.difference(&ring_set).copied().collect();
-        ring.extend(list(&hood, views));
-        // Each preload's place against the present need: the level the view
-        // needs and the distance in tiles of the preload's own level.
-        if let Some(n) = self.hood.need_level() {
-            for (t, need) in ancestors.iter_mut().chain(ring.iter_mut()) {
-                // An ancestor of what is drawn lies on the view's footprint:
-                // the need there is the finest level drawn under it.
-                let place = match need_under.get(t) {
-                    Some(&under) => Some((under, 0.0)),
-                    None => self.hood.away(tree, *t).map(|d| (n, d)),
-                };
-                if let Some((need_level, tiles_away)) = place {
-                    need.proximity = Some(crate::budget::Proximity {
-                        need_level,
-                        tiles_away,
-                    });
-                }
-            }
-        }
-        let set = NeedSet {
+        // The present view's lists first, from its own pass alone: nothing
+        // below changes them (D4, the present is protected).
+        let mut set = NeedSet {
             drawn: list(&drawn, views),
             blockers: list(&blockers, views),
-            ancestors,
-            ring,
+            ancestors: list(&ancestors, views),
+            candidates: Vec::new(),
+            reach: self.within_reach.clone(),
         };
-        self.score_predictions(&drawn, &set.ring);
+        // The poses beyond it, each its own wants, joined: a tile the
+        // present view lists keeps its place and takes the uses; the rest
+        // are candidates, their needs priced from every view there is.
+        let poses = self.pose_wants();
+        let seen: Vec<ViewState> = views
+            .iter()
+            .copied()
+            .chain(self.ahead.iter().map(|a| a.view))
+            .collect();
+        let floor_value = self.budget.specification().params.floor_value_permille;
+        set.join_poses(
+            &poses,
+            floor_value,
+            |t| tree.parent(t),
+            |t| {
+                tree.properties(t)
+                    .has_content
+                    .then(|| Self::need_of(host, &self.steepest, &seen, by_depth, tau, t))
+            },
+        );
+        self.score_predictions(&drawn, &set.candidates);
         set
     }
 
-    /// Scores the predictions against what came: a ring tile a prediction
+    /// The wants of every pose beyond the present one
+    /// (`docs/explorations/budget-preload-by-expected-value.md` §7bis.2):
+    /// each predicted pose's — the tiles of the widened pass over them, each
+    /// with the pose's weight times the chance its field holds it
+    /// ([`crate::pose::p_in_view`]) — an exact path's — certain, due when
+    /// the first of its frames sees the tile — and the reachable floor's
+    /// synthetic pose, certain at the time a load takes to land. A pass cut
+    /// at its bound gives none.
+    fn pose_wants(&self) -> Vec<crate::budget::PoseWants> {
+        use crate::budget::{PoseWants, UseKind};
+        let needs = &self.ahead_needs;
+        let mut poses = Vec::new();
+        // The predicted poses, in the order the pass took their envelopes:
+        // bit `k`, the `k`-th.
+        let predicted: Vec<crate::pose::PredictedPose> = self
+            .ahead
+            .iter()
+            .filter(|a| !a.exact)
+            .map(|a| crate::pose::PredictedPose {
+                view: a.view,
+                spread: a.spread,
+                weight_permille: a.p_permille,
+                due: Micros(a.in_us),
+            })
+            .collect();
+        for tiles in crate::pose::predicted_wants(needs, &predicted) {
+            if !tiles.is_empty() {
+                poses.push(PoseWants {
+                    tiles,
+                    kind: Some(UseKind::Predicted),
+                    truncated: needs.truncated,
+                });
+            }
+        }
+        // An exact path's frames: certain, each tile due when the first of
+        // the frames that choose it comes.
+        let frames: Vec<u64> = self
+            .ahead
+            .iter()
+            .filter(|a| a.exact)
+            .take(crate::traversal::MAX_AHEAD_VIEWS)
+            .map(|a| a.in_us)
+            .collect();
+        let certain = u16::try_from(crate::budget::CERTAIN).unwrap_or(u16::MAX);
+        let tiles: Vec<(TileId, u16, Micros)> = needs
+            .tiles
+            .iter()
+            .filter(|t| t.frames != 0)
+            .map(|t| {
+                let (mut bits, mut due) = (t.frames, u64::MAX);
+                while bits != 0 {
+                    let j = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    due = due.min(frames.get(j).copied().unwrap_or(u64::MAX));
+                }
+                (t.tile, certain, Micros(due))
+            })
+            .collect();
+        if !tiles.is_empty() {
+            poses.push(PoseWants {
+                tiles,
+                kind: Some(UseKind::Exact),
+                truncated: needs.truncated,
+            });
+        }
+        let m = crate::metrics::metrics();
+        let ahead: usize = poses
+            .iter()
+            .filter(|p| p.kind == Some(UseKind::Predicted))
+            .map(|p| p.tiles.len())
+            .sum();
+        m.ahead_tiles.set(ahead as u64);
+        let (reachable, cut, due) = &self.reachable;
+        m.reachable_tiles.set(reachable.len() as u64);
+        m.reach_room_tiles.set(u64::from(self.budget.reach_room()));
+        if !reachable.is_empty() {
+            let certain = u16::try_from(crate::budget::CERTAIN).unwrap_or(u16::MAX);
+            poses.push(PoseWants {
+                tiles: reachable.iter().map(|t| (*t, certain, *due)).collect(),
+                kind: Some(UseKind::Reachable),
+                truncated: *cut,
+            });
+        }
+        poses
+    }
+
+    /// Scores the predictions against what came: a candidate a prediction
     /// named counts as used when it is drawn before its time is past by the
     /// horizon's slack, unused when it is not. Counted in the process's
     /// metrics (`ahead_used`, `ahead_unused`).
-    fn score_predictions(&mut self, drawn: &BTreeSet<TileId>, ring: &[(TileId, Need)]) {
+    fn score_predictions(&mut self, drawn: &BTreeSet<TileId>, candidates: &[(TileId, Need)]) {
         /// How long past its predicted time a tile may still be drawn and
         /// count as a prediction used.
         const SLACK: Micros = Micros::from_millis(1_000);
@@ -1795,9 +1808,15 @@ impl State {
                 true
             }
         });
-        for (t, need) in ring {
-            if let Some(a) = need.ahead {
-                let due = Micros(now.0.saturating_add(a.next_use_in.0));
+        for (t, need) in candidates {
+            let forecast = need
+                .uses
+                .iter()
+                .filter(|u| u.kind != crate::budget::UseKind::Reachable)
+                .map(|u| u.due)
+                .min();
+            if let Some(next) = forecast {
+                let due = Micros(now.0.saturating_add(next.0));
                 self.predicted
                     .entry(*t)
                     .and_modify(|d| *d = (*d).max(due))
@@ -1890,6 +1909,108 @@ impl State {
         }
     }
 
+    /// The reachable floor's walk (D8) — only for a specification that
+    /// speculates and when no exact path is given (D6: a film is its
+    /// calendar, nothing else). The predicted poses and an exact path's are
+    /// the present pass's own ([`traverse_ahead`]).
+    ///
+    /// And the camera's reach ([`NeedSet::reach`]), by the same rule and the
+    /// same numbers at no gap and with no bound of room: what some pose of
+    /// the envelope draws at its own level, of every source the view draws
+    /// — the ground, a tileset — which keeps its place on the GPU once the
+    /// view has left it. Under the same conditions, but
+    /// that a walk which cannot say — cut at its bound, or under a view
+    /// that draws no ground to take the need's level from (the sky) —
+    /// leaves the reach as it was last known: what is unknown is not out of
+    /// reach.
+    fn walk_the_reachable_floor(&mut self, tree: &dyn TileTree, config: &Config) {
+        let bounded = Config {
+            max_visits: config.max_visits / AHEAD_VISITS_DIVISOR,
+            ..config.clone()
+        };
+        let height_of = |v: &ViewState| crate::geo::ecef_to_geodetic(v.position()).height;
+        let exact_path = self.ahead.iter().any(|a| a.exact);
+        // The reachable floor: the ground a gesture of the envelope can
+        // uncover before a load started now lands, at most G levels under
+        // its need.
+        let speculates = self.budget.specification().kind.speculates();
+        let Some(present) = self.views.first().copied() else {
+            self.reachable = (Vec::new(), false, Micros::ZERO);
+            self.within_reach.clear();
+            return;
+        };
+        if !speculates || exact_path {
+            self.reachable = (Vec::new(), false, Micros::ZERO);
+            self.within_reach.clear();
+            return;
+        }
+        let need_level = self
+            .out
+            .selected
+            .iter()
+            .map(|(t, _)| *t)
+            .filter(|t| tree.mesh_class(*t).is_ground())
+            .map(|t| tree.level(t))
+            .max();
+        let Some(need_level) = need_level else {
+            self.reachable = (Vec::new(), false, Micros::ZERO);
+            return;
+        };
+        let landing = self.budget.restore_costs().remote;
+        let pan = if self.reach.ground_mps > 0.0 && self.reach.ground_mps.is_finite() {
+            self.reach.ground_mps
+        } else {
+            DEFAULT_PAN_HEIGHTS_PER_S * height_of(&present).max(1.0)
+        };
+        // Micros to seconds: geometry, outside the decider.
+        #[allow(clippy::cast_precision_loss)]
+        let reach_m = pan * landing.0 as f64 / 1.0e6;
+        let tau = config.maximum_screen_space_error * f64::from(self.sse_scale_milli) / 1000.0;
+        let spec = &self.budget.specification().params;
+        let r = crate::pose::Reachable {
+            gap_levels: u32::from(spec.reach_gap_levels),
+            reach_m,
+            need_level,
+            floor_level: self.budget.config().pinned_level,
+            max_visits: bounded.max_visits,
+            max_tiles: self.budget.reach_room(),
+        };
+        let (tiles, cut, gap) = crate::pose::reachable_floor(tree, &present, tau, &r);
+        let m = crate::metrics::metrics();
+        // In thousandths of a level; a gauge holds no fraction.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        m.reach_gap_milli.set((gap * 1_000.0) as u64);
+        if cut {
+            m.traversals_truncated.inc();
+        }
+        self.reachable = (tiles, cut, landing);
+        // Every source the view draws, each no finer than it is drawn.
+        let mut finest: Vec<(u8, u32)> = Vec::new();
+        for (t, _) in &self.out.selected {
+            let (source, level) = (t.tag(), tree.level(*t));
+            match finest.iter_mut().find(|(s, _)| *s == source) {
+                Some((_, l)) => *l = (*l).max(level),
+                None => finest.push((source, level)),
+            }
+        }
+        let (mut within, cut) = crate::pose::within_reach(
+            tree,
+            &present,
+            tau,
+            reach_m,
+            r.floor_level,
+            r.max_visits,
+            &|t| finest.iter().find(|(s, _)| *s == t.tag()).map(|(_, l)| *l),
+        );
+        if cut {
+            m.traversals_truncated.inc();
+        } else {
+            within.sort_unstable();
+            self.within_reach = within;
+        }
+        m.within_reach_tiles.set(self.within_reach.len() as u64);
+    }
+
     /// One step: traverse, list the need, decide once, execute.
     fn step(
         &mut self,
@@ -1969,18 +2090,46 @@ impl State {
         );
         let started = crate::metrics::stamp();
         {
+            // The poses beyond the present one ride in its pass: an exact
+            // path's frames, and each predicted pose's envelope (its field
+            // widened by its spread, `crate::pose::SPREAD_Z` deviations).
+            let frames: Vec<ViewState> = self
+                .ahead
+                .iter()
+                .filter(|a| a.exact)
+                .map(|a| a.view)
+                .collect();
+            let envelopes: Vec<Envelope> = self
+                .ahead
+                .iter()
+                .filter(|a| !a.exact)
+                .map(|a| {
+                    let height = crate::geo::ecef_to_geodetic(a.view.position()).height;
+                    crate::pose::envelope(&a.view, &a.spread, height)
+                })
+                .collect();
             let residency = self.budget.residency();
-            traverse_with(
+            traverse_ahead(
                 tree,
                 &residency,
                 &self.views,
+                &frames,
+                &envelopes,
                 &config,
                 self.frame,
                 &self.rendered_last,
                 &self.chosen_before,
                 &mut self.near,
                 &mut self.out_work,
+                &mut self.ahead_work,
             );
+        }
+        // The poses' wants, double buffered too: partial, they would drop
+        // what a whole pass listed; the previous ones stay.
+        if !self.ahead_work.truncated {
+            std::mem::swap(&mut self.ahead_needs, &mut self.ahead_work);
+        } else if !self.out_work.truncated {
+            crate::metrics::metrics().traversals_truncated.inc();
         }
         // Double buffer: a pass cut at its bound is partial, and a partial
         // selection is a hole. The previous one stays, whole.
@@ -1996,35 +2145,15 @@ impl State {
             self.truncating = false;
             std::mem::swap(&mut self.out, &mut self.out_work);
         }
-        // The pass over the views ahead, when they moved, and again every few
-        // steps while their tiles arrive: it reads the residency and the
-        // current pass's memory, and writes only its own.
-        if !self.ahead.is_empty()
-            && (std::mem::take(&mut self.ahead_moved) || self.steps.is_multiple_of(AHEAD_EVERY))
-        {
-            let residency = self.budget.residency();
-            // The views ahead are a guess: they get a fraction of the bound,
-            // so that a wild one cannot hold up the present view's select.
-            let ahead_config = Config {
-                max_visits: config.max_visits / AHEAD_VISITS_DIVISOR,
-                ..config.clone()
-            };
-            traverse_with(
-                tree,
-                &residency,
-                &self.ahead,
-                &ahead_config,
-                self.frame,
-                &self.rendered_last,
-                &self.chosen_before,
-                &mut self.ahead_near,
-                &mut self.ahead_out,
-            );
-            // A pass cut at its bound is thrown away, not used.
-            if self.ahead_out.truncated {
-                crate::metrics::metrics().traversals_truncated.inc();
-                self.ahead_out.clear();
-            }
+        // The reachable floor's walk, when the poses moved, and again every
+        // few steps while its tiles arrive: it reads the present pass's
+        // selection and writes only its own, within a fraction of the
+        // bound; cut there, it is dropped whole (D7).
+        let refresh = std::mem::take(&mut self.ahead_moved)
+            || camera_moved
+            || self.steps.is_multiple_of(AHEAD_EVERY);
+        if refresh {
+            self.walk_the_reachable_floor(tree, &config);
         }
         let walked = started.elapsed();
         // Every pass of every session these tests drive is checked against
@@ -3348,17 +3477,19 @@ mod tests {
 
     /// **A release between frames is announced** as any eviction, and takes
     /// nothing the last step drew.
-    /// **The ring carries its predicted use**: a ring tile the views ahead
-    /// select is listed with the earliest time and the likeliest
-    /// probability of the views that see it, in the need every step
-    /// records — what a replay feeds back. Red with the ring listed bare.
+    /// **A candidate carries every pose's use**: a tile the poses ahead
+    /// select and the present view does not is listed with one use per
+    /// pose — its kind, the probability that pose draws it, its deadline —
+    /// in the need every step records, what a replay feeds back; the score
+    /// fuses them (1 − Π(1 − Pj), the earliest deadline). Red with a single
+    /// use kept (the likeliest), or the deadlines merged.
     #[test]
-    fn the_ring_carries_the_views_aheads_time_and_probability() {
-        struct Watch(Arc<Mutex<Vec<crate::budget::AheadUse>>>);
+    fn a_candidate_carries_every_poses_use() {
+        struct Watch(Arc<Mutex<Vec<Vec<crate::budget::PoseUse>>>>);
         impl BudgetObserver for Watch {
             fn step(&mut self, s: &StepRecord<'_>) {
                 let mut seen = self.0.lock().expect("seen");
-                seen.extend(s.need.ring.iter().filter_map(|(_, n)| n.ahead));
+                seen.extend(s.need.candidates.iter().map(|(_, n)| n.uses.clone()));
             }
         }
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3371,19 +3502,12 @@ mod tests {
         let server = server.with_observer(Box::new(Watch(Arc::clone(&seen))));
         let mut server = Box::pin(server.run());
         let mut consumer = Consumer::default();
+        let exact = crate::pose::Spread::default();
         stream
             .send(ClientMessage::Ahead {
                 views: vec![
-                    crate::protocol::AheadView {
-                        view: near_view(),
-                        in_us: 500_000,
-                        p_permille: 769,
-                    },
-                    crate::protocol::AheadView {
-                        view: near_view(),
-                        in_us: 2_000_000,
-                        p_permille: 349,
-                    },
+                    crate::protocol::AheadView::predicted(near_view(), 500_000, 769, exact),
+                    crate::protocol::AheadView::predicted(near_view(), 2_000_000, 349, exact),
                 ],
                 reach: crate::protocol::Reach::default(),
                 model: 0,
@@ -3392,10 +3516,30 @@ mod tests {
         look(&stream, far_view(), 1);
         assert!(settle(&mut server, &mut stream, &mut consumer));
         let seen = seen.lock().expect("seen");
-        assert!(!seen.is_empty(), "no ring tile carried a predicted use");
-        for a in seen.iter() {
-            assert_eq!(a.next_use_in, Micros(500_000), "the earliest view's time");
-            assert_eq!(a.probability, 769, "the likeliest view's probability");
+        assert!(!seen.is_empty(), "no candidate carried a pose's use");
+        let p = |permille: u32| u16::try_from(permille * crate::budget::CERTAIN / 1_000).unwrap();
+        // The reachable floor's uses aside: a 3D tileset is not ground.
+        for uses in seen.iter() {
+            assert!(uses
+                .iter()
+                .all(|u| u.kind == crate::budget::UseKind::Predicted));
+            let got: Vec<(crate::budget::UseKind, u16, Micros)> =
+                uses.iter().map(|u| (u.kind, u.p, u.due)).collect();
+            assert_eq!(
+                got,
+                vec![
+                    (crate::budget::UseKind::Predicted, p(769), Micros(500_000)),
+                    (crate::budget::UseKind::Predicted, p(349), Micros(2_000_000)),
+                ],
+                "one use per pose, earliest first"
+            );
+            let (fused, due) = crate::budget::fuse(uses).expect("used");
+            assert_eq!(due, Micros(500_000));
+            let expect = crate::budget::CERTAIN
+                - (crate::budget::CERTAIN - u32::from(p(769)))
+                    * (crate::budget::CERTAIN - u32::from(p(349)))
+                    / crate::budget::CERTAIN;
+            assert!(fused.abs_diff(expect) <= 1, "{fused} vs {expect}");
         }
     }
 
@@ -3484,6 +3628,139 @@ mod tests {
         for r in &consumer.evicted {
             assert!(!drawn.contains(r), "{r:?} released while drawn");
         }
+    }
+
+    /// **The session lists what the camera can reach** (`NeedSet::reach`),
+    /// by the reachable floor's rule at no gap: the ground some pose within
+    /// a gesture draws at its own level, whatever the heading.
+    ///
+    /// From 120 m over the fixture, read as ground, the four leaves are the
+    /// need's level and all within reach. Turned towards one side, the
+    /// leaves of the other leave the need and stay within reach — it is
+    /// what keeps their copies for the turn back. Looking at the sky draws
+    /// no ground, which says nothing of the reach: it stands. From far
+    /// away the root alone is the need's level, and the reach is the root.
+    /// A film speculates on nothing and lists none.
+    ///
+    /// Red with the reach left out of the need (nothing listed), with the
+    /// reach emptied under a view that draws no ground, and with the
+    /// reachable floor's list (one level short, the leaves missing) taken
+    /// for it.
+    #[test]
+    fn the_session_lists_what_the_camera_can_reach() {
+        type Seen = Arc<Mutex<Vec<(Vec<TileId>, Vec<TileId>)>>>;
+        struct Watch(Seen);
+        impl BudgetObserver for Watch {
+            fn step(&mut self, s: &StepRecord<'_>) {
+                let drawn = s.need.drawn.iter().map(|(t, _)| *t).collect();
+                self.0
+                    .lock()
+                    .expect("seen")
+                    .push((drawn, s.need.reach.clone()));
+            }
+        }
+        let session = |budget: BudgetConfig, dir: &std::path::Path| {
+            let tileset = deep_tileset(dir);
+            let (root, leaves) = (tileset.root(), leaves_of(&tileset));
+            let arena = Arc::new(RwLock::new(tileset));
+            let tree: Box<dyn TileTree> = Box::new(AsGround(TilesetTree::new(Arc::clone(&arena))));
+            let loader: Arc<dyn TileLoader> =
+                Arc::new(TilesetLoader::new(arena, Arc::new(FsFetcher)));
+            let (stream, server) =
+                in_process_with(tree, loader, Config::default(), budget).expect("budget");
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let server = server.with_observer(Box::new(Watch(Arc::clone(&seen))));
+            (stream, Box::pin(server.run()), seen, root, leaves)
+        };
+        let from_above = |towards: glam::DVec3| {
+            ViewState::perspective(
+                dvec3(0.0, 0.0, 120.0),
+                towards.normalize(),
+                dvec3(0.0, 1.0, 0.0),
+                dvec2(1024.0, 768.0),
+                std::f64::consts::FRAC_PI_3,
+            )
+        };
+        let last = |seen: &Seen| seen.lock().expect("seen").last().cloned().expect("a step");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut stream, mut server, seen, root, leaves) = session(roomy(), dir.path());
+        let mut consumer = Consumer::default();
+        look(&stream, near_view(), 1);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        let (drawn, reach) = last(&seen);
+        assert!(
+            leaves.iter().all(|l| drawn.contains(l)),
+            "the leaves are the need's: {drawn:?}"
+        );
+        assert!(
+            leaves.iter().all(|l| reach.contains(l)) && reach.contains(&root),
+            "the need's own level is within reach: {reach:?}"
+        );
+        assert!(reach.windows(2).all(|w| w[0] < w[1]), "by tile, each once");
+
+        // Turned to one side: the other side's leaves leave the need, not
+        // the reach.
+        look(&stream, from_above(dvec3(1.0, 0.0, -1.0)), 2);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        let (drawn, reach) = last(&seen);
+        let left: Vec<TileId> = leaves
+            .iter()
+            .copied()
+            .filter(|l| !drawn.contains(l))
+            .collect();
+        assert!(
+            !left.is_empty() && left.len() < leaves.len(),
+            "the turn drops some leaves and keeps some: {drawn:?}"
+        );
+        assert!(
+            left.iter().all(|l| reach.contains(l)),
+            "a leaf the view turned from is out of reach: {reach:?}"
+        );
+
+        // The sky: no ground drawn, the reach as it was last known.
+        look(&stream, from_above(dvec3(0.0, 0.0, 1.0)), 3);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        let (drawn, sky) = last(&seen);
+        assert!(drawn.is_empty(), "ground drawn looking up: {drawn:?}");
+        assert_eq!(sky, reach, "a view of no ground emptied the reach");
+
+        // From higher up the leaves are still the need's, each a few pixels
+        // of error over the threshold: within reach at the need's own
+        // level, where a list one level coarser stops above them.
+        let higher = ViewState::perspective(
+            dvec3(0.0, 0.0, 1_500.0),
+            dvec3(0.0, 0.0, -1.0),
+            dvec3(0.0, 1.0, 0.0),
+            dvec2(1024.0, 768.0),
+            std::f64::consts::FRAC_PI_3,
+        );
+        look(&stream, higher, 4);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        let (drawn, reach) = last(&seen);
+        assert!(
+            leaves
+                .iter()
+                .all(|l| drawn.contains(l) && reach.contains(l)),
+            "the leaves drawn from higher up are within reach: {drawn:?} {reach:?}"
+        );
+
+        // From afar the root is the need's level: nothing finer is within
+        // reach.
+        look(&stream, far_view(), 5);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        assert_eq!(last(&seen).1, [root]);
+
+        // A film lists none.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut batch = BudgetConfig::batch();
+        batch.pinned_level = None;
+        let (mut stream, mut server, seen, ..) = session(batch, dir.path());
+        let mut consumer = Consumer::default();
+        look(&stream, near_view(), 1);
+        assert!(settle(&mut server, &mut stream, &mut consumer));
+        let seen = seen.lock().expect("seen");
+        assert!(!seen.is_empty() && seen.iter().all(|(_, reach)| reach.is_empty()));
     }
 
     /// A tileset whose tiles are draped: each tile's drape is one imagery

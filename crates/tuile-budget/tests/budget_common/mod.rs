@@ -74,6 +74,16 @@ pub fn footprint(level: u32) -> TexelFootprint {
 }
 
 /// A terrain need for `id`, with its parent and footprint, no imagery.
+/// `n` named by one pose ahead: a predicted use, even odds, due now — a
+/// candidate the score loads after the present view's wants.
+pub fn posed(n: Need) -> Need {
+    n.with_use(tuile_budget::PoseUse {
+        kind: tuile_budget::UseKind::Predicted,
+        p: u16::try_from(tuile_budget::CERTAIN / 2).unwrap_or(u16::MAX),
+        due: tuile_budget::Micros::ZERO,
+    })
+}
+
 pub fn need(id: TileId) -> Need {
     let (l, ..) = id.terrain_coord();
     let mut n = Need::new(l, Class::TerrainMesh)
@@ -184,6 +194,10 @@ pub struct Rig {
     /// (`Budget::decide_into`, the step before's buffers kept), as the
     /// geometry server does, and a copy is returned.
     pub reuse: Option<Decisions>,
+    /// The tiles the host says the camera can reach before a load started
+    /// now lands: listed in every step's need (`NeedSet::reach`) when a test
+    /// names some, over what the need lists itself.
+    pub reach: BTreeSet<TileId>,
 }
 
 impl Rig {
@@ -199,6 +213,7 @@ impl Rig {
             pending: BTreeMap::new(),
             need_last: None,
             reuse: None,
+            reach: BTreeSet::new(),
         }
     }
 
@@ -225,6 +240,16 @@ impl Rig {
     /// reads the whole need; every later one what changed since the step
     /// before, as the geometry server does.
     pub fn step(&mut self, need: &NeedSet) -> Decisions {
+        let within;
+        let need = if self.reach.is_empty() {
+            need
+        } else {
+            within = NeedSet {
+                reach: self.reach.iter().copied().collect(),
+                ..need.clone()
+            };
+            &within
+        };
         let mut delta = NeedDelta::new();
         let input = match &self.need_last {
             Some(last) => {

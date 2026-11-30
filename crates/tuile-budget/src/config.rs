@@ -61,20 +61,11 @@ pub struct Relaxation {
     /// Rise of the scale per second while the protected set exceeds
     /// `target + overflow` (thousandths: 1000 = +1.0 per second).
     pub up_per_second: u32,
-    /// Decay per second while every class is under its low watermark.
+    /// Decay per second while every class's protected bytes fit under its
+    /// target less the present need's reserve (`regulator`).
     pub down_per_second: u32,
     /// The ceiling of the scale (thousandths: 8000 = ×8).
     pub max_scale: u32,
-}
-
-/// Eviction hysteresis, in percent of the target: a sweep starts above `high`
-/// and stops at `low`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Watermarks {
-    /// Percent of the target above which a sweep starts.
-    pub high_percent: u8,
-    /// Percent of the target a sweep trims down to.
-    pub low_percent: u8,
 }
 
 /// The fractions of the configured targets kept under each [`Pressure`](super::Pressure)
@@ -129,6 +120,13 @@ impl Pool {
     }
 }
 
+/// The imagery crossfade's default duration ([`BudgetConfig::imagery_fade`]).
+pub const IMAGERY_FADE: Micros = Micros::from_millis(250);
+
+/// The consumer's lag a crossfade's hold covers by default
+/// ([`BudgetConfig::imagery_fade_lag`]).
+pub const IMAGERY_FADE_LAG: Micros = Micros::from_millis(100);
+
 /// Every number the budget runs on.
 ///
 /// Built from [`BudgetConfig::interactive`] or [`BudgetConfig::batch`], then
@@ -160,6 +158,11 @@ pub struct BudgetConfig {
     /// Local-store reads in flight, all classes: a separate quota, so local
     /// reads never wait behind network work.
     pub max_local_reads: u32,
+    /// Per class, the residents a step's preload swaps look at, at most,
+    /// lowest scores first (`engine::make_room`): what a preload that does
+    /// not fit reads to find a lower one to take the room of. A swap the
+    /// looks run out before finding waits for the next step.
+    pub swap_looks_per_step: u32,
     /// The bounded wish list actually scheduled in one step.
     pub request_heap: u32,
     /// GPU upload bytes per frame. Batch: [`Bytes::MAX`].
@@ -185,20 +188,11 @@ pub struct BudgetConfig {
     pub load_timeout: Micros,
     /// LOD relaxation under overflow.
     pub relax: Relaxation,
-    /// Eviction hysteresis.
-    pub watermarks: Watermarks,
     /// Target fractions under memory pressure.
     pub pressure: PressureFractions,
     /// The coarse floor (terrain and imagery): levels `0..=pinned_level` are
     /// requested first and never evicted.
     pub pinned_level: Option<u32>,
-    /// The radius `ρ` of the neighbourhood preloaded around the view, in
-    /// tiles of each level (`docs/explorations/budget-progressive-coarse-preload.md`):
-    /// the traversal lists, per level between the floor and the level
-    /// under the eye, the `⌊π(ρ+1)²⌋` tiles nearest the view's ground
-    /// footprint, and the progressive score weighs them by `ρ²/(ρ+d)²`.
-    /// 0 lists none (a film: no speculation).
-    pub reach_tiles: u32,
     /// The most imagery levels a drape may sit above its tile's terrain level
     /// (a profile parameter: desktop 3, handheld 2, low handheld 1).
     pub imagery_over_terrain_cap: u32,
@@ -225,6 +219,19 @@ pub struct BudgetConfig {
     /// CPU bytes held outside the decoded copies — the web decode workers'
     /// encodes in flight — taken off `decoded_target`. Zero by default.
     pub decoded_reserved: Bytes,
+    /// How long a drape takes to fade in over the one a drawn mesh wore
+    /// before it, for the same layer: the imagery crossfade's duration
+    /// (`docs/explorations/imagery-crossfade.md`), handed to the consumer
+    /// with the draw set ([`DrawSet::fade`](crate::DrawSet::fade)). Zero is
+    /// a fade that is over at once. 250 ms by default, interactive and
+    /// batch alike: one law in every mode.
+    pub imagery_fade: Micros,
+    /// How much longer than [`Self::imagery_fade`] the drape under a fade
+    /// is kept: the lag between a step and the consumer's first draw of it,
+    /// which the consumer's own clock starts the fade from. A consumer that
+    /// lags by no more than this has finished its fade when the drape under
+    /// it goes. 100 ms by default.
+    pub imagery_fade_lag: Micros,
 }
 
 impl BudgetConfig {
@@ -277,6 +284,7 @@ impl BudgetConfig {
             decoded_target: gpu.scaled(1, 4),
             max_in_flight: PerClass([16, 16, 16, 4]),
             max_local_reads: 8,
+            swap_looks_per_step: 64,
             request_heap: 256,
             upload_bytes_per_frame: Bytes::mib(8),
             encode_blocks_per_step: 3 * 5_463,
@@ -288,17 +296,12 @@ impl BudgetConfig {
                 down_per_second: 250,
                 max_scale: 8_000,
             },
-            watermarks: Watermarks {
-                high_percent: 100,
-                low_percent: 90,
-            },
             pressure: PressureFractions {
                 warning_percent: 50,
                 critical_percent: 25,
                 background_percent: 0,
             },
             pinned_level: Some(2),
-            reach_tiles: 4,
             imagery_over_terrain_cap: 3,
             max_drape_side: 2_048,
             imagery_tile_px: 256,
@@ -311,6 +314,8 @@ impl BudgetConfig {
             pool,
             reserved: PerClass::splat(Bytes::ZERO),
             decoded_reserved: Bytes::ZERO,
+            imagery_fade: IMAGERY_FADE,
+            imagery_fade_lag: IMAGERY_FADE_LAG,
         }
     }
 
@@ -325,6 +330,7 @@ impl BudgetConfig {
             decoded_target: Bytes::MAX,
             max_in_flight: PerClass([64, 32, 64, 8]),
             max_local_reads: 32,
+            swap_looks_per_step: 64,
             request_heap: 4_096,
             upload_bytes_per_frame: Bytes::MAX,
             encode_blocks_per_step: u64::MAX,
@@ -336,17 +342,12 @@ impl BudgetConfig {
                 down_per_second: 0,
                 max_scale: 1_000,
             },
-            watermarks: Watermarks {
-                high_percent: 100,
-                low_percent: 100,
-            },
             pressure: PressureFractions {
                 warning_percent: 100,
                 critical_percent: 100,
                 background_percent: 100,
             },
             pinned_level: Some(2),
-            reach_tiles: 0,
             imagery_over_terrain_cap: 3,
             max_drape_side: 2_048,
             imagery_tile_px: 256,
@@ -356,6 +357,8 @@ impl BudgetConfig {
             pool: Pool::NONE,
             reserved: PerClass::splat(Bytes::ZERO),
             decoded_reserved: Bytes::ZERO,
+            imagery_fade: IMAGERY_FADE,
+            imagery_fade_lag: IMAGERY_FADE_LAG,
         }
     }
 
@@ -373,13 +376,6 @@ impl BudgetConfig {
 
     /// Checks the numbers are coherent.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let w = self.watermarks;
-        if w.low_percent > w.high_percent || w.high_percent > 100 {
-            return Err(ConfigError::Watermarks {
-                low: w.low_percent,
-                high: w.high_percent,
-            });
-        }
         if self.request_heap == 0 {
             return Err(ConfigError::ZeroRequestHeap);
         }

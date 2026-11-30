@@ -13,6 +13,9 @@
 //! (the most urgent membership, then the larger quantised scores, imagery,
 //! level, parent, class), the first listed of equals; the tree position the
 //! budget remembers ([`TileInfo`]) is the last entry's.
+//!
+//! The camera's reach ([`NeedSet::reach`]) is kept beside it, by tile, and
+//! changed the same way: by the tiles that entered it and those that left.
 
 #![deny(clippy::float_arithmetic)]
 
@@ -22,6 +25,7 @@ use super::imagery::TexelFootprint;
 use super::need::{DeltaOp, ImageryNeed, LayerReach, Membership, Need, NeedDelta, NeedSet};
 use super::priority::Quantised;
 use super::sorted::{Cursor, SortedMap};
+use super::stats::{KeptMap, Upkeep};
 use super::types::{sat_u32, Class, TileId};
 use super::TileInfo;
 
@@ -220,12 +224,14 @@ pub(crate) struct TileNeed {
     pub need: Wanted,
     /// The best entry's floats, quantised.
     pub q: Quantised,
-    /// Its entries; 0 marks a record that goes at the end of a change.
-    listed: u32,
+    /// Its entries; 0 marks a record that goes at the end of a change. A
+    /// tile is listed a few times at most: `u16` saturating keeps the
+    /// record at 80 bytes with the poses' uses quantised beside it.
+    listed: u16,
     /// Its entries with a float that was not finite.
-    rejected: u32,
+    rejected: u16,
     /// Its entries in the blockers' list.
-    blockers: u32,
+    blockers: u16,
 }
 
 impl Default for TileNeed {
@@ -294,9 +300,10 @@ impl<'n> Resolve<'n> {
         rec.membership = m;
         rec.need.assign(n);
         rec.q = q;
-        rec.listed = self.listed;
-        rec.rejected = self.rejected;
-        rec.blockers = self.blockers;
+        let n = |x: u32| u16::try_from(x).unwrap_or(u16::MAX);
+        rec.listed = n(self.listed);
+        rec.rejected = n(self.rejected);
+        rec.blockers = n(self.blockers);
         Some(TileInfo::new(last.parent, last.level, last.rect))
     }
 }
@@ -313,6 +320,8 @@ enum Source<'s> {
 #[derive(Debug, Default)]
 pub(crate) struct NeedState {
     tiles: SortedMap<TileId, TileNeed>,
+    /// The camera's reach, as the need lists it.
+    reach: SortedMap<TileId, ()>,
     listed: usize,
     rejected: usize,
     blockers: usize,
@@ -339,6 +348,11 @@ struct Scratch {
     left: Vec<TileId>,
     /// A whole need's entries grouped by tile.
     grouped: Vec<(TileId, u32)>,
+    /// The tiles the last change moved into the camera's reach (`true`) or
+    /// out of it, in the order they moved.
+    reached: Vec<(TileId, bool)>,
+    /// A whole need's reach, by tile.
+    reach: Vec<TileId>,
 }
 
 impl NeedState {
@@ -347,9 +361,24 @@ impl NeedState {
         &self.tiles
     }
 
-    /// What its map spent keeping its order since the last call.
-    pub fn take_upkeep(&mut self) -> u64 {
-        self.tiles.take_upkeep()
+    /// The camera's reach: the tiles the need lists within it.
+    pub fn reach(&self) -> &SortedMap<TileId, ()> {
+        &self.reach
+    }
+
+    /// The tiles the last change moved into the camera's reach (`true`) or
+    /// out of it, in the order they moved; a tile it moved twice comes
+    /// twice, its last word last.
+    pub fn reached(&self) -> &[(TileId, bool)] {
+        &self.scratch.reached
+    }
+
+    /// Files what its maps spent keeping their order since the last call.
+    pub fn file_upkeep(&mut self, by: &mut Upkeep) {
+        by.file(
+            KeptMap::Need,
+            self.tiles.take_upkeep() + self.reach.take_upkeep(),
+        );
     }
 
     /// Its entries with a float that was not finite.
@@ -382,7 +411,19 @@ impl NeedState {
         d: &NeedDelta,
         positions: &mut SortedMap<TileId, TileInfo>,
     ) -> u32 {
-        let named = sat_u32(d.tiles());
+        let named = sat_u32(d.tiles() + d.reach_changes());
+        // The reach: a tile named by both lists is within it.
+        self.scratch.reached.clear();
+        for t in d.unreached() {
+            if self.reach.remove(t).is_some() {
+                self.scratch.reached.push((*t, false));
+            }
+        }
+        for t in d.reached() {
+            if self.reach.insert(*t, ()).is_none() {
+                self.scratch.reached.push((*t, true));
+            }
+        }
         match d.sorted_ops() {
             Some(ops) => self.apply(ops, Source::Delta(d), false, positions),
             None => {
@@ -411,12 +452,46 @@ impl NeedState {
         let runs = Runs { g: &grouped, i: 0 };
         self.apply(runs, Source::Full(n, &grouped), true, positions);
         self.scratch.grouped = grouped;
+        // The reach: what the kept one lists and this one does not goes,
+        // what this one lists and the kept one does not comes.
+        let mut reach = std::mem::take(&mut self.scratch.reach);
+        super::need::tiles_in_order(&n.reach, &mut reach);
+        let reached = &mut self.scratch.reached;
+        reached.clear();
+        let mut kept = self.reach.keys().copied().peekable();
+        let mut listed = reach.iter().copied().peekable();
+        loop {
+            let order = match (kept.peek(), listed.peek()) {
+                (None, None) => break,
+                (Some(k), Some(l)) => k.cmp(l),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+            };
+            match order {
+                std::cmp::Ordering::Equal => {
+                    kept.next();
+                    listed.next();
+                }
+                std::cmp::Ordering::Less => reached.extend(kept.next().map(|k| (k, false))),
+                std::cmp::Ordering::Greater => reached.extend(listed.next().map(|l| (l, true))),
+            }
+        }
+        drop(kept);
+        for &(t, within) in reached.iter() {
+            if within {
+                self.reach.insert(t, ());
+            } else {
+                self.reach.remove(&t);
+            }
+        }
+        let listed = n.len() + reach.len();
+        self.scratch.reach = reach;
         #[cfg(debug_assertions)]
         {
             self.shadow.clone_from(n);
             self.check();
         }
-        sat_u32(n.len())
+        sat_u32(listed)
     }
 
     /// Applies `ops`, one per tile, in tile order. With `whole`, the tiles
@@ -512,7 +587,7 @@ impl NeedState {
                 let mut rec = TileNeed::default();
                 let info = r.finish(&mut rec);
                 if info.is_some() {
-                    let n = |x: u32| usize::try_from(x).unwrap_or(usize::MAX);
+                    let n = usize::from;
                     self.listed += n(rec.listed);
                     self.rejected += n(rec.rejected);
                     self.blockers += n(rec.blockers);
@@ -581,7 +656,7 @@ impl NeedState {
 
     /// A record's entries as counted: listed, rejected, blockers.
     fn counts(rec: &TileNeed) -> (usize, usize, usize) {
-        let n = |x: u32| usize::try_from(x).unwrap_or(usize::MAX);
+        let n = usize::from;
         (n(rec.listed), n(rec.rejected), n(rec.blockers))
     }
 
@@ -635,10 +710,21 @@ impl NeedState {
         };
         assert_eq!(
             (self.listed, self.rejected, self.blockers),
-            (sum(|r| r.listed), sum(|r| r.rejected), sum(|r| r.blockers)),
+            (
+                sum(|r| r.listed.into()),
+                sum(|r| r.rejected.into()),
+                sum(|r| r.blockers.into())
+            ),
             "the need's counts are its tiles'"
         );
         assert_eq!(self.listed, self.shadow.len(), "every entry counted");
+        let mut reach = Vec::new();
+        super::need::tiles_in_order(&self.shadow.reach, &mut reach);
+        assert_eq!(
+            self.reach.keys().copied().collect::<Vec<_>>(),
+            reach,
+            "the reach kept is the need's"
+        );
     }
 
     /// In debug builds, the tree position of every wanted tile, as the
@@ -691,6 +777,43 @@ impl Iterator for Runs<'_> {
 mod tests {
     use super::*;
     use crate::imagery::TexelFootprint;
+
+    /// The reach kept is the need's, by tile, whether the need comes whole
+    /// or by what changed in it, and each change names the tiles it moved:
+    /// one already within is not named for entering again, one that was
+    /// not within is not named for leaving. Red with the reach not read
+    /// (none kept), and with a whole need's reach added to the one kept
+    /// (the tiles it no longer lists stay).
+    #[test]
+    fn the_reach_kept_follows_the_need() {
+        let t = |i: u64| TileId::from_terrain(3, i, 0);
+        let kept = |s: &NeedState| s.reach().keys().copied().collect::<Vec<_>>();
+        let mut s = NeedState::default();
+        let mut positions = SortedMap::default();
+        let mut n = NeedSet::new();
+        n.reach = vec![t(2), t(0), t(1)];
+        assert_eq!(s.apply_full(&n, &mut positions), 3, "its tiles are read");
+        assert_eq!(kept(&s), [t(0), t(1), t(2)]);
+        assert_eq!(s.reached(), [(t(0), true), (t(1), true), (t(2), true)]);
+
+        let mut d = NeedDelta::new();
+        d.leave_reach(t(1));
+        d.enter_reach(t(5));
+        d.enter_reach(t(0));
+        d.leave_reach(t(7));
+        assert_eq!(s.apply_delta(&d, &mut positions), 4);
+        assert_eq!(kept(&s), [t(0), t(2), t(5)]);
+        assert_eq!(s.reached(), [(t(1), false), (t(5), true)]);
+
+        n.reach = vec![t(9), t(5)];
+        s.apply_full(&n, &mut positions);
+        assert_eq!(kept(&s), [t(5), t(9)]);
+        assert_eq!(s.reached(), [(t(0), false), (t(2), false), (t(9), true)]);
+        // No word of the reach: it stands.
+        s.apply_delta(&NeedDelta::new(), &mut positions);
+        assert_eq!(kept(&s), [t(5), t(9)]);
+        assert_eq!(s.reached(), []);
+    }
     use crate::types::LayerId;
     use crate::LayerReach;
 
@@ -853,11 +976,11 @@ mod tests {
         let a = Need::new(2, Class::TerrainMesh).with_sse_excess(1.0);
         // Equal in the order, another footprint (not in it): a tie.
         let b = a.clone().with_rect(rect(1.0));
-        let ring = Need::new(5, Class::TerrainMesh).with_sse_excess(9.0);
+        let candidate = Need::new(5, Class::TerrainMesh).with_sse_excess(9.0);
         let mut n = NeedSet::new();
         n.drawn.push((t, a.clone()));
         n.drawn.push((t, b.clone()));
-        n.ring.push((t, ring.clone()));
+        n.candidates.push((t, candidate.clone()));
         let mut s = NeedState::default();
         let mut positions = SortedMap::default();
         s.apply_full(&n, &mut positions);
@@ -865,7 +988,7 @@ mod tests {
         assert_eq!(rec.membership, Membership::Drawn);
         assert_eq!(rec.need.level, 2);
         let level = positions.get(&t).unwrap().level;
-        assert_eq!(level, 5, "the ring entry, listed last");
+        assert_eq!(level, 5, "the candidate entry, listed last");
         assert_eq!((s.listed, s.blockers()), (3, 0));
     }
 

@@ -28,3 +28,7 @@ path = "src/bin/tune.rs"
 [[bin]]
 name = "tuile-budget-viewer-scale"
 path = "src/bin/viewer_scale.rs"
+
+[[bin]]
+name = "tuile-budget-trace"
+path = "src/bin/trace.rs"

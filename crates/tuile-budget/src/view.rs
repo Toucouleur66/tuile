@@ -51,6 +51,9 @@ pub enum Protection {
     /// waiting for its mesh, or a held parent's child waiting for its
     /// siblings. Evicting it would restart the swap.
     Swap,
+    /// Under a drape fading in over it, on a drawn mesh (the imagery
+    /// crossfade): kept until the fade is over, or the budget is pressed.
+    Fading,
 }
 
 /// One resource, as the budget sees it.

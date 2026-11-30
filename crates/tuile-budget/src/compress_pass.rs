@@ -4,10 +4,12 @@
 //! The mechanism of [`crate::compress`]: what the policy proposes, checked
 //! against the ledger, decided, and its acknowledgement applied.
 
+use super::claim::{self, Taker};
 use super::compress::Waiting;
 use super::compress::{eligible, ranks_before, track, CompressStats, Flight, Survival};
 use super::cost::{within_drift, Cost};
 use super::decisions::Decisions;
+use super::downstream::Wants;
 use super::state::Gpu;
 use super::state::{EvictKey, Slot};
 use super::stats::BudgetStats;
@@ -99,12 +101,22 @@ impl Budget {
     /// highest value first, while the compressions in flight write at most
     /// `lane` blocks (one always admitted when none is in flight) and the
     /// transient stays under `hard`.
+    ///
+    /// What is there to give its place is not compressed while it may have
+    /// to: a copy the law lets the envelope take (`claim`), for as long as
+    /// the present need holds a reserve in its class (`regulator`, E2: it
+    /// has bytes pending, or had a few steps ago) — the envelope's release
+    /// takes such copies first. Compressed, it would be work the next
+    /// eviction throws away. It waits, and is compressed once the reserve
+    /// is back to nothing, as what lasts is.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn compress_pass(
         &mut self,
         still: bool,
         lane: u64,
         hard: &PerClass<Bytes>,
         pressed: &PerClass<bool>,
+        wants: Wants<'_>,
         d: &mut Decisions,
         st: &mut BudgetStats,
     ) {
@@ -132,6 +144,7 @@ impl Budget {
                 .is_some_and(|g| g.gen == f.gen)
         });
         let p = self.costed.params.compress;
+        let margin = self.spec.params.margin_permille;
         let mut visit = std::mem::take(&mut self.scratch.compress_visit);
         self.compress.visit(usize::from(p.visits), &mut visit);
         let mut c = CompressStats::default();
@@ -158,6 +171,11 @@ impl Budget {
             }
             let (_, probability, _) = a.place(s);
             let class = a.class(s);
+            if self.envelope.reserve(class) > Bytes::ZERO
+                && claim::takes(Taker::Envelope, self.standing(s, wants), margin)
+            {
+                continue;
+            }
             let high_from = track(&p, probability, w.high_from, step);
             if high_from != w.high_from {
                 if let Some(e) = self.compress.waiting.get_mut(&r) {

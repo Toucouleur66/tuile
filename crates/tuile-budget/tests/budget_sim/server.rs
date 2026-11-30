@@ -16,8 +16,29 @@ use tuile_budget::{
 use super::gpu::SimGpu;
 use super::net::{Arrival, NetProfile, SimNet};
 use super::world::{
-    children, is_city, parent, sight, traverse, Camera, Lens, Residency, SimPlan, View,
+    children, is_city, parent, sight, traverse, traverse_widened, Camera, Lens, Residency, SimPlan,
+    View, CULL_MARGIN,
 };
+
+/// The reachable floor's walk's bound, tiles visited (the runtime's
+/// `max_visits / AHEAD_VISITS_DIVISOR`).
+const REACHABLE_VISITS: u32 = 50_000 / 4;
+
+/// How many idle steps in a row are a rest ([`Sim::run_to_rest`]): seven
+/// seconds of the simulation's steps — longer than the slowest of its
+/// networks takes to answer a load and than a failed one waits before its
+/// retry, so that nothing the view asked for is still on its way.
+const REST_STEPS: usize = 420;
+
+/// One pose ahead ([`Sim::ahead`]): the camera, when it is due, how
+/// likely (thousandths), and its angular spread (radians).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AheadPose {
+    pub cam: Camera,
+    pub due: Micros,
+    pub p: u16,
+    pub sigma_rad: f64,
+}
 
 /// One eye of a profile's rig: where it sits along the camera's right
 /// vector, metres, and its lens.
@@ -253,7 +274,8 @@ pub struct StepLog {
     pub converged: bool,
     /// Resources held on the GPU or decoded (bounded by bytes).
     pub held: u32,
-    /// The step decided nothing: no start, cancel, delivery or eviction.
+    /// The step decided nothing: no start, cancel, delivery or eviction,
+    /// and no crossfade left to end.
     pub idle: bool,
 }
 
@@ -356,6 +378,8 @@ pub struct Sim {
     pub profile: Profile,
     /// The budget under test.
     pub budget: Budget,
+    /// The reachable floor's tiles: the step before the last's, the last's.
+    pub reachable_tiles: std::cell::RefCell<(BTreeSet<TileId>, BTreeSet<TileId>)>,
     /// Steps taken so far: `decide` calls.
     pub steps: u64,
     /// The network.
@@ -399,9 +423,6 @@ pub struct Sim {
     wait_kind_open: BTreeMap<ResourceId, (u8, &'static str)>,
     /// Why each mesh was last evicted, as its decision record says.
     evicted_why: BTreeMap<ResourceId, &'static str>,
-    /// When each tile was last listed by the need, any membership: the
-    /// sweep's horizon is read against it (I19).
-    listed_at: BTreeMap<TileId, u64>,
     /// Wanted-to-drawable times of meshes, ms, with their time: the
     /// latency the budget's scheduling adds to the network's (I6).
     pub waits: Vec<(Micros, f64)>,
@@ -445,11 +466,17 @@ pub struct Sim {
     pub pressure_set: Pressure,
     /// The city's tileset is drawn beside the globe (`world::CITY`).
     pub city: bool,
-    /// The views ahead for the next step (`ClientMessage::Ahead`): each
-    /// camera, when it is due and how likely, thousandths. Their tiles join
-    /// the ring with their predicted use, as the runtime lists them. Empty,
-    /// the default: no prediction, the need exactly as without one.
-    pub ahead: Vec<(Camera, Micros, u16)>,
+    /// The poses ahead for the next step (`ClientMessage::Ahead`): each
+    /// predicted camera, when it is due, how likely (thousandths) and how
+    /// uncertain in angle (radians). Their tiles are the need's candidates,
+    /// each with one use per pose, as the runtime lists them; beside them
+    /// the reachable floor's synthetic pose. Empty, the default: no
+    /// prediction (the reachable floor alone).
+    pub ahead: Vec<AheadPose>,
+    /// Preload nothing: the need's candidates are dropped before every
+    /// step, so a run can be compared with and without preloads (the
+    /// regulator's T5).
+    pub no_preloads: bool,
 }
 
 impl Sim {
@@ -490,13 +517,13 @@ impl Sim {
             wait_reasons: Vec::new(),
             wait_kind_open: BTreeMap::new(),
             evicted_why: BTreeMap::new(),
-            listed_at: BTreeMap::new(),
             waits: Vec::new(),
             decide_us: Vec::new(),
             decide_cpu_us: Vec::new(),
             decide_instructions: Vec::new(),
             diff_us: Vec::new(),
             decide_allocs: Vec::new(),
+            reachable_tiles: Default::default(),
             levels: BTreeMap::new(),
             fed: 0,
             fed_at_decide: 0,
@@ -507,52 +534,156 @@ impl Sim {
             pressure_set: Pressure::Normal,
             city: false,
             ahead: Vec::new(),
+            no_preloads: false,
             profile,
         }
     }
 
-    /// The views ahead's tiles the present need does not list, in its ring,
-    /// each with the earliest and likeliest of the views that select it —
-    /// the runtime's pass over the views ahead.
-    fn add_the_ring_ahead(&self, need: &mut NeedSet, drawn_last: &BTreeSet<TileId>) {
-        let listed: BTreeSet<TileId> = need
-            .drawn
-            .iter()
-            .chain(&need.blockers)
-            .chain(&need.ancestors)
-            .chain(&need.ring)
-            .map(|(t, _)| *t)
-            .collect();
-        let mut ring: BTreeMap<TileId, tuile_budget::Need> = BTreeMap::new();
-        for (cam, when, p) in &self.ahead {
-            let views = self.views(*cam);
-            let ahead = traverse(
-                &views,
+    /// The poses beyond the present one, joined to the need as the runtime
+    /// joins them (`tuile_core::runtime`'s `pose_wants`): one pass over
+    /// every predicted pose, each frustum widened by its spread; each tile
+    /// it selects taken by each pose with the pose's weight — in full where
+    /// the pose's own frustum sees it, a quarter where only its widened one
+    /// does (the simulation's stand-in for the runtime's erf product); and
+    /// the reachable floor, certain at the time a load takes to land.
+    fn add_the_poses(
+        &self,
+        need: &mut NeedSet,
+        drawn_last: &BTreeSet<TileId>,
+        cam: Camera,
+        present: &[View],
+    ) {
+        use tuile_budget::{PoseWants, UseKind};
+        let mut poses = Vec::new();
+        if !self.ahead.is_empty() {
+            let views: Vec<(View, f64)> = self
+                .ahead
+                .iter()
+                .flat_map(|a| {
+                    let margin = 2.33 * a.sigma_rad;
+                    self.views(a.cam).into_iter().map(move |v| (v, margin))
+                })
+                .collect();
+            let widest = views.iter().map(|(_, m)| *m).fold(0.0, f64::max);
+            let plain: Vec<View> = views.iter().map(|(v, _)| *v).collect();
+            let union = traverse_widened(
+                &plain,
+                widest,
                 &BudgetResidency(&self.budget),
                 self.sse_scale,
                 drawn_last,
                 self.pinned(),
                 self.city,
             );
-            for (t, n) in ahead.drawn.into_iter().chain(ahead.blockers) {
-                if listed.contains(&t) {
-                    continue;
-                }
-                let e = ring.entry(t).or_insert(n);
-                let use_ = match e.ahead {
-                    Some(a) => tuile_budget::AheadUse {
-                        next_use_in: a.next_use_in.min(*when),
-                        probability: a.probability.max(*p),
-                    },
-                    None => tuile_budget::AheadUse {
-                        next_use_in: *when,
-                        probability: *p,
-                    },
-                };
-                e.ahead = Some(use_);
+            let tiles: BTreeSet<TileId> = union
+                .drawn
+                .iter()
+                .chain(&union.blockers)
+                .map(|(t, _)| *t)
+                .collect();
+            for a in &self.ahead {
+                let eyes = self.views(a.cam);
+                let margin = 2.33 * a.sigma_rad;
+                let weight = u32::from(a.p.min(1_000)) * tuile_budget::CERTAIN / 1_000;
+                let picked = tiles
+                    .iter()
+                    .filter_map(|t| {
+                        let p = if eyes.iter().any(|v| sight(v, *t, CULL_MARGIN).visible) {
+                            weight
+                        } else if eyes
+                            .iter()
+                            .any(|v| sight(v, *t, CULL_MARGIN + margin).visible)
+                        {
+                            weight / 4
+                        } else {
+                            return None;
+                        };
+                        Some((*t, u16::try_from(p).unwrap_or(u16::MAX), a.due))
+                    })
+                    .collect();
+                poses.push(PoseWants {
+                    tiles: picked,
+                    kind: Some(UseKind::Predicted),
+                    truncated: false,
+                });
             }
         }
-        need.ring.extend(ring);
+        if self.budget.specification().kind.speculates() {
+            let need_level = need
+                .drawn
+                .iter()
+                .map(|(t, _)| *t)
+                .filter(|t| !super::world::is_city(*t))
+                .map(|t| t.terrain_coord().0)
+                .max();
+            if let Some(n) = need_level {
+                let landing = self.budget.restore_costs().remote;
+                let reach_m = 3.0 * cam.h.max(1.0) * landing.0 as f64 / 1e6;
+                let gap = u32::from(self.budget.specification().params.reach_gap_levels);
+                let tau = super::world::TAU * self.sse_scale;
+                let (tiles, cut) = super::world::reachable_floor(
+                    present,
+                    tau,
+                    reach_m,
+                    gap,
+                    n,
+                    self.pinned(),
+                    REACHABLE_VISITS,
+                    self.budget.reach_room(),
+                );
+                {
+                    let mut kept = self.reachable_tiles.borrow_mut();
+                    let (prev, last) = &mut *kept;
+                    std::mem::swap(prev, last);
+                    last.clear();
+                    last.extend(tiles.iter().copied());
+                }
+                let certain = u16::try_from(tuile_budget::CERTAIN).unwrap_or(u16::MAX);
+                poses.push(PoseWants {
+                    tiles: tiles.into_iter().map(|t| (t, certain, landing)).collect(),
+                    kind: Some(UseKind::Reachable),
+                    truncated: cut,
+                });
+            }
+        }
+        let floor = self.budget.specification().params.floor_value_permille;
+        let seen: Vec<View> = present
+            .iter()
+            .copied()
+            .chain(self.ahead.iter().flat_map(|a| self.views(a.cam)))
+            .collect();
+        let tau = super::world::TAU * self.sse_scale;
+        need.join_poses(&poses, floor, parent, |t| {
+            Some(super::world::need_of_tile(&seen, t, tau))
+        });
+    }
+
+    /// The camera's reach this step (`NeedSet::reach`), by the numbers the
+    /// reachable floor is listed with; nothing for a specification that
+    /// does not speculate, or while the view draws no ground.
+    fn reach_of(&self, need: &NeedSet, cam: Camera, views: &[View]) -> Vec<TileId> {
+        if !self.budget.specification().kind.speculates() {
+            return Vec::new();
+        }
+        let finest = |city: bool| {
+            need.drawn
+                .iter()
+                .map(|(t, _)| *t)
+                .filter(|t| super::world::is_city(*t) == city)
+                .map(|t| t.terrain_coord().0)
+                .max()
+        };
+        let Some(need_level) = finest(false) else {
+            return Vec::new();
+        };
+        let landing = self.budget.restore_costs().remote;
+        super::world::reach(
+            views,
+            super::world::TAU * self.sse_scale,
+            3.0 * cam.h.max(1.0) * landing.0 as f64 / 1e6,
+            need_level,
+            finest(true),
+        )
     }
 
     fn pinned(&self) -> u32 {
@@ -587,6 +718,70 @@ impl Sim {
     /// One step with the camera at `cam`. Panics, with the scenario context,
     /// on any invariant violation.
     pub fn step(&mut self, cam: Camera) -> (NeedSet, Decisions) {
+        self.feed_arrivals();
+        let views = self.views(cam);
+        let need = self.need_at(cam, &views);
+        let d = self.decide(&need);
+        // The executor: in step, or `lag` steps behind. Either way it has
+        // applied every decision before this one when this one is checked.
+        let lagged = (self.profile.lag > 0).then(|| {
+            self.pipeline.push_back(d.clone());
+            if self.pipeline.len() > self.profile.lag {
+                self.pipeline.pop_front()
+            } else {
+                None
+            }
+        });
+        let mut acks = Vec::new();
+        if let Some(Some(old)) = &lagged {
+            acks = self.execute(old, self.frame - self.profile.lag as u64);
+        }
+        self.check(&need, &d, &views);
+        self.check_sweep(&need, &d);
+        for (r, g) in &d.cancel {
+            self.net.cancel(*r, *g);
+        }
+        for s in &d.start {
+            self.net.start(s, self.now);
+        }
+        for r in &d.release {
+            self.decoded.remove(r);
+        }
+        if lagged.is_none() {
+            acks = self.execute(&d, self.frame);
+            self.check_executor(&d, &acks);
+        }
+        self.open_waits(&need);
+        self.note_evictions(&d);
+        self.feed_acks(acks);
+        self.sse_scale = f64::from(d.sse_scale_milli) / 1000.0;
+        self.drawn_last = d
+            .draw
+            .items
+            .iter()
+            .filter(|i| i.role != Role::Fallback)
+            .map(|i| i.mesh.tile())
+            .collect();
+        let still = self.last_cam == Some(cam) && self.last_views == views;
+        self.track_levels(still, &d);
+        self.log_step(&need, &d);
+        self.last_cam = Some(cam);
+        self.last_views = views;
+        self.floor_in = self.floor_drawable();
+        if self.floor_in && self.floor_at.is_none() {
+            self.floor_at = Some(self.now);
+        }
+        self.now = self.now.plus(self.profile.dt);
+        self.frame += 1;
+        match &mut self.need_last {
+            Some(last) => last.clone_from(&need),
+            None => self.need_last = Some(need.clone()),
+        }
+        (need, d)
+    }
+
+    /// The network's answers since the last step, handed to the budget.
+    fn feed_arrivals(&mut self) {
         for a in self.net.poll(self.now) {
             match a {
                 Arrival::Loaded(r, g, b) => {
@@ -606,6 +801,11 @@ impl Sim {
                 }
             }
         }
+    }
+
+    /// The need at `cam`: its views' traversal, the poses' candidates and
+    /// what the camera can reach.
+    fn need_at(&self, cam: Camera, views: &[View]) -> NeedSet {
         // A film's frame is a function of its own inputs: no hysteresis on
         // what an earlier frame drew.
         let none = BTreeSet::new();
@@ -613,29 +813,37 @@ impl Sim {
             Policy::Batch => &none,
             Policy::Interactive => &self.drawn_last,
         };
-        let views = self.views(cam);
         let mut need = traverse(
-            &views,
+            views,
             &BudgetResidency(&self.budget),
             self.sse_scale,
             drawn_last,
             self.pinned(),
             self.city,
         );
-        if !self.ahead.is_empty() {
-            self.add_the_ring_ahead(&mut need, drawn_last);
+        self.add_the_poses(&mut need, drawn_last, cam, views);
+        if self.no_preloads {
+            need.candidates.clear();
         }
+        // What the camera can reach, by the reachable floor's own numbers.
+        need.reach = self.reach_of(&need, cam, views);
+        need
+    }
+
+    /// The budget's decision on `need` — the call alone timed and counted —
+    /// and the copy of it the simulation keeps.
+    fn decide(&mut self, need: &NeedSet) -> Decisions {
         // The first step reads the whole need; every later one what changed
         // since the step before (built outside what is timed and counted).
         let input = match &self.need_last {
             Some(last) => {
                 let clock = std::time::Instant::now();
-                let ((), heap) = super::alloc::counted(|| self.delta.diff(last, &need));
+                let ((), heap) = super::alloc::counted(|| self.delta.diff(last, need));
                 let us = clock.elapsed().as_secs_f64() * 1e6;
                 self.diff_us.push((self.now, us, heap.allocs));
                 FrameInput::from_delta(self.frame, self.now, &self.delta)
             }
-            None => FrameInput::new(self.frame, self.now, &need),
+            None => FrameInput::new(self.frame, self.now, need),
         }
         .with_presence(&self.net.store);
         self.step_events = self.fed - self.fed_at_decide;
@@ -668,58 +876,47 @@ impl Sim {
             heap,
             drawn: d.draw.items.len() as u32,
         });
-        // The executor: in step, or `lag` steps behind. Either way it has
-        // applied every decision before this one when this one is checked.
-        let lagged = (self.profile.lag > 0).then(|| {
-            self.pipeline.push_back(d.clone());
-            if self.pipeline.len() > self.profile.lag {
-                self.pipeline.pop_front()
-            } else {
-                None
-            }
-        });
-        let mut acks = Vec::new();
-        if let Some(Some(old)) = &lagged {
-            acks = self.execute(old, self.frame - self.profile.lag as u64);
-        }
-        self.check(&need, &d, &views);
-        self.check_sweep(&need, &d);
-        for (r, g) in &d.cancel {
-            self.net.cancel(*r, *g);
-        }
-        for s in &d.start {
-            self.net.start(s, self.now);
-        }
-        for r in &d.release {
-            self.decoded.remove(r);
-        }
-        if lagged.is_none() {
-            acks = self.execute(&d, self.frame);
-            self.check_executor(&d, &acks);
-        }
+        d
+    }
+
+    /// The waits the need opens: a wanted mesh that is not drawable waits
+    /// from now; those the need left are closed.
+    fn open_waits(&mut self, need: &NeedSet) {
         let mut seen = BTreeSet::new();
         for (t, _) in need.drawn.iter().chain(&need.blockers) {
             let r = ResourceId::Mesh(*t);
             seen.insert(r);
-            if !self.gpu.drawable.contains_key(&r) && !self.wanted_at.contains_key(&r) {
-                self.wanted_at.insert(r, self.now);
-                let since = self.evicted_at.get(&r).map(|t| self.now.since(*t));
-                // 0 a first load, 1 a reload evicted < 5 s before, 2 < 30 s.
-                let kind = match since {
-                    Some(t) if t < Micros::from_secs(5) => 1,
-                    Some(t) if t < Micros::from_secs(30) => 2,
-                    _ => 0,
-                };
-                let why = if kind > 0 {
-                    self.evicted_why.get(&r).copied().unwrap_or("?")
-                } else {
-                    ""
-                };
-                self.wait_kind_open.insert(r, (kind, why));
+            if self.gpu.drawable.contains_key(&r) || self.wanted_at.contains_key(&r) {
+                continue;
             }
+            self.wanted_at.insert(r, self.now);
+            let kind = self.wait_kind(r);
+            self.wait_kind_open.insert(r, kind);
         }
         self.wanted_at.retain(|r, _| seen.contains(r));
         self.wait_kind_open.retain(|r, _| seen.contains(r));
+    }
+
+    /// What a wait for `r` opening now is — 0 a first load, 1 a reload
+    /// evicted < 5 s before, 2 < 30 s — and why it was evicted.
+    fn wait_kind(&self, r: ResourceId) -> (u8, &'static str) {
+        let since = self.evicted_at.get(&r).map(|t| self.now.since(*t));
+        let kind = match since {
+            Some(t) if t < Micros::from_secs(5) => 1,
+            Some(t) if t < Micros::from_secs(30) => 2,
+            _ => 0,
+        };
+        let why = if kind > 0 {
+            self.evicted_why.get(&r).copied().unwrap_or("?")
+        } else {
+            ""
+        };
+        (kind, why)
+    }
+
+    /// When and why the step evicted each resource, kept for the waits
+    /// that follow; the oldest are forgotten now and then.
+    fn note_evictions(&mut self, d: &Decisions) {
         for r in &d.evict {
             self.evicted_at.insert(*r, self.now);
         }
@@ -735,6 +932,11 @@ impl Sim {
             let at = &self.evicted_at;
             self.evicted_why.retain(|r, _| at.contains_key(r));
         }
+    }
+
+    /// The executor's acknowledgements handed to the budget: what it
+    /// compressed, what it uploaded — the waits those end are measured.
+    fn feed_acks(&mut self, acks: Vec<(ResourceId, Generation, Bytes)>) {
         for (r, g, _, b) in std::mem::take(&mut self.gpu.compressed) {
             self.budget.on_compressed(r, g, b);
         }
@@ -749,16 +951,11 @@ impl Sim {
             self.fed += 1;
             self.budget.on_drawable(r, g, b);
         }
-        self.sse_scale = f64::from(d.sse_scale_milli) / 1000.0;
-        self.drawn_last = d
-            .draw
-            .items
-            .iter()
-            .filter(|i| i.role != Role::Fallback)
-            .map(|i| i.mesh.tile())
-            .collect();
-        let still = self.last_cam == Some(cam) && self.last_views == views;
-        self.track_levels(still, &d);
+    }
+
+    /// The step's line in the log: its digest and stats, whether it is
+    /// converged, whether it left no work.
+    fn log_step(&mut self, need: &NeedSet, d: &Decisions) {
         let converged = d.stats.converged
             && need.blockers.is_empty()
             && d.stats.fallback == 0
@@ -777,7 +974,10 @@ impl Sim {
                 && d.upload_plan.items.is_empty()
                 && d.stats.in_flight.iter().all(|(_, n)| n == 0)
                 && d.stats.local_reads == 0
-                && d.stats.in_transit == Bytes::ZERO,
+                && d.stats.in_transit == Bytes::ZERO
+                // A crossfade still running is work left: its underlays go
+                // at the end of the hold, and the draw set with them.
+                && d.stats.fading == 0,
             held: self
                 .gpu
                 .drawable
@@ -786,19 +986,6 @@ impl Sim {
                 .collect::<BTreeSet<_>>()
                 .len() as u32,
         });
-        self.last_cam = Some(cam);
-        self.last_views = views;
-        self.floor_in = self.floor_drawable();
-        if self.floor_in && self.floor_at.is_none() {
-            self.floor_at = Some(self.now);
-        }
-        self.now = self.now.plus(self.profile.dt);
-        self.frame += 1;
-        match &mut self.need_last {
-            Some(last) => last.clone_from(&need),
-            None => self.need_last = Some(need.clone()),
-        }
-        (need, d)
     }
 
     /// The floor is in (P1.1, D-A1): every tile at a level up to the
@@ -906,21 +1093,18 @@ impl Sim {
         )
     }
 
-    /// I19 (Laurent, 2026-11-24): the proactive sweep never takes a mesh
-    /// the need lists this step, or listed within the specification's
-    /// horizon (`Params::sweep_keep_poses`: the last poses, a step each).
-    /// Meshes only: a drape's tile listed
-    /// says nothing of which of its levels is wanted. Then records the
-    /// step's listing.
-    fn check_sweep(&mut self, need: &NeedSet, d: &Decisions) {
+    /// I19 (Laurent, 2026-11-24, by the scene since 2026-11-30): the
+    /// proactive sweep never takes a mesh the need lists this step, nor
+    /// one the camera can reach (`NeedSet::reach`). Meshes only: a
+    /// drape's tile listed says nothing of which of its levels is wanted.
+    fn check_sweep(&self, need: &NeedSet, d: &Decisions) {
         use tuile_budget::score::{Reason, Side};
-        let keep = u64::from(self.budget.specification().params.sweep_keep_poses);
         let listed: BTreeSet<TileId> = need
             .drawn
             .iter()
             .chain(&need.blockers)
             .chain(&need.ancestors)
-            .chain(&need.ring)
+            .chain(&need.candidates)
             .map(|(t, _)| *t)
             .collect();
         for e in &d.scores {
@@ -930,34 +1114,39 @@ impl Sim {
             if e.side != Side::Evict || e.reason != Reason::Sweep {
                 continue;
             }
-            let recent = self
-                .listed_at
-                .get(&t)
-                .is_some_and(|at| self.frame - at < keep);
-            if listed.contains(&t) || recent {
+            let reached = need.reach.binary_search(&t).is_ok();
+            if listed.contains(&t) || reached {
                 self.fail(&format!(
-                    "I19: the sweep took {t:?}, listed {}",
+                    "I19: the sweep took {t:?}, {}",
                     if listed.contains(&t) {
-                        "now"
+                        "listed now"
                     } else {
-                        "within the horizon"
+                        "within the camera's reach"
                     }
                 ));
             }
-        }
-        let pose = self.frame;
-        for t in listed {
-            self.listed_at.insert(t, pose);
-        }
-        if self.frame.is_multiple_of(600) {
-            self.listed_at.retain(|_, at| pose - *at < keep);
         }
     }
 
     /// The per-step invariants.
     fn check(&self, need: &NeedSet, d: &Decisions, views: &[View]) {
+        self.check_compression(d);
+        self.check_draped(need, d);
+        self.check_on_screen_kept(need, d);
+        self.check_coverage(need, d, views);
+        self.check_peak(d);
+        self.check_ledger(d);
+        self.check_limits(d);
+        self.check_fresh(d);
+        self.check_bounds(need, d);
+        self.check_protected(d);
+        self.check_starts(d);
+        self.check_batch(need, d);
+    }
+
+    /// CB9: what the step asks to be compressed in place.
+    fn check_compression(&self, d: &Decisions) {
         let s = &d.stats;
-        let cfg = &self.profile.budget;
         // CB9: only a drape is compressed in place, each once a step, what
         // the policy found eligible, within the step's lane — and nothing
         // where nothing can be compressed.
@@ -974,6 +1163,11 @@ impl Sim {
         if self.profile.plan != SimPlan::Gpu && (c.waiting > 0 || !d.compress.is_empty()) {
             self.fail(&format!("CB9: {c:?} with nothing compressible"));
         }
+    }
+
+    /// I1 (D-A1): what is drawn wears its drapes.
+    fn check_draped(&self, need: &NeedSet, d: &Decisions) {
+        let s = &d.stats;
         // I1 (D-A1): every drawn item wears its drapes, from the first step.
         if s.bare != 0 {
             self.fail(&format!("I1: {} items drawn bare", s.bare));
@@ -989,6 +1183,10 @@ impl Sim {
                 self.fail(&format!("I1: {:?} drawn bare", i.mesh));
             }
         }
+    }
+
+    /// P4.2: what the view still wants on screen is kept.
+    fn check_on_screen_kept(&self, need: &NeedSet, d: &Decisions) {
         // P4.2: nothing still wanted on screen, or waited on, is evicted.
         let on_screen: BTreeSet<TileId> = need
             .drawn
@@ -1001,28 +1199,37 @@ impl Sim {
                 self.fail(&format!("P4.2: {e:?}, wanted on screen, evicted"));
             }
         }
-        // I1: once the floor is in, nothing is lost and the ground is covered
-        // (where the city has nothing yet, the ground under it is drawn).
-        if self.floor_in {
-            if s.lost != 0 {
-                self.fail(&format!("I1: {} wanted tiles lost", s.lost));
-            }
-            for (t, _) in need.drawn.iter().filter(|(t, _)| !is_city(*t)) {
-                if !covered(d, *t) {
-                    self.fail(&format!("I1: {t:?} uncovered"));
-                }
-            }
-            // I17: and in each eye, against that eye's own frustum.
-            if views.len() > 1 {
-                for (e, v) in views.iter().enumerate() {
-                    for (t, _) in need.drawn.iter().filter(|(t, _)| !is_city(*t)) {
-                        if sight(v, *t, 0.0).visible && !covered(d, *t) {
-                            self.fail(&format!("I17: eye {e}: {t:?} uncovered"));
-                        }
-                    }
-                }
+    }
+
+    /// I1: once the floor is in, nothing is lost and the ground is covered
+    /// (where the city has nothing yet, the ground under it is drawn) — and
+    /// in each eye, against that eye's own frustum (I17).
+    fn check_coverage(&self, need: &NeedSet, d: &Decisions, views: &[View]) {
+        if !self.floor_in {
+            return;
+        }
+        if d.stats.lost != 0 {
+            self.fail(&format!("I1: {} wanted tiles lost", d.stats.lost));
+        }
+        let ground = || need.drawn.iter().map(|(t, _)| *t).filter(|t| !is_city(*t));
+        if let Some(t) = ground().find(|t| !covered(d, *t)) {
+            self.fail(&format!("I1: {t:?} uncovered"));
+        }
+        if views.len() < 2 {
+            return;
+        }
+        for (e, v) in views.iter().enumerate() {
+            let unseen = |t: &TileId| sight(v, *t, 0.0).visible && !covered(d, *t);
+            if let Some(t) = ground().find(unseen) {
+                self.fail(&format!("I17: eye {e}: {t:?} uncovered"));
             }
         }
+    }
+
+    /// CB4: the peak under each class's configured hard limit.
+    fn check_peak(&self, d: &Decisions) {
+        let s = &d.stats;
+        let cfg = &self.profile.budget;
         // CB4: the peak — resident, and in transit at its peak — plus what
         // the executor reserves never crosses a class's configured hard
         // limit.
@@ -1035,6 +1242,12 @@ impl Sim {
                 ));
             }
         }
+    }
+
+    /// CB3: the ledger against its recount, and no acknowledgement counted
+    /// as drift.
+    fn check_ledger(&self, d: &Decisions) {
+        let s = &d.stats;
         // CB3: under compression, the ledger is the sum of the states, the
         // decoded copies' extras included, every step.
         if self.profile.plan != SimPlan::Rgba8 {
@@ -1047,6 +1260,12 @@ impl Sim {
         if s.drift_exceeded.iter().any(|(_, n)| n > 0) {
             self.fail("CB3: an acknowledgement counted as drift");
         }
+    }
+
+    /// I2: the targets, the hard limits and the pool.
+    fn check_limits(&self, d: &Decisions) {
+        let s = &d.stats;
+        let cfg = &self.profile.budget;
         // I2: what is not protected fits in the target.
         for c in Class::ALL {
             if s.gpu[c].minus(s.protected[c]) > s.target[c] {
@@ -1070,12 +1289,22 @@ impl Sim {
         if pooled > pool.hard_limit && Class::ALL.iter().any(|c| pool.holds(*c)) {
             self.fail("I2: the pool over its hard limit");
         }
+    }
+
+    /// I5: only the fresh generation is delivered.
+    fn check_fresh(&self, d: &Decisions) {
         // I5: only the fresh generation is delivered.
         for (r, g) in &d.deliver {
             if self.fresh.get(r) != Some(g) {
                 self.fail(&format!("I5: {r:?} delivered at stale {g:?}"));
             }
         }
+    }
+
+    /// I7: the state the budget tracks is bounded.
+    fn check_bounds(&self, need: &NeedSet, d: &Decisions) {
+        let s = &d.stats;
+        let cfg = &self.profile.budget;
         // I7: bounded state.
         if s.heap_len > cfg.request_heap {
             self.fail("I7: request heap over its cap");
@@ -1089,7 +1318,7 @@ impl Sim {
                 + need.drawn.len()
                 + need.blockers.len()
                 + need.ancestors.len()
-                + need.ring.len())
+                + need.candidates.len())
             + 64;
         if s.tracked as usize > bound {
             self.fail(&format!(
@@ -1097,6 +1326,11 @@ impl Sim {
                 s.tracked
             ));
         }
+    }
+
+    /// I11: nothing protected is evicted.
+    fn check_protected(&self, d: &Decisions) {
+        let cfg = &self.profile.budget;
         // I11: nothing protected is evicted.
         for e in &d.evict {
             let drawn = d
@@ -1113,6 +1347,10 @@ impl Sim {
                 self.fail(&format!("I11: protected {e:?} evicted"));
             }
         }
+    }
+
+    /// I14: nothing held is fetched again, nothing started twice.
+    fn check_starts(&self, d: &Decisions) {
         // I14: nothing held is fetched again.
         for st in &d.start {
             if st.source == Source::Network {
@@ -1127,23 +1365,27 @@ impl Sim {
                 self.fail(&format!("I14: {:?} started twice", st.resource));
             }
         }
-        // I13: a ready batch frame is exact.
-        if cfg.policy == Policy::Batch {
-            if !d.evict.is_empty() {
-                self.fail("I13: Batch evicted inside a frame");
-            }
-            if d.frame_ready {
-                for (t, _) in &need.drawn {
-                    let exact =
-                        d.draw.get(ResourceId::Mesh(*t)).map(|i| i.role) == Some(Role::Exact);
-                    if !exact {
-                        self.fail(&format!("I13: ready frame draws {t:?} inexactly"));
-                    }
-                }
-                if !need.blockers.is_empty() {
-                    self.fail("I13: ready frame with blockers");
-                }
-            }
+    }
+
+    /// I13: a batch evicts nothing inside a frame, and a frame it calls
+    /// ready is exact — every drawn tile at its own mesh, no blocker left.
+    fn check_batch(&self, need: &NeedSet, d: &Decisions) {
+        if self.profile.budget.policy != Policy::Batch {
+            return;
+        }
+        if !d.evict.is_empty() {
+            self.fail("I13: Batch evicted inside a frame");
+        }
+        if !d.frame_ready {
+            return;
+        }
+        let exact =
+            |t: TileId| d.draw.get(ResourceId::Mesh(t)).map(|i| i.role) == Some(Role::Exact);
+        if let Some((t, _)) = need.drawn.iter().find(|(t, _)| !exact(*t)) {
+            self.fail(&format!("I13: ready frame draws {t:?} inexactly"));
+        }
+        if !need.blockers.is_empty() {
+            self.fail("I13: ready frame with blockers");
         }
     }
 
@@ -1152,14 +1394,23 @@ impl Sim {
             self.levels.clear();
             return;
         }
+        // A wanted tile not drawable yet may be served by several meshes in
+        // one step — the finer ones held on screen and the ancestor that
+        // fills what they leave (`Role::Held`, `Role::Fallback`): it is
+        // shown at its coarsest server's levels, one entry a step.
+        let mut shown: BTreeMap<TileId, (u32, u32)> = BTreeMap::new();
         for i in &d.draw.items {
             let mesh = i.mesh.tile().terrain_coord().0;
             let drape = i.drapes.first().map(|x| x.level).unwrap_or(0);
             for t in &i.serves {
-                let h = self.levels.entry(*t).or_default();
-                if h.last().is_none_or(|x| x.1 != (mesh, drape)) {
-                    h.push((self.now, (mesh, drape)));
-                }
+                let e = shown.entry(*t).or_insert((mesh, drape));
+                *e = (*e).min((mesh, drape));
+            }
+        }
+        for (t, level) in shown {
+            let h = self.levels.entry(t).or_default();
+            if h.last().is_none_or(|x| x.1 != level) {
+                h.push((self.now, level));
             }
         }
     }
@@ -1211,6 +1462,35 @@ impl Sim {
             .iter()
             .find(|l| l.now >= since && l.converged)
             .map(|l| l.now.since(since))
+    }
+
+    /// Steps a still camera at `cam` until the budget is at rest, and
+    /// returns when that rest began: nothing decided (the step's log is
+    /// `idle`) for `REST_STEPS`. Panics when `most` seconds do not bring
+    /// it.
+    pub fn run_to_rest(&mut self, cam: Camera, most: f64) -> Micros {
+        let quiet = REST_STEPS;
+        let end = self.now.plus(Micros((most * 1e6) as u64));
+        loop {
+            let idle = self.log.iter().rev().take_while(|l| l.idle).count();
+            if idle >= quiet {
+                return self.log[self.log.len() - idle].now;
+            }
+            assert!(
+                self.now < end,
+                "{}: not at rest after {most} s still",
+                self.profile.name
+            );
+            self.step(cam);
+        }
+    }
+
+    /// When the rest the run ends in began: the first of the idle steps
+    /// its log ends with — from there to the end the budget decides
+    /// nothing. `None` when the last step still decides something.
+    pub fn rest_from(&self) -> Option<Micros> {
+        let idle = self.log.iter().rev().take_while(|l| l.idle).count();
+        (idle > 0).then(|| self.log[self.log.len() - idle].now)
     }
 
     /// From `since`, how long until the budget settles: one simulated second

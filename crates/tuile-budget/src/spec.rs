@@ -76,6 +76,14 @@ impl SpecKind {
     pub fn from_label(label: &str) -> Option<Self> {
         SpecKind::ALL.into_iter().find(|k| k.label() == label)
     }
+
+    /// Whether it speculates on gestures nobody announced
+    /// (`docs/explorations/budget-preload-by-expected-value.md` D6): a film
+    /// is an exact schedule, so no reachable floor is listed for it; every
+    /// other kind can be taken somewhere unforeseen by a hand.
+    pub fn speculates(self) -> bool {
+        !matches!(self, SpecKind::Film | SpecKind::FpvFilm)
+    }
 }
 
 /// The level band of a resource (law 2): coarse first, lexicographically,
@@ -262,49 +270,11 @@ pub struct Speculation {
     pub memory_permille: u16,
 }
 
-/// The probability of use the value band gives anticipation (law 4: a
-/// share, never a starvation), thousandths.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Anticipation {
-    /// A tile of the prefetch ring.
-    pub ring_permille: u16,
-    /// A preloaded ancestor.
-    pub ancestor_permille: u16,
-}
-
-/// The level terms of the progressive score
-/// (`docs/explorations/budget-progressive-coarse-preload.md`), thousandths:
-/// `A(ℓ, n)` is 1 at the level the view needs, `a0 × 2^−(n−1−ℓ)` above it
-/// and `a↓ × 2^−(ℓ−n−1)` below it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Progressive {
-    /// `a0`: the level just above the need's.
-    pub a0_permille: u16,
-    /// `a↓`: the level just below it (a zoom-in anticipated).
-    pub descend_permille: u16,
-    /// The graded coarse levels: from `coarse_from` (the first level over
-    /// the pinned floor) a level weighs at least `coarse_boost`, halving per
-    /// level finer — under pressure the fine go first, then the
-    /// intermediate levels, then `coarse_from + 1`, `coarse_from` last.
-    pub coarse_from: u16,
-    /// `A` at `coarse_from`, ‰.
-    pub coarse_boost_permille: u16,
-}
-
-/// The defaults: the level above the need's at four fifths of it, halving
-/// per level up; the level below at a fifth.
-pub const PROGRESSIVE: Progressive = Progressive {
-    a0_permille: 800,
-    descend_permille: 200,
-    coarse_from: 3,
-    coarse_boost_permille: 950,
-};
-
 /// When a texture held RGBA8 is compressed in place on the GPU (CB9:
 /// display at once, compress what lasts): the laws of
 /// `docs/explorations/compress-what-lasts.md`. A copy is compressed once
 /// it has **survived `decisions` decisions with a very high score** — its
-/// probability of use, the progressive score's `P`, at least
+/// probability of use, the score's `P`, at least
 /// `probability_permille` at every decision the pass sampled since it rose
 /// there (a dip starts the count again). A decision is a camera pose, one
 /// camera handed to the decider (Laurent, 2026-11-24: the decider's timers
@@ -356,19 +326,6 @@ pub const HEADROOM: u16 = 0;
 pub const FLOOR_VALUE: u16 = 10;
 /// The copies the floor value's release looks at a step.
 pub const RELEASE_VISITS: u16 = 16;
-/// How many camera poses the proactive sweep keeps what the view needed
-/// (`Params::sweep_keep_poses`; Laurent, 2026-11-24: the decider's timers
-/// count camera poses, not seconds). A pose is a step: one camera handed
-/// to the decider. 300 is the five seconds this horizon was in time at
-/// the rate the viewers decide: a viewer sends its camera every frame and
-/// the geometry server steps on each (the arrivals between two frames add
-/// steps of their own), 60 a second on a 60 Hz display — the simulation's
-/// step too. Five seconds was measured (P4.1 (b)): ten kept so much of a
-/// settled headset's recent past between the watermarks that its ring
-/// could not load, and a 20° flick found ground covered eight levels up;
-/// at two and five it is covered within three, and the five-minute soak's
-/// waits are the same at 0, 2 and 5 seconds (0, 120 and 300 poses).
-pub const SWEEP_KEEP_POSES: u32 = 300;
 /// An over-need gap weighs half an under-need one.
 pub const FINER_GAP: u16 = 500;
 /// The margin between levels, ‰: 15 %, the traversal's deadband before it
@@ -376,11 +333,11 @@ pub const FINER_GAP: u16 = 500;
 /// tile's error (the flicker it cures, `refine_hysteresis`).
 pub const LEVEL_MARGIN: u16 = 150;
 
-/// The defaults: the ring before the ancestors, as the tiers were.
-const ANTICIPATION: Anticipation = Anticipation {
-    ring_permille: 500,
-    ancestor_permille: 250,
-};
+/// The reachable floor's gap, levels: how much blurrier than its need the
+/// ground a gesture no prediction saw coming uncovers may be
+/// (`docs/explorations/budget-preload-by-expected-value.md` §2.2 b, D8:
+/// `G` = 1).
+pub const REACH_GAP: u16 = 1;
 
 /// The numbers of the choice laws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -403,11 +360,6 @@ pub struct Params {
     pub speculation: Speculation,
     /// How long a re-specification blends (law 12).
     pub blend: Micros,
-    /// Anticipation's probabilities in the value band, for a preload the
-    /// traversal gives no place against the need.
-    pub anticipation: Anticipation,
-    /// The progressive score's level terms.
-    pub progressive: Progressive,
     /// The room kept free under each target, ‰: the release of the lowest
     /// scores runs every step down to `target × (1 − headroom)`, in both
     /// tiers (GPU and decoded), not only when a load needs room.
@@ -420,19 +372,14 @@ pub struct Params {
     /// copies the sweep passes over before it leaves the rest to the next
     /// step (`sweep`): the bound of a frame's proactive releases.
     pub release_visits: u16,
-    /// The horizon of the proactive sweep, camera poses (Laurent,
-    /// 2026-11-24): under the target, the sweep down to the low watermark
-    /// releases only a copy the need does not want this step and has not
-    /// wanted in the last this many poses — never what the view wants now
-    /// or wanted within the horizon, which it is the likeliest to want
-    /// again within it. A pose is a step of the decider, whatever its
-    /// time: the law reads no clock. Room for a delivery is made by
-    /// admission, under its own law; a memory signal, the way back within
-    /// the target and I2 are not bound by it.
-    pub sweep_keep_poses: u32,
-    /// The neighbourhood's radius `ρ`, tiles, when not 0: overrides the
-    /// profile's (`BudgetConfig::reach_tiles`).
-    pub rho_tiles: u16,
+    /// The reachable floor's gap `G`, levels (§2.2 b of
+    /// `docs/explorations/budget-preload-by-expected-value.md`): the
+    /// synthetic pose the host lists beyond the present view wants, around
+    /// the eye and within the fastest gesture's reach, the ground at most
+    /// `G` levels under its need. A number, read by the host that builds
+    /// the pose; a kind that does not speculate ([`SpecKind::speculates`])
+    /// lists no such pose whatever it is.
+    pub reach_gap_levels: u16,
     /// What a drape worn finer than its need weighs against one worn as
     /// much coarser, ‰ (#277's over-need deficit).
     pub finer_gap_permille: u16,
@@ -446,6 +393,9 @@ pub struct Params {
     /// is the previous pass's choice — recorded state, no clock. Read by the
     /// session's traversal (`tuile_core::traversal::Config::refine_hysteresis`).
     pub level_margin_permille: u16,
+    /// The preload envelope (`regulator`): how fast the present need's
+    /// reserve falls once it is served.
+    pub envelope: super::regulator::EnvelopeParams,
 }
 
 /// The policy of the decider: rules and numbers. See the [module
@@ -529,16 +479,14 @@ impl Specification {
                     memory_permille: 200,
                 },
                 blend: Micros::from_secs(2),
-                anticipation: ANTICIPATION,
-                progressive: PROGRESSIVE,
                 headroom_permille: HEADROOM,
                 floor_value_permille: FLOOR_VALUE,
                 release_visits: RELEASE_VISITS,
-                sweep_keep_poses: SWEEP_KEEP_POSES,
-                rho_tiles: 0,
+                reach_gap_levels: REACH_GAP,
                 finer_gap_permille: FINER_GAP,
                 compress: COMPRESS,
                 level_margin_permille: LEVEL_MARGIN,
+                envelope: super::regulator::ENVELOPE,
             },
         }
     }
@@ -587,16 +535,14 @@ impl Specification {
                     memory_permille: 0,
                 },
                 blend: Micros::ZERO,
-                anticipation: ANTICIPATION,
-                progressive: PROGRESSIVE,
                 headroom_permille: HEADROOM,
                 floor_value_permille: FLOOR_VALUE,
                 release_visits: RELEASE_VISITS,
-                sweep_keep_poses: SWEEP_KEEP_POSES,
-                rho_tiles: 0,
+                reach_gap_levels: REACH_GAP,
                 finer_gap_permille: FINER_GAP,
                 compress: COMPRESS,
                 level_margin_permille: LEVEL_MARGIN,
+                envelope: super::regulator::ENVELOPE,
             },
         }
     }
@@ -649,19 +595,14 @@ impl Specification {
                     memory_permille: 350,
                 },
                 blend: Micros::from_secs(1),
-                anticipation: Anticipation {
-                    ring_permille: 700,
-                    ancestor_permille: 250,
-                },
-                progressive: PROGRESSIVE,
                 headroom_permille: HEADROOM,
                 floor_value_permille: FLOOR_VALUE,
                 release_visits: RELEASE_VISITS,
-                sweep_keep_poses: SWEEP_KEEP_POSES,
-                rho_tiles: 0,
+                reach_gap_levels: REACH_GAP,
                 finer_gap_permille: FINER_GAP,
                 compress: COMPRESS,
                 level_margin_permille: LEVEL_MARGIN,
+                envelope: super::regulator::ENVELOPE,
             },
         }
     }
@@ -760,25 +701,10 @@ impl Specification {
             ),
             ("coarse_through", u64::from(p.coarse_through), 30),
             ("restore_remote_ms", p.restore.remote.0 / 1_000, 60_000),
-            ("p_ring", u64::from(p.anticipation.ring_permille), 1_000),
-            (
-                "p_ancestor",
-                u64::from(p.anticipation.ancestor_permille),
-                1_000,
-            ),
-            ("a0", u64::from(p.progressive.a0_permille), 1_000),
-            ("a_desc", u64::from(p.progressive.descend_permille), 1_000),
-            ("coarse_from", u64::from(p.progressive.coarse_from), 30),
-            (
-                "coarse_boost",
-                u64::from(p.progressive.coarse_boost_permille),
-                1_000,
-            ),
             ("headroom", u64::from(p.headroom_permille), 500),
             ("floor_value", u64::from(p.floor_value_permille), 1_000),
             ("release_visits", u64::from(p.release_visits), 4_096),
-            ("sweep_keep_poses", u64::from(p.sweep_keep_poses), 36_000),
-            ("rho", u64::from(p.rho_tiles), 16),
+            ("reach_gap", u64::from(p.reach_gap_levels), 8),
             ("finer_gap", u64::from(p.finer_gap_permille), 1_000),
             (
                 "compress_p",
@@ -802,6 +728,7 @@ impl Specification {
             ),
             ("compress_visits", u64::from(p.compress.visits), 4_096),
             ("level_margin", u64::from(p.level_margin_permille), 1_000),
+            ("envelope_fall", u64::from(p.envelope.fall_permille), 1_000),
         ];
         if let Some((name, ..)) = bounded.iter().find(|(_, v, max)| v > max) {
             return Err(SpecError::OutOfBounds(name));
@@ -836,10 +763,10 @@ impl Specification {
             "spec={}&margin={}&min_dwell_ms={}&horizon_ms={}&blend_ms={}\
              &speculation_slots={}&speculation_memory={}&coarse_through={}\
              &restore_decoded_ms={}&restore_stored_ms={}&restore_http_cache_ms={}\
-             &restore_remote_ms={}&p_ring={}&p_ancestor={}&a0={}&a_desc={}&headroom={}&floor_value={}\
-             &release_visits={}&rho={}&finer_gap={}&coarse_from={}&coarse_boost={}\
-             &sweep_keep_poses={}&compress_p={}&compress_decisions={}&compress_still_poses={}&compress_visits={}\
-             &compress_flight_tiles={}&level_margin={}",
+             &restore_remote_ms={}&headroom={}&floor_value={}\
+             &release_visits={}&reach_gap={}&finer_gap={}\
+             &compress_p={}&compress_decisions={}&compress_still_poses={}&compress_visits={}\
+             &compress_flight_tiles={}&level_margin={}&envelope_fall={}",
             self.kind.label(),
             p.margin_permille,
             ms(p.min_dwell),
@@ -852,24 +779,18 @@ impl Specification {
             ms(p.restore.stored),
             ms(p.restore.http_cache),
             ms(p.restore.remote),
-            p.anticipation.ring_permille,
-            p.anticipation.ancestor_permille,
-            p.progressive.a0_permille,
-            p.progressive.descend_permille,
             p.headroom_permille,
             p.floor_value_permille,
             p.release_visits,
-            p.rho_tiles,
+            p.reach_gap_levels,
             p.finer_gap_permille,
-            p.progressive.coarse_from,
-            p.progressive.coarse_boost_permille,
-            p.sweep_keep_poses,
             p.compress.probability_permille,
             p.compress.decisions,
             p.compress.still_poses,
             p.compress.visits,
             p.compress.flight_tiles,
             p.level_margin_permille,
+            p.envelope.fall_permille,
         );
         // A term's weight when all its rules share one; a term weighed
         // differently by predicate (FPV's recency) keeps its kind's rules.
@@ -921,24 +842,18 @@ impl Specification {
                 "restore_stored_ms" => p.restore.stored = millis,
                 "restore_http_cache_ms" => p.restore.http_cache = millis,
                 "restore_remote_ms" => p.restore.remote = millis,
-                "p_ring" => p.anticipation.ring_permille = n16,
-                "p_ancestor" => p.anticipation.ancestor_permille = n16,
-                "a0" => p.progressive.a0_permille = n16,
-                "a_desc" => p.progressive.descend_permille = n16,
                 "headroom" => p.headroom_permille = n16,
                 "floor_value" => p.floor_value_permille = n16,
                 "release_visits" => p.release_visits = n16,
-                "sweep_keep_poses" => p.sweep_keep_poses = n32,
-                "rho" => p.rho_tiles = n16,
+                "reach_gap" => p.reach_gap_levels = n16,
                 "finer_gap" => p.finer_gap_permille = n16,
-                "coarse_from" => p.progressive.coarse_from = n16,
-                "coarse_boost" => p.progressive.coarse_boost_permille = n16,
                 "compress_p" => p.compress.probability_permille = n16,
                 "compress_decisions" => p.compress.decisions = n16,
                 "compress_still_poses" => p.compress.still_poses = n32,
                 "compress_flight_tiles" => p.compress.flight_tiles = n16,
                 "compress_visits" => p.compress.visits = n16,
                 "level_margin" => p.level_margin_permille = n16,
+                "envelope_fall" => p.envelope.fall_permille = n16,
                 _ => match k
                     .strip_prefix("w_")
                     .and_then(|t| Term::ALL.into_iter().find(|x| term_key(*x) == t))

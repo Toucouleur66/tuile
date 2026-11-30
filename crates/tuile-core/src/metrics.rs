@@ -491,12 +491,28 @@ pub struct Metrics {
     pub presence_answers: Counter,
 
     // --- Prediction ---
-    /// Ring tiles a view ahead named (`ClientMessage::Ahead`) and drawn
+    /// Candidates a pose ahead named (`ClientMessage::Ahead`) and drawn
     /// before their predicted time was past by a second: predictions used.
     pub ahead_used: Counter,
-    /// Ring tiles a view ahead named and not drawn by then: predictions
+    /// Candidates a pose ahead named and not drawn by then: predictions
     /// unused, the prefetch they asked for wasted.
     pub ahead_unused: Counter,
+    /// What the last step asked for beyond the present view: the tiles its
+    /// predicted poses named (every pose's together, a tile counted once a
+    /// pose), and the tiles of the reachable floor
+    /// ([`crate::pose::reachable_floor`]). Beside `tiles_selected`, they say
+    /// what a preload queue is made of. And how many tiles the budget has
+    /// room to keep ahead of the view (`Budget::reach_room`): where the
+    /// reachable floor's list stops, and the gap it stops at — how many
+    /// levels under its need a pose of the envelope may find the ground,
+    /// in thousandths of a level. And how many tiles the camera can reach
+    /// at their own level (`NeedSet::reach`): what keeps its place on the
+    /// GPU once the view has left it.
+    pub ahead_tiles: Gauge,
+    pub reachable_tiles: Gauge,
+    pub reach_room_tiles: Gauge,
+    pub reach_gap_milli: Gauge,
+    pub within_reach_tiles: Gauge,
     /// The numbers predicting the views ahead, as the consumer set them
     /// (`tuile_camera::predict::PredictConfig`): their digest, how many
     /// horizons and the farthest, the decays and the coast, milliseconds
@@ -1001,6 +1017,11 @@ snapshot! {
         tiles_visited,
         tiles_culled,
         tiles_selected,
+        ahead_tiles,
+        reachable_tiles,
+        reach_room_tiles,
+        reach_gap_milli,
+        within_reach_tiles,
         gaps,
         loads_in_flight,
         meshes_in_flight,
@@ -1062,7 +1083,7 @@ pub fn publish_budget(signals: crate::budget::BudgetSignals) {
         if let Some(h) = &signals.score_held {
             let mut held = h.clone();
             // The window's tiles are not the log records'.
-            held.ring.clear();
+            held.reservoir.clear();
             q.held = Some(held);
         }
     }

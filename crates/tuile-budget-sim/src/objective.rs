@@ -10,11 +10,11 @@
 //! it, or drawn descendants partition it. A run with a hole once the floor
 //! is in scores `J = ∞`.
 
-use tuile_budget::{Decisions, Micros, Specification, TileId};
+use tuile_budget::{Decisions, LoadKind, Micros, Specification, TileId};
 use tuile_camera::predict::{MotionModel, PredictConfig};
 
 use crate::catalogue::{profile, Device, Network, Scenario, REST_SECONDS};
-use crate::server::Sim;
+use crate::server::{AheadPose, Sim};
 use crate::world::{children, has_children, parent, sight, tile, View};
 
 /// The footprint is checked at this level: tiles of a few kilometres, fine
@@ -85,6 +85,11 @@ pub struct Outcome {
     pub spec: &'static str,
     /// The specification's query, for the record.
     pub query: String,
+    /// The seed of the simulation's draws (the network's jitter and
+    /// failures).
+    pub seed: u64,
+    /// The memory the budget was retargeted to, MiB (0: the device's own).
+    pub memory_mib: u64,
     /// The catalogue's version.
     pub catalogue: u32,
     /// Steps run.
@@ -112,6 +117,115 @@ pub struct Outcome {
     pub under_tile_steps: u64,
     /// The motion model's error per horizon ([`Ahead::Model`] only).
     pub ahead_errors: Vec<HorizonError>,
+    /// The measures of the score's before/after
+    /// (`docs/explorations/budget-preload-by-expected-value.md` §7bis.9).
+    pub measures: Measures,
+}
+
+/// A measure of the machine a run was played on, not of the run: wall
+/// time. Two runs of the same inputs differ by it and are the same run, so
+/// it takes no part in their comparison.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WallClock(pub [f64; 3]);
+
+impl PartialEq for WallClock {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// What the score's before/after compares, summed over a run's steps.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Measures {
+    /// Meshes drawn, tile·steps.
+    pub drawn_tile_steps: u64,
+    /// Meshes drawn that no eye sees (no culling margin), tile·steps.
+    pub drawn_off_view_tile_steps: u64,
+    /// Loads started for a tile the present view does not list (its
+    /// drawn, blockers and ancestors): what anticipation started.
+    pub starts_beyond_present: u64,
+    /// Entries of the need beyond the present view's lists, entry·steps.
+    pub beyond_present_entry_steps: u64,
+    /// Loads cancelled as preempted once the motion had stopped.
+    pub preempted_at_rest: u64,
+    /// `decide`'s wall time, µs: median, 99th percentile, greatest.
+    pub decide_us: WallClock,
+    /// Over the second half of the rest, when the view has long stopped
+    /// moving: loads started, decoded copies released, GPU copies evicted.
+    /// Starts alone are a preload still filling its room; starts with
+    /// releases or evictions, step after step, are copies going round.
+    pub rest_tail_starts: u64,
+    pub rest_tail_releases: u64,
+    pub rest_tail_evictions: u64,
+    /// The most work one step of that half counted (`BudgetStats::work`).
+    pub rest_tail_work_max: u64,
+    /// Loads cancelled over the whole rest, by reason
+    /// ([`tuile_budget::CancelReason::ALL`]'s order: out of the need,
+    /// unanswered, preempted).
+    pub cancels_at_rest: [u64; 3],
+    /// Tiles drawn without the drape they need, tile·steps over the run.
+    pub underdraped_tile_steps: u64,
+    /// Steps a class held more on the GPU than its target.
+    pub over_target_steps: u64,
+    /// The level-of-detail scale, thousandths (1000: what the screen asks
+    /// for; more: coarser, the memory being short): the greatest of the
+    /// run, and the last step's.
+    pub scale_max_milli: u32,
+    pub scale_end_milli: u32,
+    /// Under their need at the last step: wanted tiles drawn by an
+    /// ancestor, tiles wearing a drape under the level decided, and layers
+    /// decided under the level the picture needs.
+    pub under_at_end: [u32; 3],
+    /// At the last step, GPU bytes summed over the classes: what the view
+    /// protects (drawn, in a swap, the floor), what is held, the targets.
+    pub protected_end: u64,
+    pub gpu_end: u64,
+    pub target_end: u64,
+    /// Decoded bytes held at the last step.
+    pub decoded_end: u64,
+    /// What the last step draws: meshes and the drapes they wear, each a
+    /// count and the sum of its levels (their mean level is the quotient).
+    pub drawn_end: [u64; 4],
+    /// Steps on which a tile under its need had its load ranked and not
+    /// started while a preload was in flight in its class, and the tiles
+    /// so waiting summed over those steps: the present need behind a
+    /// prediction.
+    pub needed_behind_preload_steps: u64,
+    pub needed_behind_preload_tile_steps: u64,
+    /// The slots so held, summed over the steps: per class, the lesser of
+    /// the needed loads waiting and the preloads in flight — the loads of
+    /// the present need that would have started had no preload flown.
+    pub needed_behind_preload_slot_steps: u64,
+    /// Preloads started on the network on a step that left a needed load
+    /// of their class ranked and not started: a prediction served before
+    /// the present need. A load in flight whose tile the camera has since
+    /// turned away from is not one: it started as a need.
+    pub preload_starts_over_needed: u64,
+}
+
+/// How a run is played, beyond its scenario and its axes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    /// The draw set shown is the one of `lag` steps before (see [`run`]).
+    pub lag: usize,
+    /// The views ahead sent before each step.
+    pub ahead: Ahead,
+    /// How long a scenario that ends at rest is watched still, seconds.
+    pub rest_seconds: f64,
+    /// The memory the budget is retargeted to before the first step, MiB:
+    /// a device of the same kind with another memory (`None`: its own).
+    pub memory_mib: Option<u64>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            lag: 0,
+            ahead: Ahead::Nothing,
+            rest_seconds: REST_SECONDS,
+            memory_mib: None,
+        }
+    }
 }
 
 /// Whether `t` is covered by the draw set for `views`: drawn, under a
@@ -195,20 +309,39 @@ pub fn run_ahead(
     lag: usize,
     ahead: &Ahead,
 ) -> Outcome {
+    let options = Options {
+        lag,
+        ahead: ahead.clone(),
+        ..Options::default()
+    };
+    run_with(scenario, device, network, spec, seed, &options)
+}
+
+/// [`run`], played as `options` say.
+pub fn run_with(
+    scenario: &Scenario,
+    device: Device,
+    network: Network,
+    spec: &Specification,
+    seed: u64,
+    options: &Options,
+) -> Outcome {
     let mut out = Outcome {
         scenario: scenario.name,
         device: device.label(),
         network: network.label(),
         spec: spec.kind.label(),
         query: spec.to_query(),
+        seed,
+        memory_mib: options.memory_mib.unwrap_or(0),
         catalogue: crate::catalogue::CATALOGUE_VERSION,
         ..Outcome::default()
     };
     let s = *scenario;
     let spec = spec.clone();
-    let ahead = ahead.clone();
+    let options = options.clone();
     let result =
-        std::panic::catch_unwind(move || score(&s, device, network, &spec, seed, lag, &ahead));
+        std::panic::catch_unwind(move || score(&s, device, network, &spec, seed, &options));
     match result {
         Ok(scored) => Outcome {
             scenario: out.scenario,
@@ -216,6 +349,8 @@ pub fn run_ahead(
             network: out.network,
             spec: out.spec,
             query: std::mem::take(&mut out.query),
+            seed: out.seed,
+            memory_mib: out.memory_mib,
             catalogue: out.catalogue,
             ..scored
         },
@@ -238,9 +373,9 @@ fn score(
     network: Network,
     spec: &Specification,
     seed: u64,
-    lag: usize,
-    ahead: &Ahead,
+    options: &Options,
 ) -> Outcome {
+    let (lag, ahead) = (options.lag, &options.ahead);
     let mut model = match ahead {
         Ahead::Model(c) => Some(MotionModel::new(c.clone())),
         _ => None,
@@ -256,13 +391,24 @@ fn score(
     sim.budget
         .specify(spec.clone())
         .expect("a valid specification");
+    if let Some(mib) = options.memory_mib {
+        sim.budget.retarget(tuile_budget::Bytes::mib(mib));
+    }
     let dt = sim.profile.dt;
     let end_move = Micros((scenario.seconds * 1e6) as u64);
+    let rest = Micros((options.rest_seconds.max(0.0) * 1e6) as u64);
     let end = if scenario.rests {
-        end_move.plus(Micros((REST_SECONDS * 1e6) as u64))
+        end_move.plus(rest)
     } else {
         end_move
     };
+    // The second half of the rest: what still happens once the view has
+    // long stopped.
+    let tail = end_move.plus(Micros(rest.0 / 2));
+    let queued = tuile_budget::blocked::REASONS
+        .iter()
+        .position(|r| *r == tuile_budget::blocked::Blocked::Queued)
+        .expect("a reason of the list");
     let mut o = Outcome::default();
     let phases: Vec<(&'static str, f64)> = if scenario.phases.is_empty() {
         vec![(scenario.name, f64::INFINITY)]
@@ -288,7 +434,12 @@ fn score(
             Ahead::Known(c) => c
                 .horizons_s
                 .iter()
-                .map(|tau| (path(t + tau), micros(*tau), permille(*tau, c.interrupt_s)))
+                .map(|tau| AheadPose {
+                    cam: path(t + tau),
+                    due: micros(*tau),
+                    p: permille(*tau, c.interrupt_s),
+                    sigma_rad: 0.0,
+                })
                 .collect(),
             Ahead::Model(c) => {
                 let m = model.as_mut().expect("a model");
@@ -300,11 +451,37 @@ fn score(
                 heading_unwrapped = Some((cam.heading, h));
                 m.observe_state(t, [cam.x, cam.y, cam.h.max(1.0).ln(), h, cam.pitch]);
                 let mut out = Vec::new();
-                if m.moving() {
-                    for (k, tau) in c.horizons_s.iter().enumerate() {
-                        let Some((z, _)) = m.predict_state(*tau) else {
-                            continue;
-                        };
+                let moving = m.moving();
+                let cam_of = |z: [f64; 5]| crate::world::Camera {
+                    x: z[0],
+                    y: z[1],
+                    h: z[2].exp(),
+                    heading: z[3],
+                    pitch: z[4],
+                };
+                for (k, tau) in c.horizons_s.iter().enumerate() {
+                    let Some((z, sigma)) = m.predict_state(*tau) else {
+                        continue;
+                    };
+                    let keep = permille(*tau, c.laplace_s);
+                    let h = z[2].exp().max(1.0);
+                    let angular = (sigma[3].powi(2)
+                        + sigma[4].powi(2)
+                        + (sigma[0].hypot(sigma[1]) / h).powi(2))
+                    .sqrt();
+                    // The moves a hand can start, moving or not.
+                    for (_, _, state, likely) in fan_double(m, *tau) {
+                        let w = (f64::from(keep) * likely).round().clamp(0.0, 1000.0) as u16;
+                        if w > 0 {
+                            out.push(AheadPose {
+                                cam: cam_of(state),
+                                due: micros(*tau),
+                                p: w,
+                                sigma_rad: angular,
+                            });
+                        }
+                    }
+                    if moving {
                         let predicted = crate::world::Camera {
                             x: z[0],
                             y: z[1],
@@ -323,15 +500,124 @@ fn score(
                                 (predicted.h.max(1.0) / truth.h.max(1.0)).ln().abs().exp(),
                             ]);
                         }
-                        out.push((predicted, micros(*tau), permille(*tau, c.laplace_s)));
+                        out.push(AheadPose {
+                            cam: predicted,
+                            due: micros(*tau),
+                            p: keep,
+                            sigma_rad: angular,
+                        });
                     }
                 }
                 out
             }
         };
         let views = sim.views(cam);
-        let (_, d) = sim.step(cam);
+        let (need, d) = sim.step(cam);
         o.steps += 1;
+        {
+            let m = &mut o.measures;
+            let present: std::collections::BTreeSet<TileId> = need
+                .drawn
+                .iter()
+                .chain(&need.blockers)
+                .chain(&need.ancestors)
+                .map(|(t, _)| *t)
+                .collect();
+            m.beyond_present_entry_steps +=
+                (need.len() - need.drawn.len() - need.blockers.len() - need.ancestors.len()) as u64;
+            m.starts_beyond_present += d
+                .start
+                .iter()
+                .filter(|s| !present.contains(&s.resource.tile()))
+                .count() as u64;
+            for i in &d.draw.items {
+                let t = i.mesh.tile();
+                m.drawn_tile_steps += 1;
+                if !views.iter().any(|v| sight(v, t, 0.0).visible) {
+                    m.drawn_off_view_tile_steps += 1;
+                }
+            }
+            if sim.now >= end_move {
+                m.preempted_at_rest +=
+                    u64::from(d.stats.cancels[tuile_budget::CancelReason::Preempted as usize]);
+                for (sum, n) in m.cancels_at_rest.iter_mut().zip(d.stats.cancels) {
+                    *sum += u64::from(n);
+                }
+            }
+            {
+                let st = &d.stats;
+                m.underdraped_tile_steps += u64::from(st.underdraped);
+                if tuile_budget::Class::ALL
+                    .into_iter()
+                    .any(|c| st.gpu[c] > st.target[c])
+                {
+                    m.over_target_steps += 1;
+                }
+                m.scale_max_milli = m.scale_max_milli.max(d.sse_scale_milli);
+                m.scale_end_milli = d.sse_scale_milli;
+                m.under_at_end = [
+                    st.deficit.mesh_under_tiles,
+                    st.deficit.imagery_under_tiles,
+                    st.deficit.imagery_short_layers,
+                ];
+                let total = |b: &tuile_budget::PerClass<tuile_budget::Bytes>| {
+                    b.iter().map(|(_, x)| x.0).sum::<u64>()
+                };
+                m.protected_end = total(&st.protected);
+                m.gpu_end = total(&st.gpu);
+                m.target_end = total(&st.target);
+                m.decoded_end = st.decoded.0;
+                let levels = |c: tuile_budget::Class| -> (u64, u64) {
+                    st.levels.drawn[c].iter().enumerate().fold(
+                        (0, 0),
+                        |(n, sum), (level, count)| {
+                            (
+                                n + u64::from(*count),
+                                sum + level as u64 * u64::from(*count),
+                            )
+                        },
+                    )
+                };
+                let (meshes, mesh_levels) = levels(tuile_budget::Class::TerrainMesh);
+                let (drapes, drape_levels) = levels(tuile_budget::Class::Drape);
+                m.drawn_end = [meshes, mesh_levels, drapes, drape_levels];
+            }
+            if scenario.rests && sim.now >= tail {
+                let st = &d.stats;
+                m.rest_tail_starts += u64::from(st.started_network + st.started_local);
+                m.rest_tail_releases += u64::from(st.released);
+                m.rest_tail_evictions += u64::from(st.evicted);
+                m.rest_tail_work_max = m.rest_tail_work_max.max(u64::from(st.work));
+            }
+            // The present need behind a prediction: per class, tiles under
+            // their need with a load ranked and not started, while a
+            // preload flies.
+            let lv = &d.stats.levels;
+            let mut behind = 0u64;
+            let mut waits = tuile_budget::PerClass::splat(0u32);
+            for c in tuile_budget::Class::ALL {
+                let waiting: u32 = lv.blocked[c].iter().map(|r| r[queued]).sum();
+                let preloads: u32 = lv.in_flight[c].iter().map(|k| k[1]).sum();
+                if waiting > 0 && preloads > 0 {
+                    behind += u64::from(waiting);
+                }
+                m.needed_behind_preload_slot_steps += u64::from(waiting.min(preloads));
+                waits[c] = waiting;
+            }
+            for s in &d.start {
+                let preload = sim
+                    .budget
+                    .resource(s.resource)
+                    .is_some_and(|v| LoadKind::of(v.urgency) == LoadKind::Prefetch);
+                if s.source == tuile_budget::Source::Network && preload && waits[s.class] > 0 {
+                    m.preload_starts_over_needed += 1;
+                }
+            }
+            if behind > 0 {
+                m.needed_behind_preload_steps += 1;
+                m.needed_behind_preload_tile_steps += behind;
+            }
+        }
         drawn.push_back(d.clone());
         if drawn.len() > lag + 1 {
             drawn.pop_front();
@@ -397,6 +683,14 @@ fn score(
             })
             .collect();
     }
+    {
+        let mut us: Vec<f64> = sim.decide_us.iter().map(|(_, u)| *u).collect();
+        us.sort_by(f64::total_cmp);
+        if !us.is_empty() {
+            let at = |q: f64| us[((us.len() - 1) as f64 * q).round() as usize];
+            o.measures.decide_us = WallClock([at(0.5), at(0.99), at(1.0)]);
+        }
+    }
     o.settle_seconds = settled_at.map(|at| at.since(end_move).0 as f64 / 1e6);
     o.j = if o.hole_tile_steps > 0 {
         f64::INFINITY
@@ -422,4 +716,56 @@ fn permille(tau: f64, scale: f64) -> u16 {
 /// An angle folded into `[−π, π]`.
 fn wrap_pi(a: f64) -> f64 {
     (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+}
+
+/// The moves a hand can start from the present camera, as the camera's
+/// forecast will send them (a double of `tuile_camera::predict`'s fan, until
+/// it lands): a zoom in and out, a turn and a tilt either way, a pan along
+/// the view and across it either way, each at one width `w·√τ` of its
+/// gesture, with the probability of that displacement given the motion,
+/// `N(d; drift, w²τ + σ²)` relative to its mode. In the simulation's terms
+/// (heading from +x).
+fn fan_double(m: &MotionModel, tau: f64) -> Vec<(&'static str, f64, [f64; 5], f64)> {
+    const ZOOM: f64 = 0.7;
+    const TURN: f64 = 0.5;
+    const TILT: f64 = 0.25;
+    const PAN_HEIGHTS: f64 = 0.5;
+    let (Some((mean, sigma)), Some((z0, _))) = (m.predict_state(tau), m.predict_state(0.0)) else {
+        return Vec::new();
+    };
+    let root = tau.max(0.0).sqrt();
+    let mut out = Vec::new();
+    let mut push = |label, ch: usize, dir: f64, w: f64| {
+        let var = w * w + sigma[ch] * sigma[ch];
+        let d = dir * w;
+        let p = (-(d - (mean[ch] - z0[ch])).powi(2) / (2.0 * var)).exp();
+        let mut state = mean;
+        state[ch] = z0[ch] + d;
+        state[4] = state[4].clamp(0.05, std::f64::consts::FRAC_PI_2);
+        out.push((label, w, state, p));
+    };
+    push("zoom_in", 2, -1.0, ZOOM * root);
+    push("zoom_out", 2, 1.0, ZOOM * root);
+    push("turn_left", 3, 1.0, TURN * root);
+    push("turn_right", 3, -1.0, TURN * root);
+    push("tilt_up", 4, -1.0, TILT * root);
+    push("tilt_down", 4, 1.0, TILT * root);
+    let w = PAN_HEIGHTS * z0[2].exp().max(1.0) * root;
+    let f = [z0[3].cos(), z0[3].sin()];
+    let r = [f[1], -f[0]];
+    for (label, dir) in [
+        ("pan_forward", f),
+        ("pan_back", [-f[0], -f[1]]),
+        ("pan_right", r),
+        ("pan_left", [-r[0], -r[1]]),
+    ] {
+        let drift = (mean[0] - z0[0]) * dir[0] + (mean[1] - z0[1]) * dir[1];
+        let var = w * w + (sigma[0] * dir[0]).powi(2) + (sigma[1] * dir[1]).powi(2);
+        let p = (-(w - drift).powi(2) / (2.0 * var)).exp();
+        let mut state = mean;
+        state[0] = z0[0] + w * dir[0];
+        state[1] = z0[1] + w * dir[1];
+        out.push((label, w, state, p));
+    }
+    out
 }

@@ -28,11 +28,12 @@ use super::cost::Cost;
 use super::deadline::FrameDeadline;
 use super::decisions::{Decisions, Role};
 use super::need::NeedSet;
-use super::score::DISTANCE_BANDS;
+use super::score::DUE_BANDS;
 use super::stats::{
-    CancelReason, EvictReason, LayerStats, LevelStats, GAP_BUCKETS, LATENCY_BUCKETS, LAYERS, LEVELS,
+    CancelReason, EvictReason, LayerStats, LevelStats, LoadKind, GAP_BUCKETS, LATENCY_BUCKETS,
+    LAYERS, LEVELS,
 };
-use super::tier::Presence;
+use super::tier::{Presence, Source};
 use super::types::{
     Bytes, Class, Failure, Generation, LayerId, Micros, PerClass, Policy, Pressure, ResourceId,
     Thermal, TileId,
@@ -325,11 +326,11 @@ pub fn check(s: &StepRecord<'_>, cfg: &BudgetConfig, out: &mut Violations) {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct BudgetSignals {
-    /// `bytes{class,state}`: `[drawable, in_transit]` per class.
-    pub bytes: PerClass<[u64; 2]>,
+    /// `bytes{class,state}`, by [`CopyState`] per class.
+    pub bytes: PerClass<[u64; CopyState::COUNT]>,
     /// `bytes_by_level{class,state,level}`: `bytes` split by the level the
-    /// budget files each resource at, `[drawable, in_transit]` per level.
-    pub bytes_by_level: PerClass<[[u64; 2]; LEVELS]>,
+    /// budget files each resource at, by [`CopyState`] per level.
+    pub bytes_by_level: PerClass<[[u64; CopyState::COUNT]; LEVELS]>,
     /// The levels of each class that have held bytes since the meter's
     /// start, one bit each: only these are exposed, and once exposed a level
     /// stays so (a gauge left behind would keep its last value).
@@ -357,8 +358,8 @@ pub struct BudgetSignals {
     /// exposed from a reason's first tile, and stay so.
     pub blocked_seen: PerClass<[u16; LEVELS]>,
     /// `level_events_total{class,kind,level}`, the sums of
-    /// [`Self::levels`]' counters: `[start, completion, wasted, release]`.
-    pub level_events_total: PerClass<[[u64; 4]; LEVELS]>,
+    /// [`Self::levels`]' counters, by [`LevelEvent`].
+    pub level_events_total: PerClass<[[u64; LevelEvent::COUNT]; LEVELS]>,
     /// The last step's drapes per imagery layer ([`LayerStats`]), by the
     /// layer's index and never its name: `drapes_by_layer{layer,state}`
     /// (gpu, drawn, in_flight) and `drape_bytes_by_layer{layer}`, exposed
@@ -369,9 +370,9 @@ pub struct BudgetSignals {
     /// The floor's last level (`BudgetConfig::pinned_level`): the levels
     /// up to it are protected ground.
     pub floor_level: Option<u32>,
-    /// `layer_loads_total{layer,kind}`: `[store, network, ram, completion,
-    /// failure]` — requests by source, RAM hits, completions, failures.
-    pub layer_loads_total: [[u64; 5]; LAYERS],
+    /// `layer_loads_total{layer,kind}`, by [`LayerLoad`]: requests by
+    /// source, RAM hits, completions, failures.
+    pub layer_loads_total: [[u64; LayerLoad::COUNT]; LAYERS],
     /// `decoded_bytes`.
     pub decoded_bytes: u64,
     /// `protected_bytes{class}`.
@@ -397,8 +398,8 @@ pub struct BudgetSignals {
     pub bare_items: u32,
     /// `bare_item_steps_total`.
     pub bare_item_steps_total: u64,
-    /// `drawn_tiles{role}`: exact, held, fallback.
-    pub drawn_tiles: [u32; 3],
+    /// `drawn_tiles{role}`, by [`Role`].
+    pub drawn_tiles: [u32; Role::COUNT],
     /// `eye_lost_tiles{eye}`.
     pub eye_lost_tiles: [u32; 4],
     /// `eye_bare_items{eye}`.
@@ -421,26 +422,26 @@ pub struct BudgetSignals {
     pub unconverged_micros: u64,
     /// `converge_bound_seconds`: the profile's T_conv, µs (host-set).
     pub converge_bound_micros: u64,
-    /// `flaps_total{kind}`: terrain, imagery.
-    pub flaps_total: [u64; 2],
+    /// `flaps_total{kind}`, by [`Flap`].
+    pub flaps_total: [u64; Flap::COUNT],
     /// `sse_scale`, thousandths.
     pub sse_scale_milli: u32,
     /// `pressure_level`, 0–3.
     pub pressure_level: u8,
     /// `thermal_level`, 0–3.
     pub thermal_level: u8,
-    /// `starts_total{class,source}`: `[local, network]`.
-    pub starts_total: PerClass<[u64; 2]>,
+    /// `starts_total{class,source}`, by [`Source`].
+    pub starts_total: PerClass<[u64; Source::COUNT]>,
     /// `wasted_starts_total{class}`.
     pub wasted_starts_total: PerClass<u64>,
     /// `local_waits_total`.
     pub local_waits_total: u64,
-    /// `cancels_total{reason}`: grace, timeout, preempted.
-    pub cancels_total: [u64; 3],
+    /// `cancels_total{reason}`, by [`CancelReason`].
+    pub cancels_total: [u64; CancelReason::COUNT],
     /// `completions_total`.
     pub completions_total: u64,
-    /// `failures_total{class,kind}`: `[transient, permanent]`.
-    pub failures_total: PerClass<[u64; 2]>,
+    /// `failures_total{class,kind}`, by [`Failure`].
+    pub failures_total: PerClass<[u64; Failure::COUNT]>,
     /// `stale_results_total`.
     pub stale_results_total: u64,
     /// `load_seconds`: load latency, milliseconds, the budget's buckets.
@@ -465,9 +466,8 @@ pub struct BudgetSignals {
     pub decide_work: u32,
     /// `decide_work_total`.
     pub decide_work_total: u64,
-    /// `evictions_total{class,reason}`: sweep, pressure, admission,
-    /// release_beyond.
-    pub evictions_total: PerClass<[u64; 4]>,
+    /// `evictions_total{class,reason}`, by [`Evicted`].
+    pub evictions_total: PerClass<[u64; Evicted::COUNT]>,
     /// `releases_total{class}`.
     pub releases_total: PerClass<u64>,
     /// `thrash_total`.
@@ -490,9 +490,9 @@ pub struct BudgetSignals {
     pub frame_deadline_bytes: u64,
     /// `deadline_deferrals_total`: the byte lane's deferrals.
     pub deadline_deferrals_total: u64,
-    /// `upload_deferred_total{lane}`: plan items a frame deferred, by lane
-    /// (`bytes`, `encode`).
-    pub upload_deferred_total: [u64; 2],
+    /// `upload_deferred_total{lane}`: plan items a frame deferred, by
+    /// [`UploadLane`].
+    pub upload_deferred_total: [u64; UploadLane::COUNT],
     /// `encoded_tiles_total`: imagery tiles the executor encoded.
     pub encoded_tiles_total: u64,
     /// `encode_blocks_total`: the 4×4 blocks those encodes wrote.
@@ -506,7 +506,7 @@ pub struct BudgetSignals {
     pub frame_encode_blocks: u64,
     pub frame_encode_gpu_micros: u64,
     /// The last frame's deferrals by lane: `frame_deferred{lane}`.
-    pub frame_deferred: [u32; 2],
+    pub frame_deferred: [u32; UploadLane::COUNT],
     /// The encode lane: `encode_share_blocks` (`u64::MAX` without a
     /// lane) and `encode_carry_blocks` (negative: in debt) after the last
     /// frame.
@@ -524,8 +524,8 @@ pub struct BudgetSignals {
     /// `encode_fallbacks_total{class}`: acknowledgements of an encode that
     /// fell back to the form it crossed in.
     pub encode_fallbacks_total: PerClass<u64>,
-    /// `swaps_total{kind}`: refine, coarsen, mesh_drape, layer.
-    pub swaps_total: [u64; 4],
+    /// `swaps_total{kind}`, by [`SwapKind`].
+    pub swaps_total: [u64; SwapKind::COUNT],
     /// `swap_gaps_total`: ground covered at the last step, uncovered now.
     pub swap_gaps_total: u64,
     /// `batch_steps_per_frame`.
@@ -534,22 +534,22 @@ pub struct BudgetSignals {
     pub batch_fatal_total: u64,
     /// `invariant_violations_total{invariant}`, I1 to I18.
     pub invariant_violations_total: [u64; 18],
-    /// The progressive score (`docs/explorations/budget-progressive-coarse-preload.md`
-    /// §7): `param{name}` and `need_level`, the parameters in force.
+    /// The score (`docs/explorations/budget-preload-by-expected-value.md`
+    /// §2.3): `param{name}`, the parameters in force.
     pub score_params: crate::score::ScoreParams,
-    /// `preload_by_level_distance{level,distance}`: preloads in flight
+    /// `preload_by_level_due{level,due}`: preloads in flight
     /// after the last step.
-    pub preload_by_level_distance: [[u32; DISTANCE_BANDS]; LEVELS],
-    /// `evictions_by_level_distance{level,distance}`: the last step's GPU
+    pub preload_by_level_due: [[u32; DUE_BANDS]; LEVELS],
+    /// `evictions_by_level_due{level,due}`: the last step's GPU
     /// evictions.
-    pub evictions_by_level_distance: [[u32; DISTANCE_BANDS]; LEVELS],
-    /// `released_by_level_distance{level,distance,reason}`: the last
+    pub evictions_by_level_due: [[u32; DUE_BANDS]; LEVELS],
+    /// `released_by_level_due{level,due,reason}`: the last
     /// step's releases, GPU and decoded, by reason.
-    pub released_by_level_distance: [[[u32; DISTANCE_BANDS]; LEVELS]; 3],
+    pub released_by_level_due: [[[u32; DUE_BANDS]; LEVELS]; 3],
     /// `released_total{reason}`.
     pub released_total: [u64; 3],
-    /// `score_decisions_total{level,distance,side}` and
-    /// `score_sum_total{level,distance,side,term}`: every preload started
+    /// `score_decisions_total{level,due,side}` and
+    /// `score_sum_total{level,due,side,term}`: every preload started
     /// and copy evicted since the meter's start, with its terms (sides
     /// preload and evict).
     pub score_total: crate::score::ScoreBoard,
@@ -581,20 +581,20 @@ pub struct BudgetSignals {
     /// `score_events_dropped_total`: decisions not kept in `score_events`.
     pub score_events_dropped_total: u64,
     /// The GPU-held set by score as the host last reported it
-    /// ([`BudgetMeter::set_held`]): `score_held_*{level,distance,term}`.
+    /// ([`BudgetMeter::set_held`]): `score_held_*{level,due,term}`.
     pub score_held: Option<crate::score::HeldReport>,
     /// `rejected_inputs_total`.
     pub rejected_inputs_total: u64,
-    /// `under_need_tiles{kind}`: mesh, imagery — drawn tiles under the level
-    /// the step needs (the quality deficit, `BudgetStats::deficit`).
-    pub under_need_tiles: [u32; 2],
+    /// `under_need_tiles{kind}`, by [`DeficitKind`]: drawn tiles under the
+    /// level the step needs (the quality deficit, `BudgetStats::deficit`).
+    pub under_need_tiles: [u32; DeficitKind::COUNT],
     /// `over_need_tiles{kind}`.
-    pub over_need_tiles: [u32; 2],
+    pub over_need_tiles: [u32; DeficitKind::COUNT],
     /// `deficit_levels{kind}`: the levels under need, summed.
-    pub deficit_levels: [u32; 2],
+    pub deficit_levels: [u32; DeficitKind::COUNT],
     /// `deficit_level_seconds_total{kind}`: the deficit integrated over
     /// time, level·µs — the objective's integral.
-    pub deficit_level_micros_total: [u64; 2],
+    pub deficit_level_micros_total: [u64; DeficitKind::COUNT],
     /// `under_need_still_seconds`: the views still and some tile under its
     /// need, for how long, µs (0 once none is).
     pub under_need_still_micros: u64,
@@ -612,117 +612,27 @@ pub struct BudgetSignals {
     pub disk: crate::tiers::DiskTiers,
 }
 
-/// The closed label sets of spec §16.5.
 /// The decisions [`BudgetSignals::score_events`] keeps between two
 /// publishes: the log records' rate limit.
 pub const SCORE_EVENTS_KEPT: usize = 512;
 
-pub mod labels {
-    use super::super::types::Class;
+pub mod labels;
 
-    /// A class's label.
-    pub fn class(c: Class) -> &'static str {
-        match c {
-            Class::TerrainMesh => "terrain_mesh",
-            Class::Tiles3dMesh => "tiles3d_mesh",
-            Class::Drape => "drape",
-            Class::Overlay => "overlay",
-        }
+use labels::{
+    CopyState, CopyTier, DeficitKind, Evicted, Flap, LayerLoad, LevelEvent, LevelState, SpecSource,
+    SwapKind, UploadLane,
+};
+
+/// Microseconds, in seconds.
+fn secs(us: u64) -> f64 {
+    us as f64 / 1e6
+}
+
+/// One series of `name` per class.
+fn per(out: &mut Vec<Series>, name: &'static str, p: &PerClass<u64>) {
+    for (c, v) in p.iter() {
+        out.push((name, vec![("class", labels::class(c))], v as f64));
     }
-    /// `state`.
-    pub const STATE: [&str; 2] = ["drawable", "in_transit"];
-    /// `source`.
-    pub const SOURCE: [&str; 2] = ["local", "network"];
-    /// `role`.
-    pub const ROLE: [&str; 3] = ["exact", "held", "fallback"];
-    /// `reason` of a cancel.
-    pub const CANCEL: [&str; 3] = ["grace", "timeout", "preempted"];
-    /// `reason` of an eviction.
-    pub const EVICT: [&str; 4] = ["sweep", "pressure", "admission", "release_beyond"];
-    /// `kind` of a failure.
-    pub const FAILURE: [&str; 2] = ["transient", "permanent"];
-    /// `kind` of a flap.
-    pub const FLAP: [&str; 2] = ["terrain", "imagery"];
-    /// `kind` of a deficit.
-    pub const DEFICIT: [&str; 2] = ["mesh", "imagery"];
-    /// `source` of the specification in force.
-    pub const SPEC_SOURCE: [&str; 2] = ["context", "override"];
-    /// `lane` of a deferral.
-    pub const LANE: [&str; 2] = ["bytes", "encode"];
-    /// `kind` of a swap.
-    pub const SWAP: [&str; 4] = ["refine", "coarsen", "mesh_drape", "layer"];
-    /// `eye`.
-    pub const EYE: [&str; 4] = ["0", "1", "2", "3"];
-    /// `name` of a `param`: the progressive score's parameters
-    /// (`crate::score::ScoreParams::pairs`).
-    pub const PARAM: [&str; 11] = [
-        "a0_permille",
-        "a_desc_permille",
-        "rho_tiles",
-        "margin_permille",
-        "floor_level",
-        "preload_slots_permille",
-        "need_level",
-        "headroom_permille",
-        "floor_value_permille",
-        "coarse_from",
-        "coarse_boost_permille",
-    ];
-    /// `reason` of `released_by_level_distance`.
-    pub const RELEASE: [&str; 3] = crate::score::RELEASE_REASONS;
-    /// `distance`: a band of tiles from the view's footprint.
-    pub const DISTANCE: [&str; crate::score::DISTANCE_BANDS] = crate::score::DISTANCE_BAND_LABELS;
-    /// `side` of the score.
-    pub const SIDE: [&str; 4] = ["preload", "evict", "held", "decoded"];
-    /// `term` of the score.
-    pub const TERM: [&str; 5] = crate::score::TERM_LABELS;
-    /// `le` of the loads' histograms (`crate::timings`).
-    pub const LE: [&str; super::LATENCY_BUCKETS] = crate::timings::LE;
-    /// `kind` of `waits_total`, `wait_p50_ms`, `wait_p95_ms`.
-    pub const WAIT_KIND: [&str; 3] = crate::waits::WAIT_KINDS;
-    /// `reason` of `blocked_tiles` and `blocked_oldest_seconds`.
-    pub const BLOCKED: [&str; crate::blocked::BLOCKED] = crate::blocked::BLOCKED_LABELS;
-    /// `reason` of `reloads_total`.
-    pub const RELOAD: [&str; 4] = ["headroom", "below_floor_value", "make_room", "recycled"];
-    /// `q` of `score_quantile`.
-    pub const QUANTILE: [&str; 3] = ["0.1", "0.5", "0.9"];
-    /// `tier` of `restore_cost_seconds`.
-    pub const RESTORE_TIER: [&str; 4] = crate::score::RESTORE_TIERS;
-    /// `level`, 0 to 24: a level of the budget's per-level series
-    /// (`stats::level_index`; deeper levels count in the last).
-    /// A copy's tier in `copies_by_level`.
-    pub const TIER: [&str; 2] = ["gpu", "decoded"];
-    /// The states of `tiles_by_level`, `loads_by_level` and
-    /// `drapes_by_layer`.
-    pub const LEVEL_STATE: [&str; 6] = [
-        "drawn",
-        "selected",
-        "under_need",
-        "in_flight",
-        "queued",
-        "gpu",
-    ];
-    /// An imagery layer's index (`stats::layer_index`): never its name.
-    pub const LAYER: [&str; super::LAYERS] = ["0", "1", "2", "3"];
-    /// `layer_loads_total`'s kinds, in its order.
-    pub const LAYER_LOAD: [&str; 5] = ["store", "network", "ram", "completion", "failure"];
-    /// A load's kind (`stats::prefetch_index`).
-    pub const LOAD_KIND: [&str; 2] = ["need", "prefetch"];
-    /// The per-level counters, in `level_events_total`'s order.
-    pub const LEVEL_EVENT: [&str; 4] = ["start", "completion", "wasted", "release"];
-    pub const LEVEL: [&str; super::LEVELS] = [
-        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
-        "17", "18", "19", "20", "21", "22", "23", "24",
-    ];
-    /// `gap`, −8 to 8.
-    pub const GAP: [&str; 17] = [
-        "-8", "-7", "-6", "-5", "-4", "-3", "-2", "-1", "0", "1", "2", "3", "4", "5", "6", "7", "8",
-    ];
-    /// `invariant`.
-    pub const INVARIANT: [&str; 18] = [
-        "I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10", "I11", "I12", "I13", "I14",
-        "I15", "I16", "I17", "I18",
-    ];
 }
 
 /// One exposed series: a name, its labels, its value.
@@ -753,7 +663,8 @@ impl BudgetSignals {
         self.frame_upload_micros = frames.frame_upload_micros.clone();
         self.eye_lost_tiles = frames.eye_lost_tiles;
         self.eye_bare_items = frames.eye_bare_items;
-        self.swaps_total[2] = frames.swaps_total[2];
+        let both = SwapKind::MeshDrape.index();
+        self.swaps_total[both] = frames.swaps_total[both];
     }
 
     /// Every series, as a sink exposes it: names without the prefix, labels
@@ -761,18 +672,34 @@ impl BudgetSignals {
     /// (bytes, seconds, counts). Histograms expose their count and sum.
     pub fn series(&self) -> Vec<Series> {
         let mut out: Vec<Series> = Vec::new();
-        let secs = |us: u64| us as f64 / 1e6;
-        let per = |out: &mut Vec<Series>, name, p: &PerClass<u64>| {
-            for (c, v) in p.iter() {
-                out.push((name, vec![("class", labels::class(c))], v as f64));
-            }
-        };
+        self.bytes_series(&mut out);
+        self.blocked_series(&mut out);
+        self.level_series(&mut out);
+        self.layer_series(&mut out);
+        self.limit_series(&mut out);
+        self.coverage_series(&mut out);
+        self.convergence_series(&mut out);
+        self.condition_series(&mut out);
+        self.load_series(&mut out);
+        self.work_series(&mut out);
+        self.eviction_series(&mut out);
+        self.upload_series(&mut out);
+        self.swap_series(&mut out);
+        self.fault_series(&mut out);
+        self.score_series(&mut out);
+        self.timing_series(&mut out);
+        out
+    }
+
+    /// The GPU bytes held, by class, state and level, and the evictions by
+    /// level.
+    fn bytes_series(&self, out: &mut Vec<Series>) {
         for (c, v) in self.bytes.iter() {
-            for (i, s) in labels::STATE.iter().enumerate() {
+            for s in CopyState::ALL {
                 out.push((
                     "bytes",
-                    vec![("class", labels::class(c)), ("state", s)],
-                    v[i] as f64,
+                    vec![("class", labels::class(c)), ("state", s.label())],
+                    v[s.index()] as f64,
                 ));
             }
         }
@@ -782,15 +709,15 @@ impl BudgetSignals {
                 if seen & (1 << l) == 0 {
                     continue;
                 }
-                for (i, s) in labels::STATE.iter().enumerate() {
+                for s in CopyState::ALL {
                     out.push((
                         "bytes_by_level",
                         vec![
                             ("class", labels::class(c)),
-                            ("state", s),
+                            ("state", s.label()),
                             ("level", labels::LEVEL[l]),
                         ],
-                        v[i] as f64,
+                        v[s.index()] as f64,
                     ));
                 }
             }
@@ -804,6 +731,11 @@ impl BudgetSignals {
                 ));
             }
         }
+    }
+
+    /// Why the tiles under their need wait (`crate::blocked`), by class
+    /// and level.
+    fn blocked_series(&self, out: &mut Vec<Series>) {
         let v = &self.levels;
         // Why the tiles under their need wait (`crate::blocked`).
         for c in Class::ALL {
@@ -836,6 +768,12 @@ impl BudgetSignals {
                 }
             }
         }
+    }
+
+    /// The copies, the tiles, the loads and their events, by class and
+    /// level.
+    fn level_series(&self, out: &mut Vec<Series>) {
+        let v = &self.levels;
         for c in Class::ALL {
             let seen = self.levels_seen[c];
             for l in (0..LEVELS).filter(|l| seen & (1 << l) != 0) {
@@ -845,10 +783,14 @@ impl BudgetSignals {
                     k
                 };
                 for (tier, n) in [
-                    ("gpu", v.gpu_tiles[c][l]),
-                    ("decoded", v.decoded_tiles[c][l]),
+                    (CopyTier::Gpu, v.gpu_tiles[c][l]),
+                    (CopyTier::Decoded, v.decoded_tiles[c][l]),
                 ] {
-                    out.push(("copies_by_level", at(vec![("tier", tier)]), f64::from(n)));
+                    out.push((
+                        "copies_by_level",
+                        at(vec![("tier", tier.label())]),
+                        f64::from(n),
+                    ));
                 }
                 out.push((
                     "decoded_bytes_by_level",
@@ -856,51 +798,58 @@ impl BudgetSignals {
                     v.decoded[c][l].0 as f64,
                 ));
                 for (state, n) in [
-                    ("drawn", v.drawn[c][l]),
-                    ("selected", v.selected[c][l]),
-                    ("under_need", v.under_need[c][l]),
+                    (LevelState::Drawn, v.drawn[c][l]),
+                    (LevelState::Selected, v.selected[c][l]),
+                    (LevelState::UnderNeed, v.under_need[c][l]),
                 ] {
-                    out.push(("tiles_by_level", at(vec![("state", state)]), f64::from(n)));
+                    out.push((
+                        "tiles_by_level",
+                        at(vec![("state", state.label())]),
+                        f64::from(n),
+                    ));
                 }
-                for (state, n) in [("in_flight", v.in_flight[c][l]), ("queued", v.queued[c][l])] {
-                    for (i, kind) in labels::LOAD_KIND.iter().enumerate() {
+                for (state, n) in [
+                    (LevelState::InFlight, v.in_flight[c][l]),
+                    (LevelState::Queued, v.queued[c][l]),
+                ] {
+                    for kind in LoadKind::ALL {
                         out.push((
                             "loads_by_level",
-                            at(vec![("state", state), ("kind", kind)]),
-                            f64::from(n[i]),
+                            at(vec![("state", state.label()), ("kind", kind.label())]),
+                            f64::from(n[kind.index()]),
                         ));
                     }
                 }
             }
             for (l, e) in self.level_events_total[c].iter().enumerate() {
-                for (i, kind) in labels::LEVEL_EVENT
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| e[*i] > 0)
-                {
+                for kind in LevelEvent::ALL.into_iter().filter(|k| e[k.index()] > 0) {
                     out.push((
                         "level_events_total",
                         vec![
                             ("class", labels::class(c)),
-                            ("kind", kind),
+                            ("kind", kind.label()),
                             ("level", labels::LEVEL[l]),
                         ],
-                        e[i] as f64,
+                        e[kind.index()] as f64,
                     ));
                 }
             }
         }
+    }
+
+    /// The imagery layers' drapes and loads.
+    fn layer_series(&self, out: &mut Vec<Series>) {
         let y = &self.layers;
         for i in (0..LAYERS).filter(|i| self.layers_seen & (1 << i) != 0) {
             let layer = labels::LAYER[i];
             for (state, n) in [
-                ("gpu", y.gpu_tiles[i]),
-                ("drawn", y.drawn[i]),
-                ("in_flight", y.in_flight[i]),
+                (LevelState::Gpu, y.gpu_tiles[i]),
+                (LevelState::Drawn, y.drawn[i]),
+                (LevelState::InFlight, y.in_flight[i]),
             ] {
                 out.push((
                     "drapes_by_layer",
-                    vec![("layer", layer), ("state", state)],
+                    vec![("layer", layer), ("state", state.label())],
                     f64::from(n),
                 ));
             }
@@ -909,19 +858,23 @@ impl BudgetSignals {
                 vec![("layer", layer)],
                 y.gpu_bytes[i].0 as f64,
             ));
-            for (k, kind) in labels::LAYER_LOAD.iter().enumerate() {
+            for kind in LayerLoad::ALL {
                 out.push((
                     "layer_loads_total",
-                    vec![("layer", layer), ("kind", kind)],
-                    self.layer_loads_total[i][k] as f64,
+                    vec![("layer", layer), ("kind", kind.label())],
+                    self.layer_loads_total[i][kind.index()] as f64,
                 ));
             }
         }
+    }
+
+    /// The decoded bytes, and the GPU bytes against their limits.
+    fn limit_series(&self, out: &mut Vec<Series>) {
         out.push(("decoded_bytes", vec![], self.decoded_bytes as f64));
-        per(&mut out, "protected_bytes", &self.protected_bytes);
-        per(&mut out, "target_bytes", &self.target_bytes);
-        per(&mut out, "overflow_bytes", &self.overflow_bytes);
-        per(&mut out, "hard_limit_bytes", &self.hard_limit_bytes);
+        per(out, "protected_bytes", &self.protected_bytes);
+        per(out, "target_bytes", &self.target_bytes);
+        per(out, "overflow_bytes", &self.overflow_bytes);
+        per(out, "hard_limit_bytes", &self.hard_limit_bytes);
         for (c, v) in self.over_target_micros_total.iter() {
             out.push((
                 "over_target_seconds_total",
@@ -929,6 +882,11 @@ impl BudgetSignals {
                 secs(v),
             ));
         }
+    }
+
+    /// What covers the view: the tiles lost or drawn bare, the floor, the
+    /// roles drawn, each eye and the gaps to the need.
+    fn coverage_series(&self, out: &mut Vec<Series>) {
         let plain: [(&'static str, f64); 9] = [
             ("lost_tiles", f64::from(self.lost_tiles)),
             ("lost_tile_steps_total", self.lost_tile_steps_total as f64),
@@ -946,11 +904,11 @@ impl BudgetSignals {
         if let Some(f) = self.floor_micros {
             out.push(("floor_seconds", vec![], secs(f)));
         }
-        for (i, r) in labels::ROLE.iter().enumerate() {
+        for r in Role::ALL {
             out.push((
                 "drawn_tiles",
-                vec![("role", r)],
-                f64::from(self.drawn_tiles[i]),
+                vec![("role", r.label())],
+                f64::from(self.drawn_tiles[r.index()]),
             ));
         }
         for (i, e) in labels::EYE.iter().enumerate() {
@@ -972,6 +930,11 @@ impl BudgetSignals {
                 f64::from(self.imagery_over_terrain[i]),
             ));
         }
+    }
+
+    /// How long the view takes to converge, and how far under its need
+    /// it is drawn meanwhile.
+    fn convergence_series(&self, out: &mut Vec<Series>) {
         out.push((
             "converged_seconds_count",
             vec![],
@@ -987,8 +950,9 @@ impl BudgetSignals {
             vec![],
             secs(self.converge_bound_micros),
         ));
-        for (i, k) in labels::DEFICIT.iter().enumerate() {
-            let kind = || vec![("kind", *k)];
+        for k in DeficitKind::ALL {
+            let i = k.index();
+            let kind = || vec![("kind", k.label())];
             out.push((
                 "under_need_tiles",
                 kind(),
@@ -1011,7 +975,17 @@ impl BudgetSignals {
             vec![],
             secs(self.under_need_still_micros),
         ));
-        let source = labels::SPEC_SOURCE[usize::from(self.spec_overridden)];
+    }
+
+    /// The conditions the step ran under: the specification, the detail
+    /// scale, the pressure and the thermal state — and the flaps.
+    fn condition_series(&self, out: &mut Vec<Series>) {
+        let source = if self.spec_overridden {
+            SpecSource::Override
+        } else {
+            SpecSource::Context
+        }
+        .label();
         for k in crate::spec::SpecKind::ALL {
             out.push((
                 "spec_info",
@@ -1020,8 +994,12 @@ impl BudgetSignals {
             ));
         }
         out.push(("spec_changes_total", vec![], self.spec_changes_total as f64));
-        for (i, k) in labels::FLAP.iter().enumerate() {
-            out.push(("flaps_total", vec![("kind", k)], self.flaps_total[i] as f64));
+        for k in Flap::ALL {
+            out.push((
+                "flaps_total",
+                vec![("kind", k.label())],
+                self.flaps_total[k.index()] as f64,
+            ));
         }
         out.push((
             "sse_scale",
@@ -1030,31 +1008,35 @@ impl BudgetSignals {
         ));
         out.push(("pressure_level", vec![], f64::from(self.pressure_level)));
         out.push(("thermal_level", vec![], f64::from(self.thermal_level)));
+    }
+
+    /// The loads: started, cancelled, completed, failed, in flight.
+    fn load_series(&self, out: &mut Vec<Series>) {
         for (c, v) in self.starts_total.iter() {
-            for (i, s) in labels::SOURCE.iter().enumerate() {
+            for s in Source::ALL {
                 out.push((
                     "starts_total",
-                    vec![("class", labels::class(c)), ("source", s)],
-                    v[i] as f64,
+                    vec![("class", labels::class(c)), ("source", s.label())],
+                    v[s.index()] as f64,
                 ));
             }
         }
-        per(&mut out, "wasted_starts_total", &self.wasted_starts_total);
+        per(out, "wasted_starts_total", &self.wasted_starts_total);
         out.push(("local_waits_total", vec![], self.local_waits_total as f64));
-        for (i, r) in labels::CANCEL.iter().enumerate() {
+        for r in CancelReason::ALL {
             out.push((
                 "cancels_total",
-                vec![("reason", r)],
-                self.cancels_total[i] as f64,
+                vec![("reason", r.label())],
+                self.cancels_total[r.index()] as f64,
             ));
         }
         out.push(("completions_total", vec![], self.completions_total as f64));
         for (c, v) in self.failures_total.iter() {
-            for (i, k) in labels::FAILURE.iter().enumerate() {
+            for k in Failure::ALL {
                 out.push((
                     "failures_total",
-                    vec![("class", labels::class(c)), ("kind", k)],
-                    v[i] as f64,
+                    vec![("class", labels::class(c)), ("kind", k.label())],
+                    v[k.index()] as f64,
                 ));
             }
         }
@@ -1071,15 +1053,23 @@ impl BudgetSignals {
         for (c, v) in self.in_flight.iter() {
             out.push((
                 "in_flight",
-                vec![("class", labels::class(c)), ("source", "network")],
+                vec![
+                    ("class", labels::class(c)),
+                    ("source", Source::Network.label()),
+                ],
                 f64::from(v),
             ));
         }
         out.push((
             "in_flight",
-            vec![("source", "local")],
+            vec![("source", Source::Local.label())],
             f64::from(self.local_reads),
         ));
+    }
+
+    /// The step's own work: what it tracks, what a decide costs, what it
+    /// did twice.
+    fn work_series(&self, out: &mut Vec<Series>) {
         let counts: [(&'static str, f64); 12] = [
             ("request_heap_entries", f64::from(self.request_heap_entries)),
             ("tracked_resources", f64::from(self.tracked_resources)),
@@ -1097,16 +1087,25 @@ impl BudgetSignals {
         for (n, v) in counts {
             out.push((n, vec![], v));
         }
+    }
+
+    /// The GPU copies evicted and the decoded copies released.
+    fn eviction_series(&self, out: &mut Vec<Series>) {
         for (c, v) in self.evictions_total.iter() {
-            for (i, r) in labels::EVICT.iter().enumerate() {
+            for r in Evicted::ALL {
                 out.push((
                     "evictions_total",
-                    vec![("class", labels::class(c)), ("reason", r)],
-                    v[i] as f64,
+                    vec![("class", labels::class(c)), ("reason", r.label())],
+                    v[r.index()] as f64,
                 ));
             }
         }
-        per(&mut out, "releases_total", &self.releases_total);
+        per(out, "releases_total", &self.releases_total);
+    }
+
+    /// The uploads and the encodes: what a frame takes, defers and holds
+    /// in reserve.
+    fn upload_series(&self, out: &mut Vec<Series>) {
         let more: [(&'static str, f64); 8] = [
             (
                 "network_bytes_avoided_total",
@@ -1132,11 +1131,11 @@ impl BudgetSignals {
         for (n, v) in more {
             out.push((n, vec![], v));
         }
-        for (i, l) in labels::LANE.iter().enumerate() {
+        for l in UploadLane::ALL {
             out.push((
                 "upload_deferred_total",
-                vec![("lane", l)],
-                self.upload_deferred_total[i] as f64,
+                vec![("lane", l.label())],
+                self.upload_deferred_total[l.index()] as f64,
             ));
         }
         let encodes: [(&'static str, f64); 4] = [
@@ -1154,26 +1153,22 @@ impl BudgetSignals {
         for (n, v) in encodes {
             out.push((n, vec![], v));
         }
-        per(&mut out, "uploads_total", &self.uploads_total);
-        per(&mut out, "upload_bytes_total", &self.upload_bytes_total);
+        per(out, "uploads_total", &self.uploads_total);
+        per(out, "upload_bytes_total", &self.upload_bytes_total);
         per(
-            &mut out,
+            out,
             "estimate_drift_exceeded_total",
             &self.estimate_drift_exceeded_total,
         );
-        per(
-            &mut out,
-            "encode_fallbacks_total",
-            &self.encode_fallbacks_total,
-        );
-        per(&mut out, "reserved_bytes", &self.reserved_bytes);
-        per(&mut out, "transient_bytes", &self.transient_bytes);
-        per(&mut out, "transfer_bytes", &self.transfer_bytes);
-        for (i, l) in labels::LANE.iter().enumerate() {
+        per(out, "encode_fallbacks_total", &self.encode_fallbacks_total);
+        per(out, "reserved_bytes", &self.reserved_bytes);
+        per(out, "transient_bytes", &self.transient_bytes);
+        per(out, "transfer_bytes", &self.transfer_bytes);
+        for l in UploadLane::ALL {
             out.push((
                 "frame_deferred",
-                vec![("lane", l)],
-                f64::from(self.frame_deferred[i]),
+                vec![("lane", l.label())],
+                f64::from(self.frame_deferred[l.index()]),
             ));
         }
         let lane: [(&'static str, f64); 5] = [
@@ -1201,9 +1196,22 @@ impl BudgetSignals {
             vec![],
             self.decoded_reserved_bytes as f64,
         ));
-        for (i, k) in labels::SWAP.iter().enumerate() {
-            out.push(("swaps_total", vec![("kind", k)], self.swaps_total[i] as f64));
+    }
+
+    /// The swaps completed on screen.
+    fn swap_series(&self, out: &mut Vec<Series>) {
+        for k in SwapKind::ALL {
+            out.push((
+                "swaps_total",
+                vec![("kind", k.label())],
+                self.swaps_total[k.index()] as f64,
+            ));
         }
+    }
+
+    /// What went wrong: a batch that ended, an invariant violated, an
+    /// input rejected.
+    fn fault_series(&self, out: &mut Vec<Series>) {
         out.push((
             "batch_steps_per_frame_count",
             vec![],
@@ -1222,9 +1230,6 @@ impl BudgetSignals {
             vec![],
             self.rejected_inputs_total as f64,
         ));
-        self.score_series(&mut out);
-        self.timing_series(&mut out);
-        out
     }
 
     /// The loads' times (`crate::timings`): per class and level, the three
@@ -1238,7 +1243,7 @@ impl BudgetSignals {
             &ByClassLevel,
             [&'static str; 3],
             &'static str,
-            &[&'static str; 2],
+            [&'static str; 2],
         ); 3] = [
             (
                 &t.queue,
@@ -1248,7 +1253,7 @@ impl BudgetSignals {
                     "load_queue_ms_sum",
                 ],
                 "kind",
-                &labels::LOAD_KIND,
+                LoadKind::labels(),
             ),
             (
                 &t.service,
@@ -1258,7 +1263,7 @@ impl BudgetSignals {
                     "load_service_ms_sum",
                 ],
                 "source",
-                &labels::SOURCE,
+                Source::labels(),
             ),
             (
                 &t.upload,
@@ -1268,7 +1273,7 @@ impl BudgetSignals {
                     "load_upload_ms_sum",
                 ],
                 "kind",
-                &labels::LOAD_KIND,
+                LoadKind::labels(),
             ),
         ];
         for (by, [bucket, count, sum], axis, names) in stages {
@@ -1304,17 +1309,17 @@ impl BudgetSignals {
                 }
             }
         }
-        for (k, kind) in labels::LOAD_KIND.iter().enumerate() {
+        for kind in LoadKind::ALL {
             for c in Class::ALL {
                 out.push((
                     "load_arrivals_total",
-                    vec![("class", labels::class(c)), ("kind", kind)],
-                    t.arrivals[k][c] as f64,
+                    vec![("class", labels::class(c)), ("kind", kind.label())],
+                    t.arrivals[kind.index()][c] as f64,
                 ));
                 out.push((
                     "load_aborted_total",
-                    vec![("class", labels::class(c)), ("kind", kind)],
-                    t.aborted[k][c] as f64,
+                    vec![("class", labels::class(c)), ("kind", kind.label())],
+                    t.aborted[kind.index()][c] as f64,
                 ));
             }
         }
@@ -1332,41 +1337,15 @@ impl BudgetSignals {
         }
     }
 
-    /// The progressive score's series
-    /// (`docs/explorations/budget-progressive-coarse-preload.md` §7): labels
-    /// `level`, `distance`, `side`, `term` and `name` only, never a tile.
+    /// The score's series
+    /// (`docs/explorations/budget-preload-by-expected-value.md` §2.3): labels
+    /// `level`, `due`, `side`, `term` and `name` only, never a tile.
     fn score_series(&self, out: &mut Vec<Series>) {
-        use crate::score::{Side, DISTANCE_BAND_LABELS, TERM_LABELS};
+        use crate::score::DUE_BAND_LABELS;
         for (name, v) in self.score_params.pairs() {
             out.push(("param", vec![("name", name)], v as f64));
         }
-        if let Some(n) = self.score_params.need_level {
-            out.push(("need_level", vec![], f64::from(n)));
-        }
-        // The waits, by kind (`crate::waits`).
-        for (k, kind) in crate::waits::WAIT_KINDS.iter().enumerate() {
-            for c in Class::ALL {
-                for (l, per) in self.waits.count[c].iter().enumerate() {
-                    let n = per[k];
-                    if n > 0 {
-                        out.push((
-                            "waits_total",
-                            vec![
-                                ("kind", kind),
-                                ("class", labels::class(c)),
-                                ("level", labels::LEVEL[l]),
-                            ],
-                            n as f64,
-                        ));
-                    }
-                }
-            }
-            for (q, name) in [(50, "wait_p50_ms"), (95, "wait_p95_ms")] {
-                if let Some(ms) = crate::waits::percentile_ms(&self.waits.millis[k], q) {
-                    out.push((name, vec![("kind", kind)], ms as f64));
-                }
-            }
-        }
+        self.wait_series(out);
         for (i, reason) in labels::RELOAD.iter().enumerate() {
             out.push((
                 "reloads_total",
@@ -1377,23 +1356,6 @@ impl BudgetSignals {
         if let Some(l) = self.score_lambda {
             out.push(("exchange_threshold", vec![], l as f64));
         }
-        // The score's quantiles per level and side, from the histograms:
-        // `score_quantile{side,q,level}`.
-        let qs = |out: &mut Vec<Series>, side: Side, l: usize, c: &crate::score::Cell| {
-            if let Some(q) = crate::score::quantiles(c) {
-                for (name, v) in labels::QUANTILE.iter().zip(q) {
-                    out.push((
-                        "score_quantile",
-                        vec![
-                            ("side", side.label()),
-                            ("q", name),
-                            ("level", labels::LEVEL[l]),
-                        ],
-                        v as f64,
-                    ));
-                }
-            }
-        };
         for (tier, us) in crate::score::RESTORE_TIERS
             .iter()
             .zip(self.score_params.restore_us)
@@ -1405,56 +1367,132 @@ impl BudgetSignals {
             ));
         }
         for l in 0..LEVELS {
-            for (b, band) in DISTANCE_BAND_LABELS.iter().enumerate() {
-                let at = vec![("level", labels::LEVEL[l]), ("distance", *band)];
-                let p = self.preload_by_level_distance[l][b];
-                let e = self.evictions_by_level_distance[l][b];
-                let total = |side| self.score_total.cell(l, b, side).count;
-                // A level and band is exposed from its first decision on:
-                // a gauge left behind keeps its last value.
-                if total(Side::Preload) > 0 || p > 0 {
-                    out.push(("preload_by_level_distance", at.clone(), f64::from(p)));
+            for (b, band) in DUE_BAND_LABELS.iter().enumerate() {
+                self.score_cell_series(out, l, b, band);
+            }
+        }
+        self.released_series(out);
+        for l in 0..LEVELS {
+            self.score_quantile_series(out, l);
+        }
+        out.push((
+            "score_events_dropped_total",
+            vec![],
+            self.score_events_dropped_total as f64,
+        ));
+    }
+
+    /// The waits, by kind (`crate::waits`): how many by class and level,
+    /// and their percentiles.
+    fn wait_series(&self, out: &mut Vec<Series>) {
+        for (k, kind) in crate::waits::WAIT_KINDS.iter().enumerate() {
+            for c in Class::ALL {
+                let counts = self.waits.count[c].iter().enumerate();
+                for (l, n) in counts.map(|(l, per)| (l, per[k])).filter(|x| x.1 > 0) {
+                    out.push((
+                        "waits_total",
+                        vec![
+                            ("kind", kind),
+                            ("class", labels::class(c)),
+                            ("level", labels::LEVEL[l]),
+                        ],
+                        n as f64,
+                    ));
                 }
-                if total(Side::Evict) > 0 || e > 0 {
-                    out.push(("evictions_by_level_distance", at.clone(), f64::from(e)));
-                }
-                for side in [Side::Preload, Side::Evict] {
-                    let c = self.score_total.cell(l, b, side);
-                    if c.count == 0 {
-                        continue;
-                    }
-                    let mut k = at.clone();
-                    k.push(("side", side.label()));
-                    out.push(("score_decisions_total", k.clone(), f64::from(c.count)));
-                    let r = self.score_recent.cell(l, b, side);
-                    for (t, term) in TERM_LABELS.iter().enumerate() {
-                        let mut kt = k.clone();
-                        kt.push(("term", term));
-                        out.push(("score_sum_total", kt.clone(), c.term(t).sum as f64));
-                        if r.count > 0 {
-                            out.push(("score_min", kt.clone(), r.term(t).min as f64));
-                            out.push(("score_max", kt, r.term(t).max as f64));
-                        }
-                    }
-                }
-                if let Some(h) = &self.score_held {
-                    let c = h.board.cell(l, b, Side::Held);
-                    let mut k = at.clone();
-                    k.push(("side", Side::Held.label()));
-                    out.push(("score_held_tiles", k.clone(), f64::from(c.count)));
-                    if c.count == 0 {
-                        continue;
-                    }
-                    for (t, term) in TERM_LABELS.iter().enumerate() {
-                        let mut kt = k.clone();
-                        kt.push(("term", term));
-                        out.push(("score_held_sum", kt.clone(), c.term(t).sum as f64));
-                        out.push(("score_held_min", kt.clone(), c.term(t).min as f64));
-                        out.push(("score_held_max", kt, c.term(t).max as f64));
-                    }
+            }
+            for (q, name) in [(50, "wait_p50_ms"), (95, "wait_p95_ms")] {
+                if let Some(ms) = crate::waits::percentile_ms(&self.waits.millis[k], q) {
+                    out.push((name, vec![("kind", kind)], ms as f64));
                 }
             }
         }
+    }
+
+    /// The score's series of level `l` and due band `b` (`band`): what was
+    /// preloaded and evicted there, the decisions of each side and the
+    /// tiles held.
+    fn score_cell_series(&self, out: &mut Vec<Series>, l: usize, b: usize, band: &'static str) {
+        use crate::score::Side;
+        let at = vec![("level", labels::LEVEL[l]), ("due", band)];
+        let p = self.preload_by_level_due[l][b];
+        let e = self.evictions_by_level_due[l][b];
+        let total = |side| self.score_total.cell(l, b, side).count;
+        // A level and band is exposed from its first decision on: a gauge
+        // left behind keeps its last value.
+        if total(Side::Preload) > 0 || p > 0 {
+            out.push(("preload_by_level_due", at.clone(), f64::from(p)));
+        }
+        if total(Side::Evict) > 0 || e > 0 {
+            out.push(("evictions_by_level_due", at.clone(), f64::from(e)));
+        }
+        for side in [Side::Preload, Side::Evict] {
+            self.score_decision_series(out, l, b, side, &at);
+        }
+        self.score_held_series(out, l, b, &at);
+    }
+
+    /// The decisions of `side` at level `l` and band `b`: how many, and
+    /// the sum of each of the score's terms — with its extremes over the
+    /// recent ones.
+    fn score_decision_series(
+        &self,
+        out: &mut Vec<Series>,
+        l: usize,
+        b: usize,
+        side: crate::score::Side,
+        at: &[(&'static str, &'static str)],
+    ) {
+        let c = self.score_total.cell(l, b, side);
+        if c.count == 0 {
+            return;
+        }
+        let mut k = at.to_vec();
+        k.push(("side", side.label()));
+        out.push(("score_decisions_total", k.clone(), f64::from(c.count)));
+        let r = self.score_recent.cell(l, b, side);
+        for (t, term) in crate::score::TERM_LABELS.iter().enumerate() {
+            let mut kt = k.clone();
+            kt.push(("term", term));
+            out.push(("score_sum_total", kt.clone(), c.term(t).sum as f64));
+            if r.count > 0 {
+                out.push(("score_min", kt.clone(), r.term(t).min as f64));
+                out.push(("score_max", kt, r.term(t).max as f64));
+            }
+        }
+    }
+
+    /// The tiles held at level `l` and band `b`, when the held are
+    /// scored: how many, and each of the score's terms over them.
+    fn score_held_series(
+        &self,
+        out: &mut Vec<Series>,
+        l: usize,
+        b: usize,
+        at: &[(&'static str, &'static str)],
+    ) {
+        use crate::score::Side;
+        let Some(h) = &self.score_held else {
+            return;
+        };
+        let c = h.board.cell(l, b, Side::Held);
+        let mut k = at.to_vec();
+        k.push(("side", Side::Held.label()));
+        out.push(("score_held_tiles", k.clone(), f64::from(c.count)));
+        if c.count == 0 {
+            return;
+        }
+        for (t, term) in crate::score::TERM_LABELS.iter().enumerate() {
+            let mut kt = k.clone();
+            kt.push(("term", term));
+            out.push(("score_held_sum", kt.clone(), c.term(t).sum as f64));
+            out.push(("score_held_min", kt.clone(), c.term(t).min as f64));
+            out.push(("score_held_max", kt, c.term(t).max as f64));
+        }
+    }
+
+    /// What was released, by reason — and by level and due band.
+    fn released_series(&self, out: &mut Vec<Series>) {
+        use crate::score::{Side, DUE_BAND_LABELS};
         for (i, reason) in crate::score::RELEASE_REASONS.iter().enumerate() {
             out.push((
                 "released_total",
@@ -1462,14 +1500,14 @@ impl BudgetSignals {
                 self.released_total[i] as f64,
             ));
             for l in 0..LEVELS {
-                for (b, band) in DISTANCE_BAND_LABELS.iter().enumerate() {
-                    let v = self.released_by_level_distance[i][l][b];
+                for (b, band) in DUE_BAND_LABELS.iter().enumerate() {
+                    let v = self.released_by_level_due[i][l][b];
                     if v > 0 || self.score_total.cell(l, b, Side::Evict).count > 0 {
                         out.push((
-                            "released_by_level_distance",
+                            "released_by_level_due",
                             vec![
                                 ("level", labels::LEVEL[l]),
-                                ("distance", *band),
+                                ("due", *band),
                                 ("reason", reason),
                             ],
                             f64::from(v),
@@ -1478,25 +1516,41 @@ impl BudgetSignals {
                 }
             }
         }
-        for l in 0..LEVELS {
-            let mut held = crate::score::Cell::default();
-            let (mut pre, mut ev) = (crate::score::Cell::default(), crate::score::Cell::default());
-            for b in 0..DISTANCE_BANDS {
-                if let Some(h) = &self.score_held {
-                    held.add(h.board.cell(l, b, Side::Held));
-                }
-                pre.add(self.score_recent.cell(l, b, Side::Preload));
-                ev.add(self.score_recent.cell(l, b, Side::Evict));
+    }
+
+    /// The score's quantiles at level `l`, per side, from the histograms:
+    /// `score_quantile{side,q,level}`.
+    fn score_quantile_series(&self, out: &mut Vec<Series>, l: usize) {
+        use crate::score::{Cell, Side};
+        let mut held = Cell::default();
+        let (mut pre, mut ev) = (Cell::default(), Cell::default());
+        for b in 0..DUE_BANDS {
+            if let Some(h) = &self.score_held {
+                held.add(h.board.cell(l, b, Side::Held));
             }
-            qs(out, Side::Held, l, &held);
-            qs(out, Side::Preload, l, &pre);
-            qs(out, Side::Evict, l, &ev);
+            pre.add(self.score_recent.cell(l, b, Side::Preload));
+            ev.add(self.score_recent.cell(l, b, Side::Evict));
         }
-        out.push((
-            "score_events_dropped_total",
-            vec![],
-            self.score_events_dropped_total as f64,
-        ));
+        for (side, cell) in [
+            (Side::Held, &held),
+            (Side::Preload, &pre),
+            (Side::Evict, &ev),
+        ] {
+            let Some(q) = crate::score::quantiles(cell) else {
+                continue;
+            };
+            for (name, v) in labels::QUANTILE.iter().zip(q) {
+                out.push((
+                    "score_quantile",
+                    vec![
+                        ("side", side.label()),
+                        ("q", name),
+                        ("level", labels::LEVEL[l]),
+                    ],
+                    v as f64,
+                ));
+            }
+        }
     }
 }
 
@@ -1652,16 +1706,17 @@ impl BudgetMeter {
     }
 }
 
-impl BudgetObserver for BudgetMeter {
-    fn step(&mut self, r: &StepRecord<'_>) {
+impl BudgetMeter {
+    /// The progressive score: one source, the step's records.
+    fn take_scores(&mut self, r: &StepRecord<'_>) {
         let d = r.decisions;
         let st = &d.stats;
         let s = &mut self.s;
         // The progressive score: one source, the step's records.
         s.score_params = st.score.params;
-        s.preload_by_level_distance = st.score.preload_in_flight;
-        s.evictions_by_level_distance = st.score.evictions;
-        s.released_by_level_distance = st.score.released;
+        s.preload_by_level_due = st.score.preload_in_flight;
+        s.evictions_by_level_due = st.score.evictions;
+        s.released_by_level_due = st.score.released;
         for (i, r) in st.score.released.iter().enumerate() {
             s.released_total[i] += r.iter().flatten().map(|v| u64::from(*v)).sum::<u64>();
         }
@@ -1676,6 +1731,7 @@ impl BudgetObserver for BudgetMeter {
                         | crate::score::Reason::Fit
                         | crate::score::Reason::Admission
                         | crate::score::Reason::Swap
+                        | crate::score::Reason::Envelope
                 )
         }) {
             s.score_lambda = Some(
@@ -1690,13 +1746,20 @@ impl BudgetObserver for BudgetMeter {
                 s.score_events_dropped_total += 1;
             }
         }
-        let start = *self.start.get_or_insert(r.now);
-        let dt = self.last_now.map_or(0, |l| r.now.since(l).0);
-        self.last_now = Some(r.now);
+    }
+
+    /// The bytes each class holds against its limits, and what the step
+    /// started, failed, evicted and released of it.
+    fn take_memory(&mut self, r: &StepRecord<'_>, dt: u64) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         // Memory.
         for c in Class::ALL {
             let transit = st.transit[c].0;
-            s.bytes[c] = [st.gpu[c].0.saturating_sub(transit), transit];
+            s.bytes[c] = CopyState::ALL.map(|state| match state {
+                CopyState::Drawable => st.gpu[c].0.saturating_sub(transit),
+                CopyState::InTransit => transit,
+            });
             s.protected_bytes[c] = st.protected[c].0;
             s.target_bytes[c] = st.target[c].0;
             s.overflow_bytes[c] = st.overflow[c].0;
@@ -1704,30 +1767,36 @@ impl BudgetObserver for BudgetMeter {
             if st.gpu[c] > st.target[c] {
                 s.over_target_micros_total[c] += dt;
             }
-            for i in 0..2 {
+            for i in Source::ALL.map(Source::index) {
                 s.starts_total[c][i] += u64::from(st.starts[c][i]);
+            }
+            for i in Failure::ALL.map(Failure::index) {
                 s.failures_total[c][i] += u64::from(st.failures[c][i]);
             }
             s.wasted_starts_total[c] += u64::from(st.wasted_starts[c]);
-            for i in 0..3 {
-                s.evictions_total[c][i] += u64::from(st.evictions[c][i]);
+            for r in EvictReason::ALL {
+                s.evictions_total[c][Evicted::from(r).index()] +=
+                    u64::from(st.evictions[c][r.index()]);
             }
             s.releases_total[c] += u64::from(st.releases[c]);
             for l in 0..LEVELS {
                 let (drawable, transit) =
                     (st.drawable_by_level[c][l].0, st.transit_by_level[c][l].0);
-                s.bytes_by_level[c][l] = [drawable, transit];
+                s.bytes_by_level[c][l] = CopyState::ALL.map(|state| match state {
+                    CopyState::Drawable => drawable,
+                    CopyState::InTransit => transit,
+                });
                 if drawable != 0 || transit != 0 {
                     s.bytes_levels[c] |= 1 << l;
                 }
                 s.evictions_by_level_total[c][l] += u64::from(st.evictions_by_level[c][l]);
                 let v = &st.levels;
-                let events = [
-                    v.starts[c][l],
-                    v.completions[c][l],
-                    v.wasted[c][l],
-                    v.releases[c][l],
-                ];
+                let events = LevelEvent::ALL.map(|e| match e {
+                    LevelEvent::Start => v.starts[c][l],
+                    LevelEvent::Completion => v.completions[c][l],
+                    LevelEvent::Wasted => v.wasted[c][l],
+                    LevelEvent::Release => v.releases[c][l],
+                });
                 for (t, n) in s.level_events_total[c][l].iter_mut().zip(events) {
                     *t += u64::from(n);
                 }
@@ -1746,6 +1815,13 @@ impl BudgetObserver for BudgetMeter {
             s.transient_bytes[c] = st.transient[c].0;
             s.transfer_bytes[c] = st.transfer[c].0;
         }
+    }
+
+    /// The step's levels, and the reasons a tile under its need waited for
+    /// that were seen.
+    fn take_levels(&mut self, r: &StepRecord<'_>) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         s.levels = st.levels;
         for c in Class::ALL {
             for (l, seen) in s.blocked_seen[c].iter_mut().enumerate() {
@@ -1756,23 +1832,40 @@ impl BudgetObserver for BudgetMeter {
                 }
             }
         }
+    }
+
+    /// The imagery layers' drapes and loads.
+    fn take_layers(&mut self, r: &StepRecord<'_>) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         let y = &st.layers;
         s.layers = *y;
         for i in 0..LAYERS {
-            let events = [
-                y.requests[i][0],
-                y.requests[i][1],
-                y.ram_hits[i],
-                y.completions[i],
-                y.failures[i],
-            ];
+            let events = LayerLoad::ALL.map(|e| match e {
+                LayerLoad::Store => y.requests[i][Source::Local.index()],
+                LayerLoad::Network => y.requests[i][Source::Network.index()],
+                LayerLoad::Ram => y.ram_hits[i],
+                LayerLoad::Completion => y.completions[i],
+                LayerLoad::Failure => y.failures[i],
+            });
             for (t, n) in s.layer_loads_total[i].iter_mut().zip(events) {
                 *t += u64::from(n);
             }
-            if y.gpu_tiles[i] != 0 || y.drawn[i] != 0 || y.in_flight[i] != 0 || events != [0; 5] {
+            if y.gpu_tiles[i] != 0
+                || y.drawn[i] != 0
+                || y.in_flight[i] != 0
+                || events != [0; LayerLoad::COUNT]
+            {
                 s.layers_seen |= 1 << i;
             }
         }
+    }
+
+    /// What is in flight and decoded, and what covers the view: the floor,
+    /// the tiles lost or drawn bare, the roles drawn.
+    fn take_coverage(&mut self, r: &StepRecord<'_>, start: Micros) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         s.in_flight = st.in_flight;
         s.local_reads = st.local_reads;
         s.decoded_bytes = st.decoded.0;
@@ -1785,8 +1878,18 @@ impl BudgetObserver for BudgetMeter {
         s.lost_tile_steps_total += u64::from(s.lost_tiles);
         s.bare_items = st.bare;
         s.bare_item_steps_total += u64::from(st.bare);
-        s.drawn_tiles = [st.exact, st.held, st.fallback];
+        s.drawn_tiles = Role::ALL.map(|role| match role {
+            Role::Exact => st.exact,
+            Role::Held => st.held,
+            Role::Fallback => st.fallback,
+        });
         s.fallback_depth_max = s.fallback_depth_max.max(st.fallback_depth_max);
+    }
+
+    /// The host's settings the step recorded: a reservation, a
+    /// specification.
+    fn take_settings(&mut self, r: &StepRecord<'_>) {
+        let s = &mut self.s;
         for e in r.events {
             // The reservation in force, as the budget now takes it off the
             // limits: a switch of the consumer's encoder is seen here.
@@ -1799,16 +1902,29 @@ impl BudgetObserver for BudgetMeter {
                 s.spec_changes_total += 1;
             }
         }
+    }
+
+    /// How far under its need the view is drawn, and for how long.
+    fn take_deficit(&mut self, r: &StepRecord<'_>, dt: u64) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         s.underdraped_tiles = st.underdraped;
         s.imagery_over_terrain = st.imagery_over_terrain;
         let q = &st.deficit;
-        s.under_need_tiles = [q.mesh_under_tiles, q.imagery_under()];
-        s.over_need_tiles = [q.mesh_over_tiles, q.imagery_over_tiles];
-        s.deficit_levels = [
-            q.mesh_under_levels,
-            q.imagery_under_levels
-                .saturating_add(q.imagery_short_levels),
-        ];
+        for k in DeficitKind::ALL {
+            let (under, over, levels) = match k {
+                DeficitKind::Mesh => (q.mesh_under_tiles, q.mesh_over_tiles, q.mesh_under_levels),
+                DeficitKind::Imagery => (
+                    q.imagery_under(),
+                    q.imagery_over_tiles,
+                    q.imagery_under_levels
+                        .saturating_add(q.imagery_short_levels),
+                ),
+            };
+            s.under_need_tiles[k.index()] = under;
+            s.over_need_tiles[k.index()] = over;
+            s.deficit_levels[k.index()] = levels;
+        }
         for (t, l) in s
             .deficit_level_micros_total
             .iter_mut()
@@ -1821,6 +1937,14 @@ impl BudgetObserver for BudgetMeter {
         } else {
             s.under_need_still_micros.saturating_add(dt)
         };
+    }
+
+    /// The convergence, timed from the views going still, and the
+    /// conditions the step ran under.
+    fn take_convergence(&mut self, r: &StepRecord<'_>) {
+        let d = r.decisions;
+        let st = &d.stats;
+        let s = &mut self.s;
         // Convergence, from the views going still.
         s.converged = st.converged;
         if r.views_changed {
@@ -1843,12 +1967,19 @@ impl BudgetObserver for BudgetMeter {
         s.sse_scale_milli = d.sse_scale_milli;
         s.pressure_level = r.pressure as u8;
         s.thermal_level = r.thermal as u8;
+    }
+
+    /// The step's work: the loads cancelled and completed, what a decide
+    /// cost, what it did twice.
+    fn take_work(&mut self, r: &StepRecord<'_>) {
+        let d = r.decisions;
+        let st = &d.stats;
+        let s = &mut self.s;
         // Work.
         s.local_waits_total += u64::from(st.local_waits);
-        for (i, n) in st.cancels.iter().enumerate() {
-            s.cancels_total[i] += u64::from(*n);
+        for r in CancelReason::ALL {
+            s.cancels_total[r.index()] += u64::from(st.cancels[r.index()]);
         }
-        let _ = (CancelReason::ALL, EvictReason::ALL);
         s.completions_total += u64::from(st.completed);
         s.stale_results_total += u64::from(st.stale);
         for (i, n) in st.latency_ms.iter().enumerate() {
@@ -1873,9 +2004,16 @@ impl BudgetObserver for BudgetMeter {
             if let BudgetEvent::ReleaseBeyond(_, n) = e {
                 // Batch drops between frames: their class is not recorded,
                 // so they count under the terrain mesh's release_beyond.
-                s.evictions_total[Class::TerrainMesh][3] += u64::from(*n);
+                s.evictions_total[Class::TerrainMesh][Evicted::ReleaseBeyond.index()] +=
+                    u64::from(*n);
             }
         }
+    }
+
+    /// A batch's steps per frame, and its end.
+    fn take_batch(&mut self, r: &StepRecord<'_>) {
+        let d = r.decisions;
+        let s = &mut self.s;
         // Batch.
         if self.cfg_policy == Some(Policy::Batch) {
             self.batch_steps += 1;
@@ -1887,9 +2025,13 @@ impl BudgetObserver for BudgetMeter {
                 s.batch_fatal_total += 1;
             }
         }
-        // Flaps (I4): a tile's second level change within 10 s, still.
-        let mut x = std::mem::take(&mut self.scratch);
-        Self::read_need(&mut x, r.need);
+    }
+
+    /// Flaps (I4): a tile's second level change within the flap window,
+    /// the views still.
+    fn take_flaps(&mut self, r: &StepRecord<'_>, x: &mut MeterScratch) {
+        let d = r.decisions;
+        let s = &mut self.s;
         if r.views_changed {
             self.shown.clear();
         } else {
@@ -1907,7 +2049,7 @@ impl BudgetObserver for BudgetMeter {
                     });
                     if e.mesh != mesh {
                         if e.mesh_changed.is_some_and(|c| r.now.since(c) < FLAP_WINDOW) {
-                            s.flaps_total[0] += 1;
+                            s.flaps_total[Flap::Terrain.index()] += 1;
                         }
                         e.mesh = mesh;
                         e.mesh_changed = Some(r.now);
@@ -1916,7 +2058,7 @@ impl BudgetObserver for BudgetMeter {
                         if e.drape_changed
                             .is_some_and(|c| r.now.since(c) < FLAP_WINDOW)
                         {
-                            s.flaps_total[1] += 1;
+                            s.flaps_total[Flap::Imagery.index()] += 1;
                         }
                         e.drape = drape;
                         e.drape_changed = Some(r.now);
@@ -1929,6 +2071,11 @@ impl BudgetObserver for BudgetMeter {
             let wanted = &x.wanted;
             self.shown.retain(|t, _| wanted.binary_search(t).is_ok());
         }
+    }
+
+    /// What the step draws and serves, by tile: the items are sorted by
+    /// mesh, so by tile.
+    fn read_draw(x: &mut MeterScratch, d: &Decisions) {
         // Swaps and gaps (I9). Items are sorted by mesh, so by tile.
         x.drawn.clear();
         x.drawn
@@ -1938,6 +2085,13 @@ impl BudgetObserver for BudgetMeter {
             .extend(d.draw.items.iter().flat_map(|i| i.serves.iter().copied()));
         x.served.sort_unstable();
         x.served.dedup();
+    }
+
+    /// The waits — the draw ends them, the need opens them — and the
+    /// loads' times.
+    fn take_waits(&mut self, r: &StepRecord<'_>, dt: u64, x: &MeterScratch) {
+        let d = r.decisions;
+        let s = &mut self.s;
         // The waits: the draw ends them, the need opens them.
         s.waits_recent_micros += dt;
         self.waits.step(
@@ -1949,6 +2103,11 @@ impl BudgetObserver for BudgetMeter {
             &mut s.waits_recent,
         );
         self.timing.step(r.now, r.events, d, &mut s.timings);
+    }
+
+    /// The swaps completed (I9): a refinement, a coarsening.
+    fn take_swaps(&mut self, x: &mut MeterScratch) {
+        let s = &mut self.s;
         let drawn = &x.drawn;
         let parents = &x.parents;
         x.swapped.clear();
@@ -1965,7 +2124,7 @@ impl BudgetObserver for BudgetMeter {
         }
         x.swapped.sort_unstable();
         x.swapped.dedup();
-        s.swaps_total[0] += x.swapped.len() as u64;
+        s.swaps_total[SwapKind::Refine.index()] += x.swapped.len() as u64;
         x.swapped.clear();
         for (t, role) in &self.drawn_last {
             // A finer tile drawn last step (as itself, or held), gone now
@@ -1981,7 +2140,13 @@ impl BudgetObserver for BudgetMeter {
         }
         x.swapped.sort_unstable();
         x.swapped.dedup();
-        s.swaps_total[1] += x.swapped.len() as u64;
+        s.swaps_total[SwapKind::Coarsen.index()] += x.swapped.len() as u64;
+    }
+
+    /// The drawn tiles whose set of layers changed.
+    fn take_layer_swaps(&mut self, r: &StepRecord<'_>, x: &mut MeterScratch) {
+        let d = r.decisions;
+        let s = &mut self.s;
         // The rows of a tile, sorted and distinct, are the set of layers it
         // wears.
         x.worn_layers.clear();
@@ -1998,9 +2163,16 @@ impl BudgetObserver for BudgetMeter {
             let layers = run_of(&x.worn_layers, &t);
             let was = run_of(&self.worn_layers_last, &t);
             if !was.is_empty() && !layers.is_empty() && was != layers {
-                s.swaps_total[3] += 1;
+                s.swaps_total[SwapKind::Layer.index()] += 1;
             }
         }
+    }
+
+    /// The gaps (I9): a tile served last step, wanted still, served by
+    /// nothing now.
+    fn take_gaps(&mut self, r: &StepRecord<'_>, x: &MeterScratch) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         if st.floor_in {
             let gaps = r
                 .need
@@ -2012,6 +2184,34 @@ impl BudgetObserver for BudgetMeter {
                 .count();
             s.swap_gaps_total += gaps as u64;
         }
+    }
+}
+
+impl BudgetObserver for BudgetMeter {
+    fn step(&mut self, r: &StepRecord<'_>) {
+        let d = r.decisions;
+        self.take_scores(r);
+        let start = *self.start.get_or_insert(r.now);
+        let dt = self.last_now.map_or(0, |l| r.now.since(l).0);
+        self.last_now = Some(r.now);
+        self.take_memory(r, dt);
+        self.take_levels(r);
+        self.take_layers(r);
+        self.take_coverage(r, start);
+        self.take_settings(r);
+        self.take_deficit(r, dt);
+        self.take_convergence(r);
+        self.take_work(r);
+        self.take_batch(r);
+        // Flaps (I4): a tile's second level change within 10 s, still.
+        let mut x = std::mem::take(&mut self.scratch);
+        Self::read_need(&mut x, r.need);
+        self.take_flaps(r, &mut x);
+        Self::read_draw(&mut x, d);
+        self.take_waits(r, dt, &x);
+        self.take_swaps(&mut x);
+        self.take_layer_swaps(r, &mut x);
+        self.take_gaps(r, &x);
         std::mem::swap(&mut self.drawn_last, &mut x.drawn);
         std::mem::swap(&mut self.served_last, &mut x.served);
         std::mem::swap(&mut self.worn_layers_last, &mut x.worn_layers);
@@ -2050,12 +2250,17 @@ impl BudgetObserver for BudgetMeter {
                 }
             }
         }
-        s.swaps_total[2] += meshes.intersection(&drapes).count() as u64;
+        s.swaps_total[SwapKind::MeshDrape.index()] += meshes.intersection(&drapes).count() as u64;
         s.frame_upload_bytes.record(bytes);
         s.frame_deadline_bytes = f.deadline.bytes.0;
         s.deadline_deferrals_total += u64::from(f.deferred);
-        s.upload_deferred_total[0] += u64::from(f.deferred);
-        s.upload_deferred_total[1] += u64::from(f.deferred_encode);
+        let deferred = UploadLane::ALL.map(|lane| match lane {
+            UploadLane::Bytes => f.deferred,
+            UploadLane::Encode => f.deferred_encode,
+        });
+        for lane in UploadLane::ALL.map(UploadLane::index) {
+            s.upload_deferred_total[lane] += u64::from(deferred[lane]);
+        }
         s.encoded_tiles_total += u64::from(f.encoded_tiles);
         s.encode_blocks_total += f.encode_blocks;
         if f.encode_blocks > 0 {
@@ -2064,7 +2269,7 @@ impl BudgetObserver for BudgetMeter {
         s.frame_encoded_tiles = f.encoded_tiles;
         s.frame_encode_blocks = f.encode_blocks;
         s.frame_encode_gpu_micros = f.encode_gpu.0;
-        s.frame_deferred = [f.deferred, f.deferred_encode];
+        s.frame_deferred = deferred;
         s.encode_share_blocks = f.encode_share;
         s.encode_carry_blocks = f.encode_carry;
         s.frame_upload_micros.record(f.upload_wall.0);

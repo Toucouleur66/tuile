@@ -9230,7 +9230,9 @@ name = "tuile-camera"
 version = "0.18.0"
 dependencies = [
  "biquad",
+ "criterion",
  "glam 0.33.2",
+ "libm",
  "nalgebra",
  "tuile-core",
 ]
@@ -9431,6 +9433,21 @@ dependencies = [
  "tuile-terrain",
  "tuile-tile-server",
  "wgpu",
+]
+
+[[package]]
+name = "tuile-forecast-bench"
+version = "0.18.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "glam 0.33.2",
+ "mcap",
+ "parquet",
+ "serde_json",
+ "tuile-camera",
+ "tuile-core",
+ "tuile-terrain",
 ]
 
 [[package]]
@@ -9652,12 +9669,15 @@ dependencies = [
  "glam 0.33.2",
  "image",
  "parquet",
+ "pollster",
  "tempfile",
  "tuile-atmosphere",
  "tuile-camera",
  "tuile-core",
  "tuile-film-native",
  "tuile-tape",
+ "tuile-wgpu",
+ "wgpu",
 ]
 
 [[package]]

@@ -198,6 +198,9 @@ fn layer(dst: vec4f, tex: texture_2d<f32>, uv: vec2f, slot: u32) -> vec4f {
         uv,
         imagery.layers[2u * slot],
         imagery.layers[2u * slot + 1u],
+        // The slot's crossfade weight: 1 but for a drape fading in over
+        // the one it replaces (`tuile_core::raster::opacity_table`).
+        imagery.fade[slot / 4u][slot % 4u],
     );
 }
 
@@ -334,7 +337,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // lit and hazed results of two passes gives the same answer as lighting and
     // hazing the blended colour once.
     let opacity = max(first * albedo.a, saturate(layers));
-    albedo = vec4f(ground.rgb, opacity);
+    // A later pass mixed its layers over nothing, so its colour is weighted
+    // by what of them covered the fragment: where that is a part — a drape
+    // fading in, alone in its pass — the colour is the layer's own once
+    // divided by it, and the blend over the pass beneath takes the part as
+    // its alpha. A whole layer, or the first pass, divides by one: the
+    // colour as it was, bit for bit.
+    let part = first < 0.5 && layers > 0.0 && layers < 1.0;
+    albedo = vec4f(ground.rgb / select(1.0, layers, part), opacity);
 
     var n = normalize(in.normal);
     // `KHR_materials_unlit`: the colour already carries its light — a

@@ -19,13 +19,13 @@
 //! picture to the next, and never through a frame with a hole.
 
 use crate::context::GpuContext;
-use crate::prepare::{Levels, PreparedDrape, PreparedTile};
+use crate::prepare::{Fade, Levels, PreparedDrape, PreparedTile, Worn};
 use glam::DVec3;
 use std::collections::{BTreeMap, HashMap};
 use std::task::{Context, Poll};
 use tuile_core::budget::{
     Bytes, Class, DrawSet, EncodeBucket, EyeCoverage, FrameDeadline, FrameRecord, Generation,
-    LayerId, PerClass, ResourceId, Role, UploadPlan,
+    LayerId, Micros, PerClass, ResourceId, Role, UploadPlan,
 };
 use tuile_core::protocol::{
     Ancestry, ClientMessage, GeometryStream, Priming, ResourceContent, ServerMessage,
@@ -255,6 +255,15 @@ pub struct ContentPump {
     revision: u64,
     /// The revision the tiles were last stitched at: see [`Self::restitch`].
     stitched_at: Option<u64>,
+    /// The host's time ([`Self::set_time`]): what the imagery crossfade's
+    /// weights are a function of.
+    now: Micros,
+    /// When each drape fading in over another was first drawn on top, by
+    /// the mesh it is worn on and its layer: the crossfade's start, in the
+    /// host's time.
+    fade_starts: BTreeMap<(TileId, LayerId, ResourceId), Micros>,
+    /// The tiles the last resolve drew with a drape still fading in.
+    fading: usize,
 }
 
 /// Frames a tile takes to slide to its new edge when what is drawn beside it
@@ -314,7 +323,36 @@ impl ContentPump {
             dropped: Vec::new(),
             revision: 0,
             stitched_at: None,
+            now: Micros::ZERO,
+            fade_starts: BTreeMap::new(),
+            fading: 0,
         }
+    }
+
+    /// The host's time for this frame, from an origin of its choosing: its
+    /// frame time when interactive; a film's or a headless run's own time —
+    /// the frame's index over its rate — so that the same frames draw the
+    /// same pictures. The imagery crossfade is a function of it and of
+    /// nothing else (`docs/explorations/imagery-crossfade.md`): a host that
+    /// does not move it holds every fade where it is. Called once a frame,
+    /// before [`Self::resolve`]; while a fade runs, a new time is a new
+    /// [`Self::revision`].
+    pub fn set_time(&mut self, now: Micros) {
+        if now != self.now && self.fading > 0 {
+            self.changed();
+        }
+        self.now = now;
+    }
+
+    /// The host's time, as last set ([`Self::set_time`]).
+    pub fn time(&self) -> Micros {
+        self.now
+    }
+
+    /// The tiles the last [`Self::resolve`] drew with a drape still fading
+    /// in over the one it replaces.
+    pub fn fading(&self) -> usize {
+        self.fading
     }
 
     /// A count that moves whenever what [`Self::resolve`] would draw may
@@ -1191,6 +1229,14 @@ impl ContentPump {
         let mut covering: Vec<TileId> = Vec::new();
         let mut covering_fallback: Vec<TileId> = Vec::new();
         let mut dressed: std::collections::HashSet<TileId> = std::collections::HashSet::new();
+        // The crossfade's clock this frame, the starts it read, and the
+        // tiles still fading.
+        let fade = Fade {
+            now: self.now,
+            duration: self.draw.fade,
+        };
+        let mut fade_seen: Vec<(TileId, LayerId, ResourceId)> = Vec::new();
+        let mut fading = 0;
         for item in &self.draw.items {
             let tile = item.mesh.tile();
             if self.hidden_sources & (1 << (tile.tag() & 15)) != 0 {
@@ -1204,12 +1250,39 @@ impl ContentPump {
                 counts.lost += item.serves.len().max(1);
                 continue;
             };
-            let mut wear: Vec<(ResourceId, &PreparedDrape, tuile_core::budget::UvTransform)> =
-                Vec::with_capacity(item.drapes.len());
+            // Each layer's stack, bottom first: the drapes still under the
+            // one worn, then it. The lowest the pump holds is drawn opaque —
+            // a stack that lost its bottom still covers the tile — and each
+            // over it fades in from the frame it was first drawn on top.
+            let mut wear: Vec<Worn<'_>> = Vec::with_capacity(item.drapes.len());
             for choice in &item.drapes {
-                match self.drapes.get(&choice.resource) {
-                    Some(drape) => wear.push((choice.resource, drape, choice.uv)),
-                    None => counts.bare += 1,
+                let mut bottom = true;
+                let stack = self
+                    .draw
+                    .under(item.mesh, choice.layer)
+                    .map(|u| (u.resource, u.uv))
+                    .chain(std::iter::once((choice.resource, choice.uv)));
+                for (resource, uv) in stack {
+                    let Some(drape) = self.drapes.get(&resource) else {
+                        continue;
+                    };
+                    let fading_since = if bottom {
+                        None
+                    } else {
+                        let key = (tile, choice.layer, resource);
+                        fade_seen.push(key);
+                        Some(*self.fade_starts.entry(key).or_insert(self.now))
+                    };
+                    bottom = false;
+                    wear.push(Worn {
+                        resource,
+                        drape,
+                        uv,
+                        fading_since,
+                    });
+                }
+                if !self.drapes.contains_key(&choice.resource) {
+                    counts.bare += 1;
                 }
             }
             let level = self.ancestry.get(&tile).map_or(0, |a| a.level);
@@ -1231,7 +1304,10 @@ impl ContentPump {
                 },
                 capped: base.map_or(0, |c| c.capped),
             };
-            mesh.dress_in(gpu, &wear, levels);
+            mesh.dress_fading_in(gpu, &wear, fade, levels);
+            if mesh.fade_to(gpu, fade) {
+                fading += 1;
+            }
             counts.count_levels(levels);
             dressed.insert(tile);
             let (exact, fallback) = if covers {
@@ -1263,6 +1339,14 @@ impl ContentPump {
                 }
             }
         }
+        // A start no stack reads any more is over: the drape is the
+        // bottom of its stack now, or out of it.
+        if !self.fade_starts.is_empty() {
+            fade_seen.sort_unstable();
+            self.fade_starts
+                .retain(|k, _| fade_seen.binary_search(k).is_ok());
+        }
+        self.fading = fading;
         // A tile both drawn as itself and standing in for another is real
         // geometry: it is not demoted to the backdrop pass.
         fallback.retain(|t| !exact.contains(t));

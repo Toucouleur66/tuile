@@ -260,11 +260,11 @@ pub fn describe() {
     describe_counter!("tuile_tiles_evicted", "Tiles the budget reclaimed.");
     describe_counter!(
         "tuile_ahead_used",
-        "Ring tiles a view ahead named, drawn in time: predictions used."
+        "Candidates a pose ahead named, drawn in time: predictions used."
     );
     describe_counter!(
         "tuile_ahead_unused",
-        "Ring tiles a view ahead named, not drawn in time: predictions unused."
+        "Candidates a pose ahead named, not drawn in time: predictions unused."
     );
     describe_counter!(
         "tuile_tiles_without_imagery",
@@ -347,6 +347,26 @@ pub fn describe() {
     );
     describe_gauge!("tuile_tiles_culled", "Nodes no view could see.");
     describe_gauge!("tuile_tiles_selected", "Tiles the last pass chose to draw.");
+    describe_gauge!(
+        "tuile_ahead_tiles",
+        "Tiles the predicted poses named at the last step."
+    );
+    describe_gauge!(
+        "tuile_reachable_tiles",
+        "Tiles of the reachable floor at the last step."
+    );
+    describe_gauge!(
+        "tuile_reach_room_tiles",
+        "Tiles the budget has room to keep ahead of the view."
+    );
+    describe_gauge!(
+        "tuile_reach_gap_levels",
+        "Levels under its need a reachable pose may find the ground at."
+    );
+    describe_gauge!(
+        "tuile_within_reach_tiles",
+        "Tiles the camera can reach at their own level: kept on the GPU once the view leaves them."
+    );
     describe_gauge!("tuile_gaps", "Ground drawn by nothing. Zero on a globe.");
     describe_gauge!(
         "tuile_terrain_offline",
@@ -600,6 +620,11 @@ pub fn publish(m: &Metrics) {
     gauge!("tuile_tiles_visited").set(m.tiles_visited.get() as f64);
     gauge!("tuile_tiles_culled").set(m.tiles_culled.get() as f64);
     gauge!("tuile_tiles_selected").set(m.tiles_selected.get() as f64);
+    gauge!("tuile_ahead_tiles").set(m.ahead_tiles.get() as f64);
+    gauge!("tuile_reachable_tiles").set(m.reachable_tiles.get() as f64);
+    gauge!("tuile_reach_room_tiles").set(m.reach_room_tiles.get() as f64);
+    gauge!("tuile_reach_gap_levels").set(m.reach_gap_milli.get() as f64 / 1_000.0);
+    gauge!("tuile_within_reach_tiles").set(m.within_reach_tiles.get() as f64);
     gauge!("tuile_gaps").set(m.gaps.get() as f64);
     gauge!("tuile_terrain_offline").set(m.terrain_offline.get() as f64);
     gauge!("tuile_imagery_offline").set(m.imagery_offline.get() as f64);

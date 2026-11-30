@@ -79,6 +79,9 @@ pub(crate) struct GlobeFrame {
     origin: FloatingOrigin,
     preload: PreloadViews,
     light: TuileLight,
+    /// The application's time this frame (Bevy's `Time`, which a paused
+    /// application holds still): what the imagery crossfade runs on.
+    time: tuile_core::budget::Micros,
 }
 
 /// The session, as far as the render world has it.
@@ -168,6 +171,7 @@ fn extract_globe(
     origin: Extract<Res<FloatingOrigin>>,
     preload: Extract<Res<PreloadViews>>,
     light: Extract<Res<TuileLight>>,
+    time: Extract<Res<Time>>,
     mut frame: ResMut<GlobeFrame>,
 ) {
     for (entity, camera, bevy_camera) in &cameras {
@@ -183,6 +187,8 @@ fn extract_globe(
     frame.origin = **origin;
     frame.preload.clone_from(&preload);
     frame.light = **light;
+    frame.time =
+        tuile_core::budget::Micros(time.elapsed().as_micros().min(u128::from(u64::MAX)) as u64);
 }
 
 /// The pump's frame, before anything is drawn: the GPU context on the first
@@ -236,6 +242,7 @@ fn advance_globe(
     };
     let origin = eye.pose.position;
     shell.rebase(&gpu.queue, origin);
+    globe.pump.set_time(frame.time);
     let mut wanted: Vec<_> = views
         .iter()
         .map(|v| {

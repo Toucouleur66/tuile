@@ -6,7 +6,8 @@
 //! class against the target, cancel/complete ratio, latency histogram,
 //! duplicates in flight, holes, underdraped tiles, convergence.
 
-use super::types::{Bytes, PerClass};
+use super::tier::Source;
+use super::types::{Bytes, Failure, PerClass};
 
 /// Buckets of the load-latency histogram: bucket `i` counts loads that took
 /// `[2^(i-1), 2^i)` milliseconds (bucket 0: under 1 ms; the last: the rest).
@@ -24,52 +25,34 @@ pub fn level_index(level: u32) -> usize {
     usize::try_from(level).map_or(LEVELS - 1, |l| l.min(LEVELS - 1))
 }
 
-/// Why a load or a delivery was cancelled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CancelReason {
-    /// Out of the need for longer than the grace (I5).
-    Grace,
-    /// Unanswered past the load timeout (§11.3).
-    Timeout,
-    /// Its slot taken by urgent work (§11.3).
-    Preempted,
+crate::labelled::labelled! {
+    /// Why a load or a delivery was cancelled.
+    pub enum CancelReason {
+        /// Out of the need for longer than the grace (I5).
+        Grace => "grace",
+        /// Unanswered past the load timeout (§11.3).
+        Timeout => "timeout",
+        /// Its slot taken by urgent work (§11.3).
+        Preempted => "preempted",
+    }
 }
 
-impl CancelReason {
-    /// Every reason, in index order.
-    pub const ALL: [CancelReason; 3] = [
-        CancelReason::Grace,
-        CancelReason::Timeout,
-        CancelReason::Preempted,
-    ];
-}
-
-/// Why a GPU copy was evicted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EvictReason {
-    /// The sweep to the low watermark.
-    Sweep,
-    /// The sweep, under a memory signal.
-    Pressure,
-    /// Room made for a delivery (admission preempts lower-value residents).
-    Admission,
-}
-
-impl EvictReason {
-    /// Every reason, in index order.
-    pub const ALL: [EvictReason; 3] = [
-        EvictReason::Sweep,
-        EvictReason::Pressure,
-        EvictReason::Admission,
-    ];
+crate::labelled::labelled! {
+    /// Why a GPU copy was evicted.
+    pub enum EvictReason {
+        /// The sweep to the low watermark.
+        Sweep => "sweep",
+        /// The sweep, under a memory signal.
+        Pressure => "pressure",
+        /// Room made for a delivery (admission preempts lower-value residents).
+        Admission => "admission",
+    }
 }
 
 /// One step's statistics per level ([`level_index`]), per class: the
 /// copies held, what is drawn and wanted, the loads going and waiting, and
-/// this step's starts, completions, wasted starts and releases. A need
-/// (`[0]`) is a load the picture waits on — the floor, a hole, a blocker, a
-/// drawn tile's drape; a prefetch (`[1]`) is the ring, a preloaded ancestor
-/// or a refresh.
+/// this step's starts, completions, wasted starts and releases. The loads
+/// are counted by what they are for ([`LoadKind`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LevelStats {
     /// GPU copies (drawable).
@@ -94,8 +77,8 @@ pub struct LevelStats {
     /// step it first fell under its need (0 when none).
     pub blocked_oldest_ms: PerClass<[[u32; crate::blocked::BLOCKED]; LEVELS]>,
     /// Loads in flight and loads ranked but not started, need and prefetch.
-    pub in_flight: PerClass<[[u32; 2]; LEVELS]>,
-    pub queued: PerClass<[[u32; 2]; LEVELS]>,
+    pub in_flight: PerClass<[[u32; LoadKind::COUNT]; LEVELS]>,
+    pub queued: PerClass<[[u32; LoadKind::COUNT]; LEVELS]>,
     /// This step's loads started, completed, cancelled unneeded (wasted),
     /// and decoded copies released.
     pub starts: PerClass<[u32; LEVELS]>,
@@ -114,9 +97,9 @@ pub fn layer_index(layer: crate::types::LayerId) -> usize {
 }
 
 /// One step's drapes per imagery layer ([`layer_index`]): what is held and
-/// drawn, and how its loads went — a request is a load started, from the
-/// store (`[0]`) or the network (`[1]`); a RAM hit is a delivery of a
-/// decoded copy kept from before, which no load had to make.
+/// drawn, and how its loads went — a request is a load started, by where
+/// it reads from ([`Source`]); a RAM hit is a delivery of a decoded copy
+/// kept from before, which no load had to make.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LayerStats {
     /// GPU copies, and their bytes.
@@ -127,19 +110,182 @@ pub struct LayerStats {
     /// Loads in flight.
     pub in_flight: [u32; LAYERS],
     /// This step's requests by source, RAM hits, completions and failures.
-    pub requests: [[u32; 2]; LAYERS],
+    pub requests: [[u32; Source::COUNT]; LAYERS],
     pub ram_hits: [u32; LAYERS],
     pub completions: [u32; LAYERS],
     pub failures: [u32; LAYERS],
 }
 
-/// Whether a load at `urgency` is a prefetch (`1`) or a need (`0`): see
-/// [`LevelStats`].
-pub fn prefetch_index(urgency: Option<crate::priority::Urgency>) -> usize {
-    use crate::priority::Urgency;
-    match urgency {
-        Some(Urgency::Floor | Urgency::Hole | Urgency::Blocker | Urgency::Drape) => 0,
-        _ => 1,
+crate::labelled::labelled! {
+    /// What a load is for: see [`LevelStats`].
+    pub enum LoadKind {
+        /// A load the picture waits on: the floor, a hole, a blocker, a
+        /// drawn tile's drape.
+        Need => "need",
+        /// A pose's candidate, a preloaded ancestor or a refresh.
+        Prefetch => "prefetch",
+    }
+}
+
+impl LoadKind {
+    /// The kind of a load at `urgency`.
+    pub fn of(urgency: Option<crate::priority::Urgency>) -> Self {
+        use crate::priority::Urgency;
+        match urgency {
+            Some(Urgency::Floor | Urgency::Hole | Urgency::Blocker | Urgency::Drape) => {
+                LoadKind::Need
+            }
+            _ => LoadKind::Prefetch,
+        }
+    }
+
+    /// The kind of a load the picture waits on (`need`), or not.
+    pub const fn needed(need: bool) -> Self {
+        if need {
+            LoadKind::Need
+        } else {
+            LoadKind::Prefetch
+        }
+    }
+}
+
+crate::labelled::labelled! {
+    /// What an epoch's change lets go of its old content
+    /// ([`BudgetStats::recycled`]).
+    pub enum Recycled {
+        /// A load cancelled.
+        Load => "load",
+        /// A GPU copy evicted.
+        Gpu => "gpu",
+        /// A decoded copy released.
+        Decoded => "decoded",
+    }
+}
+
+crate::labelled::labelled! {
+    /// A pass of the step, in the step's order: what
+    /// [`BudgetStats::work_by_pass`] splits the step's work by.
+    pub enum Pass {
+        /// The recorded events applied, and the need read.
+        Need => "need",
+        /// What the changes read again: the drape levels, the selection, the
+        /// draw set, the wants.
+        Downstream => "downstream",
+        /// The marks: what is needed now, the swap and chain sets.
+        Mark => "mark",
+        /// The loads and deliveries cancelled, and what an epoch left behind.
+        Cancel => "cancel",
+        /// The work ranked, and the present need's envelope.
+        Rank => "rank",
+        /// The loads started.
+        Start => "start",
+        /// The decoded copies delivered.
+        Deliver => "deliver",
+        /// The upload plan.
+        Plan => "plan",
+        /// The copies compressed.
+        Compress => "compress",
+        /// The GPU copies evicted and the decoded copies released.
+        Evict => "evict",
+        /// The level of detail relaxed, and whether the view converged.
+        Relax => "relax",
+        /// The bookkeeping for the next step.
+        Prune => "prune",
+        /// The statistics by level.
+        Levels => "levels",
+        /// The step's other statistics.
+        Stats => "stats",
+        /// What the kept maps spent keeping their order ([`KeptMap`]).
+        Upkeep => "upkeep",
+    }
+}
+
+crate::labelled::labelled! {
+    /// A map the budget keeps in order from one step to the next: what
+    /// [`BudgetStats::upkeep_by_map`] splits the upkeep by. The need's tiles
+    /// and the last holders, the arena's, the need's own, then the
+    /// downstream's, in the order it keeps them.
+    pub enum KeptMap {
+        /// The tiles the budget tracks.
+        Tiles => "tiles",
+        /// The tiles held at the last step.
+        Held => "held",
+        /// The arena's copies in transit.
+        Transit => "transit",
+        /// The arena's loads.
+        Load => "load",
+        /// The arena's ranks.
+        Ranks => "ranks",
+        /// The arena's copies held ahead of the view.
+        HeldAhead => "held_ahead",
+        /// The need: its tiles and the camera's reach.
+        Need => "need",
+        /// The selection's counts by depth.
+        Sums => "sums",
+        /// The same, of a selection capped to the floor.
+        CappedSums => "capped_sums",
+        /// The tiles whose drape levels asked the presence index.
+        LevelsFar => "levels_far",
+        /// The tiles whose drape levels moved.
+        LevelsMoved => "levels_moved",
+        /// The tiles drawn by the finer tiles they held.
+        Coarsening => "coarsening",
+        /// The same, of a selection capped to the floor.
+        CappedCoarsening => "capped_coarsening",
+        /// The wanted resources with work the step ranks.
+        Jobs => "jobs",
+        /// The work ahead of the view, in the order it goes.
+        Ahead => "ahead",
+        /// What the view waits on in flight or in transit.
+        Inflight => "inflight",
+        /// The selections not drawn as themselves, by tile.
+        Entries => "entries",
+        /// Every selection, by the mesh that serves it.
+        Contrib => "contrib",
+        /// The floor tiles the need lists.
+        Floor => "floor",
+        /// Each drawn tile's selection.
+        Sel => "sel",
+        /// What each unit read of other tiles.
+        Reach => "reach",
+        /// The same by tile: who reads what.
+        Readers => "readers",
+        /// The draw set, by mesh.
+        Items => "items",
+        /// The drapes worn.
+        Worn => "worn",
+        /// The wants the tiles put.
+        Wants => "wants",
+        /// The refreshes of drawn content.
+        Refresh => "refresh",
+        /// The resources waiting on a time.
+        Waiting => "waiting",
+        /// The held tiles whose ancestry is walked geometrically.
+        HeldRegular => "held_regular",
+        /// The other held tiles.
+        HeldIrregular => "held_irregular",
+        /// The empty slots a prune kept.
+        KeptEmpty => "kept_empty",
+        /// Each tile's tracked children.
+        Kids => "kids",
+    }
+}
+
+/// What the kept maps spent keeping their order, by map: each component
+/// that keeps maps files its own under their names.
+#[derive(Debug, Default)]
+pub(crate) struct Upkeep([u64; KeptMap::COUNT]);
+
+impl Upkeep {
+    /// Files `spent` under `map`.
+    pub(crate) fn file(&mut self, map: KeptMap, spent: u64) {
+        let at = &mut self.0[map.index()];
+        *at = at.saturating_add(spent);
+    }
+
+    /// What was filed, by map.
+    pub(crate) fn by_map(&self) -> [u64; KeptMap::COUNT] {
+        self.0
     }
 }
 
@@ -174,7 +320,7 @@ pub struct BudgetStats {
     pub transit_by_level: PerClass<[Bytes; LEVELS]>,
     /// Loads started per class, from a local store (`[0]`) or the network
     /// (`[1]`).
-    pub starts: PerClass<[u32; 2]>,
+    pub starts: PerClass<[u32; Source::COUNT]>,
     /// Loads started, then cancelled for leaving the need before they were
     /// delivered (P2.2).
     pub wasted_starts: PerClass<u32>,
@@ -182,9 +328,9 @@ pub struct BudgetStats {
     /// started (must be 0, I15).
     pub local_waits: u32,
     /// Cancels by reason, in [`CancelReason::ALL`]'s order.
-    pub cancels: [u32; 3],
+    pub cancels: [u32; CancelReason::COUNT],
     /// GPU evictions per class, by reason in [`EvictReason::ALL`]'s order.
-    pub evictions: PerClass<[u32; 3]>,
+    pub evictions: PerClass<[u32; EvictReason::COUNT]>,
     /// The same evictions per class, by the evicted resource's level.
     pub evictions_by_level: PerClass<[u32; LEVELS]>,
     /// The progressive score's step numbers: preloads in flight and
@@ -199,15 +345,14 @@ pub struct BudgetStats {
     pub levels: LevelStats,
     /// The step's drapes per imagery layer: as `levels`.
     pub layers: LayerStats,
-    /// What an epoch's change let go of its old content, per class: loads
-    /// cancelled (`[0]`), GPU copies evicted (`[1]`) and decoded copies
-    /// released (`[2]`) — also counted in `cancelled`, `evicted` and
+    /// What an epoch's change let go of its old content, per class
+    /// ([`Recycled`]) — also counted in `cancelled`, `evicted` and
     /// `released`, outside the reasons above.
-    pub recycled: PerClass<[u32; 3]>,
+    pub recycled: PerClass<[u32; Recycled::COUNT]>,
     /// Decoded copies released per class.
     pub releases: PerClass<u32>,
     /// Failures per class, transient (`[0]`) and permanent (`[1]`).
-    pub failures: PerClass<[u32; 2]>,
+    pub failures: PerClass<[u32; Failure::COUNT]>,
     /// Acknowledgements more than 5 % off their estimate, per class.
     pub drift_exceeded: PerClass<u32>,
     /// Acknowledgements of an encode that fell back to the form it crossed
@@ -219,6 +364,13 @@ pub struct BudgetStats {
     /// Resources the step visited: need entries, wants, ranked work and
     /// tracked entries scanned. Deterministic: P6.4's work counter.
     pub work: u32,
+    /// [`Self::work`] by the pass of the step that did it, in the step's
+    /// order ([`Pass`]): their sum is `work`.
+    pub work_by_pass: [u32; Pass::COUNT],
+    /// The `upkeep` pass by the kept map that spent it ([`KeptMap`]):
+    /// what each paid to keep its order, this step and on the events
+    /// applied since the last.
+    pub upkeep_by_map: [u32; KeptMap::COUNT],
     /// Draped tiles whose imagery level moved this step (or the level its
     /// hysteresis carries under a stand-in): a change the need
     /// did not name (the level follows the footprint, the scale, what the
@@ -289,6 +441,10 @@ pub struct BudgetStats {
     pub floor_in: bool,
     /// Drawn tiles whose drape is more than one level from their need.
     pub underdraped: u32,
+    /// The preload envelope this step (`regulator`, E2): the bytes and the
+    /// network slots each class reserved for the present need.
+    pub envelope: PerClass<Bytes>,
+    pub envelope_slots: PerClass<u32>,
     /// Drawn tiles per imagery-minus-terrain level gap (`gap + 8`).
     pub imagery_over_terrain: [u32; GAP_BUCKETS],
     /// Load latencies of the loads completed this step.
@@ -307,6 +463,20 @@ pub struct BudgetStats {
     /// (`docs/explorations/budget-eviction-prefetch-spec.md` §1). Not in
     /// [`BudgetStats::digest`]: a measure of the decisions, not one.
     pub deficit: Deficit,
+    /// The imagery crossfade (`docs/explorations/imagery-crossfade.md`):
+    /// the stacks of drawn meshes with a drape still under the one they
+    /// wear, after the step. Not in [`BudgetStats::digest`].
+    pub fading: u32,
+    /// The bytes of the drapes under a fade that nothing else draws: the
+    /// crossfade's transient, resident in the drape class, released once
+    /// the fade is over. Not in [`BudgetStats::digest`].
+    pub fading_bytes: Bytes,
+    /// Crossfades started this step. Not in [`BudgetStats::digest`].
+    pub fades_started: u32,
+    /// Crossfades cut short this step because the budget was pressed: the
+    /// drape under each let go, the picture at the drape worn. Not in
+    /// [`BudgetStats::digest`].
+    pub fades_yielded: u32,
 }
 
 /// The quality deficit of one step: the levels the picture is drawn under
