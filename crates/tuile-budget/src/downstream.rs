@@ -62,7 +62,7 @@ use super::origin::Origin;
 use super::priority::{PriorityKey, Urgency};
 use super::sorted::SortedMap;
 use super::state::{Advance, Arena, Change, Mark, Slot, SHRINK_AFTER};
-use super::stats::{level_index, BudgetStats, GAP_BUCKETS, LEVELS};
+use super::stats::{level_index, BudgetStats, KeptMap, Upkeep, GAP_BUCKETS, LEVELS};
 use super::tier::PresenceOracle;
 use super::types::{sat_u32, Class, LayerId, Micros, PerClass, Pressure, ResourceId, TileId};
 use super::TileInfo;
@@ -822,37 +822,44 @@ impl Downstream {
         self.again = true;
     }
 
-    /// What its maps spent keeping their order since the last call.
-    pub fn take_upkeep(&mut self) -> [u64; 24] {
-        [
-            self.sums.depths.take_upkeep(),
+    /// Files what its maps spent keeping their order since the last call.
+    pub fn file_upkeep(&mut self, by: &mut Upkeep) {
+        by.file(KeptMap::Sums, self.sums.depths.take_upkeep());
+        by.file(
+            KeptMap::CappedSums,
             self.capped_sel
                 .as_mut()
                 .map_or(0, |c| c.depths.take_upkeep()),
-            self.levels_far.take_upkeep(),
-            self.levels_moved.take_upkeep(),
-            self.coarsening.take_upkeep(),
+        );
+        by.file(KeptMap::LevelsFar, self.levels_far.take_upkeep());
+        by.file(KeptMap::LevelsMoved, self.levels_moved.take_upkeep());
+        by.file(KeptMap::Coarsening, self.coarsening.take_upkeep());
+        by.file(
+            KeptMap::CappedCoarsening,
             self.capped_coarsening.take_upkeep(),
-            self.jobs.take_upkeep(),
-            // The kept order of the work ahead: its three maps as one.
+        );
+        by.file(KeptMap::Jobs, self.jobs.take_upkeep());
+        // The kept order of the work ahead: its three maps as one.
+        by.file(
+            KeptMap::Ahead,
             self.ahead.take_upkeep() + self.filed.take_upkeep() + self.lanes.take_upkeep(),
-            self.inflight.take_upkeep(),
-            self.entries.take_upkeep(),
-            self.contrib.take_upkeep(),
-            self.floor.take_upkeep(),
-            self.sel.take_upkeep(),
-            self.reach.take_upkeep(),
-            self.readers.take_upkeep(),
-            self.items.take_upkeep(),
-            self.worn.take_upkeep(),
-            self.wants.take_upkeep(),
-            self.refresh.take_upkeep(),
-            self.waiting.take_upkeep(),
-            self.held_regular.take_upkeep(),
-            self.held_irregular.take_upkeep(),
-            self.kept_empty.take_upkeep(),
-            self.support.kids.take_upkeep(),
-        ]
+        );
+        by.file(KeptMap::Inflight, self.inflight.take_upkeep());
+        by.file(KeptMap::Entries, self.entries.take_upkeep());
+        by.file(KeptMap::Contrib, self.contrib.take_upkeep());
+        by.file(KeptMap::Floor, self.floor.take_upkeep());
+        by.file(KeptMap::Sel, self.sel.take_upkeep());
+        by.file(KeptMap::Reach, self.reach.take_upkeep());
+        by.file(KeptMap::Readers, self.readers.take_upkeep());
+        by.file(KeptMap::Items, self.items.take_upkeep());
+        by.file(KeptMap::Worn, self.worn.take_upkeep());
+        by.file(KeptMap::Wants, self.wants.take_upkeep());
+        by.file(KeptMap::Refresh, self.refresh.take_upkeep());
+        by.file(KeptMap::Waiting, self.waiting.take_upkeep());
+        by.file(KeptMap::HeldRegular, self.held_regular.take_upkeep());
+        by.file(KeptMap::HeldIrregular, self.held_irregular.take_upkeep());
+        by.file(KeptMap::KeptEmpty, self.kept_empty.take_upkeep());
+        by.file(KeptMap::Kids, self.support.kids.take_upkeep());
     }
 
     /// Drops the step's lists and batches and the indexes the next step

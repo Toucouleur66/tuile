@@ -1038,8 +1038,8 @@ impl P64 {
             };
             format!(
                 "{} [upkeep: {}]",
-                named(&tuile_budget::stats::WORK_PASSES, &d.stats.work_by_pass),
-                named(&tuile_budget::stats::UPKEEP_MAPS, &d.stats.upkeep_by_map),
+                named(&tuile_budget::Pass::labels(), &d.stats.work_by_pass),
+                named(&tuile_budget::KeptMap::labels(), &d.stats.upkeep_by_map),
             )
         };
         if w as f64 > self.margin * bound as f64 {

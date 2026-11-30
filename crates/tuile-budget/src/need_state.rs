@@ -25,6 +25,7 @@ use super::imagery::TexelFootprint;
 use super::need::{DeltaOp, ImageryNeed, LayerReach, Membership, Need, NeedDelta, NeedSet};
 use super::priority::Quantised;
 use super::sorted::{Cursor, SortedMap};
+use super::stats::{KeptMap, Upkeep};
 use super::types::{sat_u32, Class, TileId};
 use super::TileInfo;
 
@@ -372,9 +373,12 @@ impl NeedState {
         &self.scratch.reached
     }
 
-    /// What its maps spent keeping their order since the last call.
-    pub fn take_upkeep(&mut self) -> u64 {
-        self.tiles.take_upkeep() + self.reach.take_upkeep()
+    /// Files what its maps spent keeping their order since the last call.
+    pub fn file_upkeep(&mut self, by: &mut Upkeep) {
+        by.file(
+            KeptMap::Need,
+            self.tiles.take_upkeep() + self.reach.take_upkeep(),
+        );
     }
 
     /// Its entries with a float that was not finite.

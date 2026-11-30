@@ -1814,11 +1814,7 @@ mod protection {
             "the class sits at its target"
         );
         let d = r.step(&drawn(&row(3, 2)));
-        let pass = tuile_budget::stats::WORK_PASSES
-            .iter()
-            .position(|p| *p == "evict")
-            .expect("the sweep's pass");
-        let work = d.stats.work_by_pass[pass];
+        let work = d.stats.work_by_pass[tuile_budget::Pass::Evict.index()];
         (d, r.b.ledger().gpu[Class::TerrainMesh], work)
     }
 

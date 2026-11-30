@@ -143,63 +143,132 @@ pub fn prefetch_index(urgency: Option<crate::priority::Urgency>) -> usize {
     }
 }
 
-/// The passes of a step, in their order, that [`BudgetStats::work_by_pass`]
-/// splits the step's work by.
-pub const WORK_PASSES: [&str; 15] = [
-    "need",
-    "downstream",
-    "mark",
-    "cancel",
-    "rank",
-    "start",
-    "deliver",
-    "plan",
-    "compress",
-    "evict",
-    "relax",
-    "prune",
-    "levels",
-    "stats",
-    "upkeep",
-];
+crate::labelled::labelled! {
+    /// A pass of the step, in the step's order: what
+    /// [`BudgetStats::work_by_pass`] splits the step's work by.
+    pub enum Pass {
+        /// The recorded events applied, and the need read.
+        Need => "need",
+        /// What the changes read again: the drape levels, the selection, the
+        /// draw set, the wants.
+        Downstream => "downstream",
+        /// The marks: what is needed now, the swap and chain sets.
+        Mark => "mark",
+        /// The loads and deliveries cancelled, and what an epoch left behind.
+        Cancel => "cancel",
+        /// The work ranked, and the present need's envelope.
+        Rank => "rank",
+        /// The loads started.
+        Start => "start",
+        /// The decoded copies delivered.
+        Deliver => "deliver",
+        /// The upload plan.
+        Plan => "plan",
+        /// The copies compressed.
+        Compress => "compress",
+        /// The GPU copies evicted and the decoded copies released.
+        Evict => "evict",
+        /// The level of detail relaxed, and whether the view converged.
+        Relax => "relax",
+        /// The bookkeeping for the next step.
+        Prune => "prune",
+        /// The statistics by level.
+        Levels => "levels",
+        /// The step's other statistics.
+        Stats => "stats",
+        /// What the kept maps spent keeping their order ([`KeptMap`]).
+        Upkeep => "upkeep",
+    }
+}
 
-/// The kept maps whose upkeep [`BudgetStats::upkeep_by_map`] splits: the
-/// need's tiles, the last holders, the arena's transits, loads, ranks and
-/// copies held ahead, the need's own map, then the downstream's, in the
-/// order it keeps them.
-pub const UPKEEP_MAPS: [&str; 31] = [
-    "tiles",
-    "held",
-    "transit",
-    "load",
-    "ranks",
-    "held_ahead",
-    "need",
-    "sums",
-    "capped_sums",
-    "levels_far",
-    "levels_moved",
-    "coarsening",
-    "capped_coarsening",
-    "jobs",
-    "ahead",
-    "inflight",
-    "entries",
-    "contrib",
-    "floor",
-    "sel",
-    "reach",
-    "readers",
-    "items",
-    "worn",
-    "wants",
-    "refresh",
-    "waiting",
-    "held_regular",
-    "held_irregular",
-    "kept_empty",
-    "kids",
-];
+crate::labelled::labelled! {
+    /// A map the budget keeps in order from one step to the next: what
+    /// [`BudgetStats::upkeep_by_map`] splits the upkeep by. The need's tiles
+    /// and the last holders, the arena's, the need's own, then the
+    /// downstream's, in the order it keeps them.
+    pub enum KeptMap {
+        /// The tiles the budget tracks.
+        Tiles => "tiles",
+        /// The tiles held at the last step.
+        Held => "held",
+        /// The arena's copies in transit.
+        Transit => "transit",
+        /// The arena's loads.
+        Load => "load",
+        /// The arena's ranks.
+        Ranks => "ranks",
+        /// The arena's copies held ahead of the view.
+        HeldAhead => "held_ahead",
+        /// The need: its tiles and the camera's reach.
+        Need => "need",
+        /// The selection's counts by depth.
+        Sums => "sums",
+        /// The same, of a selection capped to the floor.
+        CappedSums => "capped_sums",
+        /// The tiles whose drape levels asked the presence index.
+        LevelsFar => "levels_far",
+        /// The tiles whose drape levels moved.
+        LevelsMoved => "levels_moved",
+        /// The tiles drawn by the finer tiles they held.
+        Coarsening => "coarsening",
+        /// The same, of a selection capped to the floor.
+        CappedCoarsening => "capped_coarsening",
+        /// The wanted resources with work the step ranks.
+        Jobs => "jobs",
+        /// The work ahead of the view, in the order it goes.
+        Ahead => "ahead",
+        /// What the view waits on in flight or in transit.
+        Inflight => "inflight",
+        /// The selections not drawn as themselves, by tile.
+        Entries => "entries",
+        /// Every selection, by the mesh that serves it.
+        Contrib => "contrib",
+        /// The floor tiles the need lists.
+        Floor => "floor",
+        /// Each drawn tile's selection.
+        Sel => "sel",
+        /// What each unit read of other tiles.
+        Reach => "reach",
+        /// The same by tile: who reads what.
+        Readers => "readers",
+        /// The draw set, by mesh.
+        Items => "items",
+        /// The drapes worn.
+        Worn => "worn",
+        /// The wants the tiles put.
+        Wants => "wants",
+        /// The refreshes of drawn content.
+        Refresh => "refresh",
+        /// The resources waiting on a time.
+        Waiting => "waiting",
+        /// The held tiles whose ancestry is walked geometrically.
+        HeldRegular => "held_regular",
+        /// The other held tiles.
+        HeldIrregular => "held_irregular",
+        /// The empty slots a prune kept.
+        KeptEmpty => "kept_empty",
+        /// Each tile's tracked children.
+        Kids => "kids",
+    }
+}
+
+/// What the kept maps spent keeping their order, by map: each component
+/// that keeps maps files its own under their names.
+#[derive(Debug, Default)]
+pub(crate) struct Upkeep([u64; KeptMap::COUNT]);
+
+impl Upkeep {
+    /// Files `spent` under `map`.
+    pub(crate) fn file(&mut self, map: KeptMap, spent: u64) {
+        let at = &mut self.0[map.index()];
+        *at = at.saturating_add(spent);
+    }
+
+    /// What was filed, by map.
+    pub(crate) fn by_map(&self) -> [u64; KeptMap::COUNT] {
+        self.0
+    }
+}
 
 /// One step's statistics. Counters count this step only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -278,12 +347,12 @@ pub struct BudgetStats {
     /// tracked entries scanned. Deterministic: P6.4's work counter.
     pub work: u32,
     /// [`Self::work`] by the pass of the step that did it, in the step's
-    /// order ([`WORK_PASSES`]): their sum is `work`.
-    pub work_by_pass: [u32; WORK_PASSES.len()],
-    /// The `upkeep` pass by the kept map that spent it ([`UPKEEP_MAPS`]):
+    /// order ([`Pass`]): their sum is `work`.
+    pub work_by_pass: [u32; Pass::COUNT],
+    /// The `upkeep` pass by the kept map that spent it ([`KeptMap`]):
     /// what each paid to keep its order, this step and on the events
     /// applied since the last.
-    pub upkeep_by_map: [u32; UPKEEP_MAPS.len()],
+    pub upkeep_by_map: [u32; KeptMap::COUNT],
     /// Draped tiles whose imagery level moved this step (or the level its
     /// hysteresis carries under a stand-in): a change the need
     /// did not name (the level follows the footprint, the scale, what the

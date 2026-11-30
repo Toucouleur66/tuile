@@ -69,7 +69,7 @@ use hashbrown::HashTable;
 use super::cost::Cost;
 use super::priority::{PriorityKey, Urgency};
 use super::sorted::SortedMap;
-use super::stats::{layer_index, level_index, LAYERS, LEVELS};
+use super::stats::{layer_index, level_index, KeptMap, Upkeep, LAYERS, LEVELS};
 use super::tier::Tier;
 use super::tier::{Presence, Source};
 use super::types::ResourceId;
@@ -766,14 +766,12 @@ impl Arena {
         }
     }
 
-    /// What its maps spent keeping their order since the last call.
-    pub fn take_upkeep(&mut self) -> [u64; 4] {
-        [
-            self.transit.take_upkeep(),
-            self.load.take_upkeep(),
-            self.ranks.take_upkeep(),
-            std::mem::take(&mut self.held_upkeep),
-        ]
+    /// Files what its maps spent keeping their order since the last call.
+    pub fn file_upkeep(&mut self, by: &mut Upkeep) {
+        by.file(KeptMap::Transit, self.transit.take_upkeep());
+        by.file(KeptMap::Load, self.load.take_upkeep());
+        by.file(KeptMap::Ranks, self.ranks.take_upkeep());
+        by.file(KeptMap::HeldAhead, std::mem::take(&mut self.held_upkeep));
     }
 
     /// How many resources are tracked.

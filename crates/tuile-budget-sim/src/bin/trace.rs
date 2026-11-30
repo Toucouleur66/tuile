@@ -23,7 +23,7 @@
 //! One line a window. Counts are the window's worst step unless said
 //! otherwise; `need/pre` reads the present need, then the preloads.
 
-use tuile_budget::stats::{UPKEEP_MAPS, WORK_PASSES};
+use tuile_budget::stats::{KeptMap, Pass};
 use tuile_budget::{
     Budget, BudgetStats, Class, Decisions, ResourceId, ResourceState, Source, Urgency,
     BLOCKED_LABELS,
@@ -145,8 +145,8 @@ struct Window {
     thrash: u32,
     gpu_permille: [u64; 2],
     work: u32,
-    work_by_pass: [u32; WORK_PASSES.len()],
-    upkeep_by_map: [u32; UPKEEP_MAPS.len()],
+    work_by_pass: [u32; Pass::COUNT],
+    upkeep_by_map: [u32; KeptMap::COUNT],
     converged: u32,
     /// The network loads started, by the urgency they are wanted at
     /// ([`URGENCIES`]' order, then no longer wanted).
@@ -330,8 +330,12 @@ impl Window {
             .filter(|(_, n)| *n > 0)
             .map(|(label, n)| format!("{label} {n}"))
             .collect();
-        let mut passes: Vec<(u32, &str)> =
-            self.work_by_pass.iter().copied().zip(WORK_PASSES).collect();
+        let mut passes: Vec<(u32, &str)> = self
+            .work_by_pass
+            .iter()
+            .copied()
+            .zip(Pass::labels())
+            .collect();
         passes.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut top: Vec<String> = passes
             .iter()
@@ -344,7 +348,7 @@ impl Window {
             .upkeep_by_map
             .iter()
             .copied()
-            .zip(UPKEEP_MAPS)
+            .zip(KeptMap::labels())
             .collect();
         maps.sort_by_key(|a| std::cmp::Reverse(a.0));
         let kept: Vec<String> = maps

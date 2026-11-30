@@ -25,6 +25,7 @@ pub mod fallback;
 mod held;
 pub mod imagery;
 pub mod inputs;
+pub mod labelled;
 pub mod need;
 mod need_state;
 pub mod observe;
@@ -60,6 +61,7 @@ pub use error::{AuditError, ConfigError, SessionError};
 pub use fallback::{FallbackContext, FallbackReport, FallbackRule, FallbackSpec, FallbackState};
 pub use imagery::{DrapeCandidate, GeoRect, LevelClamp, TexelFootprint, UvTransform};
 pub use inputs::{Measured, Prediction, Smoothed, TierSample};
+pub use labelled::Labelled;
 pub use need::{
     fuse, ImageryNeed, LayerReach, Membership, Need, NeedDelta, NeedSet, PoseUse, PoseWants,
     UseKind,
@@ -75,7 +77,7 @@ pub use spec::{
 };
 pub use stats::{
     layer_index, level_index, prefetch_index, BudgetStats, CancelReason, Deficit, EvictReason,
-    LayerStats, LevelStats, LAYERS, LEVELS,
+    KeptMap, LayerStats, LevelStats, Pass, LAYERS, LEVELS,
 };
 pub use tier::{NoStore, Presence, PresenceOracle, Source, Tier};
 pub use tiers::{ByLevel, DiskTiers};
