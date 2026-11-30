@@ -260,6 +260,8 @@ impl Default for TimingTracker {
 }
 
 impl TimingTracker {
+    /// A step's events and decisions, followed: each load from its start
+    /// to its upload, its times recorded into `totals`.
     pub(crate) fn step(
         &mut self,
         now: Micros,
@@ -268,56 +270,14 @@ impl TimingTracker {
         totals: &mut TimingTotals,
     ) {
         for e in events {
-            match *e {
-                BudgetEvent::Loaded(r, g, _) => {
-                    if let Some(o) = self.open.get_mut(&r) {
-                        if let (true, Stage::Loading { started }) = (o.gen == g, o.stage) {
-                            let src = usize::from(o.source == Source::Network);
-                            totals.service[o.class][usize::from(o.level)][src]
-                                .record(now.since(started));
-                            o.stage = Stage::Loaded { at: now };
-                        }
-                    }
-                }
-                BudgetEvent::Drawable(r, g, _) => {
-                    if let Some(o) = self.open.get(&r) {
-                        if let (true, Stage::Loaded { at }) = (o.gen == g, o.stage) {
-                            totals.upload[o.class][usize::from(o.level)][usize::from(!o.need)]
-                                .record(now.since(at));
-                            self.open.remove(&r);
-                        }
-                    }
-                }
-                BudgetEvent::Failed(r, g, _) => {
-                    if let Some(o) = self.open.get(&r) {
-                        if o.gen == g && matches!(o.stage, Stage::Loading { .. }) {
-                            totals.aborted[LoadKind::needed(o.need).index()][o.class] += 1;
-                            self.open.remove(&r);
-                        }
-                    }
-                }
-                BudgetEvent::StoreMiss(r, g) | BudgetEvent::Discarded(r, g)
-                    if self.open.get(&r).is_some_and(|o| o.gen == g) =>
-                {
-                    self.open.remove(&r);
-                }
-                _ => {}
-            }
+            self.arrived(now, e, totals);
         }
         for (r, g) in &d.cancel {
-            if let Some(o) = self.open.get(r) {
-                if o.gen == *g && matches!(o.stage, Stage::Loading { .. }) {
-                    totals.aborted[LoadKind::needed(o.need).index()][o.class] += 1;
-                    self.open.remove(r);
-                }
-            }
+            self.aborted(*r, *g, totals);
         }
         for r in &d.release {
-            if self
-                .open
-                .get(r)
-                .is_some_and(|o| matches!(o.stage, Stage::Loaded { .. }))
-            {
+            let loaded = |o: &Open| matches!(o.stage, Stage::Loaded { .. });
+            if self.open.get(r).is_some_and(loaded) {
                 self.open.remove(r);
             }
         }
@@ -345,6 +305,67 @@ impl TimingTracker {
                 Stage::Loaded { at } => now.since(at) < STALE,
             });
         }
+        self.count_arrivals(now, d, totals);
+        Self::count_in_system(d, totals);
+    }
+
+    /// One recorded event of a load followed: answered, uploaded, failed,
+    /// or gone from where it was read or sent.
+    fn arrived(&mut self, now: Micros, e: &BudgetEvent, totals: &mut TimingTotals) {
+        match *e {
+            BudgetEvent::Loaded(r, g, _) => self.loaded(now, r, g, totals),
+            BudgetEvent::Drawable(r, g, _) => self.uploaded(now, r, g, totals),
+            BudgetEvent::Failed(r, g, _) => self.aborted(r, g, totals),
+            BudgetEvent::StoreMiss(r, g) | BudgetEvent::Discarded(r, g)
+                if self.open.get(&r).is_some_and(|o| o.gen == g) =>
+            {
+                self.open.remove(&r);
+            }
+            _ => {}
+        }
+    }
+
+    /// `r`'s load of generation `g` answered: its service time is
+    /// recorded, and it waits for its upload from `now`.
+    fn loaded(&mut self, now: Micros, r: ResourceId, g: Generation, totals: &mut TimingTotals) {
+        let Some(o) = self.open.get_mut(&r) else {
+            return;
+        };
+        if let (true, Stage::Loading { started }) = (o.gen == g, o.stage) {
+            let src = usize::from(o.source == Source::Network);
+            totals.service[o.class][usize::from(o.level)][src].record(now.since(started));
+            o.stage = Stage::Loaded { at: now };
+        }
+    }
+
+    /// `r`, loaded at generation `g`, is on the GPU: its wait for the
+    /// upload is recorded, and it is followed no more.
+    fn uploaded(&mut self, now: Micros, r: ResourceId, g: Generation, totals: &mut TimingTotals) {
+        let Some(o) = self.open.get(&r) else {
+            return;
+        };
+        if let (true, Stage::Loaded { at }) = (o.gen == g, o.stage) {
+            totals.upload[o.class][usize::from(o.level)][usize::from(!o.need)]
+                .record(now.since(at));
+            self.open.remove(&r);
+        }
+    }
+
+    /// `r`'s load of generation `g` ended before it answered — failed or
+    /// cancelled: counted aborted, and followed no more.
+    fn aborted(&mut self, r: ResourceId, g: Generation, totals: &mut TimingTotals) {
+        let Some(o) = self.open.get(&r) else {
+            return;
+        };
+        if o.gen == g && matches!(o.stage, Stage::Loading { .. }) {
+            totals.aborted[LoadKind::needed(o.need).index()][o.class] += 1;
+            self.open.remove(&r);
+        }
+    }
+
+    /// The step's arrivals in the queue, and the present need's peak over
+    /// a second.
+    fn count_arrivals(&mut self, now: Micros, d: &Decisions, totals: &mut TimingTotals) {
         // Arrivals.
         for k in LoadKind::ALL.map(LoadKind::index) {
             for c in Class::ALL {
@@ -362,7 +383,10 @@ impl TimingTracker {
         for c in Class::ALL {
             self.in_window[c] += d.timings.arrivals[LoadKind::Need.index()][c];
         }
-        // Little's `L`: the need ranked or in flight, now.
+    }
+
+    /// Little's `L`: the need ranked or in flight now, at its peak.
+    fn count_in_system(d: &Decisions, totals: &mut TimingTotals) {
         let l = &d.stats.levels;
         let need = LoadKind::Need.index();
         for c in Class::ALL {
