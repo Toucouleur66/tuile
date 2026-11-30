@@ -1330,6 +1330,7 @@ impl Budget {
         let down = &self.down;
         let arena = &self.arena;
         let shedding = self.shedding;
+        let tiles = &self.tiles;
         let done = self.fades.step(
             now,
             hold,
@@ -1340,9 +1341,18 @@ impl Budget {
                 (!shedding || !matches!(r, ResourceId::Sea { .. }))
                     && arena.find(r).is_some_and(|s| arena.has_gpu(s))
             },
+            super::fade::Places {
+                parent: |t: TileId| tiles.get(&t).and_then(|i| i.parent()),
+                rect: |t: TileId| tiles.get(&t).and_then(|i| i.rect()),
+            },
         );
         st.fades_started = done.started;
         st.fades_yielded = done.yielded;
+        st.drapes_changed = done.changed;
+        st.layers_switched = done.switched;
+        st.fades_refused = done.refused;
+        st.meshes_swapped = done.swapped;
+        st.fades_inherited = done.inherited;
         st.fading = sat_u32(self.fades.fading());
         let a = &self.arena;
         st.fading_bytes = self

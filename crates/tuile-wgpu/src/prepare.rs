@@ -273,14 +273,17 @@ impl Levels {
 /// One drape a tile is dressed with ([`PreparedTile::dress_fading_in`]):
 /// the drape, the uv transform it is worn through, whether its sea is worn
 /// with it (the budget's [`DrapeChoice::sea`](tuile_core::budget::DrapeChoice::sea)),
-/// and — for a drape fading in over the ones before it — when it went on
-/// top, in the host's time.
+/// and — for a drape fading in over the ones before it, or out over them —
+/// when its fade started, in the host's time.
 pub(crate) struct Worn<'a> {
     pub resource: ResourceId,
     pub drape: &'a PreparedDrape,
     pub uv: UvTransform,
     pub sea: bool,
     pub fading_since: Option<Micros>,
+    /// It fades out (the picture of a mesh this tile took the ground of):
+    /// its opacity is one minus the crossfade's weight.
+    pub fading_out: bool,
 }
 
 /// The imagery crossfade's clock for one frame: the host's time and the
@@ -343,12 +346,12 @@ pub struct PreparedTile {
     /// pictures — is a new preparation, and its wearers are dressed in it
     /// at their next draw, the old textures bound until then.
     dressed_in: Vec<u64>,
-    /// Which of those drapes fade in, and since when: what the imagery
-    /// crossfade dressed it with ([`Self::dress_fading_in`]).
-    fading_key: Vec<Option<Micros>>,
-    /// The layers fading in: their pass, their slot in it, and when their
-    /// drape went on top.
-    fades: Vec<(usize, usize, Micros)>,
+    /// Which of those drapes fade in or out, and since when: what the
+    /// imagery crossfade dressed it with ([`Self::dress_fading_in`]).
+    fading_key: Vec<Option<(Micros, bool)>>,
+    /// The layers fading: their pass, their slot in it, when their fade
+    /// started, and whether it fades out.
+    fades: Vec<(usize, usize, Micros, bool)>,
     /// The fade's time the weights were last written for.
     faded_at: Option<Fade>,
     /// The levels the tile was last told ([`Self::dress`]).
@@ -556,6 +559,7 @@ impl PreparedTile {
                 uv: *uv,
                 sea: seas,
                 fading_since: None,
+                fading_out: false,
             })
             .collect();
         self.dress_fading_in(gpu, &worn, Fade::NONE, levels);
@@ -580,7 +584,7 @@ impl PreparedTile {
             && drapes.iter().enumerate().all(|(i, w)| {
                 self.dressing[i] == (w.resource, uv_bits(w.uv))
                     && self.dressed_in[i] == w.drape.serial
-                    && self.fading_key[i] == w.fading_since
+                    && self.fading_key[i] == w.fading_since.map(|s| (s, w.fading_out))
             });
         // The sea worn is the lowest layer's drape's, when it is worn with
         // it and derived: the base imagery is the picture of the water. A
@@ -616,7 +620,7 @@ impl PreparedTile {
             .collect();
         // Each layer's fade, by its place in `layers`: none for what the
         // tile owns.
-        let mut since: Vec<Option<Micros>> = vec![None; layers.len()];
+        let mut since: Vec<Option<(Micros, bool)>> = vec![None; layers.len()];
         for w in drapes {
             for l in &w.drape.layers {
                 let placed = if w.uv == UvTransform::IDENTITY {
@@ -626,7 +630,7 @@ impl PreparedTile {
                 };
                 if let Some(p) = placed {
                     layers.push((p, &l.texture, l.coord, l.source));
-                    since.push(w.fading_since);
+                    since.push(w.fading_since.map(|s| (s, w.fading_out)));
                 }
             }
         }
@@ -637,8 +641,8 @@ impl PreparedTile {
         self.fades = since
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| s.map(|s| (i / slots, i % slots, s)))
-            .filter(|(pass, _, _)| *pass < passes.len())
+            .filter_map(|(i, s)| s.map(|(s, out)| (i / slots, i % slots, s, out)))
+            .filter(|(pass, _, _, _)| *pass < passes.len())
             .collect();
         // What the ground binds as the sea: the drape's derived texture
         // through the drape's transform; and, while no drape's sea is worn
@@ -665,24 +669,27 @@ impl PreparedTile {
         self._imagery = passes;
         self.dressing = drapes.iter().map(|w| (w.resource, uv_bits(w.uv))).collect();
         self.dressed_in = drapes.iter().map(|w| w.drape.serial).collect();
-        self.fading_key = drapes.iter().map(|w| w.fading_since).collect();
+        self.fading_key = drapes
+            .iter()
+            .map(|w| w.fading_since.map(|s| (s, w.fading_out)))
+            .collect();
         self.sea_worn = worn;
         self.faded_at = None;
         self.fade_to(gpu, fade);
     }
 
-    /// Moves the weights of the drapes fading in on to `fade`'s time:
-    /// each is [`tuile_core::fade::weight_at`] of the time against when it
-    /// went on top, written into its pass's table, on the GPU for the next
-    /// draw. Returns whether any is still under 1 — the tile still fading.
-    /// A tile with nothing fading, or already told this time, writes
-    /// nothing.
+    /// Moves the weights of the drapes fading on to `fade`'s time: each is
+    /// [`tuile_core::fade::weight_at`] of the time against when its fade
+    /// started — one minus it for a drape fading out — written into its
+    /// pass's table, on the GPU for the next draw. Returns whether any fade
+    /// is still under way — the tile still fading. A tile with nothing
+    /// fading, or already told this time, writes nothing.
     pub(crate) fn fade_to(&mut self, gpu: &GpuContext, fade: Fade) -> bool {
         if self.fades.is_empty() {
             return false;
         }
         let weight = |s: Micros| tuile_core::fade::weight_at(fade.now, s, fade.duration);
-        let fading = self.fades.iter().any(|(_, _, s)| weight(*s) < 1.0);
+        let fading = self.fades.iter().any(|(_, _, s, _)| weight(*s) < 1.0);
         if self.faded_at == Some(fade) {
             return fading;
         }
@@ -692,8 +699,9 @@ impl PreparedTile {
         for (index, pass) in self._imagery.iter().enumerate() {
             let mut opacities = vec![1.0f32; slots as usize];
             let mut any = false;
-            for (_, slot, s) in self.fades.iter().filter(|(p, _, _)| *p == index) {
-                opacities[*slot] = weight(*s);
+            for (_, slot, s, out) in self.fades.iter().filter(|(p, _, _, _)| *p == index) {
+                let w = weight(*s);
+                opacities[*slot] = if *out { 1.0 - w } else { w };
                 any = true;
             }
             if any {

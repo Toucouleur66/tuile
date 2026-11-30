@@ -792,6 +792,8 @@ impl Writer {
             level,
             uv,
             sea,
+            since,
+            over,
         } = u;
         self.resource(mesh);
         self.u32(u32::from(layer.0));
@@ -801,6 +803,8 @@ impl Writer {
             self.f64(*v);
         }
         self.u8(u8::from(*sea));
+        self.u64(since.0);
+        self.u8(u8::from(*over));
     }
     fn layer(&mut self, layer: &ImageryLayer) {
         let ImageryLayer {
@@ -1190,6 +1194,8 @@ impl<'a> Reader<'a> {
                 offset: [self.f64()?, self.f64()?],
             },
             sea: self.flag()?,
+            since: tuile_core::budget::Micros(self.u64()?),
+            over: self.u8()? != 0,
         })
     }
     fn layer(&mut self) -> Result<ImageryLayer, WireError> {
@@ -1759,6 +1765,8 @@ mod tests {
                     offset: [0.75, 1.0 / 7.0],
                 },
                 sea: true,
+                since: tuile_core::budget::Micros(1_234_567),
+                over: true,
             }],
             fade: tuile_core::budget::Micros(250_000),
         };

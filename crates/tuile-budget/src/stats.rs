@@ -479,6 +479,27 @@ pub struct BudgetStats {
     /// drape under each let go, the picture at the drape worn. Not in
     /// [`BudgetStats::digest`].
     pub fades_yielded: u32,
+    /// Drawn meshes whose drape of a layer changed this step, the mesh
+    /// drawn before and after: what may start a crossfade on the mesh
+    /// itself (a finer drape, a coarser one, the substitute of the layer
+    /// or the layer back). Not in [`BudgetStats::digest`].
+    pub drapes_changed: u32,
+    /// Of [`Self::drapes_changed`], those where the mesh went from a layer
+    /// to its substitute or back. Not in [`BudgetStats::digest`].
+    pub layers_switched: u32,
+    /// Drawn meshes that left the draw set this step while an ancestor or
+    /// a descendant of theirs took their ground (a zoom: a parent replaced
+    /// by its children, or children by their parent). Not in
+    /// [`BudgetStats::digest`].
+    pub meshes_swapped: u32,
+    /// Changes of drape that started no crossfade because the budget was
+    /// pressed or the drape replaced was no longer on the GPU. Not in
+    /// [`BudgetStats::digest`].
+    pub fades_refused: u32,
+    /// Meshes that took the ground of a mesh that left the draw set and
+    /// wear that mesh's picture over their own while it fades out. Not in
+    /// [`BudgetStats::digest`].
+    pub fades_inherited: u32,
 }
 
 /// The quality deficit of one step: the levels the picture is drawn under

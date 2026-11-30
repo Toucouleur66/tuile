@@ -190,3 +190,127 @@ fn no_fade_is_no_change_to_the_decisions() {
     let d = swap(&mut r, k);
     assert!(under(&d, k).is_empty(), "nothing held without a hold");
 }
+
+/// The drapes over the base layer's of `k`'s item, fading out: the
+/// pictures of the meshes whose ground it took (law 11).
+fn over(d: &Decisions, k: TileId) -> Vec<(ResourceId, tuile_budget::UvTransform)> {
+    d.draw
+        .under(mesh(k), LayerId(0))
+        .filter(|u| u.over)
+        .map(|u| (u.resource, u.uv))
+        .collect()
+}
+
+/// Steps on `n` until `done` holds of the decisions, completing every load
+/// and upload; the decisions of the step it first held.
+fn until(r: &mut Rig, n: &NeedSet, done: impl Fn(&Decisions) -> bool) -> Decisions {
+    let mut d = r.step(n);
+    for _ in 0..120 {
+        if done(&d) {
+            return d;
+        }
+        r.complete(&d);
+        d = r.step(n);
+    }
+    panic!("never reached");
+}
+
+#[test]
+fn on_a_zoom_in_the_parents_picture_fades_out_over_its_children() {
+    let mut r = Rig::interactive();
+    let p = t(5, 3, 3);
+    let kids = children(p);
+    let d = r.settle(&need(p, 3), 60);
+    assert_eq!(worn(&d, p), Some(dr(p, 3)));
+    let n = drawn_draped(&kids, 4);
+    let d = until(&mut r, &n, |d| !d.draw.draws(p));
+    assert!(
+        kids.iter().all(|k| d.draw.draws(*k)),
+        "the children in place of the parent"
+    );
+    let mut handed = 0;
+    for (i, k) in kids.iter().enumerate() {
+        let wears_parent = worn(&d, *k) == Some(dr(p, 3));
+        if wears_parent {
+            continue;
+        }
+        // The child's quarter of the parent's drape, over its own.
+        let (dx, dy) = ((i % 2) as f64, (i / 2) as f64);
+        assert_eq!(
+            over(&d, *k),
+            [(
+                dr(p, 3),
+                tuile_budget::UvTransform {
+                    scale: [0.5, 0.5],
+                    offset: [0.5 * dx, 0.5 * dy],
+                }
+            )],
+            "{RED}: {k:?} wears {:?} at once, its parent's picture gone",
+            worn(&d, *k)
+        );
+        handed += 1;
+    }
+    assert!(handed > 0, "the children came with drapes of their own");
+    assert_eq!(d.stats.fades_inherited, handed);
+    assert_eq!(d.stats.meshes_swapped, 1);
+    assert!(
+        !d.evict.contains(&dr(p, 3)),
+        "{RED}: the picture fading out is evicted"
+    );
+    assert_eq!(protection(&r, dr(p, 3)), Some(Protection::Fading));
+    // Gone at the hold, the children drawn all along.
+    let cfg = Rig::interactive_config();
+    let end = r.now.plus(cfg.imagery_fade).plus(cfg.imagery_fade_lag);
+    let mut d = r.step(&n);
+    while r.now <= end {
+        assert_eq!(d.stats.lost, 0);
+        d = r.step(&n);
+    }
+    assert!(
+        kids.iter().all(|k| over(&d, *k).is_empty()),
+        "{RED}: held past the hold"
+    );
+}
+
+#[test]
+fn on_a_zoom_out_the_childrens_pictures_fade_out_over_their_parent() {
+    let mut r = Rig::interactive();
+    let p = t(5, 3, 3);
+    let kids = children(p);
+    let d = r.settle(&drawn_draped(&kids, 4), 60);
+    assert!(kids.iter().all(|k| worn(&d, *k) == Some(dr(*k, 4))));
+    let n = need(p, 3);
+    let d = until(&mut r, &n, |d| {
+        d.draw.draws(p) && kids.iter().all(|k| !d.draw.draws(*k))
+    });
+    assert_eq!(worn(&d, p), Some(dr(p, 3)));
+    let mut got = over(&d, p);
+    got.sort_by_key(|(r, _)| *r);
+    let mut want: Vec<_> = kids
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let (dx, dy) = ((i % 2) as f64, (i / 2) as f64);
+            (
+                dr(*k, 4),
+                tuile_budget::UvTransform {
+                    scale: [2.0, 2.0],
+                    offset: [-dx, -dy],
+                },
+            )
+        })
+        .collect();
+    want.sort_by_key(|(r, _)| *r);
+    assert_eq!(
+        got, want,
+        "{RED}: the parent's drape at once, its children's pictures gone"
+    );
+    assert_eq!(d.stats.fades_inherited, 1);
+    assert_eq!(d.stats.meshes_swapped, 4);
+    for k in kids {
+        assert!(
+            !d.evict.contains(&dr(k, 4)),
+            "{RED}: {k:?}'s picture evicted"
+        );
+    }
+}

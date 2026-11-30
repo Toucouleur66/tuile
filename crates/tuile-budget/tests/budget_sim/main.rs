@@ -20,6 +20,7 @@ mod coastal;
 mod compress;
 mod depth;
 mod detmath;
+mod fade;
 mod gpu;
 mod motion;
 mod net;

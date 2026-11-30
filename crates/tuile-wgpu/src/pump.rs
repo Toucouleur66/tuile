@@ -267,10 +267,11 @@ pub struct ContentPump {
     /// The host's time ([`Self::set_time`]): what the imagery crossfade's
     /// weights are a function of.
     now: Micros,
-    /// When each drape fading in over another was first drawn on top, by
-    /// the mesh it is worn on and its layer: the crossfade's start, in the
-    /// host's time.
-    fade_starts: BTreeMap<(TileId, LayerId, ResourceId), Micros>,
+    /// When each of the budget's crossfade times (`Underlay::since`: a
+    /// drape going on top, or a zoom's swap) was first drawn: the fades'
+    /// starts, in the host's time. By the budget's time and not by mesh,
+    /// so a picture a zoom hands to another mesh keeps its start (law 12).
+    fade_starts: BTreeMap<Micros, Micros>,
     /// The tiles the last resolve drew with a drape still fading in.
     fading: usize,
 }
@@ -1398,7 +1399,7 @@ impl ContentPump {
             now: self.now,
             duration: self.draw.fade,
         };
-        let mut fade_seen: Vec<(TileId, LayerId, ResourceId)> = Vec::new();
+        let mut fade_seen: Vec<Micros> = Vec::new();
         let mut fading = 0;
         // The seas held derived again where they asked to be: a few a frame.
         self.refresh_seas(gpu);
@@ -1416,29 +1417,51 @@ impl ContentPump {
                 continue;
             };
             // Each layer's stack, bottom first: the drapes still under the
-            // one worn, then it. The lowest the pump holds is drawn opaque —
-            // a stack that lost its bottom still covers the tile — and each
-            // over it fades in from the frame it was first drawn on top.
+            // one worn, then it, then the pictures of the meshes it took the
+            // ground of, fading out over it. The lowest the pump holds is
+            // drawn opaque — a stack that lost its bottom still covers the
+            // tile — each drape over it fades in from the budget's time the
+            // drape under it carries, and each picture over the worn drape
+            // fades out from its own (law 12).
             let mut wear: Vec<Worn<'_>> = Vec::with_capacity(item.drapes.len());
             for choice in &item.drapes {
                 let mut bottom = true;
+                // The budget's time the next drape up went on top.
+                let mut cover: Option<Micros> = None;
                 // A sea is worn where the budget says it is drawable, and
                 // only while the host draws one.
-                let stack = self
-                    .draw
-                    .under(item.mesh, choice.layer)
-                    .map(|u| (u.resource, u.uv, u.sea))
-                    .chain(std::iter::once((choice.resource, choice.uv, choice.sea)));
-                for (resource, uv, sea) in stack {
+                let beside = || self.draw.under(item.mesh, choice.layer);
+                let stack = beside()
+                    .filter(|u| !u.over)
+                    .map(|u| (u.resource, u.uv, u.sea, Some(u.since), false))
+                    .chain(std::iter::once((
+                        choice.resource,
+                        choice.uv,
+                        choice.sea,
+                        None,
+                        false,
+                    )))
+                    .chain(
+                        beside()
+                            .filter(|u| u.over)
+                            .map(|u| (u.resource, u.uv, u.sea, Some(u.since), true)),
+                    );
+                for (resource, uv, sea, since, out) in stack {
+                    // What this drape's fade counts from: the time it went
+                    // on top (under), or the swap's (over).
+                    let from = if out { since } else { cover };
+                    if !out {
+                        cover = since;
+                    }
                     let Some(drape) = self.drapes.get(&resource) else {
                         continue;
                     };
-                    let fading_since = if bottom {
-                        None
-                    } else {
-                        let key = (tile, choice.layer, resource);
-                        fade_seen.push(key);
-                        Some(*self.fade_starts.entry(key).or_insert(self.now))
+                    let fading_since = match from {
+                        Some(s) if !bottom => {
+                            fade_seen.push(s);
+                            Some(*self.fade_starts.entry(s).or_insert(self.now))
+                        }
+                        _ => None,
                     };
                     bottom = false;
                     wear.push(Worn {
@@ -1447,6 +1470,7 @@ impl ContentPump {
                         uv,
                         sea: sea && self.sea_drawn,
                         fading_since,
+                        fading_out: out && fading_since.is_some(),
                     });
                 }
                 if !self.drapes.contains_key(&choice.resource) {
@@ -1508,7 +1532,7 @@ impl ContentPump {
             }
         }
         // A start no stack reads any more is over: the drape is the
-        // bottom of its stack now, or out of it.
+        // bottom of its stack now, or out of it, or its picture gone.
         if !self.fade_starts.is_empty() {
             fade_seen.sort_unstable();
             self.fade_starts

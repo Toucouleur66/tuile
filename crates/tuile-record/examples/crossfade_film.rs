@@ -209,7 +209,8 @@ fn draw_set(frame: u64, fade: Micros) -> DrawSet {
                 .find(|&k| at(frame).0 < at(h[k].1).0 + hold.0)
                 .map(|k| k - 1);
             if let Some(from) = keep {
-                for &(l, _) in &h[from..h.len() - 1] {
+                for k in from..h.len() - 1 {
+                    let l = h[k].0;
                     under.push(Underlay {
                         mesh,
                         layer: LayerId(0),
@@ -217,6 +218,10 @@ fn draw_set(frame: u64, fade: Micros) -> DrawSet {
                         level: l,
                         uv: UvTransform::IDENTITY,
                         sea: false,
+                        // When the drape over it went on top: what the one
+                        // above fades in from.
+                        since: at(h[k + 1].1),
+                        over: false,
                     });
                 }
             }

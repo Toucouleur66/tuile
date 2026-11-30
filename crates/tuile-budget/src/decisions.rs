@@ -89,9 +89,11 @@ impl DrapeChoice {
     }
 }
 
-/// A drape a drawn mesh still wears under the one it now wears for the same
-/// layer, while that one fades in over it (the imagery crossfade,
-/// `docs/explorations/imagery-crossfade.md`).
+/// A drape a drawn mesh still wears beside the one it now wears for the
+/// same layer, while the picture goes from one to the other (the imagery
+/// crossfade, `docs/explorations/imagery-crossfade.md`): **under** the worn
+/// drape, which fades in over it, or **over** it, fading out — the picture
+/// of a mesh this one took the ground of on a zoom (law 11).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Underlay {
     /// The mesh that wears it.
@@ -102,10 +104,18 @@ pub struct Underlay {
     pub resource: ResourceId,
     /// Its imagery level.
     pub level: u32,
-    /// The mapping of the mesh's UV square into it.
+    /// The mapping of the mesh's UV square into it. Over a mesh that took
+    /// the ground of others, it may cover only part of the square: the
+    /// rest is masked out, as for any layer.
     pub uv: UvTransform,
     /// Whether its sea is worn with it, as [`DrapeChoice::sea`].
     pub sea: bool,
+    /// The budget's time at which the drape over it went on top: what its
+    /// fade is counted from (law 12). Under the worn drape, the drape
+    /// above it fades in from it; over, it fades out from it.
+    pub since: crate::types::Micros,
+    /// Drawn over the worn drape, fading out, rather than under it.
+    pub over: bool,
 }
 
 impl Underlay {
@@ -156,7 +166,9 @@ pub struct DrawSet {
     /// The drawn meshes, sorted by `mesh`.
     pub items: Vec<DrawItem>,
     /// The drapes drawn meshes wore before, still under the ones they now
-    /// wear while those fade in, sorted by mesh, then layer, then bottom
+    /// wear while those fade in, and the pictures of the meshes they took
+    /// the ground of, over them while those fade out: sorted by mesh, then
+    /// layer, then the drapes under bottom first, then those over, newest
     /// first ([`DrawSet::under`]). Apart from the items, so a draw set
     /// with no fade in it — nearly every step — costs nothing more. Empty
     /// outside a fade.
@@ -176,11 +188,13 @@ impl DrawSet {
             .and_then(|i| self.items.get(i))
     }
 
-    /// The drapes still under the one `mesh` wears for `layer`, bottom
-    /// first. For each layer, the first is drawn opaque and every drape
-    /// over it — the later ones, then the item's own for the layer — is
-    /// mixed over what is under it by the crossfade's weight
-    /// (`tuile_core::fade`).
+    /// The drapes beside the one `mesh` wears for `layer`: those under it,
+    /// bottom first, then those over it ([`Underlay::over`]), newest first.
+    /// For each layer, the first under is drawn opaque and every drape over
+    /// it — the later ones, then the item's own for the layer — is mixed
+    /// over what is under it by the crossfade's weight
+    /// (`tuile_core::fade`); then each drape over is mixed over all that by
+    /// one minus its weight.
     pub fn under(&self, mesh: ResourceId, layer: LayerId) -> impl Iterator<Item = &Underlay> + '_ {
         let from = self
             .under
@@ -385,6 +399,8 @@ impl Decisions {
                 if u.sea {
                     h.u64(0x5ea);
                 }
+                h.u64(u.since.0);
+                h.u64(u64::from(u.over));
             }
         }
         // Only when something is compressed (CB9): a digest without

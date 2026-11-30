@@ -228,6 +228,34 @@ impl UvTransform {
             offset: [(tile.west - cover.west) / w, (cover.north - tile.north) / h],
         })
     }
+
+    /// Where `tile`'s UV square lands in `frame`'s, whichever holds the
+    /// other: [`Self::between`] without its containment check, so a parent
+    /// lands on a square past its child's own (its coordinates outside
+    /// `[0, 1]`). `None` when either footprint is degenerate.
+    pub fn relative(tile: GeoRect, frame: GeoRect) -> Option<UvTransform> {
+        let (w, h) = (frame.east - frame.west, frame.north - frame.south);
+        let sound = w > 0.0 && h > 0.0 && tile.east > tile.west && tile.north > tile.south;
+        if !sound {
+            return None;
+        }
+        Some(UvTransform {
+            scale: [(tile.east - tile.west) / w, (tile.north - tile.south) / h],
+            offset: [(tile.west - frame.west) / w, (frame.north - tile.north) / h],
+        })
+    }
+
+    /// This mapping, then `next`: a square mapped by `self` into another,
+    /// then by `next` from that one.
+    pub fn then(self, next: UvTransform) -> UvTransform {
+        UvTransform {
+            scale: [self.scale[0] * next.scale[0], self.scale[1] * next.scale[1]],
+            offset: [
+                next.offset[0] + next.scale[0] * self.offset[0],
+                next.offset[1] + next.scale[1] * self.offset[1],
+            ],
+        }
+    }
 }
 
 /// A drawable drape that could dress a tile.
