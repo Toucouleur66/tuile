@@ -493,6 +493,10 @@ pub(super) struct Room {
     /// By class, the GPU bytes of `grouped` still evictable, by want:
     /// [`want_bucket`].
     bytes: PerClass<[Bytes; WANT_BUCKETS]>,
+    /// By class, the idle bytes a crossfade holds (`Budget::kept`): filed —
+    /// no longer drawn, wanted by nothing — and kept from eviction all the
+    /// same for as long as the fade draws them under the new drape.
+    fading: PerClass<Bytes>,
 }
 
 /// Not wanted, then one bucket per urgency.

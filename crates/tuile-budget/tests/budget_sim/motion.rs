@@ -654,6 +654,19 @@ fn a_zoom_out_on_a_headset_never_shows_a_hole_in_either_eye() {
     assert!(sim.floor_at.is_some(), "{RED}");
 }
 
+/// The engine's debug checks on a simulated flight: every other test of the
+/// simulation runs in release, where a `debug_assert` is compiled out. A
+/// stereo view on a phone's memory, approached then held: the crossfades of
+/// the approach hold drapes that are no longer drawn while the present need
+/// makes room for its own. Red when the bytes a delivery counts evictable
+/// include those a crossfade holds: the count and the scan it is checked
+/// against part.
+#[test]
+fn a_stereo_approach_holds_under_the_engines_debug_checks() {
+    let mut sim = Sim::new(quiet(Profile::headset(90)), 102);
+    settle(&mut sim, 1.0);
+}
+
 /// P4.1: ground newly visible during a small yaw from a converged pose is
 /// covered the step it appears, within three levels of its need (the
 /// reachable floor's gap below the need), and asked for as a hole.

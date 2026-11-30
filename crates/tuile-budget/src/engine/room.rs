@@ -356,18 +356,43 @@ impl Budget {
             let (c, i) = (a.class(s), want_bucket(wants.get(&r)));
             bytes[c][i] = bytes[c][i].plus(a.gpu(s).map_or(Bytes::ZERO, |g| g.bytes));
         }
-        Room { grouped, bytes }
+        Room {
+            grouped,
+            bytes,
+            fading: self.fading_idle(),
+        }
+    }
+
+    /// By class, the idle bytes a crossfade holds: the drapes it keeps under
+    /// the new ones that are filed, on the GPU, outside the floor. The
+    /// arena counts them idle — nothing wants them — and no eviction takes
+    /// them (`kept`).
+    fn fading_idle(&self) -> PerClass<Bytes> {
+        let a = &self.arena;
+        let mut held = PerClass::splat(Bytes::ZERO);
+        for s in self.fades.held().filter_map(|r| a.find(r)) {
+            if !a.grouped(s) && !a.has_transit(s) && !a.is_floor(s) {
+                let c = a.class(s);
+                held[c] = held[c].plus(a.gpu(s).map_or(Bytes::ZERO, |g| g.bytes));
+            }
+        }
+        held
     }
 
     /// What `make_room` can evict of `class` for the view's work of
-    /// `urgency`: every idle byte (nothing filed is wanted this step), and
-    /// of the grouped ones those not wanted, or wanted less than the work.
+    /// `urgency`: every idle byte (nothing filed is wanted this step) but
+    /// those a crossfade holds, and of the grouped ones those not wanted,
+    /// or wanted less than the work.
     fn freeable(&self, room: &Room, class: Class, urgency: Urgency) -> Bytes {
         let b = &room.bytes[class];
         let wanted_less = b[urgency_bucket(urgency) + 1..]
             .iter()
             .fold(Bytes::ZERO, |a, x| a.plus(*x));
-        self.arena.idle(class).plus(b[0]).plus(wanted_less)
+        self.arena
+            .idle(class)
+            .minus(room.fading[class])
+            .plus(b[0])
+            .plus(wanted_less)
     }
 
     /// The step's [`Room`], taken: the one built earlier in the step, or
