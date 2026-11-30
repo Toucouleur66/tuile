@@ -694,8 +694,9 @@ impl PreparedTile {
         (goes_on, moved)
     }
 
-    /// How far the tile's band has morphed to the strips it was last given
-    /// ([`morphed`]): `None` when it took them at once.
+    /// How far the tile's band has morphed to the strips it was last given,
+    /// from 0 (where it was) to 1 (arrived): `None` when it took them at
+    /// once.
     pub fn morph_factor(&self) -> Option<f32> {
         self.stitching.morph.map(|m| m.written)
     }
