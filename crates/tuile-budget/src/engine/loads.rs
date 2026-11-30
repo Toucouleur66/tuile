@@ -534,202 +534,51 @@ impl Budget {
         let preload = is_preload(w.urgency, *r);
         // What the GPU and the decoded tier will hold of it.
         let size = self.ahead_size(class);
-        if preload && !eff.batch {
-            // A preload starts only into a place that keeps it, and
-            // into the slots the present need leaves. Its place is on the
-            // GPU, while there is room there ahead of the view for it and
-            // for the copies on their way, or in the decoded tier: from
-            // there its delivery takes it to the GPU when there is room
-            // or a weaker preload to take the place of, and leaves it
-            // waiting, decoded, when there is not (`deliver_ahead`). With
-            // no place for its copy it is not fetched: it would be decoded,
-            // refused, released and read again, every step for as long as
-            // the view stands. It keeps its place in its lane, and the
-            // places are measured again at the next step.
-            let room = run.env.get_or_insert_with(|| self.envelope_use(eff));
-            if !room.admits(eff.decoded, class, size) {
-                if key.tier == Tier::Stored {
-                    run.skipped_stored += 1;
-                }
-                return Tried::Lane;
-            }
-            let slots = key.tier == Tier::Stored
-                || self.in_flight[class].saturating_add(eff.env_slots[class]) < eff.quota[class];
-            if !slots {
-                if key.tier == Tier::Stored {
-                    run.skipped_stored += 1;
-                }
-                return Tried::Lane;
-            }
+        if preload && !eff.batch && !self.preload_has_place(eff, key, class, size, run) {
+            return Tried::Lane;
         }
         let source = if key.tier == Tier::Stored {
             Source::Local
         } else {
             Source::Network
         };
-        match source {
-            Source::Local => {
-                if self.local_reads >= eff.local {
-                    return Tried::Lane;
+        let held_back = match source {
+            Source::Local => self.local_reads >= eff.local,
+            Source::Network => self.origin_holds_back(*r, class, now),
+        };
+        if held_back {
+            return Tried::Lane;
+        }
+        if source == Source::Network {
+            if self.in_flight[class] >= eff.quota[class] {
+                if let Some(refused) = self.preempt_preload(w, class, key_now, wants, d, st) {
+                    return refused;
                 }
             }
-            Source::Network => {
-                if self.origin_holds_back(*r, class, now) {
-                    return Tried::Lane;
-                }
-                if self.in_flight[class] >= eff.quota[class] {
-                    // A prediction never delays the present need: a
-                    // hole takes the slot of any preload in flight, a
-                    // swap's blocker or a drawn tile's drape the slot of
-                    // a candidate's (a pose's prediction); nothing else
-                    // preempts.
-                    let present = w.urgency <= Urgency::Drape;
-                    if !present {
-                        if key.tier == Tier::Stored {
-                            run.skipped_stored += 1;
-                        }
-                        return Tried::Lane;
-                    }
-                    let hole = w.urgency <= Urgency::Hole;
-                    // A blocker or a drape takes the slot of a moving
-                    // pose's prediction only (`predicted`): a preload of
-                    // the rest's poses (exact, reachable) is never
-                    // cancelled by a still camera (I5). It looks for one
-                    // only when one may be in flight: a present need
-                    // waiting on a quota full of present loads costs
-                    // nothing step after step.
-                    if !hole && self.preloads_in_flight[class] == 0 {
-                        return Tried::Own;
-                    }
-                    // Preempt the least urgent in-flight preload. Every
-                    // load is indexed in `active` (`start`).
-                    st.work = st.work.saturating_add(sat_u32(self.arena.active().len()));
-                    let victim = self
-                        .arena
-                        .active()
-                        .iter()
-                        .filter_map(|&vs| {
-                            let a = &self.arena;
-                            let vr = a.id(vs);
-                            (a.class(vs) == class
-                                && matches!(
-                                    a.load(vs),
-                                    Load::Loading {
-                                        source: Source::Network,
-                                        ..
-                                    }
-                                )
-                                && (wants.get(&vr).is_some_and(|vw| {
-                                    (hole && vw.urgency == Urgency::Candidate)
-                                        || predicted(vw)
-                                        || (hole && vw.urgency == Urgency::Ancestor)
-                                }) || (hole && a.stale_gpu(vs, self.epoch(vr, class)))))
-                            .then_some(vr)
-                        })
-                        .filter_map(|vr| key_now(self, vr).map(|k| (k, vr)))
-                        .max();
-                    let Some((_, vr)) = victim else {
-                        if !hole {
-                            // None of this class's loads is a
-                            // prediction's: none until one starts.
-                            self.preloads_in_flight[class] = 0;
-                        }
-                        return Tried::Own;
-                    };
-                    if let Some(vs) = self.arena.find(vr) {
-                        if let Load::Loading { gen, .. } = self.arena.load(vs) {
-                            self.arena.set_load(vs, Load::Idle);
-                            release(&mut self.in_flight[class], &mut self.underflows);
-                            self.preloads_in_flight[class] =
-                                self.preloads_in_flight[class].saturating_sub(1);
-                            d.cancel.push((vr, gen));
-                            st.cancelled += 1;
-                            st.cancels[CancelReason::Preempted.index()] += 1;
-                        }
-                    }
-                }
-                // A down origin's probe: the next waits for its delay.
-                self.origins
-                    .started(Origin::of(*r, class), now, &self.cfg.origin);
-            }
+            // A down origin's probe: the next waits for its delay.
+            self.origins
+                .started(Origin::of(*r, class), now, &self.cfg.origin);
         }
         let gen = Generation(self.next_gen);
         self.next_gen += 1;
         let epoch = self.epoch(*r, class);
-        let s = match self.arena.find(*r) {
-            Some(s) => s,
-            None => {
-                // A new slot joins the newest group, `now`'s.
-                self.newest_at(now);
-                let s = self.arena.find_or_insert(*r, class, w.level, now);
-                self.arena.mark(s, Mark::Wanted, true);
-                self.made(*r);
-                self.tile_slot(r.tile(), true, tiles);
-                s
-            }
-        };
+        let s = self.slot_for_load(now, *r, class, w.level, tiles);
         if self.arena.loading(s) {
             st.duplicates_in_flight += 1;
             return Tried::Own;
         }
-        let cold = self.arena.cold_mut(s);
-        if cold.presence.is_none() && !cold.store_missed {
-            cold.presence = Some(presence.holds(*r));
-        }
-        cold.first_wanted_or(now);
-        cold.set_unneeded_since(None);
-        self.arena.touch(s, now);
-        self.arena.set_rank(s, Some(w.urgency), Some(Rank::of(key)));
-        self.arena.set_load(
-            s,
-            Load::Loading {
-                gen,
-                source,
-                started: now,
-                epoch,
-            },
-        );
-        if self.is_floor(w.class, w.level) {
-            self.arena.mark(s, Mark::FloorSet, true);
-        }
-        self.arena.list_active(s);
-        st.levels.starts[class][level_index(w.level)] += 1;
-        if let Some(l) = r.layer() {
-            st.layers.requests[layer_index(l)][source.index()] += 1;
-        }
-        let timeout = Self::load_timeout_after(self.cfg.load_timeout, self.arena.cold(s).failures);
-        self.deadline(now.plus(timeout), *r);
+        let load = Load::Loading {
+            gen,
+            source,
+            started: now,
+            epoch,
+        };
+        self.set_loading(now, s, key, w, load, presence);
         if w.urgency >= Urgency::Candidate {
             d.scores.push(self.load_event(*r, class, w, key.tier));
         }
-        match source {
-            Source::Network => {
-                self.in_flight[class] += 1;
-                if predicted(w) {
-                    self.preloads_in_flight[class] += 1;
-                }
-                st.started_network += 1;
-                st.starts[class][Source::Network.index()] += 1;
-                st.local_waits += run.skipped_stored;
-                run.skipped_stored = 0;
-            }
-            Source::Local => {
-                self.local_reads += 1;
-                st.started_local += 1;
-                st.starts[class][Source::Local.index()] += 1;
-            }
-        }
-        if let Some(t) = self.recent.remove(r) {
-            // An entry behind the horizon has left the window already.
-            if t >= self.recent_horizon && now.since(t) <= THRASH_WINDOW {
-                // Back from a local store is a demotion paying off; back
-                // from the network is thrash.
-                match source {
-                    Source::Network => st.thrash += 1,
-                    Source::Local => st.rereads += 1,
-                }
-            }
-        }
+        self.count_start(*r, w, class, source, run, st);
+        self.count_return(now, r, source, st);
         if preload {
             if let Some(u) = run.env.as_mut() {
                 u.take(class, size);
@@ -752,5 +601,218 @@ impl Budget {
             wait: self.queue_clock.started(now, r, need),
         });
         Tried::Started
+    }
+
+    /// Whether a preload of `class` has a place that keeps it, and a slot
+    /// the present need leaves. Its place is on the GPU, while there is
+    /// room there ahead of the view for it and for the copies on their way,
+    /// or in the decoded tier: from there its delivery takes it to the GPU
+    /// when there is room or a weaker preload to take the place of, and
+    /// leaves it waiting, decoded, when there is not (`deliver_ahead`).
+    /// With no place for its copy it is not fetched: it would be decoded,
+    /// refused, released and read again, every step for as long as the
+    /// view stands. It keeps its place in its lane, and the places are
+    /// measured again at the next step.
+    fn preload_has_place(
+        &self,
+        eff: &Eff,
+        key: &PriorityKey,
+        class: Class,
+        size: (Bytes, Bytes),
+        run: &mut StartRun,
+    ) -> bool {
+        let stored = key.tier == Tier::Stored;
+        let slot =
+            stored || self.in_flight[class].saturating_add(eff.env_slots[class]) < eff.quota[class];
+        let room = run.env.get_or_insert_with(|| self.envelope_use(eff));
+        let placed = room.admits(eff.decoded, class, size) && slot;
+        if !placed && stored {
+            run.skipped_stored += 1;
+        }
+        placed
+    }
+
+    /// Its class's quota full, the present need takes the slot of a preload
+    /// in flight — a prediction never delays it: a hole takes the slot of
+    /// any preload, a swap's blocker or a drawn tile's drape the slot of a
+    /// moving pose's prediction only (`predicted`): a preload of the rest's
+    /// poses (exact, reachable) is never cancelled by a still camera (I5).
+    /// Nothing else preempts. Returns what became of the work when no slot
+    /// was taken.
+    fn preempt_preload(
+        &mut self,
+        w: &Want,
+        class: Class,
+        key_now: &dyn Fn(&Budget, ResourceId) -> Option<PriorityKey>,
+        wants: Wants<'_>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) -> Option<Tried> {
+        if w.urgency > Urgency::Drape {
+            return Some(Tried::Lane);
+        }
+        let hole = w.urgency <= Urgency::Hole;
+        // A blocker or a drape looks for a prediction only when one may be
+        // in flight: a present need waiting on a quota full of present
+        // loads costs nothing step after step.
+        if !hole && self.preloads_in_flight[class] == 0 {
+            return Some(Tried::Own);
+        }
+        // Every load is indexed in `active` (`start`).
+        st.work = st.work.saturating_add(sat_u32(self.arena.active().len()));
+        let Some(victim) = self.preemptable(class, hole, key_now, wants) else {
+            if !hole {
+                // None of this class's loads is a prediction's: none until
+                // one starts.
+                self.preloads_in_flight[class] = 0;
+            }
+            return Some(Tried::Own);
+        };
+        let load = self.arena.find(victim).map(|vs| (vs, self.arena.load(vs)));
+        if let Some((vs, Load::Loading { gen, .. })) = load {
+            self.arena.set_load(vs, Load::Idle);
+            release(&mut self.in_flight[class], &mut self.underflows);
+            self.preloads_in_flight[class] = self.preloads_in_flight[class].saturating_sub(1);
+            d.cancel.push((victim, gen));
+            st.cancelled += 1;
+            st.cancels[CancelReason::Preempted.index()] += 1;
+        }
+        None
+    }
+
+    /// The least urgent of `class`'s network loads in flight that the
+    /// present need may take the slot of: a moving pose's prediction, and,
+    /// for a `hole`, any candidate's, an ancestor's or a refresh's.
+    fn preemptable(
+        &self,
+        class: Class,
+        hole: bool,
+        key_now: &dyn Fn(&Budget, ResourceId) -> Option<PriorityKey>,
+        wants: Wants<'_>,
+    ) -> Option<ResourceId> {
+        let a = &self.arena;
+        let on_network = |vs: Slot| {
+            matches!(
+                a.load(vs),
+                Load::Loading {
+                    source: Source::Network,
+                    ..
+                }
+            )
+        };
+        let yields = |vs: Slot, vr: ResourceId| {
+            wants.get(&vr).is_some_and(|vw| {
+                (hole && vw.urgency == Urgency::Candidate)
+                    || predicted(vw)
+                    || (hole && vw.urgency == Urgency::Ancestor)
+            }) || (hole && a.stale_gpu(vs, self.epoch(vr, class)))
+        };
+        a.active()
+            .iter()
+            .map(|&vs| (vs, a.id(vs)))
+            .filter(|&(vs, vr)| a.class(vs) == class && on_network(vs) && yields(vs, vr))
+            .filter_map(|(_, vr)| key_now(self, vr).map(|k| (k, vr)))
+            .max()
+            .map(|(_, vr)| vr)
+    }
+
+    /// `r`'s slot, made if it has none: a new slot joins the newest group,
+    /// `now`'s.
+    fn slot_for_load(
+        &mut self,
+        now: Micros,
+        r: ResourceId,
+        class: Class,
+        level: u32,
+        tiles: &SortedMap<TileId, TileNeed>,
+    ) -> Slot {
+        if let Some(s) = self.arena.find(r) {
+            return s;
+        }
+        self.newest_at(now);
+        let s = self.arena.find_or_insert(r, class, level, now);
+        self.arena.mark(s, Mark::Wanted, true);
+        self.made(r);
+        self.tile_slot(r.tile(), true, tiles);
+        s
+    }
+
+    /// `s` is loading from `now`: wanted, ranked at `key`, listed among
+    /// the loads in flight, and due to be cancelled past its timeout.
+    fn set_loading(
+        &mut self,
+        now: Micros,
+        s: Slot,
+        key: &PriorityKey,
+        w: &Want,
+        load: Load,
+        presence: &dyn PresenceOracle,
+    ) {
+        let r = key.resource;
+        let cold = self.arena.cold_mut(s);
+        if cold.presence.is_none() && !cold.store_missed {
+            cold.presence = Some(presence.holds(r));
+        }
+        cold.first_wanted_or(now);
+        cold.set_unneeded_since(None);
+        self.arena.touch(s, now);
+        self.arena.set_rank(s, Some(w.urgency), Some(Rank::of(key)));
+        self.arena.set_load(s, load);
+        if self.is_floor(w.class, w.level) {
+            self.arena.mark(s, Mark::FloorSet, true);
+        }
+        self.arena.list_active(s);
+        let timeout = Self::load_timeout_after(self.cfg.load_timeout, self.arena.cold(s).failures);
+        self.deadline(now.plus(timeout), r);
+    }
+
+    /// A load of `r` started from `source`: its class's slot or a local
+    /// read is taken, and the step's counts follow.
+    fn count_start(
+        &mut self,
+        r: ResourceId,
+        w: &Want,
+        class: Class,
+        source: Source,
+        run: &mut StartRun,
+        st: &mut BudgetStats,
+    ) {
+        st.levels.starts[class][level_index(w.level)] += 1;
+        if let Some(l) = r.layer() {
+            st.layers.requests[layer_index(l)][source.index()] += 1;
+        }
+        st.starts[class][source.index()] += 1;
+        match source {
+            Source::Network => {
+                self.in_flight[class] += 1;
+                if predicted(w) {
+                    self.preloads_in_flight[class] += 1;
+                }
+                st.started_network += 1;
+                st.local_waits += run.skipped_stored;
+                run.skipped_stored = 0;
+            }
+            Source::Local => {
+                self.local_reads += 1;
+                st.started_local += 1;
+            }
+        }
+    }
+
+    /// `r` is read again after it was let go: within the thrash window,
+    /// back from a local store is a demotion paying off; back from the
+    /// network is thrash.
+    fn count_return(&mut self, now: Micros, r: &ResourceId, source: Source, st: &mut BudgetStats) {
+        let Some(t) = self.recent.remove(r) else {
+            return;
+        };
+        // An entry behind the horizon has left the window already.
+        if t < self.recent_horizon || now.since(t) > THRASH_WINDOW {
+            return;
+        }
+        match source {
+            Source::Network => st.thrash += 1,
+            Source::Local => st.rereads += 1,
+        }
     }
 }
