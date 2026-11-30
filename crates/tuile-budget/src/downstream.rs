@@ -2454,6 +2454,47 @@ impl Budget {
         wants: Wants<'_>,
     ) {
         let mut l = std::mem::take(&mut self.down.step);
+        self.marks_to_read(&mut l, tiles, named, wants);
+        l.slots.clear();
+        // The finest level of the present view's meshes named this step:
+        // what the view needs now, when it changed.
+        let mut finest: Option<u32> = None;
+        for &r in &l.marks {
+            let Some(s) = self.arena.find(r) else {
+                continue;
+            };
+            let in_wants = wants.contains_key(&r);
+            let in_drawn = self.arena.marked(s, Mark::Drawn);
+            if in_wants {
+                finest = finest.max(self.mark_wanted(now, r, s, tiles, wants));
+            } else if in_drawn {
+                self.mark_stand_in(s);
+            } else if self.arena.marked(s, Mark::Wanted) {
+                self.mark_left(now, r, s);
+            }
+            self.arena.mark(s, Mark::Wanted, in_wants || in_drawn);
+            if in_wants || in_drawn {
+                l.slots.push(s);
+            }
+        }
+        if finest.is_some() {
+            self.need_level = finest;
+        }
+        self.mark_swaps(&l, wants);
+        self.move_newest(now, &mut l, wants);
+        self.down.step = l;
+    }
+
+    /// The resources the mark reads again, sorted and distinct: those whose
+    /// want or drawn mark changed, those whose slot was made, and those of
+    /// the tiles the need named (their distance may have moved).
+    fn marks_to_read(
+        &mut self,
+        l: &mut StepLists,
+        tiles: &SortedMap<TileId, TileNeed>,
+        named: &[Named],
+        wants: Wants<'_>,
+    ) {
         l.marks.clear();
         add(&mut l.marks, l.wants.iter().copied());
         add(&mut l.marks, l.drawn.iter().copied());
@@ -2467,92 +2508,89 @@ impl Budget {
         l.marks.sort_unstable();
         l.marks.dedup();
         self.walk(l.marks.len());
-        l.slots.clear();
-        let grace = self.cfg.cancel_grace;
-        // The finest level of the present view's meshes named this step:
-        // what the view needs now, when it changed.
-        let mut finest: Option<u32> = None;
-        for &r in &l.marks {
-            let Some(s) = self.arena.find(r) else {
-                continue;
-            };
-            let a = &mut self.arena;
-            let in_wants = wants.contains_key(&r);
-            let in_drawn = a.marked(s, Mark::Drawn);
-            if in_wants {
-                let cold = a.cold_mut(s);
-                cold.set_unneeded_since(None);
-                cold.first_wanted_or(now);
-                if let Some(tn) = tiles.get(&r.tile()) {
-                    a.set_distance(s, tn.q.distance);
-                }
-                if let Some(w) = wants.get(&r) {
-                    // The score's place: what the release key weighs the
-                    // restore credit by — the want's probability of use,
-                    // its poses' uses fused — and why it is wanted.
-                    let p = super::value::probability(&self.spec, w.urgency, &w.q);
-                    let why = super::score::WantReason::of(w.urgency, w.q.use_kind);
-                    a.set_place(s, why, p, super::score::due_band(w.q.due));
-                    self.places = self.places.saturating_add(1);
-                    if matches!(r, ResourceId::Mesh(_))
-                        && matches!(w.urgency, Urgency::Hole | Urgency::Blocker)
-                    {
-                        finest = Some(finest.map_or(w.level, |n: u32| n.max(w.level)));
-                    }
-                }
-            } else if in_drawn {
-                // Drawn (a stand-in for another tile) without being wanted:
-                // in use, of a certain probability.
-                let (_, _, band) = a.place(s);
-                a.set_place(
-                    s,
-                    super::score::WantReason::Present,
-                    super::value::CERTAIN,
-                    band,
-                );
-                let cold = a.cold_mut(s);
-                cold.set_unneeded_since(None);
-                cold.set_first_wanted(None);
-            } else if a.marked(s, Mark::Wanted) {
-                // Left the need: it keeps a 64th of its probability of use
-                // (`LEFT_SHIFT`) — a copy drawn a moment ago stays above
-                // the floor value, a preload left behind falls under it and
-                // goes (`docs/explorations/budget-preload-by-expected-value.md` §3).
-                // It keeps why it was wanted, for the reports.
-                let (why, p, band) = a.place(s);
-                a.set_place(
-                    s,
-                    why.unwrap_or(super::score::WantReason::Present),
-                    p >> LEFT_SHIFT,
-                    band,
-                );
-                let cold = a.cold_mut(s);
-                let since = cold.unneeded_since();
-                cold.unneeded_since_or(now);
-                cold.set_first_wanted(None);
-                add(&mut self.down.departed, [r]);
-                if let Some(t) = self.down.kept_empty.get_mut(&s) {
-                    // Kept empty while wanted: the next prune looks at it
-                    // again, whatever its time (a time may go back).
-                    self.down.kept_timed += usize::from(!timed(*t));
-                    *t = Micros::ZERO;
-                    self.down.kept_due.push(Reverse((Micros::ZERO, s)));
-                }
-                if since.is_none() {
-                    // Unneeded from now: past its grace, its load or transit
-                    // is cancelled.
-                    self.down.deadline(now.plus(grace), r);
-                }
-            }
-            a.mark(s, Mark::Wanted, in_wants || in_drawn);
-            if in_wants || in_drawn {
-                l.slots.push(s);
-            }
+    }
+
+    /// `r` is wanted: needed now, at its tile's distance and at its score's
+    /// place. Returns its level when it is a mesh the present view waits
+    /// on.
+    fn mark_wanted(
+        &mut self,
+        now: Micros,
+        r: ResourceId,
+        s: Slot,
+        tiles: &SortedMap<TileId, TileNeed>,
+        wants: Wants<'_>,
+    ) -> Option<u32> {
+        let a = &mut self.arena;
+        let cold = a.cold_mut(s);
+        cold.set_unneeded_since(None);
+        cold.first_wanted_or(now);
+        if let Some(tn) = tiles.get(&r.tile()) {
+            a.set_distance(s, tn.q.distance);
         }
-        if finest.is_some() {
-            self.need_level = finest;
+        let w = wants.get(&r)?;
+        // The score's place: what the release key weighs the restore credit
+        // by — the want's probability of use, its poses' uses fused — and
+        // why it is wanted.
+        let p = super::value::probability(&self.spec, w.urgency, &w.q);
+        let why = super::score::WantReason::of(w.urgency, w.q.use_kind);
+        a.set_place(s, why, p, super::score::due_band(w.q.due));
+        self.places = self.places.saturating_add(1);
+        let waited_on = matches!(r, ResourceId::Mesh(_))
+            && matches!(w.urgency, Urgency::Hole | Urgency::Blocker);
+        waited_on.then_some(w.level)
+    }
+
+    /// `s` is drawn (a stand-in for another tile) without being wanted: in
+    /// use, of a certain probability.
+    fn mark_stand_in(&mut self, s: Slot) {
+        let a = &mut self.arena;
+        let (_, _, band) = a.place(s);
+        a.set_place(
+            s,
+            super::score::WantReason::Present,
+            super::value::CERTAIN,
+            band,
+        );
+        let cold = a.cold_mut(s);
+        cold.set_unneeded_since(None);
+        cold.set_first_wanted(None);
+    }
+
+    /// `r` left the need: it keeps a 64th of its probability of use
+    /// (`LEFT_SHIFT`) — a copy drawn a moment ago stays above the floor
+    /// value, a preload left behind falls under it and goes
+    /// (`docs/explorations/budget-preload-by-expected-value.md` §3). It
+    /// keeps why it was wanted, for the reports. Unneeded from now, its
+    /// load or transit is cancelled past its grace.
+    fn mark_left(&mut self, now: Micros, r: ResourceId, s: Slot) {
+        let a = &mut self.arena;
+        let (why, p, band) = a.place(s);
+        a.set_place(
+            s,
+            why.unwrap_or(super::score::WantReason::Present),
+            p >> LEFT_SHIFT,
+            band,
+        );
+        let cold = a.cold_mut(s);
+        let since = cold.unneeded_since();
+        cold.unneeded_since_or(now);
+        cold.set_first_wanted(None);
+        add(&mut self.down.departed, [r]);
+        if let Some(t) = self.down.kept_empty.get_mut(&s) {
+            // Kept empty while wanted: the next prune looks at it again,
+            // whatever its time (a time may go back).
+            self.down.kept_timed += usize::from(!timed(*t));
+            *t = Micros::ZERO;
+            self.down.kept_due.push(Reverse((Micros::ZERO, s)));
         }
-        // Swap and chain: drawable members of the view's swaps.
+        if since.is_none() {
+            self.down.deadline(now.plus(self.cfg.cancel_grace), r);
+        }
+    }
+
+    /// The swap and chain marks: the drawable members of the view's swaps.
+    fn mark_swaps(&mut self, l: &StepLists, wants: Wants<'_>) {
         self.walk(l.wants.len() + l.logged.len());
         for &r in l.wants.iter().chain(&l.logged) {
             let Some(s) = self.arena.find(r) else {
@@ -2563,56 +2601,42 @@ impl Budget {
             self.arena.mark(s, Mark::Swap, swap);
             self.arena.mark(s, Mark::Chain, chain);
         }
-        // The newest group. Those that left the view since it last moved,
-        // and still members, leave it.
+    }
+
+    /// The newest group moves on to `now` with the resources marked needed
+    /// (`l.slots`); those that left the view since it last moved, and are
+    /// still its members, leave it. A time gone back is played as before:
+    /// every resource the view needs is touched, then and the step after.
+    fn move_newest(&mut self, now: Micros, l: &mut StepLists, wants: Wants<'_>) {
         let mut leavers = std::mem::take(&mut self.down.leavers);
         leavers.clear();
         self.walk(self.down.departed.len());
-        for &r in &self.down.departed {
-            if let Some(s) = self.arena.find(r) {
-                if self.arena.is_newest(s) && !self.arena.marked(s, Mark::Wanted) {
-                    leavers.push(s);
-                }
-            }
-        }
+        let a = &self.arena;
+        let left = |s: &Slot| a.is_newest(*s) && !a.marked(*s, Mark::Wanted);
+        let departed = self.down.departed.iter();
+        leavers.extend(departed.filter_map(|r| a.find(*r)).filter(left));
         leavers.sort_unstable();
         leavers.dedup();
         self.down.advanced = false;
         if self.arena.newest().is_some_and(|t0| now < t0) {
-            // A time gone back: played as before, every resource the view
-            // needs touched.
             let n = self.arena.regress();
             self.walk(n);
             self.down.explicit = true;
-            let mut all = std::mem::take(&mut l.done);
-            all.clear();
-            all.extend(wants.iter().map(|(r, _)| r));
-            all.extend(self.down.items.keys().copied());
-            all.extend(self.down.worn.keys().copied());
-            all.sort_unstable();
-            all.dedup();
-            self.walk(all.len());
-            for &r in &all {
+            self.needed_now(l, wants);
+            for &r in &l.done {
                 if let Some(s) = self.arena.find(r) {
                     self.arena.touch(s, now);
                 }
             }
-            l.done = all;
             self.down.advanced = true;
-        } else if std::mem::take(&mut self.down.touch_all) {
-            // After a time gone back: every resource the view needs.
-            let mut all = std::mem::take(&mut l.done);
-            all.clear();
-            all.extend(wants.iter().map(|(r, _)| r));
-            all.extend(self.down.items.keys().copied());
-            all.extend(self.down.worn.keys().copied());
-            all.sort_unstable();
-            all.dedup();
-            self.walk(all.len());
-            l.slots.clear();
-            l.slots
-                .extend(all.iter().filter_map(|r| self.arena.find(*r)));
-            l.done = all;
+        } else {
+            if std::mem::take(&mut self.down.touch_all) {
+                // After a time gone back: every resource the view needs.
+                self.needed_now(l, wants);
+                l.slots.clear();
+                l.slots
+                    .extend(l.done.iter().filter_map(|r| self.arena.find(*r)));
+            }
             if !l.slots.is_empty() || self.arena.newest_len() > leavers.len() {
                 if self.arena.advance(now, &leavers) == Advance::Moved {
                     self.down.departed.clear();
@@ -2622,17 +2646,21 @@ impl Budget {
                 }
                 self.down.advanced = true;
             }
-        } else if !l.slots.is_empty() || self.arena.newest_len() > leavers.len() {
-            if self.arena.advance(now, &leavers) == Advance::Moved {
-                self.down.departed.clear();
-            }
-            for &s in &l.slots {
-                self.arena.touch(s, now);
-            }
-            self.down.advanced = true;
         }
         self.down.leavers = leavers;
-        self.down.step = l;
+    }
+
+    /// Every resource the view needs — wanted, drawn or worn — into
+    /// `l.done`, sorted and distinct.
+    fn needed_now(&self, l: &mut StepLists, wants: Wants<'_>) {
+        let all = &mut l.done;
+        all.clear();
+        all.extend(wants.iter().map(|(r, _)| r));
+        all.extend(self.down.items.keys().copied());
+        all.extend(self.down.worn.keys().copied());
+        all.sort_unstable();
+        all.dedup();
+        self.walk(all.len());
     }
 
     /// Before a slot is made at `now`: the newest group is `now`'s (the
@@ -2674,9 +2702,38 @@ impl Budget {
         full: bool,
     ) {
         let mut l = std::mem::take(&mut self.down.step);
+        let read = self.jobs_to_read(now, &mut l, wants, full);
+        let marks = std::mem::take(&mut l.marks);
+        for &r in &marks {
+            self.read_work(now, r, wants, presence, &mut l);
+        }
+        l.marks = marks;
+        let d = &mut self.down;
+        d.jobs.apply(&mut l.c_set, |_| {});
+        d.inflight.apply(&mut l.c_set3, |_| {});
+        d.apply_filed(&mut l);
+        d.apply_waits(&mut l);
+        #[cfg(debug_assertions)]
+        self.check_jobs(now, wants, presence);
+        // The changes read are forgotten.
+        self.arena.forget_changes(read);
+        self.down.seen = 0;
+        self.down.step = l;
+    }
+
+    /// The resources whose work is read again, sorted and distinct, into
+    /// `l.marks`: what changed in the arena since the passes read it (the
+    /// cancels), what the passes read, the waits fallen due, the work
+    /// ahead to file again — and every want, on a `full` read. Returns how
+    /// many of the arena's changes were read.
+    fn jobs_to_read(
+        &mut self,
+        now: Micros,
+        l: &mut StepLists,
+        wants: Wants<'_>,
+        full: bool,
+    ) -> usize {
         l.marks.clear();
-        // What changed since the passes read the arena (the cancels), and
-        // what they read.
         let changes = self.arena.changes();
         let since = &changes[self.down.seen.min(changes.len())..];
         self.walk(since.len());
@@ -2709,188 +2766,127 @@ impl Budget {
         l.marks.sort_unstable();
         l.marks.dedup();
         self.walk(l.marks.len());
-        for &r in &l.marks {
-            let w = wants.get(&r);
-            // The slot looked up once for the work and the flight.
-            let e = w.map(|_| self.arena.find(r));
-            let (job, wait) = match (w, e) {
-                (Some(w), Some(e)) => self.job_of_at(r, w, now, e),
-                _ => (None, None),
-            };
-            let ahead = match (job, w, e) {
-                (Some(job), Some(w), Some(e)) => self.ahead_place(r, w, job, now, e, presence),
-                _ => None,
-            };
-            // The queue's clock (`timings`), for the measures only.
-            match (job, w) {
-                (Some(Job::Load), Some(w)) => self.queue_clock.ranked(
-                    now,
-                    r,
-                    w.class,
-                    super::stats::LoadKind::of(Some(w.urgency)) == super::stats::LoadKind::Need,
-                ),
-                _ => self.queue_clock.left(&r),
+        read
+    }
+
+    /// `r`'s work, read again — a load, a delivery, none; the time it waits
+    /// on; its place ahead of the view; whether the view waits on it in
+    /// flight — and what of it differs from what is kept, into the step's
+    /// batches of changes.
+    fn read_work(
+        &mut self,
+        now: Micros,
+        r: ResourceId,
+        wants: Wants<'_>,
+        presence: &dyn PresenceOracle,
+        l: &mut StepLists,
+    ) {
+        let w = wants.get(&r);
+        // The slot looked up once for the work and the flight.
+        let e = w.map(|_| self.arena.find(r));
+        let (job, wait) = match (w, e) {
+            (Some(w), Some(e)) => self.job_of_at(r, w, now, e),
+            _ => (None, None),
+        };
+        let ahead = match (job, w, e) {
+            (Some(job), Some(w), Some(e)) => self.ahead_place(r, w, job, now, e, presence),
+            _ => None,
+        };
+        // The queue's clock (`timings`), for the measures only.
+        match (job, w) {
+            (Some(Job::Load), Some(w)) => self.queue_clock.ranked(
+                now,
+                r,
+                w.class,
+                super::stats::LoadKind::of(Some(w.urgency)) == super::stats::LoadKind::Need,
+            ),
+            _ => self.queue_clock.left(&r),
+        }
+        let flying = w.is_some_and(|w| w.urgency <= Urgency::Drape)
+            && e.flatten()
+                .is_some_and(|s| self.arena.has_transit(s) || self.arena.loading(s));
+        let d = &self.down;
+        let set = |m: &Set<ResourceId>, c: &mut Changes<ResourceId, ()>, on: bool| {
+            if m.contains_key(&r) != on {
+                c.push((r, on.then_some(())));
             }
-            let flying = w.is_some_and(|w| w.urgency <= Urgency::Drape)
-                && e.flatten()
-                    .is_some_and(|s| self.arena.has_transit(s) || self.arena.loading(s));
-            let d = &self.down;
-            let set = |m: &Set<ResourceId>, c: &mut Changes<ResourceId, ()>, on: bool| {
-                if m.contains_key(&r) != on {
-                    c.push((r, on.then_some(())));
-                }
-            };
-            set(&d.jobs, &mut l.c_set, job.is_some() && ahead.is_none());
-            set(&d.inflight, &mut l.c_set3, flying);
-            if d.waiting.get(&r).copied() != wait {
-                l.c_wait.push((r, wait));
+        };
+        set(&d.jobs, &mut l.c_set, job.is_some() && ahead.is_none());
+        set(&d.inflight, &mut l.c_set3, flying);
+        if d.waiting.get(&r).copied() != wait {
+            l.c_wait.push((r, wait));
+        }
+        if d.filed.get(&r).copied() != ahead {
+            l.c_filed.push((r, ahead));
+        }
+    }
+
+    /// The debug build's check: the work kept — ranked, filed ahead,
+    /// waiting, in flight — is the work found by reading every want again.
+    #[cfg(debug_assertions)]
+    fn check_jobs(&self, now: Micros, wants: Wants<'_>, presence: &dyn PresenceOracle) {
+        let mut jobs = Vec::new();
+        let mut waiting = Vec::new();
+        let mut inflight = Vec::new();
+        let mut ahead = 0usize;
+        for (r, w) in wants.iter() {
+            let e = self.arena.find(r);
+            let (job, wait) = self.job_of_at(r, w, now, e);
+            let place = job.and_then(|job| self.ahead_place(r, w, job, now, e, presence));
+            self.check_place(r, place);
+            ahead += usize::from(place.is_some());
+            if job.is_some() && place.is_none() {
+                jobs.push(r);
             }
-            if d.filed.get(&r).copied() != ahead {
-                l.c_filed.push((r, ahead));
+            waiting.extend(wait.map(|t| (r, t)));
+            let flying = e.is_some_and(|s| self.arena.has_transit(s) || self.arena.loading(s));
+            if w.urgency <= Urgency::Drape && flying {
+                inflight.push(r);
             }
         }
-        let d = &mut self.down;
-        d.jobs.apply(&mut l.c_set, |_| {});
-        d.inflight.apply(&mut l.c_set3, |_| {});
-        // The work ahead that left its place, and the places taken.
-        for &(r, to) in &l.c_filed {
-            if let Some(from) = d.filed.get(&r).copied() {
-                l.c_ahead.push(((from.lane, from.turn, from.key), None));
-                if from.lane.read != Read::Decoded {
-                    let n = &mut d.ahead_queued[from.class][level_index(from.level)];
-                    *n = n.saturating_sub(1);
-                }
-                match d.lanes.get_mut(&from.lane) {
-                    Some(n) if *n > 1 => *n -= 1,
-                    _ => {
-                        d.lanes.remove(&from.lane);
-                    }
-                }
-            }
-            if let Some(to) = to {
-                l.c_ahead.push(((to.lane, to.turn, to.key), Some(())));
-                if to.lane.read != Read::Decoded {
-                    d.ahead_queued[to.class][level_index(to.level)] += 1;
-                }
-                match d.lanes.get_mut(&to.lane) {
-                    Some(n) => *n += 1,
-                    None => {
-                        d.lanes.insert(to.lane, 1);
-                    }
-                }
-            }
+        for v in [&mut jobs, &mut inflight] {
+            v.sort_unstable();
         }
-        d.filed.apply(&mut l.c_filed, |_| {});
-        d.ahead.apply_unordered(&mut l.c_ahead, |_| {});
-        for &(r, t) in &l.c_wait {
-            if let Some(t) = t {
-                d.wakes.push(Reverse((t, r)));
-            }
-        }
-        d.waiting.apply(&mut l.c_wait, |_| {});
-        if d.wakes.len() > 2 * d.waiting.len() + 64 {
-            // Mostly stale: the waits kept, again.
-            d.wakes.clear();
-            d.wakes
-                .extend(d.waiting.iter().map(|(r, t)| Reverse((*t, *r))));
-        }
-        #[cfg(debug_assertions)]
-        {
-            let mut jobs = Vec::new();
-            let mut waiting = Vec::new();
-            let mut inflight = Vec::new();
-            let mut ahead = 0usize;
-            for (r, w) in wants.iter() {
-                let e = self.arena.find(r);
-                let (job, wait) = self.job_of_at(r, w, now, e);
-                let place = job.and_then(|job| self.ahead_place(r, w, job, now, e, presence));
-                // A place is read again when its resource changes, not when
-                // its store's answer does: that one is asked again at the
-                // head of its lane (`Budget::start_ahead`).
-                match (place, self.down.filed.get(&r)) {
-                    (Some(found), Some(kept)) => assert!(
-                        found == *kept || found.key.tier != kept.key.tier,
-                        "{r:?}'s work ahead is kept at {kept:?}, found at {found:?}"
-                    ),
-                    (None, None) => {}
-                    (found, kept) => assert!(
-                        found.is_some() == kept.is_some(),
-                        "{r:?}'s work ahead: kept {kept:?}, found {found:?}"
-                    ),
-                }
-                ahead += usize::from(place.is_some());
-                if job.is_some() && place.is_none() {
-                    jobs.push(r);
-                }
-                if let Some(t) = wait {
-                    waiting.push((r, t));
-                }
-                if w.urgency <= Urgency::Drape
-                    && self
-                        .arena
-                        .find(r)
-                        .is_some_and(|s| self.arena.has_transit(s) || self.arena.loading(s))
-                {
-                    inflight.push(r);
-                }
-            }
-            for v in [&mut jobs, &mut inflight] {
-                v.sort_unstable();
-            }
-            waiting.sort_unstable();
-            let keys = |m: &Set<ResourceId>| m.keys().copied().collect::<Vec<_>>();
-            assert_eq!(
-                keys(&self.down.jobs),
-                jobs,
-                "the work kept is the work found"
-            );
-            let d = &self.down;
-            assert_eq!(d.filed.len(), ahead, "no work ahead is kept unwanted");
-            assert_eq!(d.ahead.len(), ahead, "one place each");
-            let mut lanes = std::collections::BTreeMap::new();
-            let mut queued = PerClass::<[u32; LEVELS]>::default();
-            for (r, f) in d.filed.iter() {
-                assert_eq!(f.key.resource, *r);
-                assert!(
-                    d.ahead.contains_key(&(f.lane, f.turn, f.key)),
-                    "{r:?}'s place"
-                );
-                *lanes.entry(f.lane).or_insert(0u32) += 1;
-                if f.lane.read != Read::Decoded {
-                    queued[f.class][level_index(f.level)] += 1;
-                }
-            }
-            assert_eq!(
-                d.lanes.iter().map(|(l, n)| (*l, *n)).collect::<Vec<_>>(),
-                lanes.into_iter().collect::<Vec<_>>(),
-                "the lanes' counts"
-            );
-            assert_eq!(d.ahead_queued, queued, "the loads ahead that wait");
-            assert_eq!(
-                self.down
-                    .waiting
-                    .iter()
-                    .map(|(r, t)| (*r, *t))
-                    .collect::<Vec<_>>(),
-                waiting,
-                "the waits kept are those found"
-            );
-            for (r, t) in self.down.waiting.iter() {
-                assert!(
-                    self.down.wakes.iter().any(|w| w.0 == (*t, *r)),
-                    "{r:?}'s wait is queued"
-                );
-            }
-            assert_eq!(
-                keys(&self.down.inflight),
-                inflight,
-                "what the view waits on in flight"
+        waiting.sort_unstable();
+        let keys = |m: &Set<ResourceId>| m.keys().copied().collect::<Vec<_>>();
+        let d = &self.down;
+        assert_eq!(keys(&d.jobs), jobs, "the work kept is the work found");
+        d.check_filed(ahead);
+        assert_eq!(
+            d.waiting.iter().map(|(r, t)| (*r, *t)).collect::<Vec<_>>(),
+            waiting,
+            "the waits kept are those found"
+        );
+        for (r, t) in d.waiting.iter() {
+            assert!(
+                d.wakes.iter().any(|w| w.0 == (*t, *r)),
+                "{r:?}'s wait is queued"
             );
         }
-        // The changes read are forgotten.
-        self.arena.forget_changes(read);
-        self.down.seen = 0;
-        self.down.step = l;
+        assert_eq!(
+            keys(&d.inflight),
+            inflight,
+            "what the view waits on in flight"
+        );
+    }
+
+    /// The debug build's check of `r`'s place ahead of the view, kept
+    /// against `found`. A place is read again when its resource changes,
+    /// not when its store's answer does: that one is asked again at the
+    /// head of its lane (`Budget::start_ahead`).
+    #[cfg(debug_assertions)]
+    fn check_place(&self, r: ResourceId, found: Option<Filed>) {
+        match (found, self.down.filed.get(&r)) {
+            (Some(found), Some(kept)) => assert!(
+                found == *kept || found.key.tier != kept.key.tier,
+                "{r:?}'s work ahead is kept at {kept:?}, found at {found:?}"
+            ),
+            (None, None) => {}
+            (found, kept) => assert!(
+                found.is_some() == kept.is_some(),
+                "{r:?}'s work ahead: kept {kept:?}, found {found:?}"
+            ),
+        }
     }
 
     /// The step's end: the held set takes this step's draw set (its
@@ -3351,6 +3347,94 @@ impl Budget {
 }
 
 impl Downstream {
+    /// The work ahead that left its place, and the places taken: the
+    /// lanes' counts and the loads that wait follow, then the places kept.
+    fn apply_filed(&mut self, l: &mut StepLists) {
+        for &(r, to) in &l.c_filed {
+            if let Some(from) = self.filed.get(&r).copied() {
+                l.c_ahead.push(((from.lane, from.turn, from.key), None));
+                self.leave_lane(from);
+            }
+            if let Some(to) = to {
+                l.c_ahead.push(((to.lane, to.turn, to.key), Some(())));
+                self.enter_lane(to);
+            }
+        }
+        self.filed.apply(&mut l.c_filed, |_| {});
+        self.ahead.apply_unordered(&mut l.c_ahead, |_| {});
+    }
+
+    /// Work ahead leaves the place `from`: its lane counts one less (and
+    /// goes with its last), and so do the loads that wait at its level.
+    fn leave_lane(&mut self, from: Filed) {
+        if from.lane.read != Read::Decoded {
+            let n = &mut self.ahead_queued[from.class][level_index(from.level)];
+            *n = n.saturating_sub(1);
+        }
+        match self.lanes.get_mut(&from.lane) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => {
+                self.lanes.remove(&from.lane);
+            }
+        }
+    }
+
+    /// Work ahead takes the place `to`: its lane counts one more, and so
+    /// do the loads that wait at its level.
+    fn enter_lane(&mut self, to: Filed) {
+        if to.lane.read != Read::Decoded {
+            self.ahead_queued[to.class][level_index(to.level)] += 1;
+        }
+        match self.lanes.get_mut(&to.lane) {
+            Some(n) => *n += 1,
+            None => {
+                self.lanes.insert(to.lane, 1);
+            }
+        }
+    }
+
+    /// The waits that changed: each new one is queued to wake at its time,
+    /// and the queue, once mostly stale, is built again from the waits
+    /// kept.
+    fn apply_waits(&mut self, l: &mut StepLists) {
+        let wakes = l.c_wait.iter().filter_map(|&(r, t)| Some(Reverse((t?, r))));
+        self.wakes.extend(wakes);
+        self.waiting.apply(&mut l.c_wait, |_| {});
+        if self.wakes.len() > 2 * self.waiting.len() + 64 {
+            self.wakes.clear();
+            self.wakes
+                .extend(self.waiting.iter().map(|(r, t)| Reverse((*t, *r))));
+        }
+    }
+
+    /// The debug build's check of the work filed ahead: one place each,
+    /// `ahead` of them, and the lanes' counts and the loads that wait are
+    /// those a count finds.
+    #[cfg(debug_assertions)]
+    fn check_filed(&self, ahead: usize) {
+        assert_eq!(self.filed.len(), ahead, "no work ahead is kept unwanted");
+        assert_eq!(self.ahead.len(), ahead, "one place each");
+        let mut lanes = std::collections::BTreeMap::new();
+        let mut queued = PerClass::<[u32; LEVELS]>::default();
+        for (r, f) in self.filed.iter() {
+            assert_eq!(f.key.resource, *r);
+            assert!(
+                self.ahead.contains_key(&(f.lane, f.turn, f.key)),
+                "{r:?}'s place"
+            );
+            *lanes.entry(f.lane).or_insert(0u32) += 1;
+            if f.lane.read != Read::Decoded {
+                queued[f.class][level_index(f.level)] += 1;
+            }
+        }
+        assert_eq!(
+            self.lanes.iter().map(|(l, n)| (*l, *n)).collect::<Vec<_>>(),
+            lanes.into_iter().collect::<Vec<_>>(),
+            "the lanes' counts"
+        );
+        assert_eq!(self.ahead_queued, queued, "the loads ahead that wait");
+    }
+
     /// `h` filed at `key` (`on`), or taken out of it.
     fn held_put(&mut self, h: TileId, key: Option<(Morton, u8)>, on: bool) {
         let d = self;
