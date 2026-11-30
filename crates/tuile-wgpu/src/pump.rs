@@ -21,7 +21,7 @@
 use crate::context::GpuContext;
 use crate::prepare::{Fade, Levels, PreparedDrape, PreparedTile, Worn};
 use glam::DVec3;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::task::{Context, Poll};
 use tuile_core::budget::{
     Bytes, Class, DrawSet, Draws, EncodeBucket, EyeCoverage, FrameDeadline, FrameRecord,
@@ -211,12 +211,22 @@ pub struct ContentPump {
     pub errors: Vec<String>,
     /// How the tiles drawn are put on one line where they meet: see
     /// [`Self::set_stitching`].
-    stitching: Option<u32>,
-    /// Frames pumped, the tiles the last plan was for, and those of them
-    /// still sliding to where it has them.
+    stitching: Option<Morphing>,
+    /// Frames pumped, the tiles the last plan was for, those of them whose
+    /// band morphs with the eye, and how many of those it moved last frame.
     frame: u64,
     stitched_for: Vec<TileId>,
-    sliding: Vec<TileId>,
+    morphing: Vec<TileId>,
+    morphed: usize,
+    /// Ground a draw set asked to draw as itself before it was on the GPU,
+    /// and the part of it that has since landed: until it is drawn as the
+    /// ground there — no ancestor standing in for it any more — the bands
+    /// that change beside it go by the clock, for it came late.
+    awaited: HashSet<TileId>,
+    late: HashSet<TileId>,
+    /// Seconds a band takes to go to a tile that landed late
+    /// ([`Self::set_landing_morph`]).
+    landing_seconds: f32,
     /// The upload throughput this pump measured, bytes per millisecond: what
     /// a frame's deadline is made of.
     throughput: f64,
@@ -276,9 +286,43 @@ pub struct ContentPump {
     fading: usize,
 }
 
-/// Frames a tile takes to slide to its new edge when what is drawn beside it
-/// changes: a fifth of a second at sixty frames a second.
-pub const STITCH_SLIDE_FRAMES: u32 = 12;
+/// How a tile's band goes from the strips it had to new ones when what is
+/// drawn beside it changes ([`ContentPump::set_stitching`]). Its pinned
+/// sides are where the new plan has them at once either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Morphing {
+    /// At once: the same picture for the same selection, whatever came
+    /// before — what a consumer that renders frames apart asks for.
+    AtOnce,
+    /// As the scene says. When the camera moved and the tiles drawn beside
+    /// it were already on the GPU, the eye's distance to the seam, from where
+    /// it was when they changed: no clock — a camera that stops leaves the
+    /// band part-way, one that goes back runs it back (`prepare::morphed`).
+    /// When a tile beside it was asked for and landed late, the time since
+    /// it landed, over [`LANDING_MORPH_SECONDS`] (`prepare::landed`).
+    Continuous,
+}
+
+/// Seconds a band takes to go to a tile that landed late, the one morph a
+/// clock drives (nothing of the scene moved). A quarter of a second: some
+/// fifteen frames at sixty a second, so a band that moves by the kilometre
+/// a coarse chord can be off is seen to go, not to pop; and shorter than a
+/// level's tiles take to arrive one after the other on a fast link, so a
+/// band has arrived before the next one lands beside it. A tuning value:
+/// [`ContentPump::set_landing_morph`].
+pub const LANDING_MORPH_SECONDS: f32 = 0.25;
+
+/// Whether two tiles of the grid touch — share a side or a corner, or
+/// overlap — given as level, x, y.
+fn touches(a: (u32, u64, u64), b: (u32, u64, u64)) -> bool {
+    let level = a.0.max(b.0);
+    let span = |t: (u32, u64, u64)| {
+        let k = level - t.0;
+        ((t.1 << k, (t.1 + 1) << k), (t.2 << k, (t.2 + 1) << k))
+    };
+    let (((ax0, ax1), (ay0, ay1)), ((bx0, bx1), (by0, by1))) = (span(a), span(b));
+    ax0 <= bx1 && bx0 <= ax1 && ay0 <= by1 && by0 <= ay1
+}
 
 /// The seas a frame derives on the budget's order, at most: each is a
 /// compute pass over the drape's imagery and four masks, a fraction of a
@@ -325,10 +369,14 @@ impl ContentPump {
             closed: false,
             priming: None,
             errors: Vec::new(),
-            stitching: Some(STITCH_SLIDE_FRAMES),
+            stitching: Some(Morphing::Continuous),
             frame: 0,
             stitched_for: Vec::new(),
-            sliding: Vec::new(),
+            morphing: Vec::new(),
+            morphed: 0,
+            awaited: HashSet::new(),
+            late: HashSet::new(),
+            landing_seconds: LANDING_MORPH_SECONDS,
             throughput: ASSUMED_BYTES_PER_MS,
             meter: None,
             undress_wearers: Vec::new(),
@@ -478,19 +526,24 @@ impl ContentPump {
 
     /// How the tiles drawn are stitched to one another
     /// (`tuile_core::stitch`): `None` for not at all — each tile's edges as
-    /// its own data states them — or the number of frames a tile slides
-    /// over when its neighbourhood changes. `Some(0)` is at once: what a
-    /// consumer that must draw the same picture for the same selection
-    /// asks for. The default is [`STITCH_SLIDE_FRAMES`].
-    pub fn set_stitching(&mut self, slide_frames: Option<u32>) {
-        if self.stitching.is_some() != slide_frames.is_some() {
+    /// its own data states them, which leaves seams open: for measuring
+    /// them — or how a band goes to new strips ([`Morphing`]). The default
+    /// is [`Morphing::Continuous`].
+    pub fn set_stitching(&mut self, morphing: Option<Morphing>) {
+        if self.stitching.is_some() != morphing.is_some() {
             // Whatever was planned is for the other setting.
             self.stitched_for.clear();
         }
-        if self.stitching != slide_frames {
+        if self.stitching != morphing {
             self.changed();
         }
-        self.stitching = slide_frames;
+        self.stitching = morphing;
+    }
+
+    /// Seconds a band takes to go to a tile that landed late: see
+    /// [`LANDING_MORPH_SECONDS`].
+    pub fn set_landing_morph(&mut self, seconds: f32) {
+        self.landing_seconds = seconds.max(0.0);
     }
 
     /// Puts the tiles this frame draws on one line where they meet.
@@ -499,14 +552,14 @@ impl ContentPump {
     /// drawn as ground — an ancestor standing in for a tile that has not
     /// arrived too, since an edge beside it is a seam like any other and
     /// nothing is hung under it. The plan is worked out again only when that
-    /// set changes; between two changes this moves on the tiles still
-    /// sliding, and costs nothing once they have arrived.
+    /// set changes; between two changes this puts the bands that morph
+    /// where the eye has them, and costs nothing while it stays.
     fn restitch(&mut self, gpu: &GpuContext) {
         self.frame += 1;
         // Nothing the plan reads has changed since it was last worked out —
-        // the draw set, the meshes held, the setting — and nothing slides:
+        // the draw set, the meshes held, the setting — and no band morphs:
         // the tiles are stitched as they will be drawn.
-        if self.stitched_at == Some(self.revision) && self.sliding.is_empty() {
+        if self.stitched_at == Some(self.revision) && self.morphing.is_empty() {
             return;
         }
         self.restitch_now(gpu);
@@ -514,11 +567,12 @@ impl ContentPump {
     }
 
     fn restitch_now(&mut self, gpu: &GpuContext) {
-        let (frame, slide) = (self.frame, self.stitching);
+        let (eye, setting) = (self.render_origin, self.stitching);
+        let now = web_time::Instant::now();
         // The tiles drawn as ground: exact, the finer tiles held on a
         // zoom-out, and the ancestors standing in for tiles not arrived —
         // ground drawn beside other ground, put on one line with it.
-        let mut exact: Vec<TileId> = match slide {
+        let mut exact: Vec<TileId> = match setting {
             Some(_) => self
                 .draw
                 .items
@@ -552,20 +606,45 @@ impl ContentPump {
                     .collect();
                 tuile_core::stitch::plan(&tiles, (2, 1), tuile_core::stitch::BAND)
             };
-            let slide = slide.unwrap_or(0);
-            for ((id, _), plan) in located.iter().zip(&plans) {
+            let continuous = setting == Some(Morphing::Continuous);
+            // Tiles that came late — asked for before they were on the GPU —
+            // now the ground there: no ancestor drawn stands in for them.
+            let standing_in = |tile: &TileId| {
+                self.draw
+                    .items
+                    .iter()
+                    .any(|i| i.role == Role::Fallback && i.serves.contains(tile))
+            };
+            let late: Vec<(u32, u64, u64)> = located
+                .iter()
+                .filter(|(id, _)| self.late.contains(id) && !standing_in(id))
+                .map(|(_, cell)| *cell)
+                .collect();
+            self.late
+                .retain(|id| !located.iter().any(|(drawn, _)| drawn == id) || standing_in(id));
+            for ((id, cell), plan) in located.iter().zip(&plans) {
                 // A tile that was not drawn the frame before appears where
-                // it belongs; one that was slides there.
+                // it belongs; one that was morphs there: by the clock beside
+                // a tile that landed late, with the eye otherwise.
                 let fresh = self.stitched_for.binary_search(id).is_err();
+                let driver = (continuous && !fresh).then(|| {
+                    if late.iter().any(|l| touches(*l, *cell)) {
+                        crate::prepare::Driver::Landing {
+                            seconds: self.landing_seconds,
+                        }
+                    } else {
+                        crate::prepare::Driver::Camera
+                    }
+                });
                 let level = self.level(*id);
                 let mut resized = None;
                 if let Some(tile) = self.prepared.get_mut(id) {
                     let before = tile.gpu_bytes;
-                    if tile.restitch(gpu, plan, frame, slide, fresh) {
+                    if tile.restitch(gpu, plan, eye, driver, now) {
                         m.restitched.inc();
-                        if !fresh && slide > 0 && !self.sliding.contains(id) {
-                            self.sliding.push(*id);
-                        }
+                    }
+                    if tile.morph(gpu, eye, now).0 && !self.morphing.contains(id) {
+                        self.morphing.push(*id);
                     }
                     resized = Some((before, tile.gpu_bytes));
                 }
@@ -581,7 +660,7 @@ impl ContentPump {
                 if exact.binary_search(id).is_err() {
                     if let Some(tile) = self.prepared.get_mut(id) {
                         let before = tile.gpu_bytes;
-                        tile.restitch(gpu, &nothing, frame, 0, true);
+                        tile.restitch(gpu, &nothing, eye, None, now);
                         resized.push((*id, before, tile.gpu_bytes));
                     }
                 }
@@ -596,22 +675,35 @@ impl ContentPump {
             // Edges may have moved: the picture is another one.
             self.changed();
         }
-        if !self.sliding.is_empty() {
-            let slide = slide.unwrap_or(0);
+        self.morphed = 0;
+        if !self.morphing.is_empty() {
             let prepared = &mut self.prepared;
-            self.sliding.retain(|id| {
-                prepared
-                    .get_mut(id)
-                    .is_some_and(|tile| tile.slide(gpu, frame, slide))
+            let mut moved = 0;
+            self.morphing.retain(|id| {
+                prepared.get_mut(id).is_some_and(|tile| {
+                    let (morphs, by) = tile.morph(gpu, eye, now);
+                    moved += usize::from(by);
+                    morphs
+                })
             });
-            // A slide is a picture that moves, frame by frame.
-            self.changed();
+            self.morphed = moved;
+            // A band the eye moved is another picture; one it left is not.
+            if moved > 0 {
+                self.changed();
+            }
         }
     }
 
-    /// Tiles still sliding to the edge their neighbourhood gave them.
+    /// How far `tile`'s band has morphed to its present strips: `None` for a
+    /// tile not held, or one that took them at once (`prepare::morphed`).
+    pub fn band_morph(&self, tile: TileId) -> Option<f32> {
+        self.prepared.get(&tile)?.morph_factor()
+    }
+
+    /// Tiles whose band the eye moved this frame: the picture changes
+    /// with the camera there, and holds still when it does.
     pub fn sliding(&self) -> usize {
-        self.sliding.len()
+        self.morphed
     }
 
     /// Whether the host draws a sea; `false` until told otherwise. The
@@ -795,11 +887,12 @@ impl ContentPump {
     }
 
     /// One frame of the streaming loop, exactly as an interactive host runs
-    /// it: send the camera, take this frame's share of the uploads, and move
-    /// the render origin — in that order. Rebasing before the uploads would
-    /// leave the tiles that arrived this frame holding a model matrix for the
-    /// *previous* origin, and at planetary scale that draws them somewhere
-    /// else entirely.
+    /// it: move the render origin, send the camera, and take this frame's
+    /// share of the uploads. The origin is recorded first, so the tiles that
+    /// arrive this frame are prepared about it, and a band that morphs with
+    /// the eye is put where this frame's eye has it, not the last one's
+    /// (tiles themselves follow the origin when drawn,
+    /// [`Self::rebase_for_drawing`]).
     ///
     /// Several views at once (stereo, a slice of a camera path) are one
     /// need: the traversal's union, one charge per resource (I16).
@@ -813,10 +906,9 @@ impl ContentPump {
         render_origin: DVec3,
         deadline: FrameDeadline,
     ) -> usize {
-        self.send_view(stream, views);
-        let uploaded = self.pump(stream, gpu, deadline);
         self.rebase(&gpu.queue, render_origin);
-        uploaded
+        self.send_view(stream, views);
+        self.pump(stream, gpu, deadline)
     }
 
     /// The order this frame uploads in: the plan's items first, as the plan
@@ -1079,6 +1171,7 @@ impl ContentPump {
             ResourceContent::Mesh(content) => {
                 let tile = r.tile();
                 let mut prepared = crate::prepare::prepare_in(gpu, content, self.render_origin);
+                let ground = q.class.is_ground();
                 // Only the ground is stitched: a 3D Tiles mesh keeps no copy.
                 if !q.class.is_ground() {
                     prepared.forget_source();
@@ -1097,6 +1190,9 @@ impl ContentPump {
                         pump.gpu_bytes += prepared.gpu_bytes;
                         if let (Some(contents), Some(kept)) = (pump.contents.as_mut(), kept) {
                             contents.insert(tile, kept);
+                        }
+                        if ground && pump.awaited.remove(&tile) {
+                            pump.late.insert(tile);
                         }
                         if let Some(old) = pump.prepared.insert(tile, prepared) {
                             pump.gpu_bytes -= old.gpu_bytes;
@@ -1253,6 +1349,21 @@ impl ContentPump {
                 }
                 if changed {
                     self.changed();
+                }
+                // What it asks to draw as itself that is not on the GPU yet
+                // will come late; what it no longer asks for is not awaited.
+                let wanted: HashSet<TileId> = draw
+                    .items
+                    .iter()
+                    .filter(|i| i.role != Role::Fallback)
+                    .map(|i| i.mesh.tile())
+                    .collect();
+                self.awaited.retain(|t| wanted.contains(t));
+                self.late.retain(|t| wanted.contains(t));
+                for tile in &wanted {
+                    if !self.prepared.contains_key(tile) {
+                        self.awaited.insert(*tile);
+                    }
                 }
                 self.draw = draw;
                 self.plan = plan;

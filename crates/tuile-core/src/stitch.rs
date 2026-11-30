@@ -458,6 +458,107 @@ impl Stitch {
     }
 }
 
+/// The corrections a tile's band is drawn with: each side's knots and the
+/// four corners', as a vertex stage reads them from [`Stitch::packed`].
+///
+/// A band part-way from one plan's strips to another's is strips too: the
+/// knots of both, each side's correction mixed where each of them is, and
+/// the corners mixed ([`Strips::between`]). A vertex's offset is linear in
+/// the knots' corrections and the corners', so the mixed strips move every
+/// vertex exactly as far as mixing the two offsets would: a band whose plan
+/// changes while it is part-way goes on from where it is drawn.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Strips {
+    pub sides: [Vec<Knot>; 4],
+    pub corners: [[f32; 3]; 4],
+}
+
+impl Strips {
+    /// The strips a plan is drawn with.
+    pub fn of(stitch: &Stitch) -> Self {
+        Self {
+            sides: stitch.sides.clone(),
+            corners: stitch.corners().map(|c| c.to_array()),
+        }
+    }
+
+    /// The strips `m` of the way from `a` to `b`.
+    pub fn between(a: &Strips, b: &Strips, m: f32) -> Self {
+        let sides = std::array::from_fn(|side| {
+            let mut at: Vec<f32> = a.sides[side]
+                .iter()
+                .chain(&b.sides[side])
+                .map(|k| k.along)
+                .collect();
+            at.sort_by(f32::total_cmp);
+            at.dedup();
+            at.into_iter()
+                .map(|along| Knot {
+                    along,
+                    delta: along_a_side(&a.sides[side], along)
+                        .lerp(along_a_side(&b.sides[side], along), m)
+                        .to_array(),
+                })
+                .collect()
+        });
+        let corners = std::array::from_fn(|k| {
+            Vec3::from(a.corners[k])
+                .lerp(Vec3::from(b.corners[k]), m)
+                .to_array()
+        });
+        Self { sides, corners }
+    }
+
+    /// How far the vertex at `uv` moves, not on a pinned side: what
+    /// [`Stitch::offset`] computes, from these strips.
+    pub fn offset(&self, uv: [f32; 2], band: f32) -> Vec3 {
+        let (u, north) = (uv[0], 1.0 - uv[1]);
+        let w = [
+            weight(u, band),
+            weight(north, band),
+            weight(1.0 - u, band),
+            weight(1.0 - north, band),
+        ];
+        if w == [0.0; 4] {
+            return Vec3::ZERO;
+        }
+        let c = self.corners.map(Vec3::from);
+        w[0] * along_a_side(&self.sides[0], north)
+            + w[1] * along_a_side(&self.sides[1], u)
+            + w[2] * along_a_side(&self.sides[2], north)
+            + w[3] * along_a_side(&self.sides[3], u)
+            - (w[0] * w[1]) * c[0]
+            - (w[1] * w[2]) * c[1]
+            - (w[2] * w[3]) * c[2]
+            - (w[3] * w[0]) * c[3]
+    }
+
+    /// The rows a renderer uploads ([`Stitch::packed`]), the sides pinned as
+    /// `pinned` has them.
+    pub fn packed(&self, pinned: &Stitch) -> Vec<[f32; 4]> {
+        let mut rows = vec![[0.0f32; 4]; 10];
+        let mut start = 10usize;
+        for (side, knots) in self.sides.iter().enumerate() {
+            rows[0][side] = knots.len() as f32;
+            rows[1][side] = start as f32;
+            start += knots.len();
+        }
+        for (row, corner) in rows[2..6].iter_mut().zip(self.corners) {
+            *row = [corner[0], corner[1], corner[2], 0.0];
+        }
+        for (row, pins) in rows[6..10].iter_mut().zip(&pinned.pins) {
+            row[0] = f32::from(u8::from(!pins.is_empty()));
+        }
+        rows.extend(
+            self.sides
+                .iter()
+                .flatten()
+                .map(|k| [k.along, k.delta[0], k.delta[1], k.delta[2]]),
+        );
+        rows
+    }
+}
+
 /// Places on the grid are compared at this level.
 const DEEP: u32 = 40;
 
@@ -1231,6 +1332,81 @@ pub fn displaced(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A band part-way between two plans' strips is drawn as the mix of the
+    /// two: the strips between move every vertex as mixing the offsets would.
+    #[test]
+    fn strips_between_two_plans_move_a_vertex_as_the_mix_of_both() {
+        let knots = |pairs: &[(f32, [f32; 3])]| -> Vec<Knot> {
+            pairs
+                .iter()
+                .map(|(along, delta)| Knot {
+                    along: *along,
+                    delta: *delta,
+                })
+                .collect()
+        };
+        let a = Strips {
+            sides: [
+                knots(&[
+                    (0.0, [1.0, 0.0, 0.0]),
+                    (0.5, [3.0, -1.0, 0.0]),
+                    (1.0, [0.0, 0.0, 2.0]),
+                ]),
+                Vec::new(),
+                knots(&[(0.0, [0.0, 2.0, 0.0]), (1.0, [0.0, 0.0, 0.0])]),
+                knots(&[(0.0, [1.0, 0.0, 0.0]), (1.0, [2.0, 2.0, 2.0])]),
+            ],
+            corners: [
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 2.0],
+            ],
+        };
+        let b = Strips {
+            sides: [
+                knots(&[
+                    (0.0, [0.0, 1.0, 0.0]),
+                    (0.25, [0.0, 4.0, 1.0]),
+                    (1.0, [0.0, 0.0, 0.0]),
+                ]),
+                knots(&[
+                    (0.0, [0.0, 0.0, 0.0]),
+                    (0.75, [5.0, 0.0, 0.0]),
+                    (1.0, [0.0, 1.0, 0.0]),
+                ]),
+                Vec::new(),
+                Vec::new(),
+            ],
+            corners: [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ],
+        };
+        for m in [0.0, 0.3, 0.5, 0.9, 1.0] {
+            let mixed = Strips::between(&a, &b, m);
+            for i in 0..=20 {
+                for j in 0..=20 {
+                    let uv = [i as f32 / 20.0, j as f32 / 20.0];
+                    let want = a.offset(uv, BAND).lerp(b.offset(uv, BAND), m);
+                    let got = mixed.offset(uv, BAND);
+                    assert!(
+                        (got - want).length() < 1e-5,
+                        "{got} for {want} at {uv:?}, {m}"
+                    );
+                }
+            }
+        }
+        // The strips of a plan are the plan's.
+        let plan = Stitch {
+            sides: b.sides.clone(),
+            ..Stitch::default()
+        };
+        assert_eq!(Strips::of(&plan).packed(&plan), plan.packed());
+    }
     use crate::content::MaterialDesc;
     use crate::geo::{geodetic_to_ecef, Geodetic};
     use crate::seam::{residuals, Drawn, Tolerance};

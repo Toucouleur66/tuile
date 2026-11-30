@@ -426,12 +426,105 @@ pub struct PreparedTile {
     pub copyright: Option<Arc<str>>,
 }
 
-/// A tile's stitching: what it was last told, and its slide towards it.
+/// A tile's stitching: what it was last told, the strips its band morphs
+/// from, and how far it has, while what is drawn beside it is what that
+/// plan was for.
 #[derive(Default)]
 struct Stitching {
     told: tuile_core::stitch::Stitch,
-    /// The frame the slide began at, while it lasts.
-    sliding_since: Option<u64>,
+    was: tuile_core::stitch::Strips,
+    morph: Option<Morph>,
+}
+
+/// What moves a band from the strips it had to the ones its new plan gives
+/// it, when what is drawn beside it changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Driver {
+    /// The camera moved and the traversal drew other tiles beside it, all of
+    /// them already on the GPU: the eye's place ([`morphed`]).
+    Camera,
+    /// A tile beside it was waiting for its load and landed: the time since
+    /// it did, over `seconds` ([`landed`]).
+    Landing { seconds: f32 },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Morph {
+    /// The sides whose neighbourhood changed: the seams it morphs along.
+    sides: [bool; 4],
+    drive: Drive,
+    /// The factor last written.
+    written: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Drive {
+    /// The eye's distance to the seams when the neighbourhood changed, and
+    /// whether the neighbours became finer there.
+    Camera { from: f64, finer: bool },
+    /// When the neighbour landed, and over how long the band goes.
+    Clock {
+        since: web_time::Instant,
+        seconds: f32,
+    },
+}
+
+/// The eye's distance, in metres, to the nearest point a tile shares
+/// along the `sides` of `plan` (its pins, in `f64` about its origin); to
+/// its origin when it has none there.
+fn seam_distance(
+    origin: DVec3,
+    plan: &tuile_core::stitch::Stitch,
+    sides: [bool; 4],
+    eye: DVec3,
+) -> f64 {
+    let local = eye - origin;
+    (0..4)
+        .filter(|side| sides[*side])
+        .flat_map(|side| &plan.pins[side])
+        .map(|pin| (local - Vec3::from(pin.local).as_dvec3()).length())
+        .reduce(f64::min)
+        .unwrap_or_else(|| local.length())
+}
+
+/// How far a band has morphed when the eye is `distance` from its seam, the
+/// neighbourhood having changed at `from`: none there, all of it once the
+/// eye has come twice as near (for finer neighbours) or gone twice as far
+/// (for coarser ones), linear in the logarithm of the distance between, and
+/// eased at both ends.
+///
+/// That is the screen-space error the traversal refines on, read at the
+/// seam: a tile's error is its geometric error over its distance, so
+/// `log2(from / distance)` is how far the error of the tiles met there has
+/// grown since it crossed the threshold that changed them. Twice is the
+/// scene's own number, not a tuning: the geometric error halves a level, so
+/// the traversal that drew finer neighbours at `from` draws finer ones again
+/// at half of it, when the band has just arrived. A camera that stops stops
+/// the morph where it is; one that goes back runs it back through the same
+/// values.
+pub(crate) fn morphed(from: f64, finer: bool, distance: f64) -> f32 {
+    let (from, distance) = (from.max(1.0e-3), distance.max(1.0e-3));
+    let doublings = if finer {
+        (from / distance).log2()
+    } else {
+        (distance / from).log2()
+    };
+    eased(doublings.clamp(0.0, 1.0) as f32)
+}
+
+/// How far a band has morphed `elapsed` seconds after its neighbour landed,
+/// going over `seconds`: the one morph a clock drives, because nothing of
+/// the scene moved — the tile was asked for and came late.
+pub(crate) fn landed(elapsed: f32, seconds: f32) -> f32 {
+    if seconds <= 0.0 {
+        return 1.0;
+    }
+    eased((elapsed / seconds).clamp(0.0, 1.0))
+}
+
+/// Eased at both ends: a band sets off and arrives without a jerk.
+fn eased(m: f32) -> f32 {
+    m * m * (3.0 - 2.0 * m)
 }
 
 impl PreparedTile {
@@ -448,27 +541,25 @@ impl PreparedTile {
         !self.source.is_empty()
     }
 
-    /// Stitches the tile to its neighbours as `tuile_core::stitch::plan`
-    /// decided for the tiles drawn from `frame` on: the vertex stage moves
-    /// its vertices by the plan's strips. `slide` is how many frames the
-    /// tile takes to get there from where its last strips had it; 0, or a
-    /// tile that was not drawn the frame before (`fresh`), is there at once.
-    ///
-    /// A plan that gives the tile vertices, or pins its sides elsewhere, has
-    /// its buffers made again from the mesh as it came
-    /// (`tuile_core::stitch::drawn_mesh`): the new ones first, the old let go
-    /// after — the tile is drawable at every instant. A pinned side is where
-    /// the plan says at once; the band behind it slides.
+    /// Puts the tile on the line `plan` says it shares with its
+    /// neighbours: the mesh split and pinned as it says, with buffers made
+    /// again from the mesh as it came (`tuile_core::stitch::drawn_mesh`):
+    /// the new ones first, the old let go after — the tile is drawable at
+    /// every instant. A pinned side is where the plan says at once; the band
+    /// behind it morphs, as `driver` says, from the strips it is drawn with
+    /// now — part-way through an earlier morph, from where that one is, so
+    /// nothing jumps — or is there at once (`None`).
     ///
     /// Returns whether anything changed.
     pub(crate) fn restitch(
         &mut self,
         gpu: &GpuContext,
         plan: &tuile_core::stitch::Stitch,
-        frame: u64,
-        slide: u32,
-        fresh: bool,
+        eye: DVec3,
+        driver: Option<Driver>,
+        now: web_time::Instant,
     ) -> bool {
+        use tuile_core::stitch::Strips;
         // More knots than the uniform holds: the tile keeps its own edges,
         // and its neighbours theirs on it to rounding.
         let nothing = tuile_core::stitch::Stitch::default();
@@ -493,53 +584,120 @@ impl PreparedTile {
                 prepared.index_buf = index_buf;
             }
         }
-        // The strips it had become the ones it slides from.
-        let rows = |stitch: &tuile_core::stitch::Stitch| {
-            let mut rows = stitch.packed();
-            rows.resize(STITCH_ROWS, [0.0; 4]);
-            rows
+        // The strips the band is drawn with at this instant: the plan's it
+        // had, or, part-way through a morph, the mix it shows.
+        let shown = match self.stitching.morph {
+            Some(morph) if morph.written < 1.0 => Strips::between(
+                &self.stitching.was,
+                &Strips::of(&self.stitching.told),
+                morph.written.max(0.0),
+            ),
+            _ => Strips::of(&self.stitching.told),
         };
-        let (now, was) = (rows(plan), rows(&self.stitching.told));
-        // Nothing to slide when the knots are the ones it had: a side newly
-        // pinned, or let go, is where it belongs at once.
-        let at_once = fresh || slide == 0 || plan.sides == self.stitching.told.sides;
-        gpu.write_buffer(&self.tile_buf, STRIPS_AT, bytemuck::cast_slice(&now));
+        let rows = |strips: &Strips| {
+            let mut rows = strips.packed(plan);
+            (rows.len() <= STITCH_ROWS).then(|| {
+                rows.resize(STITCH_ROWS, [0.0; 4]);
+                rows
+            })
+        };
+        let target = Strips::of(plan);
+        let now_rows = rows(&target).expect("a plan that fits");
+        // Nothing to morph when the band is drawn as the plan has it (a side
+        // newly pinned, or let go, is where it belongs at once), when told
+        // to be there at once, or when what it shows has more knots than the
+        // uniform holds.
+        let was_rows = rows(&shown).filter(|_| driver.is_some() && shown != target);
+        gpu.write_buffer(&self.tile_buf, STRIPS_AT, bytemuck::cast_slice(&now_rows));
         gpu.write_buffer(
             &self.tile_buf,
             STRIPS_AT + (STITCH_ROWS * 16) as u64,
-            bytemuck::cast_slice(if at_once { &now } else { &was }),
+            bytemuck::cast_slice(was_rows.as_ref().unwrap_or(&now_rows)),
         );
-        let any = f32::from(!(plan.is_nothing() && (at_once || self.stitching.told.is_nothing())));
-        let slid = if at_once { 1.0 } else { 0.0 };
-        gpu.write_buffer(
-            &self.tile_buf,
-            STITCH_AT,
-            bytemuck::cast_slice(&[slid, any, 0.0, 0.0]),
-        );
+        self.stitching.morph = match (was_rows.is_some(), driver) {
+            (true, Some(driver)) => {
+                // Which seams moved, and which way: a side across which a
+                // finer tile is drawn than was.
+                let was = &self.stitching.told.across;
+                let sides = std::array::from_fn(|side| plan.across[side] != was[side]);
+                let finer = (0..4).any(|side| plan.across[side] > was[side]);
+                let drive = match driver {
+                    Driver::Camera => Drive::Camera {
+                        from: seam_distance(self.origin_ecef, plan, sides, eye),
+                        finer,
+                    },
+                    Driver::Landing { seconds } => Drive::Clock {
+                        since: now,
+                        seconds,
+                    },
+                };
+                Some(Morph {
+                    sides,
+                    drive,
+                    written: f32::NAN,
+                })
+            }
+            _ => None,
+        };
+        self.stitching.was = shown;
         self.stitching.told = plan.clone();
-        self.stitching.sliding_since = (!at_once).then_some(frame);
+        if self.stitching.morph.is_some() {
+            self.morph(gpu, eye, now);
+        } else {
+            let any = f32::from(!plan.is_nothing());
+            gpu.write_buffer(
+                &self.tile_buf,
+                STITCH_AT,
+                bytemuck::cast_slice(&[1.0f32, any, 0.0, 0.0]),
+            );
+        }
         true
     }
 
-    /// Moves a sliding tile on to where `frame` has it. Returns whether it
-    /// is still on its way.
-    pub(crate) fn slide(&mut self, gpu: &GpuContext, frame: u64, slide: u32) -> bool {
-        let Some(since) = self.stitching.sliding_since else {
-            return false;
+    /// Puts the tile's band where its driver has it: the eye at `eye`
+    /// ([`morphed`]) or the clock at `now` ([`landed`]). Returns whether the
+    /// tile still morphs — a band the camera drives does for as long as its
+    /// neighbourhood stays, one the clock drives until it has arrived — and
+    /// whether the factor moved.
+    pub(crate) fn morph(
+        &mut self,
+        gpu: &GpuContext,
+        eye: DVec3,
+        now: web_time::Instant,
+    ) -> (bool, bool) {
+        let Some(morph) = self.stitching.morph.as_mut() else {
+            return (false, false);
         };
-        let slid = ((frame - since) as f32 / slide.max(1) as f32).clamp(0.0, 1.0);
-        // Eased at both ends: an edge sets off and arrives without a jerk.
-        let eased = slid * slid * (3.0 - 2.0 * slid);
-        let any = f32::from(!self.stitching.told.is_nothing() || slid < 1.0);
-        gpu.write_buffer(
-            &self.tile_buf,
-            STITCH_AT,
-            bytemuck::cast_slice(&[eased, any, 0.0, 0.0]),
-        );
-        if slid >= 1.0 {
-            self.stitching.sliding_since = None;
+        let (m, goes_on) = match morph.drive {
+            Drive::Camera { from, finer } => {
+                let at = seam_distance(self.origin_ecef, &self.stitching.told, morph.sides, eye);
+                (morphed(from, finer, at), true)
+            }
+            Drive::Clock { since, seconds } => {
+                let m = landed(now.saturating_duration_since(since).as_secs_f32(), seconds);
+                (m, m < 1.0)
+            }
+        };
+        let moved = m.to_bits() != morph.written.to_bits();
+        if moved {
+            morph.written = m;
+            let any = f32::from(!self.stitching.told.is_nothing() || m < 1.0);
+            gpu.write_buffer(
+                &self.tile_buf,
+                STITCH_AT,
+                bytemuck::cast_slice(&[m, any, 0.0, 0.0]),
+            );
         }
-        slid < 1.0
+        if !goes_on {
+            self.stitching.morph = None;
+        }
+        (goes_on, moved)
+    }
+
+    /// How far the tile's band has morphed to the strips it was last given
+    /// ([`morphed`]): `None` when it took them at once.
+    pub fn morph_factor(&self) -> Option<f32> {
+        self.stitching.morph.map(|m| m.written)
     }
 
     /// How the tile is stitched: the plan it was last given.
@@ -1770,6 +1928,46 @@ fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 mod tests {
     use super::*;
     use tuile_core::texels::ImageryCompression;
+
+    /// The band's morph is the eye's place, not the clock's: none where the
+    /// neighbourhood changed, half at a doubling's half, all of it at the
+    /// doubling, the same bits for the same distance whichever way the eye
+    /// came, and continuous between.
+    #[test]
+    fn a_band_morphs_with_the_eye_and_only_with_it() {
+        let from = 40_000.0;
+        assert_eq!(morphed(from, true, from), 0.0);
+        assert_eq!(morphed(from, true, from / 2.0), 1.0);
+        assert_eq!(morphed(from, true, from / 4.0), 1.0, "held at its end");
+        assert_eq!(morphed(from, true, from * 2.0), 0.0, "held at its start");
+        assert!((morphed(from, true, from / 2f64.sqrt()) - 0.5).abs() < 1e-6);
+        assert_eq!(morphed(from, false, from * 2.0), 1.0);
+        assert!((morphed(from, false, from * 2f64.sqrt()) - 0.5).abs() < 1e-6);
+        // Closer and closer, then back out over the same distances: the
+        // same values, in reverse.
+        let path: Vec<f64> = (0..=64)
+            .map(|k| from * 0.5f64.powf(k as f64 / 64.0))
+            .collect();
+        let going: Vec<f32> = path.iter().map(|d| morphed(from, true, *d)).collect();
+        let coming: Vec<f32> = path.iter().rev().map(|d| morphed(from, true, *d)).collect();
+        assert!(going
+            .iter()
+            .rev()
+            .zip(&coming)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert!(going.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.05));
+    }
+
+    /// A band beside a tile that landed late goes by the clock: none when
+    /// it lands, half at half the time, all of it at the end, and held there.
+    #[test]
+    fn a_band_beside_a_late_tile_goes_by_the_clock() {
+        assert_eq!(landed(0.0, 0.25), 0.0);
+        assert!((landed(0.125, 0.25) - 0.5).abs() < 1e-6);
+        assert_eq!(landed(0.25, 0.25), 1.0);
+        assert_eq!(landed(3.0, 0.25), 1.0);
+        assert_eq!(landed(0.0, 0.0), 1.0, "no time to go over: at once");
+    }
 
     fn gpu_with(compression: ImageryCompression) -> Option<GpuContext> {
         match pollster::block_on(GpuContext::headless_with(compression)) {

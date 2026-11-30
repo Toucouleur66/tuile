@@ -115,10 +115,47 @@ the pins', so the gradient ends exactly where the pin is.
 
 **L3 — a neighbour that changes level.** The pinned edge moves to its new
 line **in the frame its neighbour changes**, which is the frame the
-neighbour's own surface changes; the band behind it slides there over
-`STITCH_SLIDE_FRAMES`. The ground is closed in every frame; for those frames
-the row against the edge is a slope by the step, where today it is a hole the
-wall hides.
+neighbour's own surface changes. The band behind it morphs from the strips
+it is drawn with to the new plan's, and what drives that morph depends on
+why the neighbour changed — two cases, two drivers, told apart from the
+pump's own state:
+
+- **The camera moved, and the new neighbours were on the GPU when the draw
+  set asked for them.** The factor is read from the scene: the eye's
+  distance `d` to the seam (the nearest pin of the sides that changed, in
+  `f64`), against `d₀`, that distance when the plan changed:
+  `m = ease(clamp(log₂(d₀/d), 0, 1))` for finer neighbours,
+  `log₂(d/d₀)` for coarser ones (`prepare::morphed`). That is the
+  screen-space error the traversal refines on (geometric error over
+  distance), read at the seam; *twice* is the scene's own number, the
+  geometric error halving a level, so the band has arrived when the
+  traversal would refine again. No clock, no frame count: a camera that
+  stops leaves the band part-way, as long as it stays; one that goes back
+  runs it back through the same values.
+- **A neighbour was asked for before it was on the GPU and landed late.**
+  Nothing of the scene moved; the factor is the time since the plan in which
+  it became the ground there, over `LANDING_MORPH_SECONDS` (0.25 s, a
+  configuration value whose reason is written on it;
+  `ContentPump::set_landing_morph`). This is the only clock.
+
+How the case is told: when a draw set arrives, every tile it asks to draw
+as itself that is not on the GPU is *awaited*; when an awaited tile's mesh
+uploads it is *late*. A plan that draws a late tile as the ground — no
+ancestor drawn standing in for it any more — drives the bands of the tiles
+touching it by the clock, and the tile stops being late. Every other change
+is the camera's.
+
+**The junction.** A band whose plan changes while its factor is strictly
+between 0 and 1 morphs on *from the strips it shows*: the mix
+`Strips::between(was, told, m)` — the knots of both, each side's correction
+mixed where each is, the corners mixed. A vertex's offset is linear in those,
+so the mixed strips move every vertex exactly as the mix did; the new morph
+sets off at 0 from there, under its own driver. Only the pinned edge steps,
+with the neighbour's own surface (above).
+
+The ground is closed at every factor (the edge is the pins'; the band moves
+only vertices inside the tile), where the walls used to hide a hole for the
+twelve frames of a slide.
 
 **L4 — placed against this frame's origin.** A tile is placed against the
 render origin of the frame it is drawn in, exactly: its model when the
@@ -133,8 +170,9 @@ where it meets a tile drawn as itself, both are on one line.
 a terrain tile's drawn mesh is the mesh the source states, plus the vertices
 its neighbours give it on its edges.
 
-**L7 — continuous.** Every quantity above is a function of the drawn set and
-the frame's origin; nothing switches on a threshold. The only step is the
+**L7 — continuous.** Every quantity above is a function of the drawn set,
+the frame's origin and, for a tile that landed late only, the time since it
+became the ground. Nothing switches on a threshold. The only step is the
 pinned edge in L3, which moves in the frame its neighbour's whole surface
 already steps.
 
@@ -191,4 +229,30 @@ its pins change — when what is drawn beside it changes.
 
 ## 7. Measured after
 
-Written with the code: see the pull request.
+On the builder (lavapipe), `feat/seams-without-skirts`. Every row is a test;
+each was seen red with the behaviour taken out (mutation control, last
+column).
+
+| case | before (§2) | after | without the behaviour |
+|---|---|---|---|
+| a shared vertex, two tiles, three render origins (CPU, `f32` as drawn) | to rounding | **0 m**, same bits | 6.1e-5 m apart (pins cleared) |
+| a neighbour changes level, eye fixed (viewer) | 3270…198 px over 11 frames | **0 px** every frame | 3275…203 px (pins cleared) |
+| a tile beside a stand-in (viewer) | 3276 px | **0 px** | 3276 px (stand-ins out of the plan) |
+| the film's seam scene, both eyes (film-gpu) | 25–37 px on a real film | **0 px** | > 50 px unstitched |
+| flat block, 1 km up | 0 | 0 | — |
+| camera stopped part-way beside a seam | — (12-frame slide) | factor 0.5, the same pixels 5 frames later, > 1 000 px from the end picture | fails with a clock factor (0.17 at the change), and with every morph on the clock (arrived, not part-way) |
+| camera on to the end, then back | — | 1 at the end; back through the same factors and pixels, bit for bit | — |
+| band at 17 factors 0…1 (CPU) | — | edge on its pins, nothing past the seam, no triangle turned | fails with the mesh not pinned |
+| a neighbour lands late, camera still | — | sets off, arrived after 0.25 s | stays at 0 with every morph on the camera |
+| a late landing while part-way (camera still) | — | sets off at 0 from the mix shown: 0 px change in view at each step, then on by the clock | 60 694 px jump with the band restarted from its plan; stays put with every morph on the camera |
+
+Pictures of the film's seam scene, unstitched and stitched, both eyes:
+`videos/seams-without-skirts/` (in the main checkout, not committed).
+
+Costs as §5: the walls are gone from every tile drawn, 152 bytes for a
+sea tile instead of 504, 233 504 for a 64 × 64 grid instead of 247 968.
+
+Moved, with its reason: `tuile-bake`'s identity golden (the pack's sha and
+every frame's ground digest; same byte count, same selections): every
+terrain origin moved to its lattice point.
+
