@@ -6,13 +6,14 @@
 
 use std::cmp::Reverse;
 
+use crate::cost::Cost;
 use crate::decisions::{Decisions, UploadPlan};
 use crate::downstream::{Read, Wants};
 use crate::need::Membership;
 use crate::need_state::TileNeed;
 use crate::priority::{PriorityKey, Urgency};
 use crate::sorted::SortedMap;
-use crate::state::Transit;
+use crate::state::{CpuCopy, Slot, Transit};
 use crate::stats::{layer_index, BudgetStats};
 use crate::tier::Tier;
 use crate::types::{Bytes, Class, Micros, ResourceId, TileId};
@@ -174,23 +175,10 @@ impl Budget {
         st: &mut BudgetStats,
         flags: &mut (bool, bool),
     ) -> Tried {
-        let (blocked, strained) = (&mut flags.0, &mut flags.1);
-        let Some(s) = self.arena.find(r) else {
+        let Some((s, c)) = self.deliverable(r) else {
             return Tried::Own;
         };
-        if self.orphans_now.contains(&r) {
-            return Tried::Own;
-        }
         let class = self.arena.class(s);
-        let epoch = self.epoch(r, class);
-        // Already on its way, or on the GPU at the current epoch (a stale
-        // GPU copy is redelivered: new before old).
-        if self.arena.has_transit(s) || self.arena.gpu(s).is_some_and(|g| g.epoch == epoch) {
-            return Tried::Own;
-        }
-        let Some(c) = self.arena.fresh_cpu(s, epoch) else {
-            return Tried::Own;
-        };
         let credit_ok = self.ledger.in_transit == Bytes::ZERO
             || self.ledger.in_transit.plus(c.cost.staging) <= self.cfg.delivery_credit;
         if !credit_ok {
@@ -199,61 +187,11 @@ impl Budget {
         if !eff.batch {
             let shrinking = matches!(r, ResourceId::Mesh(t) if coarsening.contains_key(&t));
             let urgent = matches!(w.urgency, Urgency::Floor | Urgency::Hole | Urgency::Drape);
-            // A preload (`is_preload`) enters only the envelope: under the
-            // target less the present need's reserve (E1, E3); the chain of
-            // ancestors' meshes is what is drawn's fallback (coverage) and
-            // takes the room the present need takes.
             let preload = is_preload(w.urgency, r);
-            let mut limit = if shrinking {
-                eff.hard[class]
-            } else if urgent {
-                eff.hard[class].minus(eff.reserve[class])
-            } else if preload {
-                eff.line(class)
-            } else {
-                eff.target[class].min(eff.hard[class].minus(eff.reserve[class]))
-            };
-            if let Some(p) = eff.pool.filter(|p| p.members[class]) {
-                // A member also stays within what the pool leaves it now,
-                // the other members' deliveries of this step counted.
-                let reserve = p.hard.scaled(u64::from(self.cfg.hard_reserve_percent), 100);
-                let whole = if shrinking {
-                    p.hard
-                } else if urgent {
-                    p.hard.minus(reserve)
-                } else if preload {
-                    p.target.minus(eff.pool_env(&p))
-                } else {
-                    p.target.min(p.hard.minus(reserve))
-                };
-                limit = limit.min(whole.minus(p.others(class, &self.ledger.gpu)));
-            }
-            if preload && (*strained || *blocked) {
+            if preload && self.preload_waits(eff, class, c.cost, *flags) {
                 return Tried::Lane;
             }
-            // A preload goes to the GPU only within the frame's upload
-            // lane: what is on its way — the present need's first, delivered
-            // before it — and it are one frame's plan. Nothing delivered
-            // ahead of its use then waits in transit behind the present
-            // need, holding the delivery credit its next deliveries need.
-            // One larger than the lane goes when nothing is on its way:
-            // first and alone in the frame's plan (`plan`), on a step the
-            // present need delivers nothing.
-            if preload
-                && self.ledger.in_transit != Bytes::ZERO
-                && self.ledger.in_transit.plus(c.cost.staging) > eff.upload
-            {
-                return Tried::Lane;
-            }
-            // Speculation waits while the specification's fixed headroom
-            // is short (0 by default) — it never evicts to make that room.
-            if preload {
-                let h = u64::from(self.spec.params.headroom_permille.min(1_000));
-                let line = eff.target[class].scaled(1_000 - h, 1_000);
-                if h > 0 && self.ledger.gpu[class].plus(c.cost.gpu) > line {
-                    return Tried::Lane;
-                }
-            }
+            let limit = self.delivery_limit(eff, class, shrinking, urgent, preload);
             let mut strain = false;
             let prob = crate::value::probability(&self.spec, w.urgency, &w.q);
             // Within the camera's reach, its level: coverage before detail
@@ -274,18 +212,115 @@ impl Budget {
                 &mut strain,
             );
             if strain && w.urgency <= Urgency::Blocker {
-                *strained = true;
+                flags.1 = true;
             }
             if !ok {
-                if urgent || shrinking {
-                    *blocked = true;
-                }
                 // A preload with no room and none to take waits where it
                 // is, decoded, at its place in its lane (`deliver_ahead`).
+                flags.0 |= urgent || shrinking;
                 return Tried::Lane;
             }
         }
-        let reused = c.delivered_before;
+        self.send(r, s, w, c, d, st);
+        Tried::Started
+    }
+
+    /// `r`'s slot and its decoded copy, when it can be delivered: tracked,
+    /// not evicted untracked this step, neither on its way nor on the GPU
+    /// at the current epoch (a stale GPU copy is redelivered: new before
+    /// old), and decoded at that epoch.
+    fn deliverable(&self, r: ResourceId) -> Option<(Slot, CpuCopy)> {
+        let s = self.arena.find(r)?;
+        if self.orphans_now.contains(&r) {
+            return None;
+        }
+        let epoch = self.epoch(r, self.arena.class(s));
+        if self.arena.has_transit(s) || self.arena.gpu(s).is_some_and(|g| g.epoch == epoch) {
+            return None;
+        }
+        Some((s, self.arena.fresh_cpu(s, epoch)?))
+    }
+
+    /// Whether a preload's delivery waits, decoded, at its place in its
+    /// lane (`flags`: the step's deliveries blocked, strained).
+    fn preload_waits(&self, eff: &Eff, class: Class, cost: Cost, flags: (bool, bool)) -> bool {
+        let (blocked, strained) = flags;
+        if strained || blocked {
+            return true;
+        }
+        // A preload goes to the GPU only within the frame's upload lane:
+        // what is on its way — the present need's first, delivered before
+        // it — and it are one frame's plan. Nothing delivered ahead of its
+        // use then waits in transit behind the present need, holding the
+        // delivery credit its next deliveries need. One larger than the
+        // lane goes when nothing is on its way: first and alone in the
+        // frame's plan (`plan`), on a step the present need delivers
+        // nothing.
+        let in_transit = self.ledger.in_transit;
+        if in_transit != Bytes::ZERO && in_transit.plus(cost.staging) > eff.upload {
+            return true;
+        }
+        // Speculation waits while the specification's fixed headroom is
+        // short (0 by default) — it never evicts to make that room.
+        let h = u64::from(self.spec.params.headroom_permille.min(1_000));
+        let line = eff.target[class].scaled(1_000 - h, 1_000);
+        h > 0 && self.ledger.gpu[class].plus(cost.gpu) > line
+    }
+
+    /// The bytes `class` may hold once a delivery has landed: up to its
+    /// hard limit for the mesh of a tile the view coarsens to
+    /// (`shrinking`); less the hard reserve for what the view waits on
+    /// (`urgent`); the envelope's line for a `preload` (`is_preload`) —
+    /// under the target less the present need's reserve (E1, E3); the
+    /// target for the rest: the chain of ancestors' meshes is what is
+    /// drawn's fallback (coverage) and takes the room the present need
+    /// takes. A pool's member also stays within what the pool leaves it
+    /// now, the other members' deliveries of this step counted.
+    fn delivery_limit(
+        &self,
+        eff: &Eff,
+        class: Class,
+        shrinking: bool,
+        urgent: bool,
+        preload: bool,
+    ) -> Bytes {
+        let limit = if shrinking {
+            eff.hard[class]
+        } else if urgent {
+            eff.hard[class].minus(eff.reserve[class])
+        } else if preload {
+            eff.line(class)
+        } else {
+            eff.target[class].min(eff.hard[class].minus(eff.reserve[class]))
+        };
+        let Some(p) = eff.pool.filter(|p| p.members[class]) else {
+            return limit;
+        };
+        let reserve = p.hard.scaled(u64::from(self.cfg.hard_reserve_percent), 100);
+        let whole = if shrinking {
+            p.hard
+        } else if urgent {
+            p.hard.minus(reserve)
+        } else if preload {
+            p.target.minus(eff.pool_env(&p))
+        } else {
+            p.target.min(p.hard.minus(reserve))
+        };
+        limit.min(whole.minus(p.others(class, &self.ledger.gpu)))
+    }
+
+    /// `r`'s decoded copy `c` goes on its way to the GPU: in transit,
+    /// counted, and handed to the consumer.
+    fn send(
+        &mut self,
+        r: ResourceId,
+        s: Slot,
+        w: &Want,
+        c: CpuCopy,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) {
+        let class = self.arena.class(s);
         // A copy on its way again was on the GPU only if stale, and a stale
         // copy the step's room could count — not drawn, not in a swap, not
         // of the floor — was evicted by this step's recycle (`recycle`,
@@ -311,7 +346,7 @@ impl Budget {
                 epoch: c.epoch,
             },
         );
-        if reused {
+        if c.delivered_before {
             st.network_bytes_avoided = st.network_bytes_avoided.plus(c.cost.gpu);
             if let Some(l) = r.layer() {
                 st.layers.ram_hits[layer_index(l)] += 1;
@@ -322,13 +357,11 @@ impl Budget {
         self.envelope.learn(class, c.cost.gpu, c.cost.transfer);
         if is_preload(w.urgency, r) {
             self.envelope.learn_ahead(class, c.cost.gpu);
-        }
-        if !is_preload(w.urgency, r) {
+        } else {
             // Delivered: no longer room to make ahead of it.
             self.ahead[class] = self.ahead[class].minus(c.cost.gpu);
         }
         d.deliver.push((r, c.gen));
-        Tried::Started
     }
 
     /// The consumer's uploads this frame, into `plan`: the copies in
