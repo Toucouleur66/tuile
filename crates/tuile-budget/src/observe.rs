@@ -623,6 +623,18 @@ use labels::{
     SwapKind, UploadLane,
 };
 
+/// Microseconds, in seconds.
+fn secs(us: u64) -> f64 {
+    us as f64 / 1e6
+}
+
+/// One series of `name` per class.
+fn per(out: &mut Vec<Series>, name: &'static str, p: &PerClass<u64>) {
+    for (c, v) in p.iter() {
+        out.push((name, vec![("class", labels::class(c))], v as f64));
+    }
+}
+
 /// One exposed series: a name, its labels, its value.
 pub type Series = (&'static str, Vec<(&'static str, &'static str)>, f64);
 
@@ -660,12 +672,28 @@ impl BudgetSignals {
     /// (bytes, seconds, counts). Histograms expose their count and sum.
     pub fn series(&self) -> Vec<Series> {
         let mut out: Vec<Series> = Vec::new();
-        let secs = |us: u64| us as f64 / 1e6;
-        let per = |out: &mut Vec<Series>, name, p: &PerClass<u64>| {
-            for (c, v) in p.iter() {
-                out.push((name, vec![("class", labels::class(c))], v as f64));
-            }
-        };
+        self.bytes_series(&mut out);
+        self.blocked_series(&mut out);
+        self.level_series(&mut out);
+        self.layer_series(&mut out);
+        self.limit_series(&mut out);
+        self.coverage_series(&mut out);
+        self.convergence_series(&mut out);
+        self.condition_series(&mut out);
+        self.load_series(&mut out);
+        self.work_series(&mut out);
+        self.eviction_series(&mut out);
+        self.upload_series(&mut out);
+        self.swap_series(&mut out);
+        self.fault_series(&mut out);
+        self.score_series(&mut out);
+        self.timing_series(&mut out);
+        out
+    }
+
+    /// The GPU bytes held, by class, state and level, and the evictions by
+    /// level.
+    fn bytes_series(&self, out: &mut Vec<Series>) {
         for (c, v) in self.bytes.iter() {
             for s in CopyState::ALL {
                 out.push((
@@ -703,6 +731,11 @@ impl BudgetSignals {
                 ));
             }
         }
+    }
+
+    /// Why the tiles under their need wait (`crate::blocked`), by class
+    /// and level.
+    fn blocked_series(&self, out: &mut Vec<Series>) {
         let v = &self.levels;
         // Why the tiles under their need wait (`crate::blocked`).
         for c in Class::ALL {
@@ -735,6 +768,12 @@ impl BudgetSignals {
                 }
             }
         }
+    }
+
+    /// The copies, the tiles, the loads and their events, by class and
+    /// level.
+    fn level_series(&self, out: &mut Vec<Series>) {
+        let v = &self.levels;
         for c in Class::ALL {
             let seen = self.levels_seen[c];
             for l in (0..LEVELS).filter(|l| seen & (1 << l) != 0) {
@@ -796,6 +835,10 @@ impl BudgetSignals {
                 }
             }
         }
+    }
+
+    /// The imagery layers' drapes and loads.
+    fn layer_series(&self, out: &mut Vec<Series>) {
         let y = &self.layers;
         for i in (0..LAYERS).filter(|i| self.layers_seen & (1 << i) != 0) {
             let layer = labels::LAYER[i];
@@ -823,11 +866,15 @@ impl BudgetSignals {
                 ));
             }
         }
+    }
+
+    /// The decoded bytes, and the GPU bytes against their limits.
+    fn limit_series(&self, out: &mut Vec<Series>) {
         out.push(("decoded_bytes", vec![], self.decoded_bytes as f64));
-        per(&mut out, "protected_bytes", &self.protected_bytes);
-        per(&mut out, "target_bytes", &self.target_bytes);
-        per(&mut out, "overflow_bytes", &self.overflow_bytes);
-        per(&mut out, "hard_limit_bytes", &self.hard_limit_bytes);
+        per(out, "protected_bytes", &self.protected_bytes);
+        per(out, "target_bytes", &self.target_bytes);
+        per(out, "overflow_bytes", &self.overflow_bytes);
+        per(out, "hard_limit_bytes", &self.hard_limit_bytes);
         for (c, v) in self.over_target_micros_total.iter() {
             out.push((
                 "over_target_seconds_total",
@@ -835,6 +882,11 @@ impl BudgetSignals {
                 secs(v),
             ));
         }
+    }
+
+    /// What covers the view: the tiles lost or drawn bare, the floor, the
+    /// roles drawn, each eye and the gaps to the need.
+    fn coverage_series(&self, out: &mut Vec<Series>) {
         let plain: [(&'static str, f64); 9] = [
             ("lost_tiles", f64::from(self.lost_tiles)),
             ("lost_tile_steps_total", self.lost_tile_steps_total as f64),
@@ -878,6 +930,11 @@ impl BudgetSignals {
                 f64::from(self.imagery_over_terrain[i]),
             ));
         }
+    }
+
+    /// How long the view takes to converge, and how far under its need
+    /// it is drawn meanwhile.
+    fn convergence_series(&self, out: &mut Vec<Series>) {
         out.push((
             "converged_seconds_count",
             vec![],
@@ -918,6 +975,11 @@ impl BudgetSignals {
             vec![],
             secs(self.under_need_still_micros),
         ));
+    }
+
+    /// The conditions the step ran under: the specification, the detail
+    /// scale, the pressure and the thermal state — and the flaps.
+    fn condition_series(&self, out: &mut Vec<Series>) {
         let source = if self.spec_overridden {
             SpecSource::Override
         } else {
@@ -946,6 +1008,10 @@ impl BudgetSignals {
         ));
         out.push(("pressure_level", vec![], f64::from(self.pressure_level)));
         out.push(("thermal_level", vec![], f64::from(self.thermal_level)));
+    }
+
+    /// The loads: started, cancelled, completed, failed, in flight.
+    fn load_series(&self, out: &mut Vec<Series>) {
         for (c, v) in self.starts_total.iter() {
             for s in Source::ALL {
                 out.push((
@@ -955,7 +1021,7 @@ impl BudgetSignals {
                 ));
             }
         }
-        per(&mut out, "wasted_starts_total", &self.wasted_starts_total);
+        per(out, "wasted_starts_total", &self.wasted_starts_total);
         out.push(("local_waits_total", vec![], self.local_waits_total as f64));
         for r in CancelReason::ALL {
             out.push((
@@ -999,6 +1065,11 @@ impl BudgetSignals {
             vec![("source", Source::Local.label())],
             f64::from(self.local_reads),
         ));
+    }
+
+    /// The step's own work: what it tracks, what a decide costs, what it
+    /// did twice.
+    fn work_series(&self, out: &mut Vec<Series>) {
         let counts: [(&'static str, f64); 12] = [
             ("request_heap_entries", f64::from(self.request_heap_entries)),
             ("tracked_resources", f64::from(self.tracked_resources)),
@@ -1016,6 +1087,10 @@ impl BudgetSignals {
         for (n, v) in counts {
             out.push((n, vec![], v));
         }
+    }
+
+    /// The GPU copies evicted and the decoded copies released.
+    fn eviction_series(&self, out: &mut Vec<Series>) {
         for (c, v) in self.evictions_total.iter() {
             for r in Evicted::ALL {
                 out.push((
@@ -1025,7 +1100,12 @@ impl BudgetSignals {
                 ));
             }
         }
-        per(&mut out, "releases_total", &self.releases_total);
+        per(out, "releases_total", &self.releases_total);
+    }
+
+    /// The uploads and the encodes: what a frame takes, defers and holds
+    /// in reserve.
+    fn upload_series(&self, out: &mut Vec<Series>) {
         let more: [(&'static str, f64); 8] = [
             (
                 "network_bytes_avoided_total",
@@ -1073,21 +1153,17 @@ impl BudgetSignals {
         for (n, v) in encodes {
             out.push((n, vec![], v));
         }
-        per(&mut out, "uploads_total", &self.uploads_total);
-        per(&mut out, "upload_bytes_total", &self.upload_bytes_total);
+        per(out, "uploads_total", &self.uploads_total);
+        per(out, "upload_bytes_total", &self.upload_bytes_total);
         per(
-            &mut out,
+            out,
             "estimate_drift_exceeded_total",
             &self.estimate_drift_exceeded_total,
         );
-        per(
-            &mut out,
-            "encode_fallbacks_total",
-            &self.encode_fallbacks_total,
-        );
-        per(&mut out, "reserved_bytes", &self.reserved_bytes);
-        per(&mut out, "transient_bytes", &self.transient_bytes);
-        per(&mut out, "transfer_bytes", &self.transfer_bytes);
+        per(out, "encode_fallbacks_total", &self.encode_fallbacks_total);
+        per(out, "reserved_bytes", &self.reserved_bytes);
+        per(out, "transient_bytes", &self.transient_bytes);
+        per(out, "transfer_bytes", &self.transfer_bytes);
         for l in UploadLane::ALL {
             out.push((
                 "frame_deferred",
@@ -1120,6 +1196,10 @@ impl BudgetSignals {
             vec![],
             self.decoded_reserved_bytes as f64,
         ));
+    }
+
+    /// The swaps completed on screen.
+    fn swap_series(&self, out: &mut Vec<Series>) {
         for k in SwapKind::ALL {
             out.push((
                 "swaps_total",
@@ -1127,6 +1207,11 @@ impl BudgetSignals {
                 self.swaps_total[k.index()] as f64,
             ));
         }
+    }
+
+    /// What went wrong: a batch that ended, an invariant violated, an
+    /// input rejected.
+    fn fault_series(&self, out: &mut Vec<Series>) {
         out.push((
             "batch_steps_per_frame_count",
             vec![],
@@ -1145,9 +1230,6 @@ impl BudgetSignals {
             vec![],
             self.rejected_inputs_total as f64,
         ));
-        self.score_series(&mut out);
-        self.timing_series(&mut out);
-        out
     }
 
     /// The loads' times (`crate::timings`): per class and level, the three
@@ -1572,8 +1654,9 @@ impl BudgetMeter {
     }
 }
 
-impl BudgetObserver for BudgetMeter {
-    fn step(&mut self, r: &StepRecord<'_>) {
+impl BudgetMeter {
+    /// The progressive score: one source, the step's records.
+    fn take_scores(&mut self, r: &StepRecord<'_>) {
         let d = r.decisions;
         let st = &d.stats;
         let s = &mut self.s;
@@ -1611,9 +1694,13 @@ impl BudgetObserver for BudgetMeter {
                 s.score_events_dropped_total += 1;
             }
         }
-        let start = *self.start.get_or_insert(r.now);
-        let dt = self.last_now.map_or(0, |l| r.now.since(l).0);
-        self.last_now = Some(r.now);
+    }
+
+    /// The bytes each class holds against its limits, and what the step
+    /// started, failed, evicted and released of it.
+    fn take_memory(&mut self, r: &StepRecord<'_>, dt: u64) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         // Memory.
         for c in Class::ALL {
             let transit = st.transit[c].0;
@@ -1676,6 +1763,13 @@ impl BudgetObserver for BudgetMeter {
             s.transient_bytes[c] = st.transient[c].0;
             s.transfer_bytes[c] = st.transfer[c].0;
         }
+    }
+
+    /// The step's levels, and the reasons a tile under its need waited for
+    /// that were seen.
+    fn take_levels(&mut self, r: &StepRecord<'_>) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         s.levels = st.levels;
         for c in Class::ALL {
             for (l, seen) in s.blocked_seen[c].iter_mut().enumerate() {
@@ -1686,6 +1780,12 @@ impl BudgetObserver for BudgetMeter {
                 }
             }
         }
+    }
+
+    /// The imagery layers' drapes and loads.
+    fn take_layers(&mut self, r: &StepRecord<'_>) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         let y = &st.layers;
         s.layers = *y;
         for i in 0..LAYERS {
@@ -1707,6 +1807,13 @@ impl BudgetObserver for BudgetMeter {
                 s.layers_seen |= 1 << i;
             }
         }
+    }
+
+    /// What is in flight and decoded, and what covers the view: the floor,
+    /// the tiles lost or drawn bare, the roles drawn.
+    fn take_coverage(&mut self, r: &StepRecord<'_>, start: Micros) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         s.in_flight = st.in_flight;
         s.local_reads = st.local_reads;
         s.decoded_bytes = st.decoded.0;
@@ -1725,6 +1832,12 @@ impl BudgetObserver for BudgetMeter {
             Role::Fallback => st.fallback,
         });
         s.fallback_depth_max = s.fallback_depth_max.max(st.fallback_depth_max);
+    }
+
+    /// The host's settings the step recorded: a reservation, a
+    /// specification.
+    fn take_settings(&mut self, r: &StepRecord<'_>) {
+        let s = &mut self.s;
         for e in r.events {
             // The reservation in force, as the budget now takes it off the
             // limits: a switch of the consumer's encoder is seen here.
@@ -1737,6 +1850,12 @@ impl BudgetObserver for BudgetMeter {
                 s.spec_changes_total += 1;
             }
         }
+    }
+
+    /// How far under its need the view is drawn, and for how long.
+    fn take_deficit(&mut self, r: &StepRecord<'_>, dt: u64) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         s.underdraped_tiles = st.underdraped;
         s.imagery_over_terrain = st.imagery_over_terrain;
         let q = &st.deficit;
@@ -1766,6 +1885,14 @@ impl BudgetObserver for BudgetMeter {
         } else {
             s.under_need_still_micros.saturating_add(dt)
         };
+    }
+
+    /// The convergence, timed from the views going still, and the
+    /// conditions the step ran under.
+    fn take_convergence(&mut self, r: &StepRecord<'_>) {
+        let d = r.decisions;
+        let st = &d.stats;
+        let s = &mut self.s;
         // Convergence, from the views going still.
         s.converged = st.converged;
         if r.views_changed {
@@ -1788,6 +1915,14 @@ impl BudgetObserver for BudgetMeter {
         s.sse_scale_milli = d.sse_scale_milli;
         s.pressure_level = r.pressure as u8;
         s.thermal_level = r.thermal as u8;
+    }
+
+    /// The step's work: the loads cancelled and completed, what a decide
+    /// cost, what it did twice.
+    fn take_work(&mut self, r: &StepRecord<'_>) {
+        let d = r.decisions;
+        let st = &d.stats;
+        let s = &mut self.s;
         // Work.
         s.local_waits_total += u64::from(st.local_waits);
         for r in CancelReason::ALL {
@@ -1821,6 +1956,12 @@ impl BudgetObserver for BudgetMeter {
                     u64::from(*n);
             }
         }
+    }
+
+    /// A batch's steps per frame, and its end.
+    fn take_batch(&mut self, r: &StepRecord<'_>) {
+        let d = r.decisions;
+        let s = &mut self.s;
         // Batch.
         if self.cfg_policy == Some(Policy::Batch) {
             self.batch_steps += 1;
@@ -1832,9 +1973,13 @@ impl BudgetObserver for BudgetMeter {
                 s.batch_fatal_total += 1;
             }
         }
-        // Flaps (I4): a tile's second level change within 10 s, still.
-        let mut x = std::mem::take(&mut self.scratch);
-        Self::read_need(&mut x, r.need);
+    }
+
+    /// Flaps (I4): a tile's second level change within the flap window,
+    /// the views still.
+    fn take_flaps(&mut self, r: &StepRecord<'_>, x: &mut MeterScratch) {
+        let d = r.decisions;
+        let s = &mut self.s;
         if r.views_changed {
             self.shown.clear();
         } else {
@@ -1874,6 +2019,11 @@ impl BudgetObserver for BudgetMeter {
             let wanted = &x.wanted;
             self.shown.retain(|t, _| wanted.binary_search(t).is_ok());
         }
+    }
+
+    /// What the step draws and serves, by tile: the items are sorted by
+    /// mesh, so by tile.
+    fn read_draw(x: &mut MeterScratch, d: &Decisions) {
         // Swaps and gaps (I9). Items are sorted by mesh, so by tile.
         x.drawn.clear();
         x.drawn
@@ -1883,6 +2033,13 @@ impl BudgetObserver for BudgetMeter {
             .extend(d.draw.items.iter().flat_map(|i| i.serves.iter().copied()));
         x.served.sort_unstable();
         x.served.dedup();
+    }
+
+    /// The waits — the draw ends them, the need opens them — and the
+    /// loads' times.
+    fn take_waits(&mut self, r: &StepRecord<'_>, dt: u64, x: &MeterScratch) {
+        let d = r.decisions;
+        let s = &mut self.s;
         // The waits: the draw ends them, the need opens them.
         s.waits_recent_micros += dt;
         self.waits.step(
@@ -1894,6 +2051,11 @@ impl BudgetObserver for BudgetMeter {
             &mut s.waits_recent,
         );
         self.timing.step(r.now, r.events, d, &mut s.timings);
+    }
+
+    /// The swaps completed (I9): a refinement, a coarsening.
+    fn take_swaps(&mut self, x: &mut MeterScratch) {
+        let s = &mut self.s;
         let drawn = &x.drawn;
         let parents = &x.parents;
         x.swapped.clear();
@@ -1927,6 +2089,12 @@ impl BudgetObserver for BudgetMeter {
         x.swapped.sort_unstable();
         x.swapped.dedup();
         s.swaps_total[SwapKind::Coarsen.index()] += x.swapped.len() as u64;
+    }
+
+    /// The drawn tiles whose set of layers changed.
+    fn take_layer_swaps(&mut self, r: &StepRecord<'_>, x: &mut MeterScratch) {
+        let d = r.decisions;
+        let s = &mut self.s;
         // The rows of a tile, sorted and distinct, are the set of layers it
         // wears.
         x.worn_layers.clear();
@@ -1946,6 +2114,13 @@ impl BudgetObserver for BudgetMeter {
                 s.swaps_total[SwapKind::Layer.index()] += 1;
             }
         }
+    }
+
+    /// The gaps (I9): a tile served last step, wanted still, served by
+    /// nothing now.
+    fn take_gaps(&mut self, r: &StepRecord<'_>, x: &MeterScratch) {
+        let st = &r.decisions.stats;
+        let s = &mut self.s;
         if st.floor_in {
             let gaps = r
                 .need
@@ -1957,6 +2132,34 @@ impl BudgetObserver for BudgetMeter {
                 .count();
             s.swap_gaps_total += gaps as u64;
         }
+    }
+}
+
+impl BudgetObserver for BudgetMeter {
+    fn step(&mut self, r: &StepRecord<'_>) {
+        let d = r.decisions;
+        self.take_scores(r);
+        let start = *self.start.get_or_insert(r.now);
+        let dt = self.last_now.map_or(0, |l| r.now.since(l).0);
+        self.last_now = Some(r.now);
+        self.take_memory(r, dt);
+        self.take_levels(r);
+        self.take_layers(r);
+        self.take_coverage(r, start);
+        self.take_settings(r);
+        self.take_deficit(r, dt);
+        self.take_convergence(r);
+        self.take_work(r);
+        self.take_batch(r);
+        // Flaps (I4): a tile's second level change within 10 s, still.
+        let mut x = std::mem::take(&mut self.scratch);
+        Self::read_need(&mut x, r.need);
+        self.take_flaps(r, &mut x);
+        Self::read_draw(&mut x, d);
+        self.take_waits(r, dt, &x);
+        self.take_swaps(&mut x);
+        self.take_layer_swaps(r, &mut x);
+        self.take_gaps(r, &x);
         std::mem::swap(&mut self.drawn_last, &mut x.drawn);
         std::mem::swap(&mut self.served_last, &mut x.served);
         std::mem::swap(&mut self.worn_layers_last, &mut x.worn_layers);
