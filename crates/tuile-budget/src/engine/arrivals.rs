@@ -5,20 +5,25 @@
 //! canonical order, then the need read and the camera's reach marked on the
 //! copies.
 
-use crate::cost::within_drift;
+use crate::cost::{within_drift, Cost};
 use crate::error::SessionError;
 use crate::need_state::NeedState;
 use crate::origin::Origin;
 use crate::state::{CpuCopy, Gpu, Load, Mark, Slot};
 use crate::stats::{layer_index, level_index, BudgetStats};
 use crate::tier::{Presence, Source};
-use crate::types::{sat_u32, Class, Failure, LayerId, Micros, Policy, ResourceId};
+use crate::types::{
+    sat_u32, Bytes, Class, Failure, Generation, LayerId, Micros, Policy, ResourceId,
+};
 use crate::{Budget, Event, FrameInput, NeedInput};
 
 use super::{backoff, latency_bucket, release};
 
 impl Budget {
-    // 1. Arrivals.
+    /// The arrivals (step 1): the events recorded since the last step, in a
+    /// canonical order, each handed to what it is — a load that answered,
+    /// failed or missed its store, an upload acknowledged or discarded, a
+    /// compression done.
     pub(crate) fn apply_events(&mut self, now: Micros, st: &mut BudgetStats) {
         let mut events = std::mem::take(&mut self.events);
         // Events are compared whole: equal ones are identical, and an
@@ -28,214 +33,270 @@ impl Budget {
         let mut back: Vec<Origin> = Vec::new();
         for &ev in &events {
             match ev {
-                Event::Loaded(r, g, cost) => {
-                    let Some(s) = self.arena.find(r) else {
-                        st.stale += 1;
-                        continue;
-                    };
-                    match self.arena.load(s) {
-                        Load::Loading {
-                            gen,
-                            source,
-                            started,
-                            epoch,
-                        } if gen == g => {
-                            // The answer of a down origin: its resources
-                            // that back off are retried (`origin`). Not an
-                            // expired copy's load, which the store may have
-                            // served for an origin that cannot answer.
-                            if source == Source::Network
-                                && !self.arena.cold(s).store_missed
-                                && self.origins.answered(Origin::of(r, self.arena.class(s)))
-                            {
-                                back.push(Origin::of(r, self.arena.class(s)));
-                            }
-                            self.arena.set_load(s, Load::Idle);
-                            match source {
-                                Source::Network => release(
-                                    &mut self.in_flight[self.arena.class(s)],
-                                    &mut self.underflows,
-                                ),
-                                Source::Local => {
-                                    release(&mut self.local_reads, &mut self.underflows);
-                                    st.network_bytes_avoided =
-                                        st.network_bytes_avoided.plus(cost.gpu);
-                                }
-                            }
-                            self.arena.put_cpu(
-                                s,
-                                &mut self.ledger,
-                                CpuCopy {
-                                    gen,
-                                    cost,
-                                    epoch,
-                                    delivered_before: false,
-                                },
-                            );
-                            let cold = self.arena.cold_mut(s);
-                            cold.failures = 0;
-                            cold.store_missed = false;
-                            st.completed += 1;
-                            let (c, at) = (self.arena.class(s), level_index(self.arena.level(s)));
-                            st.levels.completions[c][at] += 1;
-                            if let Some(l) = self.arena.id(s).layer() {
-                                st.layers.completions[layer_index(l)] += 1;
-                            }
-                            st.latency_ms[latency_bucket(now.since(started))] += 1;
-                        }
-                        _ => st.stale += 1,
-                    }
-                }
-                Event::Failed(r, g, why) => {
-                    let Some(s) = self.arena.find(r) else {
-                        continue;
-                    };
-                    if let Load::Loading { gen, source, .. } = self.arena.load(s) {
-                        if gen == g {
-                            self.arena.set_load(s, Load::Idle);
-                            let class = self.arena.class(s);
-                            match source {
-                                Source::Network => {
-                                    release(&mut self.in_flight[class], &mut self.underflows)
-                                }
-                                Source::Local => {
-                                    release(&mut self.local_reads, &mut self.underflows)
-                                }
-                            }
-                            st.failed += 1;
-                            st.failures[class][why.index()] += 1;
-                            if let Some(l) = r.layer() {
-                                st.layers.failures[layer_index(l)] += 1;
-                            }
-                            if self.cfg.policy == Policy::Batch {
-                                self.fatal.get_or_insert(SessionError::LoadFailed(r));
-                            } else {
-                                if source == Source::Network {
-                                    self.origins.failed(
-                                        Origin::of(r, class),
-                                        now,
-                                        &self.cfg.origin,
-                                    );
-                                }
-                                let cold = self.arena.cold_mut(s);
-                                cold.failures += 1;
-                                cold.retry_at =
-                                    now.plus(backoff(self.cfg.failure, cold.failures, why));
-                            }
-                        }
-                    }
-                }
-                Event::StoreMiss(r, g) => {
-                    let Some(s) = self.arena.find(r) else {
-                        continue;
-                    };
-                    if let Load::Loading {
-                        gen,
-                        source: Source::Local,
-                        ..
-                    } = self.arena.load(s)
-                    {
-                        if gen == g {
-                            self.arena.set_load(s, Load::Idle);
-                            release(&mut self.local_reads, &mut self.underflows);
-                            let cold = self.arena.cold_mut(s);
-                            cold.store_missed = true;
-                            cold.presence = Some(Presence::Absent);
-                            self.arena.note_tier(s);
-                            st.store_misses += 1;
-                        }
-                    }
-                }
-                Event::Drawable(r, g, actual) => {
-                    let Some(s) = self.arena.find(r) else {
-                        // Uploaded although its delivery was withdrawn and
-                        // its slot is gone: the GPU holds a copy nothing
-                        // tracks; the step evicts it (a consumer a message
-                        // late, the web's worker, uploads what it was handed
-                        // before it reads the withdrawal).
-                        st.stale += 1;
-                        if self.cfg.policy == Policy::Interactive {
-                            self.orphans.push(r);
-                        }
-                        continue;
-                    };
-                    // The epoch now, for a copy whose delivery is forgotten.
-                    let epoch_now = self.epoch(r, self.arena.class(s));
-                    let a = &mut self.arena;
-                    // The cost it was delivered at, once drawable: what
-                    // the compression reads of it (CB9).
-                    let mut landed = None;
-                    if a.transit(s).is_some_and(|t| t.gen == g) {
-                        if let Some(t) = a.take_transit(s, &mut self.ledger) {
-                            landed = Some(t.cost);
-                            if t.cost.is_fallback(actual) {
-                                // An encode that fell back to the form it
-                                // crossed in: charged as it is held, and
-                                // not the estimator's error.
-                                st.fallbacks[a.class(s)] += 1;
-                            } else if !within_drift(t.cost.gpu, actual) {
-                                st.drift_exceeded[a.class(s)] += 1;
-                            }
-                            a.put_gpu(
-                                s,
-                                &mut self.ledger,
-                                Gpu {
-                                    gen: g,
-                                    bytes: actual,
-                                    epoch: t.epoch,
-                                },
-                            );
-                        }
-                        a.mark_delivered(s, g);
-                    } else if !a.has_transit(s) && !a.has_gpu(s) {
-                        // Uploaded although its delivery was withdrawn: the
-                        // GPU holds it, so the ledger does — its decoded
-                        // copy kept or not (released since the withdrawal,
-                        // the copy on the GPU is the same content: of the
-                        // epoch the copy had, or the epoch now).
-                        let same = a.cpu(s).filter(|c| c.gen == g);
-                        let epoch = same.map_or(epoch_now, |c| c.epoch);
-                        landed = same.map(|c| c.cost);
-                        a.put_gpu(
-                            s,
-                            &mut self.ledger,
-                            Gpu {
-                                gen: g,
-                                bytes: actual,
-                                epoch,
-                            },
-                        );
-                    } else {
-                        st.stale += 1;
-                    }
-                    if self.arena.has_gpu(s) {
-                        self.landed_in_reach(s);
-                    }
-                    if let Some(cost) = landed {
-                        self.compress_admit(r, g, cost, actual);
-                    }
-                }
-                Event::Compressed(r, g, actual) => {
-                    self.compress_done(r, g, actual, st);
-                }
-                Event::Discarded(r, g) => {
-                    let Some(s) = self.arena.find(r) else {
-                        continue;
-                    };
-                    if self.arena.transit(s).is_some_and(|t| t.gen == g) {
-                        self.arena.take_transit(s, &mut self.ledger);
-                        let cold = self.arena.cold_mut(s);
-                        cold.discards += 1;
-                        cold.deliver_after =
-                            now.plus(backoff(self.cfg.failure, cold.discards, Failure::Transient));
-                    }
-                }
+                Event::Loaded(r, g, cost) => self.apply_loaded(now, r, g, cost, &mut back, st),
+                Event::Failed(r, g, why) => self.apply_failed(now, r, g, why, st),
+                Event::StoreMiss(r, g) => self.apply_store_miss(r, g, st),
+                Event::Drawable(r, g, actual) => self.apply_drawable(r, g, actual, st),
+                Event::Compressed(r, g, actual) => self.compress_done(r, g, actual, st),
+                Event::Discarded(r, g) => self.apply_discarded(now, r, g),
             }
         }
         events.clear();
         self.events = events;
         for o in back {
             self.retry_origin(o, now);
+        }
+    }
+
+    /// The load of generation `g` in flight for `s`, if that is the one in
+    /// flight: its source, when it started, and the epoch it was started at.
+    fn loading(&self, s: Slot, g: Generation) -> Option<(Source, Micros, u64)> {
+        match self.arena.load(s) {
+            Load::Loading {
+                gen,
+                source,
+                started,
+                epoch,
+            } if gen == g => Some((source, started, epoch)),
+            _ => None,
+        }
+    }
+
+    /// Gives back what a load from `source` held: its class's slot, or a
+    /// local read.
+    fn release_load(&mut self, class: Class, source: Source) {
+        match source {
+            Source::Network => release(&mut self.in_flight[class], &mut self.underflows),
+            Source::Local => release(&mut self.local_reads, &mut self.underflows),
+        }
+    }
+
+    /// `r`'s load answered with a decoded copy of `cost`: the copy is kept,
+    /// the load's slot or read given back. An answer to a load that is no
+    /// longer the one in flight is stale.
+    fn apply_loaded(
+        &mut self,
+        now: Micros,
+        r: ResourceId,
+        g: Generation,
+        cost: Cost,
+        back: &mut Vec<Origin>,
+        st: &mut BudgetStats,
+    ) {
+        let Some(s) = self.arena.find(r) else {
+            st.stale += 1;
+            return;
+        };
+        let Some((source, started, epoch)) = self.loading(s, g) else {
+            st.stale += 1;
+            return;
+        };
+        let class = self.arena.class(s);
+        // The answer of a down origin: its resources that back off are
+        // retried (`origin`). Not an expired copy's load, which the store
+        // may have served for an origin that cannot answer.
+        if source == Source::Network
+            && !self.arena.cold(s).store_missed
+            && self.origins.answered(Origin::of(r, class))
+        {
+            back.push(Origin::of(r, class));
+        }
+        self.arena.set_load(s, Load::Idle);
+        self.release_load(class, source);
+        if source == Source::Local {
+            st.network_bytes_avoided = st.network_bytes_avoided.plus(cost.gpu);
+        }
+        self.arena.put_cpu(
+            s,
+            &mut self.ledger,
+            CpuCopy {
+                gen: g,
+                cost,
+                epoch,
+                delivered_before: false,
+            },
+        );
+        let cold = self.arena.cold_mut(s);
+        cold.failures = 0;
+        cold.store_missed = false;
+        st.completed += 1;
+        st.levels.completions[class][level_index(self.arena.level(s))] += 1;
+        if let Some(l) = self.arena.id(s).layer() {
+            st.layers.completions[layer_index(l)] += 1;
+        }
+        st.latency_ms[latency_bucket(now.since(started))] += 1;
+    }
+
+    /// `r`'s load failed for `why`: its slot or read is given back, and it
+    /// backs off before its next attempt — or ends the session, in a batch.
+    fn apply_failed(
+        &mut self,
+        now: Micros,
+        r: ResourceId,
+        g: Generation,
+        why: Failure,
+        st: &mut BudgetStats,
+    ) {
+        let Some(s) = self.arena.find(r) else {
+            return;
+        };
+        let Some((source, _, _)) = self.loading(s, g) else {
+            return;
+        };
+        self.arena.set_load(s, Load::Idle);
+        let class = self.arena.class(s);
+        self.release_load(class, source);
+        st.failed += 1;
+        st.failures[class][why.index()] += 1;
+        if let Some(l) = r.layer() {
+            st.layers.failures[layer_index(l)] += 1;
+        }
+        if self.cfg.policy == Policy::Batch {
+            self.fatal.get_or_insert(SessionError::LoadFailed(r));
+            return;
+        }
+        if source == Source::Network {
+            self.origins
+                .failed(Origin::of(r, class), now, &self.cfg.origin);
+        }
+        let cold = self.arena.cold_mut(s);
+        cold.failures += 1;
+        cold.retry_at = now.plus(backoff(self.cfg.failure, cold.failures, why));
+    }
+
+    /// The local store did not hold `r` after all: its read is given back,
+    /// and it is known absent from there.
+    fn apply_store_miss(&mut self, r: ResourceId, g: Generation, st: &mut BudgetStats) {
+        let Some(s) = self.arena.find(r) else {
+            return;
+        };
+        let Some((Source::Local, _, _)) = self.loading(s, g) else {
+            return;
+        };
+        self.arena.set_load(s, Load::Idle);
+        release(&mut self.local_reads, &mut self.underflows);
+        let cold = self.arena.cold_mut(s);
+        cold.store_missed = true;
+        cold.presence = Some(Presence::Absent);
+        self.arena.note_tier(s);
+        st.store_misses += 1;
+    }
+
+    /// The consumer uploaded `r` at generation `g`, holding `actual` bytes
+    /// on the GPU.
+    fn apply_drawable(
+        &mut self,
+        r: ResourceId,
+        g: Generation,
+        actual: Bytes,
+        st: &mut BudgetStats,
+    ) {
+        let Some(s) = self.arena.find(r) else {
+            // Uploaded although its delivery was withdrawn and its slot is
+            // gone: the GPU holds a copy nothing tracks; the step evicts it
+            // (a consumer a message late, the web's worker, uploads what it
+            // was handed before it reads the withdrawal).
+            st.stale += 1;
+            if self.cfg.policy == Policy::Interactive {
+                self.orphans.push(r);
+            }
+            return;
+        };
+        // The cost it was delivered at, once drawable: what the compression
+        // reads of it (CB9).
+        let landed = if self.arena.transit(s).is_some_and(|t| t.gen == g) {
+            self.land_delivery(s, g, actual, st)
+        } else if !self.arena.has_transit(s) && !self.arena.has_gpu(s) {
+            self.land_withdrawn(r, s, g, actual)
+        } else {
+            st.stale += 1;
+            None
+        };
+        if self.arena.has_gpu(s) {
+            self.landed_in_reach(s);
+        }
+        if let Some(cost) = landed {
+            self.compress_admit(r, g, cost, actual);
+        }
+    }
+
+    /// The delivery in transit for `s` was uploaded: its copy is on the GPU
+    /// at the `actual` bytes it holds there. Returns the cost it was
+    /// delivered at.
+    fn land_delivery(
+        &mut self,
+        s: Slot,
+        g: Generation,
+        actual: Bytes,
+        st: &mut BudgetStats,
+    ) -> Option<Cost> {
+        let a = &mut self.arena;
+        let mut landed = None;
+        if let Some(t) = a.take_transit(s, &mut self.ledger) {
+            landed = Some(t.cost);
+            if t.cost.is_fallback(actual) {
+                // An encode that fell back to the form it crossed in:
+                // charged as it is held, and not the estimator's error.
+                st.fallbacks[a.class(s)] += 1;
+            } else if !within_drift(t.cost.gpu, actual) {
+                st.drift_exceeded[a.class(s)] += 1;
+            }
+            a.put_gpu(
+                s,
+                &mut self.ledger,
+                Gpu {
+                    gen: g,
+                    bytes: actual,
+                    epoch: t.epoch,
+                },
+            );
+        }
+        a.mark_delivered(s, g);
+        landed
+    }
+
+    /// `r` was uploaded although its delivery was withdrawn: the GPU holds
+    /// it, so the ledger does — its decoded copy kept or not (released
+    /// since the withdrawal, the copy on the GPU is the same content: of
+    /// the epoch the copy had, or the epoch now). Returns the cost it was
+    /// delivered at, while its decoded copy is still there to say.
+    fn land_withdrawn(
+        &mut self,
+        r: ResourceId,
+        s: Slot,
+        g: Generation,
+        actual: Bytes,
+    ) -> Option<Cost> {
+        // The epoch now, for a copy whose delivery is forgotten.
+        let epoch_now = self.epoch(r, self.arena.class(s));
+        let a = &mut self.arena;
+        let same = a.cpu(s).filter(|c| c.gen == g);
+        let epoch = same.map_or(epoch_now, |c| c.epoch);
+        let landed = same.map(|c| c.cost);
+        a.put_gpu(
+            s,
+            &mut self.ledger,
+            Gpu {
+                gen: g,
+                bytes: actual,
+                epoch,
+            },
+        );
+        landed
+    }
+
+    /// The consumer discarded the delivery of `r` in transit: it is taken
+    /// back, and delivered again after a backoff.
+    fn apply_discarded(&mut self, now: Micros, r: ResourceId, g: Generation) {
+        let Some(s) = self.arena.find(r) else {
+            return;
+        };
+        if self.arena.transit(s).is_some_and(|t| t.gen == g) {
+            self.arena.take_transit(s, &mut self.ledger);
+            let cold = self.arena.cold_mut(s);
+            cold.discards += 1;
+            cold.deliver_after =
+                now.plus(backoff(self.cfg.failure, cold.discards, Failure::Transient));
         }
     }
 
