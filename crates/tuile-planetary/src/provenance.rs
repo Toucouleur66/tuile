@@ -31,8 +31,12 @@ pub fn digest(bytes: &[u8]) -> u64 {
 }
 
 /// A centre as a key: the same bits, or not the same mesh.
+/// A centre as a key: the bits of the lattice point a mesh built about it
+/// is placed at (`tuile_core::stitch::on_lattice`), which is the origin the
+/// mesh carries — the quantized-mesh centre noted, or the origin asked by.
 fn bits(centre: [f64; 3]) -> [u64; 3] {
-    centre.map(f64::to_bits)
+    use tuile_core::stitch::LATTICE;
+    centre.map(|c| ((c / LATTICE).round() * LATTICE).to_bits())
 }
 
 /// The terrain tile a mesh was built from.
@@ -191,7 +195,9 @@ mod tests {
     fn a_tile_built_twice_keeps_both_origins() {
         let noted = Provenance::default();
         let (parent, tile) = (TileCoord::new(7, 20, 9), TileCoord::new(8, 41, 18));
-        let (of_parent, of_tile) = ([10.0, 0.0, 0.0], [10.5, 0.0, 0.0]);
+        // A parent's centre and its child's: a quarter of the parent apart,
+        // kilometres at these levels.
+        let (of_parent, of_tile) = ([6_000_000.0, 0.0, 0.0], [6_000_000.0, 40_000.0, 0.0]);
         noted.fetched_terrain(parent, of_parent, 1);
         noted.upsampled_terrain(tile, parent, of_parent);
         noted.fetched_terrain(tile, of_tile, 2);

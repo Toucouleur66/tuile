@@ -380,7 +380,10 @@ mod tests {
         use tuile_terrain::{Ellipsoid, GeographicTilingScheme};
         let quantized = tuile_terrain::decode(&Ellipsoid::tile(coord)).expect("decode");
         let rect = GeographicTilingScheme::default().tile_rect(coord);
-        let content = tuile_terrain::to_ground(&quantized, &rect);
+        let mut content = tuile_terrain::to_ground(&quantized, &rect);
+        // The skirts ride apart from the surface (`to_ground`): hung back
+        // under it, as a pack baked for a host with no stitch has them.
+        tuile_terrain::hang_apart(&mut content);
         (content.meshes[0].clone(), content.local_origin_ecef)
     }
 

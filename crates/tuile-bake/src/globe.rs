@@ -384,9 +384,9 @@ impl<P: tuile_core::raster::ImageryProvider, C: tuile_core::raster::ImageryProvi
 /// describe need not be downloaded (see `GlobeOptions::imagery_by_stamp`),
 /// and lights no mesh, so no terrain tile's normals are decoded
 /// (`GlobeOptions::decode_normals`) — the render decodes the store's bytes
-/// again, normals and all — and keeps no skirt as walls: they come apart
-/// from the surface (`GlobeOptions::skirts_apart`), kept as the few numbers
-/// they hang from and hung again where the ground is drawn.
+/// again, normals and all. (Every terrain tile's skirts come apart from its
+/// surface — `tuile_terrain::to_ground` — and a bake that draws its frames
+/// hangs them back: `session::finished_as`.)
 fn names_only(config: &GlobeConfig) -> bool {
     config.session.finish == crate::session::Finish::Identity
 }
@@ -476,7 +476,6 @@ async fn resolve(
             imagery_plan: ImageryPlanHandle::new(ImageryPlan::RGBA8),
             stored_imagery: StoredPlan::OFF,
             decode_normals: !names_only(config),
-            skirts_apart: names_only(config),
             substitute: None,
             imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
             imagery_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
@@ -551,7 +550,6 @@ async fn resolve(
                 imagery_plan: ImageryPlanHandle::new(ImageryPlan::RGBA8),
                 stored_imagery: StoredPlan::OFF,
                 decode_normals: !names_only(config),
-                skirts_apart: names_only(config),
                 substitute: None,
                 imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
                 imagery_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
@@ -589,7 +587,6 @@ async fn resolve(
             imagery_plan: ImageryPlanHandle::new(ImageryPlan::RGBA8),
             stored_imagery: StoredPlan::OFF,
             decode_normals: !names_only(config),
-            skirts_apart: names_only(config),
             substitute,
             imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
             imagery_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
@@ -634,7 +631,6 @@ async fn resolve(
         imagery_plan: ImageryPlanHandle::new(ImageryPlan::RGBA8),
         stored_imagery: StoredPlan::OFF,
         decode_normals: !names_only(config),
-        skirts_apart: names_only(config),
         // ion's own imagery: a substitute is a host's (refused above).
         substitute: None,
         imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
@@ -962,7 +958,6 @@ mod tests {
                     .as_ref()
                     .and_then(|a| a.get::<tuile_terrain::Skirts>())
                 {
-                    assert_eq!(finish, crate::session::Finish::Identity);
                     skirts.hang_on(content.local_origin_ecef, &mut mesh);
                 }
                 mesh

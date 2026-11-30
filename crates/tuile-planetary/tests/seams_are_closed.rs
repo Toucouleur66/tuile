@@ -3,11 +3,12 @@
 
 //! **What the loader hands out is closed ground.**
 //!
-//! Every path that draws the globe — a live viewer, a bake, a host's own
-//! renderer on the other side of the stream — draws the content this loader
-//! returns, and none of them knows what a seam is. So the claim is made
-//! here, on that content: between two tiles the loader built, whatever
-//! their levels and wherever their terrain is from, no ray passes.
+//! Every path that draws the globe draws the content this loader returns:
+//! its surface, nothing hung under it, put on one line with its neighbours
+//! by the stitch (`tuile_core::stitch`). So the claim is made here, on that
+//! content stitched: between two tiles the loader built, whatever their
+//! levels and wherever their terrain is from, no ray passes — and
+//! unstitched, rays do, or the scene proves nothing.
 //!
 //! The source is made up and serves bytes, as a real one does: a relief
 //! measured by each terrain tile on its own grid, encoded as quantized
@@ -20,7 +21,7 @@ mod support;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use support::{along, encoded, measured, meeting, tile_at, LAT, LON};
+use support::{along, encoded, measured, meeting, stitched, tile_at, LAT, LON};
 use tuile_core::fetch::Fetched;
 use tuile_core::raster::{ImageryCoord, ImageryProvider, RasterError, TilingScheme};
 use tuile_core::seam::{seam, Side};
@@ -150,11 +151,20 @@ fn loaded_tiles_cut_from_two_terrain_tiles_are_closed() {
         .into_iter()
         .map(|t| (t, loaded(&loader, t)))
         .collect();
-    let (cast, through, step) = rays(&west, &east);
+    let (cast, open, _) = rays(&west, &east);
     assert!(cast > 500, "the scene has few steps to look into: {cast}");
+    assert!(
+        open * 2 > cast,
+        "unstitched, most rays must pass: {open} of {cast}"
+    );
+    let all: Vec<_> = west.iter().chain(&east).cloned().collect();
+    let drawn = stitched(&all);
+    let (west, east) = drawn.split_at(west.len());
+    let (cast, through, step) = rays(west, east);
     assert_eq!(
         through, 0,
-        "{through} of {cast} rays pass between loaded tiles, through steps of up to {step:.2} m"
+        "{through} of {cast} rays pass between loaded tiles, stitched, through steps of up to \
+         {step:.2} m"
     );
 }
 

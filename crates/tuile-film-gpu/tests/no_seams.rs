@@ -3,10 +3,10 @@
 
 //! **A film shows nothing through its ground.**
 //!
-//! The film renderer has no rule about seams and is given none here: it
-//! draws the meshes `tuile_film::from_store` builds from a tile store's
-//! bytes, which come from the engine's one way of turning a terrain tile
-//! into ground. This is the confirmation, in a picture, of what
+//! The film renderer has no rule about seams of its own: it draws the
+//! meshes `tuile_film::from_store` builds from a tile store's bytes — the
+//! engine's one way of turning a terrain tile into ground, nothing hung
+//! under it — stitched as `tuile_film::stitching` plans. This is the confirmation, in a picture, of what
 //! `tuile-terrain` and `tuile-planetary` prove by casting rays: the scene a
 //! film showed dark hairs in — tiles cut from two terrain tiles, meeting
 //! along the line between them — rendered over a magenta sheet laid under
@@ -20,6 +20,7 @@ use support::{encoded, measured, tile_at, LAT, LON};
 use tuile_core::geo::{enu_frame, geodetic_to_ecef, Geodetic};
 use tuile_core::source::TileId;
 use tuile_film::from_store::terrain_mesh;
+use tuile_film::stitching::Stitching;
 use tuile_film::{BakedView, FrameCamera, Look, Mesh, StoreTile, TileKey, TileRefs};
 use tuile_film_gpu::{FilmGpu, Settings, TileMesh};
 use tuile_terrain::{GeographicTilingScheme, TileCoord};
@@ -140,10 +141,10 @@ fn sheet(a: TileCoord) -> ([f64; 3], Vec<u8>, Vec<u8>) {
     )
 }
 
-/// Pixels that show the sheet, from one side of the line. With `walls`
-/// false the tiles are drawn without what hangs from their edges: only the
-/// triangles of their surfaces, which a mesh lists first.
-fn magenta(side: f64, walls: bool) -> Option<(u32, u32)> {
+/// Pixels that show the sheet, from one side of the line: the tiles as
+/// `from_store` builds them, stitched as a film stitches them
+/// (`tuile_film::stitching`), or not.
+fn magenta(side: f64, stitched: bool) -> Option<u32> {
     let (device, queue) = device()?;
     let mut film = FilmGpu::new(
         device,
@@ -160,8 +161,8 @@ fn magenta(side: f64, walls: bool) -> Option<(u32, u32)> {
     // As a store holds them: bytes.
     let (bytes_a, bytes_b) = (encoded(&measured(a, 32)), encoded(&measured(b, 20)));
     let mut keys = Vec::new();
-    let mut triangles = (0u32, 0u32);
-    for (n, (tile, from)) in drawn(a, b).into_iter().enumerate() {
+    let mut stitching = Stitching::default();
+    for (tile, from) in drawn(a, b) {
         let refs = TileRefs {
             terrain: StoreTile {
                 level: from.level as u8,
@@ -176,39 +177,21 @@ fn magenta(side: f64, walls: bool) -> Option<(u32, u32)> {
         let id = TileId::from_terrain(tile.level, tile.x, tile.y).0;
         let bytes = if from == a { &bytes_a } else { &bytes_b };
         let mesh: Mesh = terrain_mesh(id, &refs, bytes, [0.1, 0.3, 0.1, 1.0]).expect("mesh");
-        // The surface's triangles are those of the mesh cut with no skirt.
-        let surface = {
-            let mut cut = tuile_terrain::decode(bytes).expect("decodes");
-            let mut at = from;
-            while at.level < tile.level {
-                let shift = tile.level - at.level - 1;
-                let child = TileCoord::new(at.level + 1, tile.x >> shift, tile.y >> shift);
-                cut = tuile_terrain::upsample(&cut, at, child).expect("covers");
-                at = child;
-            }
-            cut.indices.len() as u32
-        };
-        triangles.0 += surface / 3;
-        triangles.1 += mesh.index_count / 3;
-        let key = TileKey {
-            id: n as u64 + 1,
-            drape: 0,
-        };
-        film.enter(
-            key,
-            &TileMesh {
-                origin_ecef: mesh.origin_ecef,
-                positions: &mesh.positions,
-                normals: &mesh.normals,
-                uvs: &mesh.uvs,
-                indices: &mesh.indices,
-                index_count: if walls { mesh.index_count } else { surface },
-                base_color_factor: mesh.base_color_factor,
-            },
-            None,
-        )
-        .expect("enter");
+        let key = TileKey { id, drape: 0 };
+        film.enter(key, &tile_mesh(&mesh), None).expect("enter");
+        stitching.enter(key, Some(from.level), &mesh);
         keys.push(key);
+    }
+    if stitched {
+        for tile in stitching.frame(&keys) {
+            film.stitch(
+                &tile.key,
+                tile.mesh.as_ref().map(tile_mesh).as_ref(),
+                &tile.strips,
+                tile.reach,
+            )
+            .expect("stitch");
+        }
     }
     let (origin, positions, indices) = sheet(a);
     let under = TileKey { id: 999, drape: 0 };
@@ -236,17 +219,11 @@ fn magenta(side: f64, walls: bool) -> Option<(u32, u32)> {
         let name = format!(
             "film-seam-{}-{}.png",
             if side < 0.0 { "eye-west" } else { "eye-east" },
-            if walls { "as-built" } else { "surfaces-only" }
+            if stitched { "stitched" } else { "unstitched" }
         );
         let path = std::path::Path::new(&dir).join(name);
         image::save_buffer(&path, &rgba, WIDTH, HEIGHT, image::ExtendedColorType::Rgba8)
             .expect("png");
-        println!(
-            "{}: {} surface triangles, {} with what hangs from their edges",
-            path.display(),
-            triangles.0,
-            triangles.1
-        );
     }
     let shows = rgba
         .as_chunks::<4>()
@@ -257,30 +234,38 @@ fn magenta(side: f64, walls: bool) -> Option<(u32, u32)> {
         // it one sample of its four.
         .filter(|p| p[0] > p[1] && p[2] > p[1])
         .count() as u32;
-    Some((shows, triangles.1 - triangles.0))
+    Some(shows)
+}
+
+fn tile_mesh(mesh: &Mesh) -> TileMesh<'_> {
+    TileMesh {
+        origin_ecef: mesh.origin_ecef,
+        positions: &mesh.positions,
+        normals: &mesh.normals,
+        uvs: &mesh.uvs,
+        indices: &mesh.indices,
+        index_count: mesh.index_count,
+        base_color_factor: mesh.base_color_factor,
+    }
 }
 
 #[test]
 fn tiles_cut_from_two_terrain_tiles_show_nothing_between_them() {
     for (name, side) in [("west", -1.0), ("east", 1.0)] {
-        let Some((bare, _)) = magenta(side, false) else {
+        let Some(bare) = magenta(side, false) else {
             eprintln!("no adapter: skipped");
             return;
         };
         assert!(
             bare > 50,
-            "from the {name}: without walls only {bare} pixels show the sheet, so the scene \
+            "from the {name}: unstitched only {bare} pixels show the sheet, so the scene \
              opens no seam and proves nothing"
         );
-        let (built, walls) = magenta(side, true).expect("an adapter, as a moment ago");
-        assert!(
-            walls > 0,
-            "the meshes were built with nothing hung from them"
-        );
+        let built = magenta(side, true).expect("an adapter, as a moment ago");
         assert_eq!(
             built, 0,
-            "from the {name}: {built} pixels show what is under the ground ({bare} with no \
-             walls at all)"
+            "from the {name}: {built} pixels show what is under the ground, stitched with \
+             nothing hung under it ({bare} unstitched)"
         );
     }
 }

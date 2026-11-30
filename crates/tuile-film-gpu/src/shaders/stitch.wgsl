@@ -22,9 +22,9 @@
 //   1      the row each side's knots begin at
 //   2..5   the correction at the south-west, south-east, north-east and
 //          north-west corners
-//   6..9   how far the west, south, east and north sides go past the
-//          edge they are put on: a hair, so that rounding laps and never
-//          gaps
+//   6..9   whether the west, south, east and north sides are pinned (x):
+//          a vertex on one is where the mesh has it — the point the tiles
+//          sharing it share — and is not moved
 //   10..   the knots: where along the side, then the correction
 
 @group(0) @binding(0) var<storage, read> positions: array<f32>;
@@ -67,10 +67,13 @@ fn stitch_offset(uv: vec2f) -> vec3f {
         stitch_weight(1.0 - north),
     );
     if (all(w == vec4f(0.0))) { return vec3f(0.0); }
-    return w.x * (stitch_side(0u, north) + stitches[6].xyz)
-        + w.y * (stitch_side(1u, u) + stitches[7].xyz)
-        + w.z * (stitch_side(2u, north) + stitches[8].xyz)
-        + w.w * (stitch_side(3u, u) + stitches[9].xyz)
+    let across = vec4f(u, north, 1.0 - u, 1.0 - north);
+    let pinned = vec4f(stitches[6].x, stitches[7].x, stitches[8].x, stitches[9].x);
+    if (any((abs(across) < vec4f(1.0e-6)) & (pinned != vec4f(0.0)))) { return vec3f(0.0); }
+    return w.x * stitch_side(0u, north)
+        + w.y * stitch_side(1u, u)
+        + w.z * stitch_side(2u, north)
+        + w.w * stitch_side(3u, u)
         - (w.x * w.y) * stitches[2].xyz
         - (w.y * w.z) * stitches[3].xyz
         - (w.z * w.w) * stitches[4].xyz

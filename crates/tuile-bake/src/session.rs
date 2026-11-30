@@ -2101,6 +2101,10 @@ fn finished_as(
             shape,
         };
     }
+    // A frame handed to a host renderer is drawn as given, with no stitch
+    // between its tiles: the skirts that came apart from the surface
+    // (`tuile_terrain::to_ground`) are hung back under it.
+    tuile_terrain::hang_apart(&mut decoded);
     let memoized = baked.and_then(|key| memo.get(key));
     match &memoized {
         // The same tile under the same drape was baked and encoded by an

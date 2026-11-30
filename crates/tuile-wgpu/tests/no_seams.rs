@@ -14,15 +14,17 @@
 //! The measurement they were missing is this one. Two neighbouring tiles at
 //! different levels genuinely do not meet: the coarser one's edge is a chord
 //! across a span the finer one crosses in several, so the two curves part
-//! company between their shared endpoints. That gap is what skirts are for, and
-//! it is visible from a camera the moment nothing fills it.
+//! company between their shared endpoints, and the gap is visible from a camera
+//! the moment nothing closes it. Nothing is hung under an edge: the stitch
+//! (`tuile_core::stitch`) closes it, and `docs/explorations/seams-without-skirts.md`
+//! says how.
 //!
-//! The test renders the same pair twice, with skirts and without, and asserts
-//! **both** directions:
+//! The test renders the same pair twice, bare and unstitched, then as the
+//! engine draws it, and asserts **both** directions:
 //!
-//! - without skirts the seam is there — otherwise the fixture is not
-//!   reproducing the defect and the test guards nothing;
-//! - with skirts it is gone.
+//! - bare, the seam is there — otherwise the fixture is not reproducing the
+//!   defect and the test guards nothing;
+//! - as drawn, it is gone.
 //!
 //! Which makes it self-validating: it cannot pass by testing nothing.
 //!
@@ -36,14 +38,14 @@ mod support;
 
 use glam::{DVec3, Vec3};
 
-use support::{exacts, gpu, mesh, Scripted};
+use support::{exact, exacts, fallback, gpu, mesh, Scripted};
 use tuile_core::budget::FrameDeadline;
 use tuile_core::content::DecodedTileContent;
 use tuile_core::geo::{geodetic_to_ecef, Geodetic};
 use tuile_core::source::TileId;
 use tuile_terrain::{
-    skirt_height, to_decoded, to_ground, upsample, GeoRect, GeographicTilingScheme, Header,
-    QuantizedMesh, TileCoord,
+    to_decoded, to_ground, upsample, GeoRect, GeographicTilingScheme, Header, QuantizedMesh,
+    TileCoord,
 };
 use tuile_wgpu::{
     prepare, ContentPump, GpuContext, TileRenderer, ViewUniform, DEPTH_FORMAT, SAMPLES,
@@ -119,11 +121,11 @@ fn grid_mesh(rect: &GeoRect, steps: usize) -> QuantizedMesh {
     }
 }
 
-fn content_for(tile: TileId, steps: usize, skirts: bool) -> DecodedTileContent {
+/// Tile `tile` as a grid of `steps` chords a side, as the engine makes
+/// ground of it: its surface, nothing hung under it.
+fn content_for(tile: TileId, steps: usize) -> DecodedTileContent {
     let rect = rect_of(tile);
-    let mesh = grid_mesh(&rect, steps);
-    let height = if skirts { skirt_height(&rect) } else { 0.0 };
-    to_decoded(&mesh, &rect, height)
+    to_ground(&grid_mesh(&rect, steps), &rect)
 }
 
 fn on_the_ground(rect: &GeoRect, u: f64, v: f64) -> DVec3 {
@@ -391,29 +393,28 @@ fn render(
 
 /// The same pair of different-detail tiles, but asked the question the coverage
 /// view asks: is any fragment reached by no imagery layer at all?
-fn magenta_at_a_lod_boundary(gpu: &GpuContext, skirts: bool) -> u64 {
+fn magenta_at_a_lod_boundary(gpu: &GpuContext, stitched: bool) -> u64 {
     let coarse = TileId::from_terrain(4, 17, 10);
     let fine = TileId::from_terrain(5, 33, 21);
     let mut stream = Scripted::new([
         support::select(exacts(&[coarse, fine]), 1),
-        mesh(coarse, 1, textured(coarse, 2, skirts)),
-        mesh(fine, 1, textured(fine, 8, skirts)),
+        mesh(coarse, 1, textured(coarse, 2)),
+        mesh(fine, 1, textured(fine, 8)),
     ]);
     let seam = on_the_ground(&rect_of(fine), 1.0, 0.5);
     let up = seam.normalize();
     let east = DVec3::Z.cross(up).normalize();
     let eye = seam + up * 60_000.0 + east * 60_000.0;
     let mut pump = ContentPump::new(eye);
-    // Skirts are what is asked about: the tiles are not stitched.
-    pump.set_stitching(None);
+    pump.set_stitching(stitched.then_some(0));
     pump.pump(&mut stream, gpu, FrameDeadline::UNBOUNDED);
     magenta_in_the_coverage_view(gpu, &mut pump, eye, seam)
 }
 
 /// A tile carrying one imagery layer over the whole of itself, as draped ground
 /// does — so a fragment with no layer means a fragment that is not this tile.
-fn textured(tile: TileId, steps: usize, skirts: bool) -> DecodedTileContent {
-    let mut c = content_for(tile, steps, skirts);
+fn textured(tile: TileId, steps: usize) -> DecodedTileContent {
+    let mut c = content_for(tile, steps);
     for mesh in &mut c.meshes {
         mesh.material.base_color_texture = None;
     }
@@ -433,20 +434,20 @@ fn a_lod_boundary_leaves_no_fragment_without_imagery() {
     let bare = magenta_at_a_lod_boundary(&gpu, false);
     assert!(
         bare > 0,
-        "the fixture shows no bare fragment even without skirts, so it is not \
+        "the fixture shows no bare fragment even unstitched, so it is not \
          reproducing the defect it is meant to guard"
     );
 
-    let skirted = magenta_at_a_lod_boundary(&gpu, true);
+    let stitched = magenta_at_a_lod_boundary(&gpu, true);
     assert_eq!(
-        skirted, 0,
-        "{skirted} fragments at the change of level were reached by no imagery \
-         layer ({bare} without skirts) — the backstop is showing through"
+        stitched, 0,
+        "{stitched} fragments at the change of level were reached by no imagery \
+         layer ({bare} unstitched) — the backstop is showing through"
     );
 }
 
-/// Sets the pair up and renders it, with skirts or without.
-fn holes_at_a_lod_boundary(gpu: &GpuContext, skirts: bool, stitched: bool) -> u64 {
+/// Sets the pair up and renders it, stitched or not.
+fn holes_at_a_lod_boundary(gpu: &GpuContext, stitched: bool) -> u64 {
     // A level-4 tile and the level-5 tile immediately west of its west edge:
     // the finer one crosses in several chords what the coarser one spans in
     // one, so their shared edge is two different curves between the same two
@@ -456,8 +457,8 @@ fn holes_at_a_lod_boundary(gpu: &GpuContext, skirts: bool, stitched: bool) -> u6
 
     let mut stream = Scripted::new([
         support::select(exacts(&[coarse, fine]), 1),
-        mesh(coarse, 1, content_for(coarse, 2, skirts)),
-        mesh(fine, 1, content_for(fine, 8, skirts)),
+        mesh(coarse, 1, content_for(coarse, 2)),
+        mesh(fine, 1, content_for(fine, 8)),
     ]);
 
     // The middle of the edge the two actually share — which is the middle of
@@ -516,7 +517,7 @@ fn uncovered_fragments_along_a_shared_edge(gpu: &GpuContext) -> u64 {
 
     let content = |tile| {
         let rect = rect_of(tile);
-        let mut c = to_decoded(&grid_mesh(&rect, 8), &rect, skirt_height(&rect));
+        let mut c = to_ground(&grid_mesh(&rect, 8), &rect);
         for mesh in &mut c.meshes {
             mesh.material.base_color_texture = None;
         }
@@ -569,30 +570,30 @@ fn no_fragment_of_the_ground_is_left_without_imagery() {
 /// **Two tiles of different detail leave no gap where they meet.**
 ///
 /// Asserts in both directions, so the test cannot pass by testing nothing: the
-/// gap must be there when the skirts are removed, and gone when they are not.
+/// gap must be there when the tiles are bare and unstitched, and gone as the
+/// engine draws them — stitched, nothing hung under them.
 #[test]
 fn a_lod_boundary_shows_no_seam() {
     let Some(gpu) = gpu() else { return };
 
-    // Skirts are what is asked about: the tiles are not stitched.
-    let bare = holes_at_a_lod_boundary(&gpu, false, false);
+    let bare = holes_at_a_lod_boundary(&gpu, false);
     assert!(
         bare > 0,
-        "the fixture no longer opens a seam even without skirts, so it no \
-         longer guards against one — the two tiles must actually disagree \
-         about the edge they share"
+        "the fixture no longer opens a seam unstitched, so it no longer \
+         guards against one — the two tiles must actually disagree about the \
+         edge they share"
     );
 
-    let skirted = holes_at_a_lod_boundary(&gpu, true, false);
+    let drawn = holes_at_a_lod_boundary(&gpu, true);
     assert_eq!(
-        skirted, 0,
-        "{skirted} pixels of void through the ground at the boundary between \
-         two levels ({bare} without skirts) — the wall did not cover the crack"
+        drawn, 0,
+        "{drawn} pixels of void through the ground at the boundary between \
+         two levels ({bare} unstitched)"
     );
 }
 
 /// Tiles cut from two terrain tiles, drawn where they meet: `as_built` the
-/// way the engine builds them, or bare of anything hung from their edges.
+/// way the engine builds them (`to_ground`), or straight from the mesh.
 fn holes_between_cut_tiles(gpu: &GpuContext, as_built: bool, stitched: bool) -> u64 {
     // Two terrain tiles of level 4 side by side, the western one measured
     // finely and the eastern in three chords: along the meridian they share,
@@ -658,9 +659,9 @@ fn holes_between_cut_tiles(gpu: &GpuContext, as_built: bool, stitched: bool) -> 
 ///
 /// The boundary above is between two tiles drawn from their own data. Most of
 /// what a camera sees is not that: past the level a source stops at, every
-/// tile is cut from an ancestor, and a cut tile used to carry no edge list
-/// and so no wall. Where two of them met across a line of the source's own
-/// grid, the void showed through.
+/// tile is cut from an ancestor, and a cut tile used to carry no edge list.
+/// Where two of them met across a line of the source's own grid, the void
+/// showed through.
 #[test]
 fn tiles_cut_from_two_terrain_tiles_show_no_seam() {
     let Some(gpu) = gpu() else { return };
@@ -668,35 +669,35 @@ fn tiles_cut_from_two_terrain_tiles_show_no_seam() {
     let bare = holes_between_cut_tiles(&gpu, false, false);
     assert!(
         bare > 0,
-        "the fixture opens no seam between its cut tiles even with no wall, so \
-         it guards against nothing"
+        "the fixture opens no seam between its cut tiles unstitched, so it \
+         guards against nothing"
     );
 
-    let built = holes_between_cut_tiles(&gpu, true, false);
+    let built = holes_between_cut_tiles(&gpu, true, true);
     assert_eq!(
         built, 0,
-        "{built} pixels of void between tiles cut from two terrain tiles \
-         ({bare} with no wall at all)"
+        "{built} pixels of void between tiles cut from two terrain tiles, as \
+         drawn ({bare} unstitched)"
     );
 }
 
 /// **Stitched, two tiles of different detail meet with nothing hung between
 /// them.**
 ///
-/// The same two fixtures, their skirts taken away and the tiles put on one
-/// line by the vertex stage (`tuile_core::stitch`, applied in `shader.wgsl`):
-/// the void that shows through both when neither skirts nor stitching are
-/// there — the two tests above hold that it does — does not show at all.
+/// The same two fixtures, straight from their meshes, put on one line by the
+/// vertex stage (`tuile_core::stitch`, applied in `shader.wgsl`): the void
+/// that shows through both unstitched — the two tests above hold that it
+/// does — does not show at all.
 #[test]
 fn stitched_tiles_show_no_seam_with_no_skirt_at_all() {
     let Some(gpu) = gpu() else { return };
 
-    let levels = holes_at_a_lod_boundary(&gpu, false, true);
+    let levels = holes_at_a_lod_boundary(&gpu, true);
     assert_eq!(
         levels,
         0,
         "{levels} pixels of void between two levels, stitched ({} unstitched)",
-        holes_at_a_lod_boundary(&gpu, false, false)
+        holes_at_a_lod_boundary(&gpu, false)
     );
     let cut = holes_between_cut_tiles(&gpu, false, true);
     assert_eq!(
@@ -716,11 +717,11 @@ fn stitched_tiles_show_no_seam_with_no_skirt_at_all() {
 /// level-5 tile does: the edge has to come back up, and it does so over
 /// [`tuile_wgpu::STITCH_SLIDE_FRAMES`] frames.
 ///
-/// Seen twice. With no skirts, to see the slide itself: closed before, closed
-/// once arrived, and open while the edge is on its way — its new neighbours
-/// are where they belong from their first frame, it is not yet. With skirts,
-/// as tiles are drawn: closed in every frame. The skirts are the net under
-/// the slide.
+/// Nothing hung under any edge. The side the tile shares with its new
+/// neighbours is pinned to the points they share (`tuile_core::stitch`)
+/// from the frame they appear; the band behind it slides. Closed in every
+/// frame — where the walls used to be the net under a slide that opened
+/// thousands of pixels (`docs/explorations/seams-without-skirts.md` §2).
 #[test]
 #[ignore = "slow: gpu: an edge slides without a gap, ~43 s in debug"]
 fn an_edge_slides_to_its_new_neighbour_and_never_gaps() {
@@ -739,8 +740,8 @@ fn an_edge_slides_to_its_new_neighbour_and_never_gaps() {
     let eye = seam + up * 60_000.0 - east * 60_000.0;
 
     // Holes in the picture: before the change, then frame by frame after it.
-    let holes = |skirts: bool| -> Vec<u64> {
-        let content = |tile: TileId, steps: usize| mesh(tile, 1, content_for(tile, steps, skirts));
+    let holes = || -> Vec<u64> {
+        let content = |tile: TileId, steps: usize| mesh(tile, 1, content_for(tile, steps));
         let mut messages = Vec::from([
             select(&[coarse, fine]),
             content(coarse, 2),
@@ -774,30 +775,53 @@ fn an_edge_slides_to_its_new_neighbour_and_never_gaps() {
         seen
     };
 
-    let bare = holes(false);
-    let (before, arrived) = (bare[0], bare[bare.len() - 1]);
-    assert_eq!(
-        (before, arrived),
-        (0, 0),
-        "stitched, both ends are closed: {bare:?}"
-    );
-    let half = bare[tuile_wgpu::STITCH_SLIDE_FRAMES as usize / 2];
+    let seen = holes();
     assert!(
-        half > 0,
-        "the edge is on its way half-way through: {bare:?}"
-    );
-    // It closes as it goes: never wider than when it set off.
-    assert!(bare[1..].windows(2).all(|w| w[1] <= w[0]), "{bare:?}");
-
-    let skirted = holes(true);
-    assert!(
-        skirted.iter().all(|n| *n == 0),
-        "a frame shows the void: {skirted:?}"
+        seen.iter().all(|n| *n == 0),
+        "a frame shows the void: {seen:?}"
     );
 }
 
+/// **A tile beside an ancestor standing in for its missing neighbour meets
+/// it.**
+///
+/// The ancestor is drawn as ground, and planned with the tiles beside it.
+/// Seen from both sides of the seam; bare of the stitch, the fixture opens
+/// it from the lower side.
+#[test]
+fn a_tile_beside_a_stand_in_shows_no_seam() {
+    let Some(gpu) = gpu() else { return };
+    let ancestor = TileId::from_terrain(4, 17, 10);
+    let fine = TileId::from_terrain(5, 33, 21);
+    let missing = TileId::from_terrain(5, 34, 21);
+    let seam = on_the_ground(&rect_of(fine), 1.0, 0.5);
+    let up = seam.normalize();
+    let east = DVec3::Z.cross(up).normalize();
+    let holes = |side: f64, stitched: bool| {
+        let eye = seam + up * 60_000.0 + east * side * 60_000.0;
+        let mut stream = Scripted::new([
+            support::select(vec![exact(fine), fallback(ancestor, &[missing])], 1),
+            mesh(ancestor, 1, content_for(ancestor, 2)),
+            mesh(fine, 1, content_for(fine, 8)),
+        ]);
+        let mut pump = ContentPump::new(eye);
+        pump.set_stitching(stitched.then_some(0));
+        pump.pump(&mut stream, &gpu, FrameDeadline::UNBOUNDED);
+        holes_through_the_ground(&gpu, &mut pump, eye, seam)
+    };
+    let bare = holes(1.0, false);
+    assert!(bare > 0, "the fixture opens no seam unstitched");
+    for side in [1.0, -1.0] {
+        let drawn = holes(side, true);
+        assert_eq!(
+            drawn, 0,
+            "{drawn} pixels of void beside a stand-in, eye on side {side} ({bare} unstitched)"
+        );
+    }
+}
+
 /// A block of `n × n` same-level neighbours, flat at sea level, each drawn as
-/// the engine draws ground (`to_ground`: its skirts as deep as it needs) and
+/// the engine draws ground (`to_ground`: its surface, nothing under it) and
 /// carrying one flat imagery layer over the whole of itself; and the pixels of
 /// one frame of it, looked at obliquely from a kilometre up — the view a
 /// person flies at, where the hairlines were seen.
@@ -885,7 +909,7 @@ fn off_colour(pixels: &[u8], ground: [u8; 4]) -> Vec<(u32, u32, [u8; 4])> {
 /// The dotted grey-blue hairlines along tile edges, on flat ground, on every
 /// backend: a block of same-level tiles, one colour all over, must come out
 /// one colour all over — the joins included. Asked stitched, as a window
-/// draws, and with the skirts alone.
+/// draws, and unstitched.
 #[test]
 fn flat_ground_shows_no_hairline_between_neighbours() {
     let Some(gpu) = gpu() else { return };

@@ -143,7 +143,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     let i2 = indices[3u * tri + 2u];
     // Edges in the tile's own frame, where its coordinates are smallest.
     let p0 = position_at(i0);
-    let a = p0 + tile.offset;
+    let a = (p0 + tile.offset) + frame.fine.xyz;
     let e1 = position_at(i1) - p0;
     let e2 = position_at(i2) - p0;
 

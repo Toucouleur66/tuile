@@ -15,6 +15,12 @@
 //! measure it on different grids, and the tiles a camera would draw cut from
 //! them. The judge is `tuile_core::seam`, which casts rays through every
 //! step along the shared line.
+//!
+//! A tile is drawn as ground with nothing under it, and its seams are closed
+//! by the stitch (`tuile_core::stitch`). The skirts its surface would need
+//! ride apart (`to_ground`) for a consumer that draws tiles with no stitch —
+//! a bake handing its frames to a host renderer hangs them back — and these
+//! scenes hold those skirts, hung back, to closing what they did.
 
 mod support;
 
@@ -22,9 +28,22 @@ use support::{along, measured, meeting, tile_at, LAT, LON};
 use tuile_core::seam::{seam, Seam, Side};
 use tuile_core::DecodedTileContent;
 use tuile_terrain::{
-    skirt_height, to_decoded, to_ground, to_ground_skirted, upsample, GeographicTilingScheme,
-    QuantizedMesh, SkirtOptions, TileCoord,
+    hang_apart, skirt_height, to_decoded, to_ground, to_ground_skirted, upsample,
+    GeographicTilingScheme, QuantizedMesh, SkirtOptions, TileCoord,
 };
+
+/// `content` with the skirts that ride apart from its surface hung back under
+/// it, as a consumer with no stitch draws it.
+fn hung(mut content: DecodedTileContent) -> DecodedTileContent {
+    assert!(content.apart.is_some(), "ground carries its skirts apart");
+    hang_apart(&mut content);
+    content
+}
+
+/// [`to_ground`], its skirts hung back.
+fn walled(mesh: &QuantizedMesh, rect: &tuile_terrain::GeoRect) -> DecodedTileContent {
+    hung(to_ground(mesh, rect))
+}
 
 /// The mesh of `target`, cut from the terrain tile `from` a level at a time,
 /// as a loader cuts it.
@@ -112,7 +131,7 @@ fn tiles_cut_from_two_terrain_tiles_are_closed_where_they_meet() {
         "with no wall, most rays must pass: {open:?}"
     );
 
-    let closed = worst(&drawn(&a, &west, to_ground), &drawn(&b, &east, to_ground));
+    let closed = worst(&drawn(&a, &west, walled), &drawn(&b, &east, walled));
     assert_eq!(closed.rays, open.rays, "the same steps, looked into again");
     assert_eq!(
         closed.through, 0,
@@ -125,8 +144,8 @@ fn tiles_cut_from_two_terrain_tiles_are_closed_where_they_meet() {
 #[test]
 fn a_cut_tile_and_a_tile_drawn_as_itself_are_closed_where_they_meet() {
     let (a, b) = two_sources();
-    let west = drawn(&a, &along(a.0, 15, Side::East), to_ground);
-    let east = drawn(&b, &[b.0], to_ground);
+    let west = drawn(&a, &along(a.0, 15, Side::East), walled);
+    let east = drawn(&b, &[b.0], walled);
     let found = worst(&west, &east);
     assert!(found.rays > 0);
     assert_eq!(found.through, 0, "{found:?}");
@@ -138,8 +157,8 @@ fn tiles_cut_from_one_terrain_tile_state_one_line() {
     // at all, which is why a wall between them is never seen.
     let (a, _) = two_sources();
     let [sw, se, ..] = a.0.children();
-    let west = drawn(&a, &along(sw, 16, Side::East), to_ground);
-    let east = drawn(&a, &along(se, 14, Side::West), to_ground);
+    let west = drawn(&a, &along(sw, 16, Side::East), walled);
+    let east = drawn(&a, &along(se, 14, Side::West), walled);
     let found = worst(&west, &east);
     assert!(found.length > 1000.0, "{found:?}");
     assert!(found.step < 1.0e-3, "{found:?}");
@@ -175,7 +194,7 @@ fn a_tile_several_levels_finer_than_its_neighbour_is_closed_against_it() {
     for coarse_level in [11, 9, 7] {
         let (fine, coarse) = across_levels(coarse_level);
         let tiles = along(fine.0, 17, Side::East);
-        let east = drawn(&coarse, &[coarse.0], to_ground);
+        let east = drawn(&coarse, &[coarse.0], walled);
 
         // By the rule a tile is given beside neighbours a level away — five
         // of its own geometric errors — these are open: the fixture bites.
@@ -191,7 +210,7 @@ fn a_tile_several_levels_finer_than_its_neighbour_is_closed_against_it() {
             skirt_height(&rect_of(tiles[0]))
         );
 
-        let found = worst(&drawn(&fine, &tiles, to_ground), &east);
+        let found = worst(&drawn(&fine, &tiles, walled), &east);
         assert_eq!(
             found.through, 0,
             "level 17 cut from level 13, against level {coarse_level}: {} of {} rays pass, \
@@ -212,7 +231,7 @@ fn a_tile_several_levels_finer_than_its_neighbour_is_closed_against_it() {
 fn the_skirt_reach_decides_whether_a_much_coarser_neighbour_is_closed() {
     let (fine, coarse) = across_levels(11);
     let tiles = along(fine.0, 17, Side::East);
-    let east = drawn(&coarse, &[coarse.0], to_ground);
+    let east = drawn(&coarse, &[coarse.0], walled);
     let skirted = |levels_of_reach: f64| {
         let options = SkirtOptions {
             levels_of_reach,
@@ -220,7 +239,7 @@ fn the_skirt_reach_decides_whether_a_much_coarser_neighbour_is_closed() {
         };
         worst(
             &drawn(&fine, &tiles, |mesh, rect| {
-                to_ground_skirted(mesh, rect, true, &options)
+                hung(to_ground_skirted(mesh, rect, true, &options))
             }),
             &east,
         )

@@ -26,16 +26,17 @@ const BYTES_PER_TEXEL: u32 = 4;
 /// Rows of strips a tile's uniform holds for one state of its stitching:
 /// `Stitch::packed`'s ten, and up to 246 knots — more than twice what the
 /// fullest tile of the films measured carried (105). A tile whose plan asks
-/// for more is drawn as its mesh has it, its skirts under it; see
-/// `PreparedTile::restitch`.
+/// for more is drawn as its mesh has it; see `PreparedTile::restitch`.
 pub const STITCH_ROWS: usize = 256;
 
 /// Bytes of a tile's uniform: its model matrix, a row for the stitching's
-/// progress, and the strips twice — now, and before.
-const TILE_UNIFORM_BYTES: usize = 64 + 16 + 2 * STITCH_ROWS * 16;
-/// Where, in it, the progress row and the two sets of strips are.
+/// progress, the frame's remainder, and the strips twice — now, and before.
+const TILE_UNIFORM_BYTES: usize = 64 + 16 + 16 + 2 * STITCH_ROWS * 16;
+/// Where, in it, the progress row, the remainder and the two sets of strips
+/// are.
 const STITCH_AT: u64 = 64;
-const STRIPS_AT: u64 = 80;
+const FINE_AT: u64 = 80;
+const STRIPS_AT: u64 = 96;
 
 /// Interleaved vertex layout: position, normal, uv.
 #[repr(C)]
@@ -357,13 +358,15 @@ pub struct PreparedTile {
     source: Vec<DecodedMesh>,
     /// How the tile is stitched: see [`Self::restitch`].
     stitching: Stitching,
-    /// The render origin this tile's uniform currently holds.
+    /// The lattice point the uniform's model is placed against, and the
+    /// render origin its remainder is for (`tuile_core::stitch::placed`).
     ///
-    /// A `Cell` so a tile can bring itself up to date through a shared
+    /// `Cell`s so a tile can bring itself up to date through a shared
     /// reference, at the moment it is about to be drawn, rather than being
     /// swept along with every other resident tile whether or not anyone will
     /// look at it. See [`Self::rebase`].
     rebased_to: std::cell::Cell<DVec3>,
+    fine_for: std::cell::Cell<DVec3>,
     _textures: Vec<GpuImagery>,
     /// The imagery the content carries itself (a loader that drapes its own
     /// meshes, or a mesh a consumer dressed on the CPU): always worn, under
@@ -451,9 +454,11 @@ impl PreparedTile {
     /// tile takes to get there from where its last strips had it; 0, or a
     /// tile that was not drawn the frame before (`fresh`), is there at once.
     ///
-    /// A plan that gives the tile vertices has its buffers made again from
-    /// the mesh as it came: the new ones first, the old let go after — the
-    /// tile is drawable at every instant.
+    /// A plan that gives the tile vertices, or pins its sides elsewhere, has
+    /// its buffers made again from the mesh as it came
+    /// (`tuile_core::stitch::drawn_mesh`): the new ones first, the old let go
+    /// after — the tile is drawable at every instant. A pinned side is where
+    /// the plan says at once; the band behind it slides.
     ///
     /// Returns whether anything changed.
     pub(crate) fn restitch(
@@ -464,7 +469,8 @@ impl PreparedTile {
         slide: u32,
         fresh: bool,
     ) -> bool {
-        // More knots than the uniform holds: the tile keeps its own edges.
+        // More knots than the uniform holds: the tile keeps its own edges,
+        // and its neighbours theirs on it to rounding.
         let nothing = tuile_core::stitch::Stitch::default();
         let plan = if plan.packed().len() > STITCH_ROWS {
             tuile_core::metrics::metrics().stitch_overflows.inc();
@@ -473,12 +479,12 @@ impl PreparedTile {
             plan
         };
         let told = &self.stitching.told;
-        if told.sides == plan.sides && told.inserts == plan.inserts && told.laps == plan.laps {
+        if told.sides == plan.sides && told.inserts == plan.inserts && told.pins == plan.pins {
             return false;
         }
-        if told.inserts != plan.inserts {
+        if told.inserts != plan.inserts || told.pins != plan.pins {
             for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
-                let cut = tuile_core::stitch::split(mesh, self.origin_ecef, &plan.inserts);
+                let cut = tuile_core::stitch::drawn_mesh(mesh, self.origin_ecef, plan);
                 let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, &cut);
                 self.gpu_bytes = self.gpu_bytes + bytes
                     - (prepared.vertex_buf.size() + prepared.index_buf.size()) as usize;
@@ -494,7 +500,9 @@ impl PreparedTile {
             rows
         };
         let (now, was) = (rows(plan), rows(&self.stitching.told));
-        let at_once = fresh || slide == 0;
+        // Nothing to slide when the knots are the ones it had: a side newly
+        // pinned, or let go, is where it belongs at once.
+        let at_once = fresh || slide == 0 || plan.sides == self.stitching.told.sides;
         gpu.write_buffer(&self.tile_buf, STRIPS_AT, bytemuck::cast_slice(&now));
         gpu.write_buffer(
             &self.tile_buf,
@@ -809,42 +817,51 @@ impl PreparedTile {
         self.sea_worn.as_ref().map(|(s, _)| &s.texture)
     }
 
-    /// Recomputes the model matrix relative to a new render origin and rewrites
-    /// the tile uniform — the second half of the anti-jitter protocol for a
-    /// MOVING camera: keep the render origin near the eye so the f32 the GPU
-    /// sees stays small (sub-meter precise), even at planetary ECEF scale.
+    /// Places the tile against a new render origin and rewrites the tile
+    /// uniform — the second half of the anti-jitter protocol for a MOVING
+    /// camera: keep the render origin near the eye so the f32 the GPU sees
+    /// stays small (sub-meter precise), even at planetary ECEF scale.
     pub fn rebase(&self, queue: &wgpu::Queue, render_origin: DVec3) {
-        if let Some(model) = self.rebased(render_origin) {
+        let (model, fine) = self.rebased(render_origin);
+        if let Some(model) = model {
             queue.write_buffer(&self.tile_buf, 0, bytemuck::cast_slice(&model));
         }
+        if let Some(fine) = fine {
+            queue.write_buffer(&self.tile_buf, FINE_AT, bytemuck::cast_slice(&fine));
+        }
     }
 
-    /// [`Self::rebase`], its write left in the frame's uploads.
+    /// [`Self::rebase`], its writes left in the frame's uploads.
     pub(crate) fn rebase_in(&self, gpu: &GpuContext, render_origin: DVec3) {
-        if let Some(model) = self.rebased(render_origin) {
+        let (model, fine) = self.rebased(render_origin);
+        if let Some(model) = model {
             gpu.write_buffer(&self.tile_buf, 0, bytemuck::cast_slice(&model));
         }
+        if let Some(fine) = fine {
+            gpu.write_buffer(&self.tile_buf, FINE_AT, bytemuck::cast_slice(&fine));
+        }
     }
 
-    /// The model matrix against `render_origin`, when the uniform is not
-    /// close enough to it already.
-    fn rebased(&self, render_origin: DVec3) -> Option<[f32; 16]> {
-        // Already there, to within a metre. The threshold used to live on the
-        // caller, which meant it was asked once for the whole resident set: if
-        // the eye had moved, *every* tile was rewritten. Asking per tile is what
-        // lets a tile nobody is drawing simply not be written.
-        //
-        // A metre of staleness is invisible. The whole point of the render
-        // origin is to keep the f32 the GPU sees small, and a metre out of the
-        // tens of kilometres it is allowed to drift costs no precision at all.
-        const CLOSE_ENOUGH_METRES: f64 = 1.0;
-        if (render_origin - self.rebased_to.get()).length() < CLOSE_ENOUGH_METRES {
-            return None;
-        }
-        self.rebased_to.set(render_origin);
-        let model =
-            tuile_core::geo::rebased_model(self.origin_ecef, self.transform_local, render_origin);
-        Some(model.to_cols_array())
+    /// The model against the lattice point of `render_origin`, when it is
+    /// another than the uniform holds, and the remainder from that point to
+    /// `render_origin`, when that moved.
+    ///
+    /// Exactly, every frame: two tiles drawn side by side are placed against
+    /// the same origin, so a point they share is drawn to the same bits by
+    /// both (`tuile_core::stitch`). A tile placed a metre stale against its
+    /// neighbour is a metre-wide seam.
+    fn rebased(&self, render_origin: DVec3) -> (Option<[f32; 16]>, Option<[f32; 4]>) {
+        let lattice = tuile_core::stitch::on_lattice(render_origin);
+        let model = (lattice != self.rebased_to.get()).then(|| {
+            self.rebased_to.set(lattice);
+            tuile_core::geo::rebased_model(self.origin_ecef, self.transform_local, lattice)
+                .to_cols_array()
+        });
+        let fine = (render_origin != self.fine_for.get()).then(|| {
+            self.fine_for.set(render_origin);
+            fine_row(render_origin)
+        });
+        (model, fine)
     }
 }
 
@@ -868,15 +885,13 @@ pub(crate) fn prepare_in(
     content: &DecodedTileContent,
     render_origin: DVec3,
 ) -> PreparedTile {
-    let model = tuile_core::geo::rebased_model(
-        content.local_origin_ecef,
-        content.transform_local,
-        render_origin,
-    );
+    let lattice = tuile_core::stitch::on_lattice(render_origin);
+    let model =
+        tuile_core::geo::rebased_model(content.local_origin_ecef, content.transform_local, lattice);
 
-    // The model, and no stitching: zeros say a tile has none. Only the
-    // model is written; the device gives a new buffer's every other byte as
-    // zero, and the eight kilobytes of strips cost no copy.
+    // The model and the remainder, and no stitching: zeros say a tile has
+    // none. Only those are written; the device gives a new buffer's every
+    // other byte as zero, and the eight kilobytes of strips cost no copy.
     crate::ops::OpCounters::add(&gpu.ops.buffers_created, 1);
     crate::ops::OpCounters::add(&gpu.ops.bind_groups_created, 1);
     let tile_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -887,6 +902,11 @@ pub(crate) fn prepare_in(
         mapped_at_creation: false,
     });
     gpu.write_buffer(&tile_buf, 0, bytemuck::cast_slice(&model.to_cols_array()));
+    gpu.write_buffer(
+        &tile_buf,
+        FINE_AT,
+        bytemuck::cast_slice(&fine_row(render_origin)),
+    );
     let tile_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("tuile tile"),
         layout: &gpu.tile_bgl,
@@ -988,7 +1008,8 @@ pub(crate) fn prepare_in(
         // Built against this origin just above, so it starts up to date — a
         // fresh tile that claimed otherwise would be rewritten on its first
         // frame for nothing.
-        rebased_to: std::cell::Cell::new(render_origin),
+        rebased_to: std::cell::Cell::new(lattice),
+        fine_for: std::cell::Cell::new(render_origin),
         _textures: textures,
         own,
         _imagery: passes,
@@ -1017,6 +1038,13 @@ fn sea_texture(
     let (_, view, side, bytes) =
         tuile_sea::gpu::mask_texture(&gpu.device, &gpu.queue, mask, gpu.sea_derive.is_some());
     (view, side, bytes)
+}
+
+/// The remainder every tile adds after its model, as the uniform holds it:
+/// from the lattice point of `render_origin` to it.
+fn fine_row(render_origin: DVec3) -> [f32; 4] {
+    let (_, fine) = tuile_core::stitch::placed(DVec3::ZERO, render_origin);
+    [fine.x, fine.y, fine.z, 0.0]
 }
 
 /// One imagery tile of a drape on the GPU: where it sits in its tile, and

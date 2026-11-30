@@ -643,10 +643,11 @@ mod tests {
     fn a_terrain_tile_comes_back_bit_for_bit_from_less_than_half_its_bytes() {
         for (level, x, y) in [(14, 16253, 12320), (9, 507, 385), (17, 130030, 98560)] {
             let coord = TileCoord::new(level, x, y);
-            let content = to_ground(
+            let mut content = to_ground(
                 &quantized(coord, 64),
                 &GeographicTilingScheme::default().tile_rect(coord),
             );
+            tuile_terrain::hang_apart(&mut content);
             let came = &content.meshes[0];
             let tile = TileId::from_terrain(level, x, y);
             let kept = Kept::of(tile, content.local_origin_ecef, came);
@@ -686,7 +687,8 @@ mod tests {
                         *u = (*u * 0.75 + 0.1).min(1.0);
                     }
                 }
-                let whole = to_ground(&mesh, &rect);
+                let mut whole = to_ground(&mesh, &rect);
+                tuile_terrain::hang_apart(&mut whole);
                 let (surface, skirts) = to_ground_apart(&mesh, &rect, false);
                 let origin = surface.local_origin_ecef;
                 let apart = Kept::of_apart(tile, origin, &surface.meshes[0], &skirts);
@@ -726,12 +728,14 @@ mod tests {
         for u in &mut mesh.u {
             *u = (*u * 0.75 + 0.1).min(1.0);
         }
-        let content = to_ground(&mesh, &rect);
+        let mut content = to_ground(&mesh, &rect);
+        tuile_terrain::hang_apart(&mut content);
         let tile = TileId::from_terrain(14, 16253, 12320);
         let kept = Kept::of(tile, content.local_origin_ecef, &content.meshes[0]);
         assert_eq!(bits(&kept.mesh(tile)), bits(&content.meshes[0]));
 
-        let content = to_ground(&quantized(coord, 16), &rect);
+        let mut content = to_ground(&quantized(coord, 16), &rect);
+        tuile_terrain::hang_apart(&mut content);
         let elsewhere = TileId::from_terrain(14, 16254, 12320);
         let kept = Kept::of(elsewhere, content.local_origin_ecef, &content.meshes[0]);
         let (exceptions, of) = kept.exceptions();

@@ -5,10 +5,11 @@
 //!
 //! From tens of thousands of kilometres the selection holds the first
 //! levels of the ellipsoid's tiles, whose quads are 5.6° across. The ground
-//! is prepared as the render service prepares it (skirts kept, smoothed into
-//! geometry) and drawn under the physical atmosphere: a sea of one colour,
-//! lit from the side. Nothing on it varies at the pitch of the mesh, so
-//! nothing may show at that pitch in the picture.
+//! is prepared as the render service prepares it (its surface, the skirts
+//! `to_ground` carries apart left off, smoothed into geometry) and drawn
+//! under the physical atmosphere: a sea of one colour, lit from the side.
+//! Nothing on it varies at the pitch of the mesh, so nothing may show at
+//! that pitch in the picture.
 //!
 //! The measure is `coarse_ground.rs`'s: the spread of the picture's luma
 //! once what varies smoothly across it is taken away, here over a box at

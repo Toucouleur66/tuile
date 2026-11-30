@@ -495,10 +495,10 @@ impl ContentPump {
 
     /// Puts the tiles this frame draws on one line where they meet.
     ///
-    /// The rule follows what is really drawn at this instant: the tiles
-    /// that hold their own ground — an ancestor standing in for a tile that
-    /// has not arrived is not one of them, and an edge beside it is left as
-    /// it is, over its skirt. The plan is worked out again only when that
+    /// The rule follows what is really drawn at this instant: every tile
+    /// drawn as ground — an ancestor standing in for a tile that has not
+    /// arrived too, since an edge beside it is a seam like any other and
+    /// nothing is hung under it. The plan is worked out again only when that
     /// set changes; between two changes this moves on the tiles still
     /// sliding, and costs nothing once they have arrived.
     fn restitch(&mut self, gpu: &GpuContext) {
@@ -515,21 +515,21 @@ impl ContentPump {
 
     fn restitch_now(&mut self, gpu: &GpuContext) {
         let (frame, slide) = (self.frame, self.stitching);
-        // The tiles that hold their own ground in the draw set: exact, and
-        // the finer tiles held on a zoom-out. A fallback ancestor stands in
-        // for ground that is not its own and is nobody's neighbour.
+        // The tiles drawn as ground: exact, the finer tiles held on a
+        // zoom-out, and the ancestors standing in for tiles not arrived —
+        // ground drawn beside other ground, put on one line with it.
         let mut exact: Vec<TileId> = match slide {
             Some(_) => self
                 .draw
                 .items
                 .iter()
-                .filter(|i| i.role != Role::Fallback)
                 .map(|i| i.mesh.tile())
                 .filter(|t| self.prepared.contains_key(t))
                 .collect(),
             None => Vec::new(),
         };
         exact.sort_unstable();
+        exact.dedup();
         if exact != self.stitched_for {
             let m = tuile_core::metrics::metrics();
             let began = web_time::Instant::now();
@@ -573,8 +573,8 @@ impl ContentPump {
                     self.recharge(level, before, after);
                 }
             }
-            // A tile no longer holding its own ground is nobody's neighbour:
-            // it goes back to its own edges, at once.
+            // A tile no longer drawn is nobody's neighbour: it goes back to
+            // its own edges, at once.
             let nothing = tuile_core::stitch::Stitch::default();
             let mut resized = Vec::new();
             for id in &self.stitched_for {

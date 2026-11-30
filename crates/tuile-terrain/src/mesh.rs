@@ -13,14 +13,18 @@
 use crate::decode::QuantizedMesh;
 use crate::tiling::GeoRect;
 use glam::{DVec3, Mat4};
+use tuile_core::content::Apart;
 use tuile_core::content::{DecodedMesh, DecodedTileContent, MaterialDesc};
 use tuile_core::geo::{geodetic_to_ecef, Geodetic, WGS84_A};
+use tuile_core::stitch::on_lattice;
 
 /// Converts a quantized-mesh tile to render-ready geometry.
 ///
 /// `rect` is the tile's geographic rectangle (radians). `skirt_height`
 /// (meters) extrudes the edges downward; pass `0.0` to disable skirts.
-/// The rebasing origin is the tile's quantized-mesh center.
+/// The rebasing origin is the lattice point nearest the tile's
+/// quantized-mesh center ([`tuile_core::stitch::on_lattice`]), so that a
+/// point two tiles share can be handed to both exactly.
 pub fn to_decoded(mesh: &QuantizedMesh, rect: &GeoRect, skirt_height: f64) -> DecodedTileContent {
     to_decoded_with(mesh, rect, skirt_height, true)
 }
@@ -38,7 +42,7 @@ pub fn to_decoded_with(
     skirt_height: f64,
     normals: bool,
 ) -> DecodedTileContent {
-    let origin = DVec3::from(mesh.header.center);
+    let origin = on_lattice(DVec3::from(mesh.header.center));
     let min_h = mesh.header.min_height as f64;
     let max_h = mesh.header.max_height as f64;
 
@@ -283,8 +287,14 @@ pub fn skirt_depth_cut_with(rect: &GeoRect, cut: u32, options: &SkirtOptions) ->
     })
 }
 
-/// A terrain tile as ground to draw: [`to_decoded`], with the skirt
-/// [`skirt_depth`] says its surface needs.
+/// A terrain tile as ground to draw: its surface alone, and nothing hung
+/// under its edges. The seams between drawn tiles are closed by the stitch
+/// (`tuile_core::stitch`, `docs/explorations/seams-without-skirts.md`).
+///
+/// The [`Skirts`] [`skirt_depth`] says the surface would need ride along in
+/// [`DecodedTileContent::apart`] — never on a wire — for the one consumer
+/// that draws tiles with no stitch of its own: a bake that hands its frames
+/// to a host renderer hangs them back ([`Skirts::hang_on`]).
 ///
 /// **This is the one way a terrain tile becomes drawable ground.** The live
 /// loader, its stand-ins and a film built again from the tile store all come
@@ -307,7 +317,10 @@ pub fn to_ground_skirted(
     normals: bool,
     options: &SkirtOptions,
 ) -> DecodedTileContent {
-    to_decoded_with(mesh, rect, skirt_depth_with(mesh, rect, options), normals)
+    let mut content = to_decoded_with(mesh, rect, 0.0, normals);
+    let skirts = Skirts::with_depth(mesh, rect, skirt_depth_with(mesh, rect, options));
+    content.apart = Some(Apart::new(skirts));
+    content
 }
 
 /// Which side of the tile a wall stands on, and everything that follows from it.
@@ -515,9 +528,26 @@ impl Skirts {
     }
 }
 
+/// Hangs the skirts that ride apart from `content`'s surface
+/// ([`to_ground`]) back under it: the tile as a consumer that draws it with
+/// no stitch of its own draws it. Nothing for content with no skirts apart.
+pub fn hang_apart(content: &mut DecodedTileContent) {
+    let Some(skirts) = content
+        .apart
+        .take()
+        .and_then(|apart| apart.get::<Skirts>().cloned())
+    else {
+        return;
+    };
+    let origin = content.local_origin_ecef;
+    if let Some(mesh) = content.meshes.first_mut() {
+        skirts.hang_on(origin, mesh);
+    }
+}
+
 /// A terrain tile as ground, its skirts apart: [`to_ground_with`]'s surface,
-/// and the [`Skirts`] it would have hung under it. Hung back with
-/// [`Skirts::hang_on`], the mesh is [`to_ground_with`]'s, bit for bit.
+/// and the [`Skirts`] it carries apart. Hung back with [`Skirts::hang_on`],
+/// the mesh is [`to_decoded_with`]'s with them, bit for bit.
 pub fn to_ground_apart(
     mesh: &QuantizedMesh,
     rect: &GeoRect,
@@ -637,16 +667,24 @@ mod tests {
         )
     }
 
-    /// A tile's surface with its skirts hung back on is the tile, bit for
-    /// bit — positions, normals, texture coordinates and indices — and the
-    /// skirts count what they add. A tile is built at its size: no array
-    /// was grown on the way.
+    /// A tile's surface with its skirts hung back on is the tile built with
+    /// them, bit for bit — positions, normals, texture coordinates and
+    /// indices — and the skirts count what they add. A tile is built at its
+    /// size: no array was grown on the way. Ground is the surface, its
+    /// skirts riding apart.
     #[test]
     fn a_tile_apart_hangs_back_to_the_same_tile() {
         for (level, x, y, n) in [(14, 16253, 12320, 65), (9, 507, 385, 17), (3, 2, 5, 9)] {
             let rect = GeographicTilingScheme::default().tile_rect(TileCoord::new(level, x, y));
             let mesh = relief_mesh(&rect, n);
-            let whole = to_ground(&mesh, &rect);
+            let ground = to_ground(&mesh, &rect);
+            assert_eq!(
+                ground.meshes[0].positions.len(),
+                n * n,
+                "{level}: ground is its surface"
+            );
+            assert!(ground.apart.is_some(), "{level}: its skirts ride apart");
+            let whole = to_decoded(&mesh, &rect, skirt_depth(&mesh, &rect));
             let whole = &whole.meshes[0];
             assert_eq!(
                 whole.positions.capacity(),
@@ -707,7 +745,7 @@ mod tests {
             (p, uv, m.indices.clone())
         };
         assert_eq!(bits(lit), bits(unlit));
-        assert!(lit.positions.len() > 4, "with its skirts");
+        assert_eq!(lit.positions.len(), 4, "its surface, nothing under it");
     }
 
     /// The antimeridian seam, as a unit test.
@@ -1251,10 +1289,10 @@ pub fn fill_content(
         }
     }
 
-    // Rebase on the patch's own centre, like every other tile: the positions
-    // that reach the GPU are f32, and absolute ECEF in f32 resolves to about
-    // half a metre at the Earth's radius.
-    let origin = world.iter().copied().sum::<DVec3>() / (world.len() as f64);
+    // Rebase on the lattice point nearest the patch's own centre, like every
+    // other tile: the positions that reach the GPU are f32, and absolute ECEF
+    // in f32 resolves to about half a metre at the Earth's radius.
+    let origin = on_lattice(world.iter().copied().sum::<DVec3>() / (world.len() as f64));
     let positions: Vec<[f32; 3]> = world
         .iter()
         .map(|p| (*p - origin).as_vec3().into())

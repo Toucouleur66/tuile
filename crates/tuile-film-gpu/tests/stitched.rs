@@ -683,9 +683,10 @@ fn the_pass_puts_every_vertex_where_the_engine_does() {
         }
     }
     println!("{vertices} vertices, {moved} moved by more than a millimetre, by {far} m at most; GPU and CPU {worst} m apart at most");
-    // Not a comparison of two things that did not move.
+    // Not a comparison of two things that did not move. (The surface's
+    // vertices: no wall is hung under it to move with them.)
     assert!(
-        moved > 500 && far > 1.0,
+        moved > 200 && far > 1.0,
         "{moved} vertices moved, {far} m at most"
     );
     assert!(
