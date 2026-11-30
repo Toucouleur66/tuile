@@ -454,6 +454,9 @@ pub(super) struct Downstream {
     /// a time that went back left them out of order.
     recent: VecDeque<(Micros, ResourceId)>,
     recent_disordered: bool,
+    /// The evictions of one time, taken off the queue's front over the
+    /// cap (`expire_recent`): a buffer kept across steps.
+    recent_group: Vec<(Micros, ResourceId)>,
     /// Empty slots a prune kept, with the time from which it may let each
     /// go (`Micros(u64::MAX)`: when its want goes, which reads it again);
     /// `kept_due`, the same by time, looked at again as they fall due (an
@@ -3319,17 +3322,36 @@ impl Budget {
             // removal.
             visited = visited.saturating_add(self.drain_recent(usize::MAX));
         }
-        if self.recent.len() > RECENT_CAP {
-            visited = visited.saturating_add(sat_u32(self.recent.len()));
-            let q = &mut self.down.recent;
-            q.clear();
-            q.extend(self.recent.iter().map(|(r, t)| (*t, *r)));
-            q.make_contiguous().sort_unstable();
-            let excess = q.len() - RECENT_CAP;
-            for (_, r) in q.drain(..excess) {
+        // Still over: the oldest by (time, resource) go, from the queue's
+        // front — the evictions of one time taken together, in the
+        // resources' order — each entry looked at once, where sorting the
+        // whole map again cost its size on every step it stayed over.
+        let mut group = std::mem::take(&mut self.down.recent_group);
+        while self.recent.len() > RECENT_CAP {
+            let Some(&(at, _)) = self.down.recent.front() else {
+                break;
+            };
+            group.clear();
+            while let Some(&(t, r)) = self.down.recent.front().filter(|(t, _)| *t == at) {
+                self.down.recent.pop_front();
+                visited = visited.saturating_add(1);
+                if self.recent.get(&r) == Some(&t) {
+                    group.push((t, r));
+                }
+            }
+            group.sort_unstable();
+            group.dedup();
+            let excess = self.recent.len() - RECENT_CAP;
+            let goes = excess.min(group.len());
+            for (_, r) in group.drain(..goes) {
                 self.recent.remove(&r);
             }
+            // What stays of that time is the queue's oldest again.
+            for e in group.drain(..).rev() {
+                self.down.recent.push_front(e);
+            }
         }
+        self.down.recent_group = group;
         visited
     }
 
@@ -4062,6 +4084,38 @@ mod tests {
         b.prune_tracked(now.plus(Micros::from_millis(100)), &tiles, wants);
         assert_eq!(b.arena.len(), BACKOFF_KEEP_MAX);
         assert_eq!(b.audit(), Ok(()));
+    }
+
+    /// Over their cap the recent evictions lose the oldest by (time,
+    /// resource) — the evictions of one time in the resources' order,
+    /// whatever order they were made in — at the cost of what goes: the
+    /// entries of the times it takes from, not the map's size on every step
+    /// it stays over. Red before the walk from the queue's front: the whole
+    /// map was sorted again (4 102 entries looked at for six that go).
+    #[test]
+    fn the_recent_evictions_over_their_cap_lose_the_oldest_at_the_cost_of_what_goes() {
+        let mut b = Budget::new(BudgetConfig::interactive(Bytes::mib(64))).unwrap();
+        let now = Micros::from_secs(100);
+        // Four evictions a millisecond, the highest id first within one:
+        // six more than the cap.
+        let n = RECENT_CAP + 6;
+        let id = |i: usize| (i / 4 * 4 + (3 - i % 4)) as u64;
+        for i in 0..n {
+            let at = Micros(now.0 + 1_000 * (i / 4) as u64);
+            b.evicted(ResourceId::Mesh(TileId(id(i))), at);
+        }
+        let last = Micros(now.0 + 1_000 * (n / 4) as u64);
+        let looked = b.expire_recent(last);
+        assert_eq!(b.recent.len(), RECENT_CAP, "the cap holds");
+        // The first time's four, and the two lowest ids of the second's.
+        for i in 0..n {
+            let r = ResourceId::Mesh(TileId(id(i)));
+            assert_eq!(b.recent.contains_key(&r), id(i) >= 6, "{r:?}");
+        }
+        assert_eq!(looked, 8, "the entries of the two times it took from");
+        // Within the cap again: nothing more is looked at.
+        assert_eq!(b.expire_recent(last), 0);
+        assert_eq!(b.recent.len(), RECENT_CAP);
     }
 
     /// A kept slot loading again when the cap looks — its want came back
