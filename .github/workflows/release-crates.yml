@@ -39,16 +39,19 @@ env:
 jobs:
   crates:
     if: github.event_name == 'workflow_dispatch' || vars.CRATES_IO_PUBLISH == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: tuile-linux
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
-        with:
-          toolchain: stable
+      - uses: ./.github/actions/linux-host
+      - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-crates
+          # sccache carries the compilation, as in ci.yml.
+          cache-targets: false
+          cache-bin: false
+          cache-on-failure: true
       - name: The tag is the workspace version
         if: github.event_name == 'push'
         run: |

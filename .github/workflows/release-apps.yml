@@ -43,7 +43,7 @@ env:
 jobs:
   # What is being released, checked against the workspace.
   meta:
-    runs-on: ubuntu-24.04
+    runs-on: tuile-linux
     outputs:
       version: ${{ steps.version.outputs.version }}
       publish: ${{ steps.version.outputs.publish }}
@@ -70,13 +70,19 @@ jobs:
   release:
     needs: meta
     if: needs.meta.outputs.publish == 'yes'
-    runs-on: ubuntu-24.04
+    runs-on: tuile-linux
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # The runner pod carries git and python3 but maybe not the GitHub CLI.
+      - name: The GitHub CLI
+        run: |
+          command -v gh >/dev/null && exit 0
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gh
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.meta.outputs.version }}
@@ -262,30 +268,32 @@ jobs:
     # After the draft release exists (on a tag); on a dry run there is none.
     needs: [meta, release]
     if: ${{ !cancelled() && needs.meta.result == 'success' && needs.release.result != 'failure' }}
-    runs-on: ubuntu-24.04
+    runs-on: tuile-linux
     timeout-minutes: 60
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+      - uses: ./.github/actions/linux-host
+      - uses: ./.github/actions/android-sdk
+      - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-android
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
-        with:
-          distribution: temurin
-          java-version: 17
+          # sccache carries the compilation, as in ci.yml.
+          cache-targets: false
+          cache-bin: false
+          cache-on-failure: true
       # No Gradle: what is worth keeping between runs is Kotlin's standard
       # library and bundletool, both fetched by digest into ~/.cache/tuile.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/tuile
           key: android-tools-${{ hashFiles('crates/tuile-viewer/android/build.sh', 'scripts/release/android.sh') }}
-      - run: cargo install cargo-ndk --version 4.1.2 --locked
+      - if: env.TUILE_CI_IMAGE != '1'
+        run: cargo install cargo-ndk --version 4.1.2 --locked
       - name: Upload keystore
         id: keystore
         env:
@@ -357,10 +365,16 @@ jobs:
   publish:
     needs: [meta, release, macos, android]
     if: ${{ !cancelled() && needs.meta.outputs.publish == 'yes' && needs.release.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: tuile-linux
     permissions:
       contents: write
     steps:
+      # The runner pod carries git and python3 but maybe not the GitHub CLI.
+      - name: The GitHub CLI
+        run: |
+          command -v gh >/dev/null && exit 0
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gh
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.meta.outputs.version }}
