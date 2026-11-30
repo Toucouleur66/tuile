@@ -14,7 +14,7 @@ use crate::sweep::Verdict;
 use crate::types::{Bytes, Class, Micros, PerClass, Pressure};
 use crate::{Budget, Ledger};
 
-use super::{Eff, PoolEff, Walk};
+use super::{Eff, PoolEff, Room, Walk};
 
 impl Budget {
     /// E3: the preloads leave the envelope — the GPU copies held ahead of
@@ -78,98 +78,8 @@ impl Budget {
             self.evict_pooled(now, p, wants, d, st);
         }
         for class in Class::ALL {
-            if eff.pool.is_some_and(|p| p.members[class]) {
-                continue;
-            }
-            // What the compressions in flight give back counts as given
-            // back (CB9, law 4): the sweep evicts what they cannot free.
-            // E3: back to the target less what the present need has
-            // pending now — its room made ahead, the preloads leaving it
-            // first; not less the reserve, which bounds what enters (a
-            // preload is not evicted for bytes already delivered).
-            let used = self.settled().gpu[class];
-            let high = eff.target[class];
-            let low = high.minus(self.ahead[class]);
-            if used <= low {
-                continue;
-            }
-            let mut law = self.sweep_law();
-            // The copies needed at the step's time or the step before are
-            // the sweep's a step or two later: the walk is the filed
-            // copies', and the step's room — a sort of every one of those
-            // — is built only under a memory signal (`walks_grouped`).
-            let mut room = match law.walks_grouped() {
-                true => Some(self.take_room(wants, st)),
-                false => None,
-            };
-            let grouped: &[_] = room.as_ref().map_or(&[], |r| &r.grouped);
-            let scope = law.scope();
-            let mut walk = Walk::default();
-            while let Some((_, s)) =
-                walk.next(&self.arena, grouped, |c| c == class, &Held::GPU, scope)
-            {
-                if self.settled().gpu[class] <= low {
-                    break;
-                }
-                st.work = st.work.saturating_add(1);
-                // The order holds no copy that is fixed, and none gone
-                // from the GPU: not the law's to pass over.
-                let standing = self.standing(s, wants);
-                if standing == Standing::Fixed || !self.arena.has_gpu(s) {
-                    continue;
-                }
-                // A preload leaves the envelope (E3); the rest goes as
-                // the law lets the sweep take it (`claim`).
-                let margin = self.spec.params.margin_permille;
-                let preload = claim::takes(Taker::Envelope, standing, margin);
-                if !preload {
-                    match law.pass(claim::takes(law.taker(), standing, margin)) {
-                        Verdict::Release => {}
-                        Verdict::Keep => continue,
-                        Verdict::Stop => break,
-                    }
-                }
-                let why = preload.then_some(Reason::Envelope);
-                self.evict_as(now, s, class, why, d, st);
-            }
-            if room.is_none() {
-                self.release_ahead(
-                    now,
-                    |c| c == class,
-                    wants,
-                    d,
-                    st,
-                    |b, _| (b.settled().gpu[class] > low).then_some(true),
-                );
-            }
-            // Still over the target: back within it, the law's keepers
-            // included (`Reason::Fit`).
-            if self.ledger.gpu[class] > high {
-                let all = match room.take() {
-                    Some(room) => room,
-                    None => self.take_room(wants, st),
-                };
-                let mut walk = Walk::default();
-                while let Some((_, s)) = walk.next(
-                    &self.arena,
-                    &all.grouped,
-                    |c| c == class,
-                    &Held::GPU,
-                    Scope::Every,
-                ) {
-                    if self.ledger.gpu[class] <= high {
-                        break;
-                    }
-                    st.work = st.work.saturating_add(1);
-                    if !self.arena.has_gpu(s) || !self.takes(Taker::Fit, s, wants) {
-                        continue;
-                    }
-                    self.evict_as(now, s, class, Some(Reason::Fit), d, st);
-                }
-                room = Some(all);
-            }
-            if room.is_some() {
-                self.scratch.room = room;
+            if !eff.pool.is_some_and(|p| p.members[class]) {
+                self.evict_class(now, eff, class, wants, d, st);
             }
         }
         // Only a step under pressure built one: nothing kept across steps.
@@ -181,6 +91,120 @@ impl Budget {
         if self.ledger.decoded > eff.decoded {
             self.release_decoded(eff.decoded, d, st);
         }
+    }
+
+    /// A class outside the pool, back to its target less what the present
+    /// need has pending now — its room made ahead, the preloads leaving it
+    /// first; not less the reserve, which bounds what enters (a preload is
+    /// not evicted for bytes already delivered) (E3). What the
+    /// compressions in flight give back counts as given back (CB9, law 4):
+    /// the sweep evicts what they cannot free.
+    fn evict_class(
+        &mut self,
+        now: Micros,
+        eff: &Eff,
+        class: Class,
+        wants: Wants<'_>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) {
+        let used = self.settled().gpu[class];
+        let high = eff.target[class];
+        let low = high.minus(self.ahead[class]);
+        if used <= low {
+            return;
+        }
+        let mut room = self.sweep_class(now, class, low, wants, d, st);
+        if room.is_none() {
+            self.release_ahead(
+                now,
+                |c| c == class,
+                wants,
+                d,
+                st,
+                |b, _| (b.settled().gpu[class] > low).then_some(true),
+            );
+        }
+        // Still over the target: back within it, the law's keepers
+        // included (`Reason::Fit`).
+        if self.ledger.gpu[class] > high {
+            let all = match room.take() {
+                Some(room) => room,
+                None => self.take_room(wants, st),
+            };
+            let mut walk = Walk::default();
+            while let Some((_, s)) = walk.next(
+                &self.arena,
+                &all.grouped,
+                |c| c == class,
+                &Held::GPU,
+                Scope::Every,
+            ) {
+                if self.ledger.gpu[class] <= high {
+                    break;
+                }
+                st.work = st.work.saturating_add(1);
+                if !self.arena.has_gpu(s) || !self.takes(Taker::Fit, s, wants) {
+                    continue;
+                }
+                self.evict_as(now, s, class, Some(Reason::Fit), d, st);
+            }
+            room = Some(all);
+        }
+        if room.is_some() {
+            self.scratch.room = room;
+        }
+    }
+
+    /// The sweep of `class` down to `low`, in the eviction order: a
+    /// preload leaves the envelope (E3); the rest goes as the law lets the
+    /// sweep take it (`claim`). The copies needed at the step's time or
+    /// the step before are the sweep's a step or two later: the walk is
+    /// the filed copies', and the step's room — a sort of every one of
+    /// those — is built only under a memory signal (`walks_grouped`).
+    /// Returns that room, when it was built.
+    fn sweep_class(
+        &mut self,
+        now: Micros,
+        class: Class,
+        low: Bytes,
+        wants: Wants<'_>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) -> Option<Room> {
+        let mut law = self.sweep_law();
+        let room = match law.walks_grouped() {
+            true => Some(self.take_room(wants, st)),
+            false => None,
+        };
+        let grouped: &[_] = room.as_ref().map_or(&[], |r| &r.grouped);
+        let scope = law.scope();
+        let mut walk = Walk::default();
+        while let Some((_, s)) = walk.next(&self.arena, grouped, |c| c == class, &Held::GPU, scope)
+        {
+            if self.settled().gpu[class] <= low {
+                break;
+            }
+            st.work = st.work.saturating_add(1);
+            // The order holds no copy that is fixed, and none gone from
+            // the GPU: not the law's to pass over.
+            let standing = self.standing(s, wants);
+            if standing == Standing::Fixed || !self.arena.has_gpu(s) {
+                continue;
+            }
+            let margin = self.spec.params.margin_permille;
+            let preload = claim::takes(Taker::Envelope, standing, margin);
+            if !preload {
+                match law.pass(claim::takes(law.taker(), standing, margin)) {
+                    Verdict::Release => {}
+                    Verdict::Keep => continue,
+                    Verdict::Stop => break,
+                }
+            }
+            let why = preload.then_some(Reason::Envelope);
+            self.evict_as(now, s, class, why, d, st);
+        }
+        room
     }
 
     /// Whether `s`, no longer wanted, is of a level more than one finer than
