@@ -62,16 +62,21 @@ fn keeps_what_is_still_seen(sim: &Sim, before: &Decisions, at: &Decisions) {
         // covered by the new draw set (a coarser parent, finer children).
         let gone = drawn.contains(e) && seen(&sim.last_views, e.tile(), CULL_MARGIN);
         assert!(
-            !gone || covered_by(at, e.tile()),
+            !gone || covered_by(sim, at, e.tile()),
             "P5.1: {e:?}, drawn and still in view, evicted at the change, its ground uncovered"
         );
     }
 }
 
 /// Whether `t`'s ground is drawn at `d`: by `t`, an ancestor, or all its
-/// children (three levels down).
-fn covered_by(d: &Decisions, t: TileId) -> bool {
-    use super::world::{children, parent};
+/// children the views see (three levels down). A child out of the new
+/// views has no ground to cover: a tile the new lens sees half of is
+/// covered by the half of its children it sees (measured on the phone's
+/// turn to landscape, 2026-11-30: a level-6 tile replaced at the change by
+/// its two visible level-7 children, 116 tiles drawn exact, none held,
+/// fallen back on, bare or lost).
+fn covered_by(sim: &Sim, d: &Decisions, t: TileId) -> bool {
+    use super::world::parent;
     let mut up = Some(t);
     while let Some(x) = up {
         if d.draw.draws(x) {
@@ -79,14 +84,15 @@ fn covered_by(d: &Decisions, t: TileId) -> bool {
         }
         up = parent(x);
     }
-    fn down(d: &Decisions, t: TileId, depth: u32) -> bool {
+    fn down(sim: &Sim, d: &Decisions, t: TileId, depth: u32) -> bool {
         depth > 0
-            && super::world::children(t)
-                .iter()
-                .all(|&k| d.draw.draws(k) || down(d, k, depth - 1))
+            && super::world::children(t).iter().all(|&k| {
+                !seen(&sim.last_views, k, CULL_MARGIN)
+                    || d.draw.draws(k)
+                    || down(sim, d, k, depth - 1)
+            })
     }
-    let _ = children;
-    down(d, t, 3)
+    down(sim, d, t, 3)
 }
 
 fn rotation(profile: Profile, seed: u64) {
@@ -851,10 +857,12 @@ fn decide_work_grows_with_changes_not_with_the_view_on_the_flight() {
 /// P6.4 across changes of pressure on a converged still view: a change to
 /// or from `Normal` reads again only the wants that read the pressure (a
 /// drape worn one level finer than its need), and a change between two
-/// pressures under `Normal` none. The view sits well under its limits, so
-/// the changes evict nothing and every step is held to the bound of a step
-/// where nothing changes. Red with every want read again on a change of
-/// pressure: W 1 467 against 256 at each change.
+/// pressures under `Normal` none. What a change of pressure evicts,
+/// releases or starts — the copies kept ahead of the view and within the
+/// camera's reach leave under a memory signal and come back when it eases
+/// — counts with the events of its step; every other step is held to the
+/// bound of a step where nothing changes. Red with every want read again
+/// on a change of pressure: W 1 467 against 256 at each change.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -991,10 +999,13 @@ impl P64 {
         if sim.pressure_set != self.pressure {
             // A change of pressure is one input whose effect is a set: the
             // copies the new limits no longer hold are evicted and
-            // released on that step, each a decision of its output that no
-            // algorithm takes in less than a unit. They count with the
-            // events of their step.
-            e += (d.evict.len() + d.release.len()) as u64;
+            // released on that step, and the loads the new limits now have
+            // room for are started on it (a pressure that eases: measured,
+            // Critical to Warning starts the 31 drapes ahead of the view
+            // that Critical held back, W 283 with no other change), each a
+            // decision of its output that no algorithm takes in less than
+            // a unit. They count with the events of their step.
+            e += (d.evict.len() + d.release.len() + d.start.len()) as u64;
             self.pressure = sim.pressure_set;
         }
         self.since_prune += e;

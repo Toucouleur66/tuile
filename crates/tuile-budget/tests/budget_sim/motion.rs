@@ -537,7 +537,8 @@ fn a_fast_zoom_out_returns_under_target_within_the_bound() {
 }
 
 /// P3.1: a session that starts low, cold, and climbs to 50 km never shows a
-/// hole (every step, `Sim::check`), coarsening through held children.
+/// hole (every step, `Sim::check`), coarsening through held children: it
+/// ends coarser than the finest level it showed.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -567,12 +568,12 @@ fn a_cold_climb_never_shows_a_hole() {
                 .max()
                 .unwrap_or(0)
         };
-        let start = low.last().map(|(_, d)| deepest(d)).expect("steps");
+        let at_low = low.last().map(|(_, d)| deepest(d)).expect("steps");
         if let Some((_, d)) = low.last() {
             // What the cold start reached at low altitude: the drawable
             // meshes by level, the flight, the fallbacks and the lost.
             eprintln!(
-                "{name}: low, deepest {start}; drawable by level {:?}; in flight {:?}; fallbacks {:?} depth {}; lost {}; floor in {}; sse_scale_milli {}",
+                "{name}: low, deepest {at_low}; drawable by level {:?}; in flight {:?}; fallbacks {:?} depth {}; lost {}; floor in {}; sse_scale_milli {}",
                 d.stats.drawable_by_level,
                 d.stats.in_flight,
                 d.stats.fallbacks,
@@ -589,6 +590,24 @@ fn a_cold_climb_never_shows_a_hole() {
         // the top of the climb come in over a few more seconds at rest.
         sim.run(3.0, &|_| climb(10.0));
         let (_, last) = sim.step(climb(10.0));
+        // What the climb coarsens from: the finest level the session
+        // showed, read off every step — not the level drawn at the instant
+        // the climb begins. On a phone's network the low view is still
+        // coming in then (measured 2026-11-30, seed 98: level 9 first drawn
+        // at 3.08 s, 0.08 s into the climb, at 218 m; at 2.63 s on main —
+        // the cold start is 0.45 s slower here, reported with the PR).
+        let start = sim
+            .log
+            .iter()
+            .filter_map(|l| {
+                l.stats.levels.drawn[Class::TerrainMesh]
+                    .iter()
+                    .rposition(|n| *n > 0)
+            })
+            .max()
+            .and_then(|l| u32::try_from(l).ok())
+            .unwrap_or(0)
+            .max(at_low);
         if deepest(&last) + coarser > start {
             // What holds the deepest drawn tiles up: their parent's mesh,
             // its want and bytes, and the step's memory.
