@@ -14,7 +14,11 @@ use crate::types::{Bytes, Class, Micros, PerClass, ResourceId};
 use crate::view::{ResourceState, ResourceView};
 use crate::{Budget, Ledger};
 
-use super::Want;
+use super::{AheadRoom, Eff, Want};
+
+/// The classes of a ground tile held ahead of the view: its mesh and its
+/// drape.
+const GROUND: [Class; 2] = [Class::TerrainMesh, Class::Drape];
 
 impl Budget {
     pub(crate) fn view(&self, r: ResourceId) -> Option<ResourceView> {
@@ -252,8 +256,7 @@ impl Budget {
     }
 
     /// The ground tiles there is room to keep ahead of the view, now: on
-    /// the GPU what the view leaves of the targets — each ground class's
-    /// own ceiling and the pool's, less the bytes the view protects — and
+    /// the GPU what the view leaves of the targets (`gpu_room_ahead`), and
     /// in the decoded tier what a view's working room leaves
     /// (`view_decoded`), at the mean size a tile's mesh and drape are
     /// delivered at. A device's memory, the pressure it is under, a
@@ -267,34 +270,39 @@ impl Budget {
         if eff.batch {
             return u32::MAX;
         }
-        let ground = [Class::TerrainMesh, Class::Drape];
-        let size = |c: Class| self.ahead_size(c).0 .0;
-        let tile = ground.iter().fold(0u64, |a, c| a.saturating_add(size(*c)));
-        let protected = self.arena.protected();
-        let mut gpu = u64::MAX;
-        for c in ground {
-            let ceiling = match &eff.pool {
-                Some(p) if p.members[c] => p.ceil_target[c],
-                _ => eff.target[c],
-            };
-            gpu = gpu.min(ceiling.minus(protected[c]).minus(kept[c]).0 / size(c));
-        }
-        if let Some(p) = eff
-            .pool
-            .as_ref()
-            .filter(|p| ground.iter().any(|c| p.members[*c]))
-        {
-            let members = Class::ALL
-                .iter()
-                .filter(|c| p.members[**c])
-                .fold(Bytes::ZERO, |a, c| a.plus(protected[*c]).plus(kept[*c]));
-            gpu = gpu.min(p.target.minus(members).0 / tile);
-        }
-        let decoded = ground.iter().fold(0u64, |a, c| {
+        let gpu = self
+            .gpu_room_ahead(&eff, kept)
+            .tiles(&GROUND, |c| self.ahead_size(c).0 .0);
+        let decoded = GROUND.iter().fold(0u64, |a, c| {
             a.saturating_add(self.ahead_size(*c).1 .0.max(1))
         });
         let ram = eff.decoded.minus(self.view_decoded()).0 / decoded;
         u32::try_from(gpu.saturating_add(ram)).unwrap_or(u32::MAX)
+    }
+
+    /// The room on the GPU ahead of the view: what the view leaves of the
+    /// targets — each class's own ceiling and the pool's, less the bytes
+    /// the view protects and `held`, what holds its room there besides.
+    /// The one measure of that room: the list of what a gesture may
+    /// uncover is cut to it (`reach_room_now`), and a preload starts into
+    /// what is left of it (`envelope_use`).
+    pub(super) fn gpu_room_ahead(&self, eff: &Eff, held: PerClass<Bytes>) -> AheadRoom {
+        let protected = self.arena.protected();
+        let class = PerClass::from_fn(|c| {
+            let ceiling = match &eff.pool {
+                Some(p) if p.members[c] => p.ceil_target[c],
+                _ => eff.target[c],
+            };
+            ceiling.minus(protected[c]).minus(held[c])
+        });
+        let pool = eff.pool.as_ref().map(|p| {
+            let used = Class::ALL
+                .iter()
+                .filter(|c| p.members[**c])
+                .fold(Bytes::ZERO, |a, c| a.plus(protected[*c]).plus(held[*c]));
+            (p.members, p.target.minus(used))
+        });
+        AheadRoom { class, pool }
     }
 
     /// The score's parameters in force.

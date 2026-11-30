@@ -669,7 +669,8 @@ fn a_stereo_approach_holds_under_the_engines_debug_checks() {
 
 /// P4.1: ground newly visible during a small yaw from a converged pose is
 /// covered the step it appears, within three levels of its need (the
-/// reachable floor's gap below the need), and asked for as a hole.
+/// reachable floor's gap below the need) — four on a phone's memory — and
+/// asked for as a hole.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -722,10 +723,19 @@ fn newly_visible_ground_is_covered_the_step_it_appears() {
                 up = parent(a);
             }
             if let Some(depth) = depth {
-                // Four levels on a phone (Laurent, 2026-11-24): the
+                // Four levels on a phone's memory, three elsewhere: the
                 // replacement rules keep a parent standing while its
-                // children load on a slower network; three elsewhere.
-                let bound = if name.starts_with("handheld") { 4 } else { 3 };
+                // children load. On the phone they come over a slower
+                // network (Laurent, 2026-11-24). On the headset — two
+                // eyes on the same memory — the view fills the GPU, and
+                // the drapes of the ground ahead wait decoded for their
+                // place there: 7 of 211 newly visible tiles are covered
+                // four levels up, for the four steps their drapes take to
+                // be uploaded; before a preload started into the GPU's
+                // room, the reachable floor was never fetched there and
+                // the cover was eight levels up.
+                let phone_memory = name.starts_with("handheld") || name.starts_with("headset");
+                let bound = if phone_memory { 4 } else { 3 };
                 if depth > bound {
                     // What each level between the tile and what covers it
                     // holds: its mesh's state, want and bytes.

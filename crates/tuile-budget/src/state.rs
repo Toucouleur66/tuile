@@ -633,9 +633,9 @@ pub(super) struct Arena {
     /// By class, the bytes of the protected resources (`protection_of`):
     /// kept up to date as copies and marks change.
     protected: PerClass<Bytes>,
-    /// The decoded bytes that give way to nothing a preload brings
-    /// ([`Arena::firm_decoded`]).
-    firm: Bytes,
+    /// By class, the decoded bytes that give way to nothing a preload
+    /// brings ([`Arena::firm_decoded`]).
+    firm: PerClass<Bytes>,
     /// By class, the bytes and the count of the GPU copies held ahead of
     /// the view ([`Arena::ahead`]).
     ahead: PerClass<Bytes>,
@@ -742,7 +742,7 @@ impl Default for Arena {
             evict: EvictIndex::default(),
             changed: Vec::new(),
             protected: PerClass::splat(Bytes::ZERO),
-            firm: Bytes::ZERO,
+            firm: PerClass::splat(Bytes::ZERO),
             ahead: PerClass::splat(Bytes::ZERO),
             ahead_tiles: PerClass::splat(0),
             held_ahead: PerClass::default(),
@@ -1604,7 +1604,7 @@ impl Arena {
     /// level are those a scan finds: checked by `audit` in debug builds.
     pub fn sums_consistent(&self) -> bool {
         let mut protected = PerClass::splat(Bytes::ZERO);
-        let mut firm = Bytes::ZERO;
+        let mut firm = PerClass::splat(Bytes::ZERO);
         let mut ahead = PerClass::splat(Bytes::ZERO);
         let mut ahead_tiles = PerClass::splat(0u32);
         let mut held_ahead: PerClass<[Vec<AheadKey>; 2]> = PerClass::default();
@@ -1621,7 +1621,7 @@ impl Arena {
             let c = self.class(s);
             let at = level_index(self.level(s));
             protected[c] = protected[c].plus(self.protection_bytes(s));
-            firm = firm.plus(self.firm_bytes(s));
+            firm[c] = firm[c].plus(self.firm_bytes(s));
             if let Some(b) = self.ahead_of(s) {
                 ahead[c] = ahead[c].plus(b);
                 ahead_tiles[c] += 1;
@@ -1844,13 +1844,15 @@ impl Arena {
     /// Recounts `s` in the firm decoded bytes after a change of what it
     /// holds or of whether it is wanted; `before` is its count before.
     fn refirm(&mut self, s: Slot, before: Bytes) {
-        let after = self.firm_bytes(s);
-        self.firm = self.firm.minus(before).plus(after);
+        let (c, after) = (self.class(s), self.firm_bytes(s));
+        self.firm[c] = self.firm[c].minus(before).plus(after);
     }
 
-    /// The decoded bytes that give way to nothing a preload brings
-    /// (`firm_bytes`), summed: what a preload's copy must fit beside.
-    pub fn firm_decoded(&self) -> Bytes {
+    /// By class, the decoded bytes that give way to nothing a preload
+    /// brings (`firm_bytes`), summed: what a preload's copy must fit
+    /// beside in the decoded tier, and what is on its way to the GPU or
+    /// waits for its place there.
+    pub fn firm_decoded(&self) -> PerClass<Bytes> {
         self.firm
     }
 
@@ -2408,8 +2410,8 @@ impl Arena {
 
     fn drop_cpu(&mut self, s: Slot, l: &mut Ledger) -> Option<CpuCopy> {
         let c = self.cpu(s)?;
-        let firm = self.firm_bytes(s);
-        self.firm = self.firm.minus(firm);
+        let (class, firm) = (self.class(s), self.firm_bytes(s));
+        self.firm[class] = self.firm[class].minus(firm);
         if let Some(x) = &mut self.cpu_extra {
             x.remove(&s.0);
         }

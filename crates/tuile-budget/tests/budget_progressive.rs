@@ -24,8 +24,8 @@ use budget_common::*;
 use proptest::prelude::*;
 use tuile_budget::score::Side;
 use tuile_budget::{
-    BudgetConfig, Bytes, Class, Decisions, Micros, NeedSet, PoseWants, ResourceId, TileId, UseKind,
-    CERTAIN,
+    BudgetConfig, Bytes, Class, Decisions, Micros, NeedSet, PoseWants, ResourceId, TileId, Urgency,
+    UseKind, CERTAIN,
 };
 
 /// The pinned floor of these tests: levels `0..=2`, as the viewer's; level
@@ -501,6 +501,150 @@ fn a_still_view_fetches_no_preload_twice() {
         again, 0,
         "{again} fetches of what was fetched before, in 400 still steps (the most: {worst:?})"
     );
+}
+
+/// A preload's place is on the GPU as much as in the decoded tier. A view
+/// whose own copies, decoded, are more than the decoded tier holds — two
+/// eyes on a phone's memory — leaves no room there beside the room it works
+/// in, while the GPU has room for every tile its poses name: they start,
+/// land on the GPU, and each is fetched once. Every copy passes through the
+/// decoded tier on its way, a mesh a frame here: no more are fetched at
+/// once than the tier holds. Red when a preload's start asks for a place in
+/// the decoded tier alone — nothing ahead of such a view is ever fetched,
+/// and the ground a gesture uncovers is covered from the floor — and red
+/// when it counts the GPU's room alone: the copies that wait their frame
+/// are more than the tier holds, released, and fetched again.
+#[test]
+fn a_view_larger_than_the_decoded_tier_preloads_into_the_gpus_room() {
+    let tier = Bytes(MESH.0 * 2);
+    let mut c = config(Bytes::mib(512));
+    c.decoded_target = tier;
+    c.upload_bytes_per_frame = MESH;
+    let mut r = Rig::new(c);
+    let need = View::at(0.5531, 0.4412, 13).need(4);
+    let mut starts: std::collections::BTreeMap<ResourceId, u32> = Default::default();
+    let mut view = 0;
+    for _ in 0..600 {
+        let d = r.step(&need);
+        for s in &d.start {
+            *starts.entry(s.resource).or_default() += 1;
+        }
+        view = Class::ALL.iter().map(|c| d.stats.protected[*c].0).sum();
+        r.complete(&d);
+    }
+    assert!(
+        view > tier.0,
+        "the view's {view} bytes fit the decoded tier: the test proves nothing"
+    );
+    for (id, _) in &need.candidates {
+        assert!(gpu(&r, *id), "{id:?} was never preloaded");
+    }
+    let again: u32 = starts.values().map(|n| n - 1).sum();
+    let worst = starts.iter().max_by_key(|(_, n)| **n);
+    assert_eq!(
+        again, 0,
+        "{again} fetches of what was fetched before (the most: {worst:?})"
+    );
+}
+
+/// The preloads whose copy waits decoded for a place on the GPU: wanted
+/// ahead of the view, neither there nor on their way.
+fn waiting_preloads(r: &Rig) -> Vec<ResourceId> {
+    r.b.snapshot()
+        .resources
+        .iter()
+        .filter(|x| x.cpu.is_some() && x.gpu.is_none() && x.transit.is_none())
+        .map(|x| x.id)
+        .filter(|id| r.b.resource(*id).and_then(|v| v.urgency) == Some(Urgency::Candidate))
+        .collect()
+}
+
+/// Holds `need` for 400 steps, every load and upload completed, and checks
+/// that what is fetched ahead of the view has its place when it lands: the
+/// view leaves no room in the decoded tier beside the room it works in, so
+/// no preload's copy waits there for a place the GPU does not have.
+/// Returns how many of the candidates are held on the GPU.
+fn hold_and_check_no_preload_waits(r: &mut Rig, need: &NeedSet) -> usize {
+    let tier = r.b.config().decoded_target;
+    let (mut preloads, mut view) = (0, 0);
+    for _ in 0..400 {
+        let d = r.step(need);
+        preloads += d.scores.iter().filter(|e| e.side == Side::Preload).count();
+        view = Class::ALL.iter().map(|c| d.stats.protected[*c].0).sum();
+        r.complete(&d);
+    }
+    assert!(
+        preloads > 0,
+        "nothing was preloaded: the test proves nothing"
+    );
+    assert!(
+        view >= tier.0,
+        "the decoded tier has room beside the view's {view} bytes: the test proves nothing"
+    );
+    let waiting = waiting_preloads(r);
+    assert!(
+        waiting.is_empty(),
+        "{} preloads wait decoded for a place on the GPU: {waiting:?}",
+        waiting.len()
+    );
+    need.candidates.iter().filter(|(t, _)| gpu(r, *t)).count()
+}
+
+/// What is fetched ahead of the view has its place when it lands. A GPU
+/// with room for a few tiles ahead of a view that leaves none in the
+/// decoded tier: what there is room for is fetched and held there, and no
+/// copy of anything more waits decoded for a place that is taken. Red when
+/// the room on the GPU is counted without what is held ahead there
+/// already, without the copies on their way, or without what the present
+/// need has pending: more is fetched for the same room, and waits in the
+/// room the view works in.
+#[test]
+fn no_preload_waits_decoded_for_room_the_gpu_does_not_have() {
+    let mut r = Rig::new(config(Bytes::mib(16)));
+    let need = View::at(0.3141, 0.2718, 12).need(4);
+    let ahead = hold_and_check_no_preload_waits(&mut r, &need);
+    assert!(ahead > 0, "the GPU had no room ahead of the view");
+}
+
+/// What the camera's reach alone keeps on the GPU holds its room: no
+/// preload takes its place (`claim`), so none is fetched for it. The view
+/// was a few tiles away, and its tiles are still within reach: they stay,
+/// and the poses' candidates are fetched into what they leave. Red when
+/// the room is counted without them: a preload is fetched for each, and
+/// waits decoded behind copies it cannot take the place of.
+#[test]
+fn what_the_reach_keeps_on_the_gpu_is_no_room_for_a_preload() {
+    let mut r = Rig::new(config(Bytes::mib(20)));
+    let past = View::at(0.3141, 0.2718, 12);
+    settle(&mut r, &past.need(0), 200);
+    r.reach = past.drawn().into_iter().collect();
+    let over = 12.0 / f64::from(1u32 << past.n);
+    let need = View::at(past.fx + over, past.fy, past.n).need(4);
+    hold_and_check_no_preload_waits(&mut r, &need);
+    let kept = past.drawn().iter().filter(|t| gpu(&r, **t)).count();
+    assert_eq!(
+        kept,
+        past.drawn().len(),
+        "the reach did not keep the past view's tiles: the test proves nothing"
+    );
+}
+
+/// The pool's members share its room: a class far under its own ceiling
+/// has no room ahead of the view once the others hold the pool's. A view
+/// wearing imagery, its drapes taking the room the meshes leave: the
+/// poses' meshes are fetched into what the pool has left, not into what
+/// their class alone could hold. Red when a preload's start reads its
+/// class's ceiling alone.
+#[test]
+fn a_preload_starts_into_the_room_the_pool_leaves_its_class() {
+    let mut r = Rig::new(config(Bytes::mib(20)));
+    let v = View::at(0.3141, 0.2718, 12);
+    let mut need = v.need(4);
+    for (t, n) in &mut need.drawn {
+        *n = draped(*t, v.n);
+    }
+    let ahead = hold_and_check_no_preload_waits(&mut r, &need);
+    assert!(ahead > 0, "the pool had no room ahead of the view");
 }
 
 /// A grazing view: tiles near the eye at level 13, the far ground towards

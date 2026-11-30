@@ -363,22 +363,33 @@ impl Budget {
         eff.env_slots = PerClass::from_fn(|c| waiting[c].min(eff.quota[c]));
     }
 
-    /// The decoded tier as a preload's copy finds it ([`EnvUse`]), with
-    /// `reserve` bytes kept for the present need: what the tier releases
-    /// for none (`Arena::firm_decoded`: what is on its way to the GPU, what
-    /// is wanted and nowhere else), the copies the preloads being loaded
-    /// will bring (counted by `envelope_step`), and the room the view works
-    /// in.
-    fn envelope_use(&self, reserve: Bytes) -> EnvUse {
-        let loading = Class::ALL.iter().fold(Bytes::ZERO, |a, c| {
-            let copy = self.ahead_size(*c).1;
-            a.plus(Bytes(
-                copy.0.saturating_mul(u64::from(self.preloads_loading[*c])),
-            ))
+    /// The places a preload's copy finds this step ([`EnvUse`]). In the
+    /// decoded tier: what it releases for none (`Arena::firm_decoded`: what
+    /// is on its way to the GPU, what is wanted and nowhere else), the
+    /// copies the preloads being loaded will bring (counted by
+    /// `envelope_step`), and the room the view works in, the present
+    /// need's reserve if it is larger. On the GPU: the room ahead of the
+    /// view (`gpu_room_ahead`) that nothing has taken — what the reach
+    /// alone keeps there, what is held ahead already, what the present
+    /// need has pending (E1), and those same copies fetched and not there
+    /// yet, at the size they hold there.
+    fn envelope_use(&self, eff: &Eff) -> EnvUse {
+        let a = &self.arena;
+        let (kept, ahead, firm) = (a.kept_in_reach(), a.ahead().0, a.firm_decoded());
+        let loading =
+            |c: Class, one: Bytes| Bytes(one.0.saturating_mul(u64::from(self.preloads_loading[c])));
+        let decoded = Class::ALL.iter().fold(Bytes::ZERO, |x, c| {
+            x.plus(firm[*c]).plus(loading(*c, self.ahead_size(*c).1))
+        });
+        let taken = PerClass::from_fn(|c| {
+            let (gpu, copy) = self.ahead_size(c);
+            let fetched = loading(c, gpu).plus(firm[c].scaled(gpu.0, copy.0.max(1)));
+            kept[c].plus(ahead[c]).plus(eff.env[c]).plus(fetched)
         });
         EnvUse {
-            decoded: self.arena.firm_decoded().plus(loading),
-            working: self.view_decoded().max(reserve),
+            decoded,
+            working: self.view_decoded().max(eff.env_decoded),
+            gpu: self.gpu_room_ahead(eff, taken),
         }
     }
 
@@ -521,23 +532,22 @@ impl Budget {
         let r = &key.resource;
         let class = self.class_of(*r, w.class);
         let preload = is_preload(w.urgency, *r);
-        // What the decoded tier will hold of it.
-        let copy = self.ahead_size(class).1;
+        // What the GPU and the decoded tier will hold of it.
+        let size = self.ahead_size(class);
         if preload && !eff.batch {
             // A preload starts only into a place that keeps it, and
-            // into the slots the present need leaves. Its place is the
-            // decoded tier: from there its delivery takes it to the GPU
-            // when there is room or a weaker preload to take the place
-            // of, and leaves it waiting, decoded, when there is not
-            // (`deliver_ahead`). With no room for its copy it is not fetched:
-            // it would be decoded, refused, released and read again,
-            // every step for as long as the view stands. It keeps its
-            // place in its lane, and the room is measured again at the
-            // next step.
-            let room = run
-                .env
-                .get_or_insert_with(|| self.envelope_use(eff.env_decoded));
-            if !room.admits(eff.decoded, copy) {
+            // into the slots the present need leaves. Its place is on the
+            // GPU, while there is room there ahead of the view for it and
+            // for the copies on their way, or in the decoded tier: from
+            // there its delivery takes it to the GPU when there is room
+            // or a weaker preload to take the place of, and leaves it
+            // waiting, decoded, when there is not (`deliver_ahead`). With
+            // no place for its copy it is not fetched: it would be decoded,
+            // refused, released and read again, every step for as long as
+            // the view stands. It keeps its place in its lane, and the
+            // places are measured again at the next step.
+            let room = run.env.get_or_insert_with(|| self.envelope_use(eff));
+            if !room.admits(eff.decoded, class, size) {
                 if key.tier == Tier::Stored {
                     run.skipped_stored += 1;
                 }
@@ -722,7 +732,7 @@ impl Budget {
         }
         if preload {
             if let Some(u) = run.env.as_mut() {
-                u.take(copy);
+                u.take(class, size);
             }
         }
         d.start.push(Start {

@@ -170,21 +170,82 @@ struct EnvUse {
     /// copies (`Budget::view_decoded`), or the present need's reserve if it
     /// is larger.
     working: Bytes,
+    /// The room on the GPU ahead of the view that nothing has taken
+    /// (`Budget::gpu_room_ahead`): not what the reach alone keeps there,
+    /// not what is held ahead already, not what the present need has
+    /// pending (E1), not the copies fetched that are not there yet.
+    gpu: AheadRoom,
 }
 
 impl EnvUse {
-    /// Whether one more preload's decoded copy of `bytes` has a place to
-    /// stay in a decoded tier of `tier` bytes: the tier, less the room the
-    /// view works in. On the GPU if its delivery finds room there or a
-    /// weaker preload to take the place of (`make_room`), decoded in memory
-    /// otherwise — a preload is fetched only into a place that keeps it.
-    fn admits(&self, tier: Bytes, bytes: Bytes) -> bool {
-        super::regulator::fits(self.decoded, bytes, tier, self.working)
+    /// Whether one more preload of `class` has a place that keeps it — a
+    /// preload is fetched only into one — its copy holding `size` on the
+    /// GPU and decoded: on the GPU, while there is room there ahead of
+    /// the view, or decoded in memory, in a tier of `tier` bytes less the
+    /// room the view works in. The two places are those the list of what
+    /// a gesture may uncover is cut to (`Budget::reach_room_now`): what
+    /// is listed starts, on a device whose view alone fills the decoded
+    /// tier as on any other. Whatever the GPU's room, every copy passes
+    /// through the decoded tier on its way there: no more are fetched
+    /// than the tier holds at once.
+    fn admits(&self, tier: Bytes, class: Class, size: (Bytes, Bytes)) -> bool {
+        let (gpu, copy) = size;
+        let fits = |reserve| super::regulator::fits(self.decoded, copy, tier, reserve);
+        fits(self.working) || (fits(Bytes::ZERO) && self.gpu.fits(class, gpu))
     }
 
-    /// Counts a preload whose decoded copy holds `bytes` started.
-    fn take(&mut self, bytes: Bytes) {
-        self.decoded = self.decoded.plus(bytes);
+    /// Counts a preload of `class` started, its copy holding `size` on the
+    /// GPU and decoded.
+    fn take(&mut self, class: Class, size: (Bytes, Bytes)) {
+        self.gpu.take(class, size.0);
+        self.decoded = self.decoded.plus(size.1);
+    }
+}
+
+/// The room on the GPU ahead of the view (`Budget::gpu_room_ahead`): each
+/// class's under its own ceiling, and the pool's, which its members share.
+#[derive(Clone, Copy)]
+pub(super) struct AheadRoom {
+    class: PerClass<Bytes>,
+    /// The pool's members, and the room they share.
+    pool: Option<(PerClass<bool>, Bytes)>,
+}
+
+impl AheadRoom {
+    /// Whether `bytes` more of `class` fit.
+    fn fits(&self, class: Class, bytes: Bytes) -> bool {
+        let shared = match self.pool {
+            Some((members, room)) if members[class] => room,
+            _ => Bytes::MAX,
+        };
+        bytes <= self.class[class].min(shared)
+    }
+
+    /// Takes `bytes` of `class`.
+    fn take(&mut self, class: Class, bytes: Bytes) {
+        self.class[class] = self.class[class].minus(bytes);
+        if let Some((members, room)) = &mut self.pool {
+            if members[class] {
+                *room = room.minus(bytes);
+            }
+        }
+    }
+
+    /// How many tiles fit, a tile holding `size(class)` bytes of each of
+    /// `classes`.
+    fn tiles(&self, classes: &[Class], size: impl Fn(Class) -> u64) -> u64 {
+        let mut tiles = u64::MAX;
+        let mut tile = 0u64;
+        for &c in classes {
+            tiles = tiles.min(self.class[c].0 / size(c).max(1));
+            tile = tile.saturating_add(size(c));
+        }
+        match self.pool {
+            Some((members, room)) if classes.iter().any(|c| members[*c]) => {
+                tiles.min(room.0 / tile.max(1))
+            }
+            _ => tiles,
+        }
     }
 }
 
