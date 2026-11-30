@@ -15,12 +15,29 @@ set -euo pipefail
 
 OUT="${1:-terminal-captures}"
 mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
 export CARGO_PROFILE_RELEASE_LTO=off
-cargo build --release -p tuile-heightfield-serve -p tuile-wgpu-viewer --example terminal
-cargo build --release -p tuile-terminal --example pty_session --example encode_bench
-BIN=target/release
+# Where cargo put each executable, from its own messages: the target
+# directory and the target triple are the environment's (the builder sets them).
+EXECUTABLES="$OUT/executables.txt"
+built() {
+    cargo build --release --message-format=json-render-diagnostics "$@" |
+        grep -o '"executable":"[^"]*"' | cut -d'"' -f4 >> "$EXECUTABLES"
+}
+executable() {
+    grep -E "/$1\$" "$EXECUTABLES" | tail -n 1
+}
+: > "$EXECUTABLES"
+built -p tuile-wgpu-viewer --example terminal
+built -p tuile-heightfield-serve --bin tuile-heightfield-serve
+built -p tuile-terminal --example pty_session --example encode_bench
+SERVE=$(executable tuile-heightfield-serve)
+TERMINAL=$(executable terminal)
+PTY_SESSION=$(executable pty_session)
+ENCODE_BENCH=$(executable encode_bench)
+echo "executables: $SERVE $TERMINAL $PTY_SESSION $ENCODE_BENCH"
 
-"$BIN/tuile-heightfield-serve" > "$OUT/serve.log" 2>&1 &
+"$SERVE" > "$OUT/serve.log" 2>&1 &
 SERVER=$!
 trap 'kill "$SERVER" 2>/dev/null || true' EXIT
 for _ in $(seq 150); do
@@ -42,12 +59,12 @@ for size in 80x24 200x60; do
         mode="${run%%:*}"
         answer="${run##*:}"
         name="$mode-$size"
-        "$BIN/examples/pty_session" --bin "$BIN/examples/terminal" --out "$OUT" \
+        "$PTY_SESSION" --bin "$TERMINAL" --out "$OUT" \
             --name "$name" --answer "$answer" --cols "$cols" --rows "$rows" --cell 8x16 \
             -- "${VIEW[@]}" || echo "pty_session $name failed: $?"
         rm -rf "$OUT/dump-$name"
     done
 done
 
-"$BIN/examples/encode_bench" "$OUT/engine-apc-200x60-start.png" > "$OUT/bench.txt" || true
+"$ENCODE_BENCH" "$OUT/engine-apc-200x60-start.png" > "$OUT/bench.txt" || true
 ls -la "$OUT"

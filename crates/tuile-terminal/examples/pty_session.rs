@@ -224,6 +224,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pixel_height: (u32::from(args.rows) * args.cell.1) as u16,
     })?;
     let mut command = CommandBuilder::new(&args.bin);
+    // A pty's child starts in the home directory unless told otherwise; the
+    // relative paths it is given are this process's.
+    command.cwd(std::env::current_dir()?);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.args(["--dump-frames".into(), dump.display().to_string()]);
