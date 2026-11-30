@@ -100,11 +100,8 @@ jobs:
             echo
             echo "Download the viewer for your device, then follow [Try tuile]($guide): your own Cesium ion token, one config file, opened in the app."
             echo
-            echo "- **macOS** (Apple silicon and Intel): \`Tuile-$VERSION-macos-universal.dmg\` below."
+            # macOS dmg and iOS TestFlight lines are left out while the `macos` and `ios` jobs are disabled.
             echo "- **Android** (arm64): \`Tuile-$VERSION-android-arm64.apk\` below, installed by sideloading — see the guide."
-            if [[ -n "$TESTFLIGHT_PUBLIC_LINK" ]]; then
-              echo "- **iOS**: through TestFlight, [$TESTFLIGHT_PUBLIC_LINK]($TESTFLIGHT_PUBLIC_LINK). A new version appears there once Apple's beta review has passed."
-            fi
             echo
           } >notes.md
           args=(--draft --verify-tag --title "tuile $VERSION" --notes-file notes.md --generate-notes)
@@ -112,9 +109,15 @@ jobs:
           gh release create "$tag" "${args[@]}"
 
   macos:
+    # DISABLED: GitHub-hosted macOS runners are not available to this
+    # repository (the account's hosted-runner billing is locked) and there is
+    # no self-hosted macOS runner. To re-enable: give this job a macOS runner
+    # (`macos-15`, or a self-hosted one), delete the `if: false` line below,
+    # restore the dmg in the `publish` job's wanted assets and in the release
+    # notes, and put `macos` back in `publish`'s `needs`.
+    if: false
     # After the draft release exists (on a tag); on a dry run there is none.
     needs: [meta, release]
-    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.release.result != 'failure' }}
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -190,6 +193,10 @@ jobs:
       contents: write
 
   ios:
+    # DISABLED: same reason as `macos` above (no macOS runner for this
+    # repository). To re-enable: give this job a macOS runner and delete the
+    # `if: false` line below; nothing else waits for it.
+    if: false
     needs: meta
     runs-on: macos-15
     timeout-minutes: 90
@@ -318,7 +325,12 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           [[ -n "$TUILE_CATALOG_URL" ]] || unset TUILE_CATALOG_URL
           scripts/release/android.sh
+      # The file attached to the release is the deliverable on a tag; the
+      # artefact only serves dry runs. The repository's artefact storage quota
+      # is exhausted, and a refused upload must not fail the job (continue-on-error
+      # keeps the attempt, and the failure shows as an annotation only).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
         with:
           name: android
           path: |
@@ -363,7 +375,7 @@ jobs:
   # The release goes public once its downloads are on it. iOS is not waited
   # for: TestFlight is reached by its own link.
   publish:
-    needs: [meta, release, macos, android]
+    needs: [meta, release, android]
     if: ${{ !cancelled() && needs.meta.outputs.publish == 'yes' && needs.release.result == 'success' }}
     runs-on: tuile-linux
     permissions:
@@ -380,7 +392,8 @@ jobs:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           assets="$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
-          for want in "Tuile-$VERSION-macos-universal.dmg" "Tuile-$VERSION-android-arm64.apk"; do
+          # The macOS dmg is not wanted while the `macos` job is disabled.
+          for want in "Tuile-$VERSION-android-arm64.apk"; do
             if ! grep -qx "$want" <<<"$assets"; then
               echo "::warning::$want is not on the release: it stays a draft (publish it by hand once it is complete)"
               exit 0
