@@ -8,6 +8,9 @@
 // `types::sat_u32`).
 #![deny(clippy::iter_over_hash_type)]
 #![deny(clippy::cast_possible_truncation)]
+// Readability guard: a function past clippy's default cognitive complexity
+// is cut into named parts, not grown.
+#![warn(clippy::cognitive_complexity)]
 
 pub mod blocked;
 mod claim;
