@@ -10,7 +10,7 @@
 //! it, or drawn descendants partition it. A run with a hole once the floor
 //! is in scores `J = ∞`.
 
-use tuile_budget::{Decisions, Micros, Specification, TileId};
+use tuile_budget::{Decisions, LoadKind, Micros, Specification, TileId};
 use tuile_camera::predict::{MotionModel, PredictConfig};
 
 use crate::catalogue::{profile, Device, Network, Scenario, REST_SECONDS};
@@ -608,7 +608,7 @@ fn score(
                 let preload = sim
                     .budget
                     .resource(s.resource)
-                    .is_some_and(|v| tuile_budget::stats::prefetch_index(v.urgency) == 1);
+                    .is_some_and(|v| LoadKind::of(v.urgency) == LoadKind::Prefetch);
                 if s.source == tuile_budget::Source::Network && preload && waits[s.class] > 0 {
                     m.preload_starts_over_needed += 1;
                 }

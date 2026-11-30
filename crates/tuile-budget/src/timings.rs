@@ -32,7 +32,7 @@ use hashbrown::HashMap;
 
 use crate::decisions::Decisions;
 use crate::observe::BudgetEvent;
-use crate::stats::{level_index, LATENCY_BUCKETS, LEVELS};
+use crate::stats::{level_index, LoadKind, LATENCY_BUCKETS, LEVELS};
 use crate::tier::Source;
 use crate::types::{Class, Generation, Micros, PerClass, ResourceId};
 
@@ -62,10 +62,10 @@ pub struct QueueWait {
 pub struct Timings {
     /// The loads the step started, with their wait in the queue.
     pub queue_waits: Vec<QueueWait>,
-    /// Resources first ranked for a load this step, by kind (`0` need,
-    /// `1` prefetch, [`crate::stats::prefetch_index`]) and class. A
-    /// preload that becomes the need counts again, as a need.
-    pub arrivals: [PerClass<u32>; 2],
+    /// Resources first ranked for a load this step, by kind
+    /// ([`LoadKind`]) and class. A preload that becomes the need counts
+    /// again, as a need.
+    pub arrivals: [PerClass<u32>; LoadKind::COUNT],
 }
 
 impl Timings {
@@ -113,7 +113,7 @@ impl QueueClock {
             Some(e) => {
                 if need && e.need_since == NO_NEED {
                     e.need_since = now.0;
-                    self.arrivals[0][class] += 1;
+                    self.arrivals[LoadKind::Need.index()][class] += 1;
                 }
             }
             None => {
@@ -124,7 +124,7 @@ impl QueueClock {
                         need_since: if need { now.0 } else { NO_NEED },
                     },
                 );
-                self.arrivals[usize::from(!need)][class] += 1;
+                self.arrivals[LoadKind::needed(need).index()][class] += 1;
             }
         }
     }
@@ -200,10 +200,10 @@ pub struct TimingTotals {
     /// by the kind the load started as.
     pub upload: ByClassLevel,
     /// `load_arrivals_total{class,kind}`.
-    pub arrivals: [PerClass<u64>; 2],
+    pub arrivals: [PerClass<u64>; LoadKind::COUNT],
     /// `load_aborted_total{class,kind}`: loads started and cancelled or
     /// failed before they landed.
-    pub aborted: [PerClass<u64>; 2],
+    pub aborted: [PerClass<u64>; LoadKind::COUNT],
     /// `need_arrivals_peak_per_s{class}`: the most need arrivals in one
     /// second (tumbling) since the last publish.
     pub need_arrivals_peak: PerClass<u32>,
@@ -291,7 +291,7 @@ impl TimingTracker {
                 BudgetEvent::Failed(r, g, _) => {
                     if let Some(o) = self.open.get(&r) {
                         if o.gen == g && matches!(o.stage, Stage::Loading { .. }) {
-                            totals.aborted[usize::from(!o.need)][o.class] += 1;
+                            totals.aborted[LoadKind::needed(o.need).index()][o.class] += 1;
                             self.open.remove(&r);
                         }
                     }
@@ -307,7 +307,7 @@ impl TimingTracker {
         for (r, g) in &d.cancel {
             if let Some(o) = self.open.get(r) {
                 if o.gen == *g && matches!(o.stage, Stage::Loading { .. }) {
-                    totals.aborted[usize::from(!o.need)][o.class] += 1;
+                    totals.aborted[LoadKind::needed(o.need).index()][o.class] += 1;
                     self.open.remove(r);
                 }
             }
@@ -346,7 +346,7 @@ impl TimingTracker {
             });
         }
         // Arrivals.
-        for k in 0..2 {
+        for k in LoadKind::ALL.map(LoadKind::index) {
             for c in Class::ALL {
                 totals.arrivals[k][c] += u64::from(d.timings.arrivals[k][c]);
             }
@@ -360,13 +360,14 @@ impl TimingTracker {
             self.in_window = PerClass::splat(0);
         }
         for c in Class::ALL {
-            self.in_window[c] += d.timings.arrivals[0][c];
+            self.in_window[c] += d.timings.arrivals[LoadKind::Need.index()][c];
         }
         // Little's `L`: the need ranked or in flight, now.
         let l = &d.stats.levels;
+        let need = LoadKind::Need.index();
         for c in Class::ALL {
             let n: u32 = (0..LEVELS)
-                .map(|i| l.queued[c][i][0].saturating_add(l.in_flight[c][i][0]))
+                .map(|i| l.queued[c][i][need].saturating_add(l.in_flight[c][i][need]))
                 .fold(0, u32::saturating_add);
             totals.need_in_system_peak[c] = totals.need_in_system_peak[c].max(n);
         }
@@ -398,7 +399,7 @@ mod tests {
         let mut t = Timings::default();
         c.drain(&mut t);
         assert_eq!(
-            t.arrivals[0][Class::TerrainMesh],
+            t.arrivals[LoadKind::Need.index()][Class::TerrainMesh],
             2,
             "twice, not three times"
         );
@@ -420,8 +421,11 @@ mod tests {
         c.ranked(Micros(800), r, Class::TerrainMesh, true);
         let mut t = Timings::default();
         c.drain(&mut t);
-        assert_eq!(t.arrivals[1][Class::TerrainMesh], 1);
-        assert_eq!(t.arrivals[0][Class::TerrainMesh], 1);
+        assert_eq!(
+            t.arrivals[LoadKind::Prefetch.index()][Class::TerrainMesh],
+            1
+        );
+        assert_eq!(t.arrivals[LoadKind::Need.index()][Class::TerrainMesh], 1);
         assert_eq!(c.started(Micros(1_000), &r, true), Some(Micros(200)));
     }
 }

@@ -76,8 +76,8 @@ pub use spec::{
     Speculation, Term,
 };
 pub use stats::{
-    layer_index, level_index, prefetch_index, BudgetStats, CancelReason, Deficit, EvictReason,
-    KeptMap, LayerStats, LevelStats, Pass, LAYERS, LEVELS,
+    layer_index, level_index, BudgetStats, CancelReason, Deficit, EvictReason, KeptMap, LayerStats,
+    LevelStats, LoadKind, Pass, Recycled, LAYERS, LEVELS,
 };
 pub use tier::{NoStore, Presence, PresenceOracle, Source, Tier};
 pub use tiers::{ByLevel, DiskTiers};

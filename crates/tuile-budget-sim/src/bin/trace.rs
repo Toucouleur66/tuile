@@ -23,7 +23,7 @@
 //! One line a window. Counts are the window's worst step unless said
 //! otherwise; `need/pre` reads the present need, then the preloads.
 
-use tuile_budget::stats::{KeptMap, Pass};
+use tuile_budget::stats::{KeptMap, LoadKind, Pass};
 use tuile_budget::{
     Budget, BudgetStats, Class, Decisions, ResourceId, ResourceState, Source, Urgency,
     BLOCKED_LABELS,
@@ -569,7 +569,7 @@ fn main() {
                     // rank kept: nothing in transit is a job, so none has a
                     // rank.
                     let k = match sim.budget.want_urgency(v.id) {
-                        Some(u) if tuile_budget::stats::prefetch_index(Some(u)) == 0 => 0,
+                        Some(u) if LoadKind::of(Some(u)) == LoadKind::Need => 0,
                         Some(_) => 1,
                         None => 2,
                     };

@@ -64,9 +64,7 @@ use super::need_state::{TileNeed, WantedImagery};
 use super::priority::{PriorityKey, Quantised, Urgency};
 use super::sorted::SortedMap;
 use super::state::{Arena, EvictKey, Held, Mark, Rank, Scope, Slot};
-use super::stats::{
-    level_index, prefetch_index, BudgetStats, KeptMap, Pass, Upkeep, LATENCY_BUCKETS,
-};
+use super::stats::{level_index, BudgetStats, KeptMap, LoadKind, Pass, Upkeep, LATENCY_BUCKETS};
 use super::tier::Tier;
 use super::types::{
     sat_u32, Bytes, Class, Failure, LayerId, Micros, PerClass, Policy, Pressure, ResourceId,
@@ -953,7 +951,7 @@ impl Budget {
         // what this step starts of them leaves the count (`start_ahead`).
         for c in Class::ALL {
             for (l, n) in self.down.ahead_queued()[c].iter().enumerate() {
-                st.levels.queued[c][l][prefetch_index(Some(Urgency::Candidate))] += n;
+                st.levels.queued[c][l][LoadKind::Prefetch.index()] += n;
             }
         }
         self.start(
@@ -975,8 +973,8 @@ impl Budget {
                 .find(k.resource)
                 .is_some_and(|s| self.arena.loading(s));
             if *job == Job::Load && !loading {
-                st.levels.queued[w.class][level_index(w.level)][prefetch_index(Some(w.urgency))] +=
-                    1;
+                st.levels.queued[w.class][level_index(w.level)]
+                    [LoadKind::of(Some(w.urgency)).index()] += 1;
             }
         }
 
@@ -1337,7 +1335,10 @@ mod tests {
         let d = step(&mut b, &both);
         assert!(d.evict.contains(&ResourceId::Mesh(r)), "{d:?}");
         assert!(d.evict.contains(&ResourceId::Mesh(v)), "{d:?}");
-        assert_eq!(d.stats.recycled[t3d][1], 2);
+        assert_eq!(
+            d.stats.recycled[t3d][crate::stats::Recycled::Gpu.index()],
+            2
+        );
         load(&mut b, &d, r, 1);
         load(&mut b, &d, r1, 1);
         // Both delivered, `r` fresh: no stale copy of it left to be on its

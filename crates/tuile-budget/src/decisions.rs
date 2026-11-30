@@ -32,18 +32,19 @@ pub struct Start {
     pub source: Source,
 }
 
-/// How a drawn mesh is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Role {
-    /// A wanted tile, drawable: drawn as itself.
-    Exact,
-    /// A finer tile kept on screen because the coarser tile wanted in its
-    /// place is not drawable yet (zoom-out: the children stop being drawn only
-    /// when the parent is drawable).
-    Held,
-    /// A coarser ancestor standing in, under the fallback pass: it fills only
-    /// what no `Exact` or `Held` mesh covers.
-    Fallback,
+crate::labelled::labelled! {
+    /// How a drawn mesh is drawn.
+    pub enum Role {
+        /// A wanted tile, drawable: drawn as itself.
+        Exact => "exact",
+        /// A finer tile kept on screen because the coarser tile wanted in its
+        /// place is not drawable yet (zoom-out: the children stop being drawn only
+        /// when the parent is drawable).
+        Held => "held",
+        /// A coarser ancestor standing in, under the fallback pass: it fills only
+        /// what no `Exact` or `Held` mesh covers.
+        Fallback => "fallback",
+    }
 }
 
 /// A drape a drawn mesh wears, for one layer.

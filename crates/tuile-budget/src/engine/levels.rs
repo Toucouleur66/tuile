@@ -11,7 +11,7 @@ use crate::need::Membership;
 use crate::need_state::TileNeed;
 use crate::sorted::SortedMap;
 use crate::state::Load;
-use crate::stats::{layer_index, level_index, prefetch_index, BudgetStats};
+use crate::stats::{layer_index, level_index, BudgetStats, LoadKind};
 use crate::tier::Source;
 use crate::types::{Class, Micros, PerClass, ResourceId, TileId};
 use crate::Budget;
@@ -79,11 +79,11 @@ impl Budget {
                 let want = wants.get(&a.id(s));
                 let refresh = a.stale_gpu(s, self.epoch(a.id(s), a.class(s)));
                 let kind = if refresh {
-                    1
+                    LoadKind::Prefetch
                 } else {
-                    prefetch_index(want.map(|w| w.urgency))
+                    LoadKind::of(want.map(|w| w.urgency))
                 };
-                l.in_flight[a.class(s)][level_index(a.level(s))][kind] += 1;
+                l.in_flight[a.class(s)][level_index(a.level(s))][kind.index()] += 1;
                 if let Some(x) = a.id(s).layer() {
                     y.in_flight[layer_index(x)] += 1;
                 }

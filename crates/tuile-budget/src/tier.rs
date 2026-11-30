@@ -64,11 +64,12 @@ impl PresenceOracle for NoStore {
     }
 }
 
-/// Where a started load reads from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Source {
-    /// A local store, under the local-read quota.
-    Local,
-    /// The network, under the class's network quota.
-    Network,
+crate::labelled::labelled! {
+    /// Where a started load reads from.
+    pub enum Source {
+        /// A local store, under the local-read quota.
+        Local => "local",
+        /// The network, under the class's network quota.
+        Network => "network",
+    }
 }

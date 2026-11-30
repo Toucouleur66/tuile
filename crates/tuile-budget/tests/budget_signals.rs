@@ -941,7 +941,11 @@ fn the_violations_signal_names_the_invariant_broken() {
 /// every label of every series takes its value from its closed set.
 #[test]
 fn labels_stay_within_their_closed_sets() {
-    use tuile_budget::observe::labels;
+    use tuile_budget::observe::labels::{
+        self, CopyState, CopyTier, DeficitKind, Evicted, Flap, LayerLoad, LevelEvent, LevelState,
+        SpecSource, SwapKind, UploadLane,
+    };
+    use tuile_budget::{CancelReason, Failure, LoadKind, Role, Source};
     let mut m = Metered::new(floored());
     let root = t(0, 0, 0);
     for k in 0..200u64 {
@@ -963,47 +967,35 @@ fn labels_stay_within_their_closed_sets() {
     let allowed = |key: &str, value: &str| -> bool {
         let set: Vec<&str> = match key {
             "class" => classes.clone(),
-            "state" => labels::STATE
-                .iter()
-                .chain(&labels::LEVEL_STATE)
-                .copied()
-                .collect(),
-            "tier" => labels::TIER
-                .iter()
-                .chain(&labels::RESTORE_TIER)
-                .copied()
-                .collect(),
+            "state" => [&CopyState::labels()[..], &LevelState::labels()[..]].concat(),
+            "tier" => [&CopyTier::labels()[..], &labels::RESTORE_TIER[..]].concat(),
             "layer" => labels::LAYER.to_vec(),
-            "source" => labels::SOURCE
-                .iter()
-                .chain(&labels::SPEC_SOURCE)
-                .copied()
-                .collect(),
+            "source" => [&Source::labels()[..], &SpecSource::labels()[..]].concat(),
             "spec" => tuile_budget::SpecKind::ALL.map(|k| k.label()).to_vec(),
-            "role" => labels::ROLE.to_vec(),
-            "reason" => labels::CANCEL
-                .iter()
-                .chain(&labels::EVICT)
-                .chain(&labels::RELEASE)
-                .chain(&labels::RELOAD)
-                .copied()
-                .collect(),
-            "kind" => labels::FAILURE
-                .iter()
-                .chain(&labels::FLAP)
-                .chain(&labels::SWAP)
-                .chain(&labels::DEFICIT)
-                .chain(&labels::LOAD_KIND)
-                .chain(&labels::LEVEL_EVENT)
-                .chain(&labels::LAYER_LOAD)
-                .chain(&labels::WAIT_KIND)
-                .copied()
-                .collect(),
+            "role" => Role::labels().to_vec(),
+            "reason" => [
+                &CancelReason::labels()[..],
+                &Evicted::labels()[..],
+                &labels::RELEASE[..],
+                &labels::RELOAD[..],
+            ]
+            .concat(),
+            "kind" => [
+                &Failure::labels()[..],
+                &Flap::labels()[..],
+                &SwapKind::labels()[..],
+                &DeficitKind::labels()[..],
+                &LoadKind::labels()[..],
+                &LevelEvent::labels()[..],
+                &LayerLoad::labels()[..],
+                &labels::WAIT_KIND[..],
+            ]
+            .concat(),
             "gap" => labels::GAP.to_vec(),
             "level" => labels::LEVEL.to_vec(),
             "eye" => labels::EYE.to_vec(),
             "invariant" => labels::INVARIANT.to_vec(),
-            "lane" => labels::LANE.to_vec(),
+            "lane" => UploadLane::labels().to_vec(),
             "name" => labels::PARAM.to_vec(),
             "due" => labels::DUE.to_vec(),
             "side" => labels::SIDE.to_vec(),

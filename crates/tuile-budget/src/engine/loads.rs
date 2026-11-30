@@ -14,7 +14,7 @@ use crate::priority::{PriorityKey, Urgency};
 use crate::score::{Reason, Side};
 use crate::sorted::SortedMap;
 use crate::state::{Load, Mark, Rank, Slot};
-use crate::stats::{layer_index, level_index, prefetch_index, BudgetStats, CancelReason};
+use crate::stats::{layer_index, level_index, BudgetStats, CancelReason, LoadKind, Recycled};
 use crate::tier::{PresenceOracle, Source, Tier};
 use crate::types::{
     sat_u32, Bytes, Class, Failure, Generation, Micros, PerClass, Pressure, ResourceId, TileId,
@@ -73,7 +73,7 @@ impl Budget {
                     }
                     d.cancel.push((r, gen));
                     st.cancelled += 1;
-                    st.recycled[class][0] += 1;
+                    st.recycled[class][Recycled::Load.index()] += 1;
                     st.wasted_starts[class] += 1;
                 }
             }
@@ -85,13 +85,13 @@ impl Budget {
                 self.arena.take_gpu(s, &mut self.ledger);
                 d.evict.push(r);
                 st.evicted += 1;
-                st.recycled[class][1] += 1;
+                st.recycled[class][Recycled::Gpu.index()] += 1;
                 st.evictions_by_level[class][crate::stats::level_index(self.arena.level(s))] += 1;
                 self.evicted(r, now);
             }
             if self.arena.cpu(s).is_some_and(|c| c.epoch < epoch) && !self.arena.has_transit(s) {
                 self.release_one(s, d, st);
-                st.recycled[class][2] += 1;
+                st.recycled[class][Recycled::Decoded.index()] += 1;
             }
         }
     }
@@ -257,11 +257,11 @@ impl Budget {
                     d.cancel.push((*r, gen));
                     st.cancelled += 1;
                     if unneeded && !batch {
-                        st.cancels[CancelReason::Grace as usize] += 1;
+                        st.cancels[CancelReason::Grace.index()] += 1;
                         st.wasted_starts[class] += 1;
                         st.levels.wasted[class][level_index(self.arena.level(s))] += 1;
                     } else {
-                        st.cancels[CancelReason::Timeout as usize] += 1;
+                        st.cancels[CancelReason::Timeout.index()] += 1;
                     }
                     if timed_out && !unneeded {
                         if batch {
@@ -287,7 +287,7 @@ impl Budget {
                         self.arena.take_transit(s, &mut self.ledger);
                         d.cancel.push((*r, t.gen));
                         st.cancelled += 1;
-                        st.cancels[CancelReason::Grace as usize] += 1;
+                        st.cancels[CancelReason::Grace.index()] += 1;
                     }
                 }
             }
@@ -469,7 +469,7 @@ impl Budget {
                     if matches!(outcome, Tried::Started) {
                         // It leaves the queue, and its rank the next step.
                         let q = &mut st.levels.queued[w.class][level_index(w.level)]
-                            [prefetch_index(Some(w.urgency))];
+                            [LoadKind::of(Some(w.urgency)).index()];
                         *q = q.saturating_sub(1);
                         self.ranked_last.push(r);
                     }
@@ -634,7 +634,7 @@ impl Budget {
                                 self.preloads_in_flight[class].saturating_sub(1);
                             d.cancel.push((vr, gen));
                             st.cancelled += 1;
-                            st.cancels[CancelReason::Preempted as usize] += 1;
+                            st.cancels[CancelReason::Preempted.index()] += 1;
                         }
                     }
                 }
@@ -685,7 +685,7 @@ impl Budget {
         self.arena.list_active(s);
         st.levels.starts[class][level_index(w.level)] += 1;
         if let Some(l) = r.layer() {
-            st.layers.requests[layer_index(l)][usize::from(source == Source::Network)] += 1;
+            st.layers.requests[layer_index(l)][source.index()] += 1;
         }
         let timeout = Self::load_timeout_after(self.cfg.load_timeout, self.arena.cold(s).failures);
         self.deadline(now.plus(timeout), *r);
@@ -699,14 +699,14 @@ impl Budget {
                     self.preloads_in_flight[class] += 1;
                 }
                 st.started_network += 1;
-                st.starts[class][1] += 1;
+                st.starts[class][Source::Network.index()] += 1;
                 st.local_waits += run.skipped_stored;
                 run.skipped_stored = 0;
             }
             Source::Local => {
                 self.local_reads += 1;
                 st.started_local += 1;
-                st.starts[class][0] += 1;
+                st.starts[class][Source::Local.index()] += 1;
             }
         }
         if let Some(t) = self.recent.remove(r) {
@@ -731,7 +731,7 @@ impl Budget {
             class,
             source,
         });
-        let need = prefetch_index(Some(w.urgency)) == 0;
+        let need = LoadKind::of(Some(w.urgency)) == LoadKind::Need;
         d.timings.queue_waits.push(crate::timings::QueueWait {
             resource: *r,
             gen,

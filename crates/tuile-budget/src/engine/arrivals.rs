@@ -103,7 +103,7 @@ impl Budget {
                                 }
                             }
                             st.failed += 1;
-                            st.failures[class][usize::from(why == Failure::Permanent)] += 1;
+                            st.failures[class][why.index()] += 1;
                             if let Some(l) = r.layer() {
                                 st.layers.failures[layer_index(l)] += 1;
                             }

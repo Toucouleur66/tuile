@@ -326,7 +326,7 @@ impl Budget {
         self.arena.take_gpu(s, &mut self.ledger);
         d.evict.push(r);
         st.evicted += 1;
-        st.evictions[class][counted as usize] += 1;
+        st.evictions[class][counted.index()] += 1;
         st.evictions_by_level[class][crate::stats::level_index(self.arena.level(s))] += 1;
         self.evicted(r, now);
     }

@@ -327,11 +327,12 @@ pub enum Thermal {
     Critical,
 }
 
-/// Why a load failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Failure {
-    /// Worth retrying (timeout, 5xx, connection reset).
-    Transient,
-    /// Not worth retrying soon (404, undecodable payload).
-    Permanent,
+crate::labelled::labelled! {
+    /// Why a load failed.
+    pub enum Failure {
+        /// Worth retrying (timeout, 5xx, connection reset).
+        Transient => "transient",
+        /// Not worth retrying soon (404, undecodable payload).
+        Permanent => "permanent",
+    }
 }

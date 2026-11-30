@@ -2727,7 +2727,7 @@ impl Budget {
                     now,
                     r,
                     w.class,
-                    super::stats::prefetch_index(Some(w.urgency)) == 0,
+                    super::stats::LoadKind::of(Some(w.urgency)) == super::stats::LoadKind::Need,
                 ),
                 _ => self.queue_clock.left(&r),
             }
