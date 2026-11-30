@@ -1341,34 +1341,11 @@ impl BudgetSignals {
     /// (`docs/explorations/budget-preload-by-expected-value.md` §2.3): labels
     /// `level`, `due`, `side`, `term` and `name` only, never a tile.
     fn score_series(&self, out: &mut Vec<Series>) {
-        use crate::score::{Side, DUE_BAND_LABELS, TERM_LABELS};
+        use crate::score::DUE_BAND_LABELS;
         for (name, v) in self.score_params.pairs() {
             out.push(("param", vec![("name", name)], v as f64));
         }
-        // The waits, by kind (`crate::waits`).
-        for (k, kind) in crate::waits::WAIT_KINDS.iter().enumerate() {
-            for c in Class::ALL {
-                for (l, per) in self.waits.count[c].iter().enumerate() {
-                    let n = per[k];
-                    if n > 0 {
-                        out.push((
-                            "waits_total",
-                            vec![
-                                ("kind", kind),
-                                ("class", labels::class(c)),
-                                ("level", labels::LEVEL[l]),
-                            ],
-                            n as f64,
-                        ));
-                    }
-                }
-            }
-            for (q, name) in [(50, "wait_p50_ms"), (95, "wait_p95_ms")] {
-                if let Some(ms) = crate::waits::percentile_ms(&self.waits.millis[k], q) {
-                    out.push((name, vec![("kind", kind)], ms as f64));
-                }
-            }
-        }
+        self.wait_series(out);
         for (i, reason) in labels::RELOAD.iter().enumerate() {
             out.push((
                 "reloads_total",
@@ -1379,23 +1356,6 @@ impl BudgetSignals {
         if let Some(l) = self.score_lambda {
             out.push(("exchange_threshold", vec![], l as f64));
         }
-        // The score's quantiles per level and side, from the histograms:
-        // `score_quantile{side,q,level}`.
-        let qs = |out: &mut Vec<Series>, side: Side, l: usize, c: &crate::score::Cell| {
-            if let Some(q) = crate::score::quantiles(c) {
-                for (name, v) in labels::QUANTILE.iter().zip(q) {
-                    out.push((
-                        "score_quantile",
-                        vec![
-                            ("side", side.label()),
-                            ("q", name),
-                            ("level", labels::LEVEL[l]),
-                        ],
-                        v as f64,
-                    ));
-                }
-            }
-        };
         for (tier, us) in crate::score::RESTORE_TIERS
             .iter()
             .zip(self.score_params.restore_us)
@@ -1408,55 +1368,131 @@ impl BudgetSignals {
         }
         for l in 0..LEVELS {
             for (b, band) in DUE_BAND_LABELS.iter().enumerate() {
-                let at = vec![("level", labels::LEVEL[l]), ("due", *band)];
-                let p = self.preload_by_level_due[l][b];
-                let e = self.evictions_by_level_due[l][b];
-                let total = |side| self.score_total.cell(l, b, side).count;
-                // A level and band is exposed from its first decision on:
-                // a gauge left behind keeps its last value.
-                if total(Side::Preload) > 0 || p > 0 {
-                    out.push(("preload_by_level_due", at.clone(), f64::from(p)));
+                self.score_cell_series(out, l, b, band);
+            }
+        }
+        self.released_series(out);
+        for l in 0..LEVELS {
+            self.score_quantile_series(out, l);
+        }
+        out.push((
+            "score_events_dropped_total",
+            vec![],
+            self.score_events_dropped_total as f64,
+        ));
+    }
+
+    /// The waits, by kind (`crate::waits`): how many by class and level,
+    /// and their percentiles.
+    fn wait_series(&self, out: &mut Vec<Series>) {
+        for (k, kind) in crate::waits::WAIT_KINDS.iter().enumerate() {
+            for c in Class::ALL {
+                let counts = self.waits.count[c].iter().enumerate();
+                for (l, n) in counts.map(|(l, per)| (l, per[k])).filter(|x| x.1 > 0) {
+                    out.push((
+                        "waits_total",
+                        vec![
+                            ("kind", kind),
+                            ("class", labels::class(c)),
+                            ("level", labels::LEVEL[l]),
+                        ],
+                        n as f64,
+                    ));
                 }
-                if total(Side::Evict) > 0 || e > 0 {
-                    out.push(("evictions_by_level_due", at.clone(), f64::from(e)));
-                }
-                for side in [Side::Preload, Side::Evict] {
-                    let c = self.score_total.cell(l, b, side);
-                    if c.count == 0 {
-                        continue;
-                    }
-                    let mut k = at.clone();
-                    k.push(("side", side.label()));
-                    out.push(("score_decisions_total", k.clone(), f64::from(c.count)));
-                    let r = self.score_recent.cell(l, b, side);
-                    for (t, term) in TERM_LABELS.iter().enumerate() {
-                        let mut kt = k.clone();
-                        kt.push(("term", term));
-                        out.push(("score_sum_total", kt.clone(), c.term(t).sum as f64));
-                        if r.count > 0 {
-                            out.push(("score_min", kt.clone(), r.term(t).min as f64));
-                            out.push(("score_max", kt, r.term(t).max as f64));
-                        }
-                    }
-                }
-                if let Some(h) = &self.score_held {
-                    let c = h.board.cell(l, b, Side::Held);
-                    let mut k = at.clone();
-                    k.push(("side", Side::Held.label()));
-                    out.push(("score_held_tiles", k.clone(), f64::from(c.count)));
-                    if c.count == 0 {
-                        continue;
-                    }
-                    for (t, term) in TERM_LABELS.iter().enumerate() {
-                        let mut kt = k.clone();
-                        kt.push(("term", term));
-                        out.push(("score_held_sum", kt.clone(), c.term(t).sum as f64));
-                        out.push(("score_held_min", kt.clone(), c.term(t).min as f64));
-                        out.push(("score_held_max", kt, c.term(t).max as f64));
-                    }
+            }
+            for (q, name) in [(50, "wait_p50_ms"), (95, "wait_p95_ms")] {
+                if let Some(ms) = crate::waits::percentile_ms(&self.waits.millis[k], q) {
+                    out.push((name, vec![("kind", kind)], ms as f64));
                 }
             }
         }
+    }
+
+    /// The score's series of level `l` and due band `b` (`band`): what was
+    /// preloaded and evicted there, the decisions of each side and the
+    /// tiles held.
+    fn score_cell_series(&self, out: &mut Vec<Series>, l: usize, b: usize, band: &'static str) {
+        use crate::score::Side;
+        let at = vec![("level", labels::LEVEL[l]), ("due", band)];
+        let p = self.preload_by_level_due[l][b];
+        let e = self.evictions_by_level_due[l][b];
+        let total = |side| self.score_total.cell(l, b, side).count;
+        // A level and band is exposed from its first decision on: a gauge
+        // left behind keeps its last value.
+        if total(Side::Preload) > 0 || p > 0 {
+            out.push(("preload_by_level_due", at.clone(), f64::from(p)));
+        }
+        if total(Side::Evict) > 0 || e > 0 {
+            out.push(("evictions_by_level_due", at.clone(), f64::from(e)));
+        }
+        for side in [Side::Preload, Side::Evict] {
+            self.score_decision_series(out, l, b, side, &at);
+        }
+        self.score_held_series(out, l, b, &at);
+    }
+
+    /// The decisions of `side` at level `l` and band `b`: how many, and
+    /// the sum of each of the score's terms — with its extremes over the
+    /// recent ones.
+    fn score_decision_series(
+        &self,
+        out: &mut Vec<Series>,
+        l: usize,
+        b: usize,
+        side: crate::score::Side,
+        at: &[(&'static str, &'static str)],
+    ) {
+        let c = self.score_total.cell(l, b, side);
+        if c.count == 0 {
+            return;
+        }
+        let mut k = at.to_vec();
+        k.push(("side", side.label()));
+        out.push(("score_decisions_total", k.clone(), f64::from(c.count)));
+        let r = self.score_recent.cell(l, b, side);
+        for (t, term) in crate::score::TERM_LABELS.iter().enumerate() {
+            let mut kt = k.clone();
+            kt.push(("term", term));
+            out.push(("score_sum_total", kt.clone(), c.term(t).sum as f64));
+            if r.count > 0 {
+                out.push(("score_min", kt.clone(), r.term(t).min as f64));
+                out.push(("score_max", kt, r.term(t).max as f64));
+            }
+        }
+    }
+
+    /// The tiles held at level `l` and band `b`, when the held are
+    /// scored: how many, and each of the score's terms over them.
+    fn score_held_series(
+        &self,
+        out: &mut Vec<Series>,
+        l: usize,
+        b: usize,
+        at: &[(&'static str, &'static str)],
+    ) {
+        use crate::score::Side;
+        let Some(h) = &self.score_held else {
+            return;
+        };
+        let c = h.board.cell(l, b, Side::Held);
+        let mut k = at.to_vec();
+        k.push(("side", Side::Held.label()));
+        out.push(("score_held_tiles", k.clone(), f64::from(c.count)));
+        if c.count == 0 {
+            return;
+        }
+        for (t, term) in crate::score::TERM_LABELS.iter().enumerate() {
+            let mut kt = k.clone();
+            kt.push(("term", term));
+            out.push(("score_held_sum", kt.clone(), c.term(t).sum as f64));
+            out.push(("score_held_min", kt.clone(), c.term(t).min as f64));
+            out.push(("score_held_max", kt, c.term(t).max as f64));
+        }
+    }
+
+    /// What was released, by reason — and by level and due band.
+    fn released_series(&self, out: &mut Vec<Series>) {
+        use crate::score::{Side, DUE_BAND_LABELS};
         for (i, reason) in crate::score::RELEASE_REASONS.iter().enumerate() {
             out.push((
                 "released_total",
@@ -1480,25 +1516,41 @@ impl BudgetSignals {
                 }
             }
         }
-        for l in 0..LEVELS {
-            let mut held = crate::score::Cell::default();
-            let (mut pre, mut ev) = (crate::score::Cell::default(), crate::score::Cell::default());
-            for b in 0..DUE_BANDS {
-                if let Some(h) = &self.score_held {
-                    held.add(h.board.cell(l, b, Side::Held));
-                }
-                pre.add(self.score_recent.cell(l, b, Side::Preload));
-                ev.add(self.score_recent.cell(l, b, Side::Evict));
+    }
+
+    /// The score's quantiles at level `l`, per side, from the histograms:
+    /// `score_quantile{side,q,level}`.
+    fn score_quantile_series(&self, out: &mut Vec<Series>, l: usize) {
+        use crate::score::{Cell, Side};
+        let mut held = Cell::default();
+        let (mut pre, mut ev) = (Cell::default(), Cell::default());
+        for b in 0..DUE_BANDS {
+            if let Some(h) = &self.score_held {
+                held.add(h.board.cell(l, b, Side::Held));
             }
-            qs(out, Side::Held, l, &held);
-            qs(out, Side::Preload, l, &pre);
-            qs(out, Side::Evict, l, &ev);
+            pre.add(self.score_recent.cell(l, b, Side::Preload));
+            ev.add(self.score_recent.cell(l, b, Side::Evict));
         }
-        out.push((
-            "score_events_dropped_total",
-            vec![],
-            self.score_events_dropped_total as f64,
-        ));
+        for (side, cell) in [
+            (Side::Held, &held),
+            (Side::Preload, &pre),
+            (Side::Evict, &ev),
+        ] {
+            let Some(q) = crate::score::quantiles(cell) else {
+                continue;
+            };
+            for (name, v) in labels::QUANTILE.iter().zip(q) {
+                out.push((
+                    "score_quantile",
+                    vec![
+                        ("side", side.label()),
+                        ("q", name),
+                        ("level", labels::LEVEL[l]),
+                    ],
+                    v as f64,
+                ));
+            }
+        }
     }
 }
 
