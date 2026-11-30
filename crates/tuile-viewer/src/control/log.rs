@@ -245,6 +245,8 @@ impl Observer for BudgetTopics {
             "asked_ahead": {
                 "predicted": m.ahead_tiles.get(),
                 "reachable": m.reachable_tiles.get(),
+                "room": m.reach_room_tiles.get(),
+                "gap_milli": m.reach_gap_milli.get(),
             },
             "levels": {
                 "gpu_tiles": s.levels.gpu_tiles.0,

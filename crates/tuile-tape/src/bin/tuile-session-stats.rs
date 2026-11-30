@@ -642,7 +642,7 @@ fn by_level(budget: &[Value]) {
         return;
     }
     println!("   asked for ahead of the view (tiles)");
-    for kind in ["predicted", "reachable"] {
+    for kind in ["predicted", "reachable", "room", "gap_milli"] {
         let of = |b: &Value| n(&b["asked_ahead"][kind]);
         let worst = budget.iter().map(of).fold(0.0, f64::max);
         let mean = budget.iter().map(of).sum::<f64>() / budget.len().max(1) as f64;

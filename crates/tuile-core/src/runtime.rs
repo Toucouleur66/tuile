@@ -489,6 +489,8 @@ impl Drop for Gone {
             &m.tiles_selected,
             &m.ahead_tiles,
             &m.reachable_tiles,
+            &m.reach_room_tiles,
+            &m.reach_gap_milli,
             &m.gaps,
             &m.resident_bytes,
             &m.imagery_bytes,
@@ -1767,6 +1769,7 @@ impl State {
         m.ahead_tiles.set(ahead as u64);
         let (reachable, cut, due) = &self.reachable;
         m.reachable_tiles.set(reachable.len() as u64);
+        m.reach_room_tiles.set(u64::from(self.budget.reach_room()));
         if !reachable.is_empty() {
             let certain = u16::try_from(crate::budget::CERTAIN).unwrap_or(u16::MAX);
             poses.push(PoseWants {
@@ -1952,10 +1955,15 @@ impl State {
             need_level,
             floor_level: self.budget.config().pinned_level,
             max_visits: bounded.max_visits,
+            max_tiles: self.budget.reach_room(),
         };
-        let (tiles, cut) = crate::pose::reachable_floor(tree, &present, tau, &r);
+        let (tiles, cut, gap) = crate::pose::reachable_floor(tree, &present, tau, &r);
+        let m = crate::metrics::metrics();
+        // In thousandths of a level; a gauge holds no fraction.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        m.reach_gap_milli.set((gap * 1_000.0) as u64);
         if cut {
-            crate::metrics::metrics().traversals_truncated.inc();
+            m.traversals_truncated.inc();
         }
         self.reachable = (tiles, cut, landing);
     }

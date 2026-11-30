@@ -393,7 +393,44 @@ pub struct Reachable {
     pub floor_level: Option<u32>,
     /// The walk's bound, tiles visited; past it the walk is dropped whole.
     pub max_visits: u32,
+    /// How many tiles the device has room to keep ahead of the view
+    /// (`Budget::reach_room`): the list stops there, the tiles whose
+    /// absence would show most first.
+    pub max_tiles: u32,
 }
+
+/// A tile the reachable floor's walk has yet to list: `key` is how many
+/// times over the threshold the least of its ancestors' errors is — the
+/// largest `2^G` it is still listed under. The heap gives the largest key
+/// first; at equal keys the coarser tile, then the smaller id.
+struct Next {
+    key: f64,
+    level: u32,
+    tile: TileId,
+}
+
+impl Ord for Next {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.key
+            .total_cmp(&o.key)
+            .then(o.level.cmp(&self.level))
+            .then(o.tile.cmp(&self.tile))
+    }
+}
+
+impl PartialOrd for Next {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl PartialEq for Next {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for Next {}
 
 /// The reachable floor's tiles (§2.2 b, D8): every ground tile of a level
 /// between the pinned floor and the present need `n` that some pose
@@ -405,51 +442,82 @@ pub struct Reachable {
 /// `max(d − reach, near)` exceeds `τ · 2^G`. Whatever pose the gesture
 /// reaches then finds the ground under it at most `G` levels under its
 /// need. A tile whose children wait on its own content is a leaf until it
-/// lands. Returns the tiles in walk order (coarse first), and whether the
-/// bound cut the walk (then nothing is to be used of it).
+/// lands.
+///
+/// The list is no longer than the device has room for (`max_tiles`). It is
+/// then the same list under a larger gap: the tiles are taken in the order
+/// of the largest `2^G` each is still listed under — how many times its
+/// ancestors' errors exceed the threshold, the least of them — so the room
+/// ends at one gap for every pose of the envelope, the smallest the device
+/// can hold, and not at a level. With room for exactly the list of a gap
+/// `G' > G`, it is that list.
+///
+/// Returns the tiles in that order (a tile after its ancestors), whether
+/// the bound on visits cut the walk (then nothing is to be used of it),
+/// and the gap the list ends at, in levels: `G` with room for all of it,
+/// more where the room ended it sooner.
 pub fn reachable_floor(
     tree: &dyn TileTree,
     view: &ViewState,
     tau: f64,
     r: &Reachable,
-) -> (Vec<TileId>, bool) {
+) -> (Vec<TileId>, bool, f64) {
     let mut out = Vec::new();
-    let mut frontier: Vec<TileId> = tree
+    let mut heap: std::collections::BinaryHeap<Next> = tree
         .roots()
         .into_iter()
         .filter(|t| tree.mesh_class(*t).is_ground())
+        .map(|t| Next {
+            key: f64::INFINITY,
+            level: tree.level(t),
+            tile: t,
+        })
         .collect();
     let coarser = f64::from(1u32 << r.gap_levels.min(16));
     let eye = view.position();
+    let room = r.max_tiles as usize;
+    let mut gap = f64::from(r.gap_levels);
     let mut visits = 0u32;
-    while !frontier.is_empty() {
-        let mut next = Vec::new();
-        for t in frontier {
-            visits = visits.saturating_add(1);
-            if visits > r.max_visits {
-                return (Vec::new(), true);
-            }
-            let level = tree.level(t);
-            let props = tree.properties(t);
-            if props.has_content && r.floor_level.is_none_or(|p| level > p) {
-                out.push(t);
-            }
-            if level >= r.need_level || (props.has_content && !tree.can_refine(t)) {
-                continue;
-            }
-            let d = (props.bounding_volume.distance_to_point(eye) - r.reach_m).max(SSE_NEAR_DEPTH);
-            let sse = view.screen_space_error(props.geometric_error, d);
-            if sse > tau * tree.sse_factor(t) * coarser {
-                next.extend(
-                    tree.children(t)
-                        .into_iter()
-                        .filter(|c| tree.mesh_class(*c).is_ground()),
-                );
-            }
+    while let Some(Next {
+        key,
+        level,
+        tile: t,
+    }) = heap.pop()
+    {
+        visits = visits.saturating_add(1);
+        if visits > r.max_visits {
+            return (Vec::new(), true, gap);
         }
-        frontier = next;
+        let props = tree.properties(t);
+        if props.has_content && r.floor_level.is_none_or(|p| level > p) {
+            if out.len() >= room {
+                // Every tile left is listed under no larger a gap.
+                gap = key.log2().clamp(gap, 31.0);
+                break;
+            }
+            out.push(t);
+        }
+        if level >= r.need_level || (props.has_content && !tree.can_refine(t)) {
+            continue;
+        }
+        let d = (props.bounding_volume.distance_to_point(eye) - r.reach_m).max(SSE_NEAR_DEPTH);
+        let sse = view.screen_space_error(props.geometric_error, d);
+        let over = sse / (tau * tree.sse_factor(t));
+        if over > coarser {
+            let key = key.min(over);
+            heap.extend(
+                tree.children(t)
+                    .into_iter()
+                    .filter(|c| tree.mesh_class(*c).is_ground())
+                    .map(|c| Next {
+                        key,
+                        level: tree.level(c),
+                        tile: c,
+                    }),
+            );
+        }
     }
-    (out, false)
+    (out, false, gap)
 }
 
 #[cfg(test)]
@@ -529,14 +597,102 @@ mod tests {
     }
 
     fn walk(reach_m: f64, gap: u32, max_visits: u32) -> (Vec<TileId>, bool) {
+        walk_in(reach_m, gap, max_visits, u32::MAX)
+    }
+
+    /// [`walk`], on a device with room for `max_tiles`.
+    fn walk_in(reach_m: f64, gap: u32, max_visits: u32, max_tiles: u32) -> (Vec<TileId>, bool) {
         let r = Reachable {
             gap_levels: gap,
             reach_m,
             need_level: 14,
             floor_level: Some(2),
             max_visits,
+            max_tiles,
         };
-        reachable_floor(&Plane, &above(2_000.0), 2.0, &r)
+        let (tiles, cut, _) = reachable_floor(&Plane, &above(2_000.0), 2.0, &r);
+        (tiles, cut)
+    }
+
+    /// The gap the list ends at, with room for `max_tiles`.
+    fn gap_in(max_tiles: u32) -> f64 {
+        let r = Reachable {
+            gap_levels: 1,
+            reach_m: 6_000.0,
+            need_level: 14,
+            floor_level: Some(2),
+            max_visits: 100_000,
+            max_tiles,
+        };
+        reachable_floor(&Plane, &above(2_000.0), 2.0, &r).2
+    }
+
+    /// The reachable floor is no longer than the device has room for, and
+    /// the room ends at one gap for every pose, not at a level: with room
+    /// for exactly a larger gap's list it is that list, between two gaps'
+    /// it lies between them, a tile is never listed without its listed
+    /// ancestors, more room lists every tile less room did, and none lists
+    /// nothing. Red with the list left whole, and with the levels taken
+    /// whole, coarsest first.
+    #[test]
+    fn the_reachable_floor_stops_at_the_gap_the_room_allows() {
+        let set =
+            |v: &[TileId]| -> std::collections::BTreeSet<TileId> { v.iter().copied().collect() };
+        let whole = walk(6_000.0, 1, 100_000).0;
+        let gap2 = walk(6_000.0, 2, 100_000).0;
+        let gap3 = walk(6_000.0, 3, 100_000).0;
+        assert!(gap3.len() < gap2.len() && gap2.len() < whole.len());
+        let cut = |room: usize| walk_in(6_000.0, 1, 100_000, room as u32).0;
+        assert_eq!(
+            set(&cut(gap2.len())),
+            set(&gap2),
+            "the room of gap 2 lists gap 2"
+        );
+        assert_eq!(
+            set(&cut(gap3.len())),
+            set(&gap3),
+            "the room of gap 3 lists gap 3"
+        );
+        assert_eq!(set(&cut(whole.len())), set(&whole));
+        assert_eq!(
+            set(&cut(usize::MAX >> 40)),
+            set(&whole),
+            "room to spare lists no more"
+        );
+        let between = set(&cut((gap2.len() + gap3.len()) / 2));
+        assert!(set(&gap3).is_subset(&between) && between.is_subset(&set(&gap2)));
+        let mut last = std::collections::BTreeSet::new();
+        for room in [
+            0,
+            1,
+            7,
+            gap3.len() / 2,
+            gap3.len() + 5,
+            gap2.len() + 11,
+            whole.len() - 1,
+        ] {
+            let listed = cut(room);
+            assert_eq!(listed.len(), room, "the room is used, and no more");
+            for (i, t) in listed.iter().enumerate() {
+                let (l, x, y) = coord(*t);
+                if l > 3 {
+                    let parent = id(l - 1, x / 2, y / 2);
+                    assert!(
+                        listed[..i].contains(&parent),
+                        "a tile listed before its parent"
+                    );
+                }
+            }
+            let listed = set(&listed);
+            assert!(last.is_subset(&listed), "more room dropped a tile");
+            last = listed;
+        }
+        // The gap it reports: the specification's with room for all, and
+        // between two gaps' lists, between the two.
+        assert_eq!(gap_in(u32::MAX), 1.0);
+        let mid = gap_in(((gap2.len() + gap3.len()) / 2) as u32);
+        assert!((2.0..=3.0).contains(&mid), "{mid} levels");
+        assert!(gap_in((gap3.len() / 2) as u32) >= 3.0);
     }
 
     /// The reachable floor (D8): above the pinned floor and never finer

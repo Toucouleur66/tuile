@@ -355,6 +355,14 @@ pub fn describe() {
         "tuile_reachable_tiles",
         "Tiles of the reachable floor at the last step."
     );
+    describe_gauge!(
+        "tuile_reach_room_tiles",
+        "Tiles the budget has room to keep ahead of the view."
+    );
+    describe_gauge!(
+        "tuile_reach_gap_levels",
+        "Levels under its need a reachable pose may find the ground at."
+    );
     describe_gauge!("tuile_gaps", "Ground drawn by nothing. Zero on a globe.");
     describe_gauge!(
         "tuile_terrain_offline",
@@ -610,6 +618,8 @@ pub fn publish(m: &Metrics) {
     gauge!("tuile_tiles_selected").set(m.tiles_selected.get() as f64);
     gauge!("tuile_ahead_tiles").set(m.ahead_tiles.get() as f64);
     gauge!("tuile_reachable_tiles").set(m.reachable_tiles.get() as f64);
+    gauge!("tuile_reach_room_tiles").set(m.reach_room_tiles.get() as f64);
+    gauge!("tuile_reach_gap_levels").set(m.reach_gap_milli.get() as f64 / 1_000.0);
     gauge!("tuile_gaps").set(m.gaps.get() as f64);
     gauge!("tuile_terrain_offline").set(m.terrain_offline.get() as f64);
     gauge!("tuile_imagery_offline").set(m.imagery_offline.get() as f64);

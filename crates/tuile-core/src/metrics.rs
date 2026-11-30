@@ -501,9 +501,15 @@ pub struct Metrics {
     /// predicted poses named (every pose's together, a tile counted once a
     /// pose), and the tiles of the reachable floor
     /// ([`crate::pose::reachable_floor`]). Beside `tiles_selected`, they say
-    /// what a preload queue is made of.
+    /// what a preload queue is made of. And how many tiles the budget has
+    /// room to keep ahead of the view (`Budget::reach_room`): where the
+    /// reachable floor's list stops, and the gap it stops at — how many
+    /// levels under its need a pose of the envelope may find the ground,
+    /// in thousandths of a level.
     pub ahead_tiles: Gauge,
     pub reachable_tiles: Gauge,
+    pub reach_room_tiles: Gauge,
+    pub reach_gap_milli: Gauge,
     /// The numbers predicting the views ahead, as the consumer set them
     /// (`tuile_camera::predict::PredictConfig`): their digest, how many
     /// horizons and the farthest, the decays and the coast, milliseconds
@@ -1010,6 +1016,8 @@ snapshot! {
         tiles_selected,
         ahead_tiles,
         reachable_tiles,
+        reach_room_tiles,
+        reach_gap_milli,
         gaps,
         loads_in_flight,
         meshes_in_flight,
