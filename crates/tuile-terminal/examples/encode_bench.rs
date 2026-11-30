@@ -21,7 +21,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Rect, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use ratatui_image::picker::{Picker, ProtocolType};
-use ratatui_image::{FontSize, Image, Resize};
+use ratatui_image::{Image, Resize};
 use tuile_terminal::encode::{Encoder, Frame, Span};
 use tuile_terminal::output::{Colours, Output};
 
@@ -37,21 +37,16 @@ struct Case {
     rows: u16,
 }
 
-const CASES: [Case; 3] = [
+const CASES: [Case; 2] = [
     Case {
         name: "80x24",
         cols: 80,
         rows: 24,
     },
     Case {
-        name: "160x48",
-        cols: 160,
-        rows: 48,
-    },
-    Case {
-        name: "240x67",
-        cols: 240,
-        rows: 67,
+        name: "200x60",
+        cols: 200,
+        rows: 60,
     },
 ];
 
@@ -63,7 +58,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => synthetic((1920, 1080)),
     };
-    println!("encoder\tterminal\tframe px\tencode ms (median of {RUNS}, 2nd frame)\tbytes (2nd frame)");
+    println!(
+        "encoder\tterminal\tframe px\tencode ms (median of {RUNS}, 2nd frame)\tbytes (2nd frame)"
+    );
     for case in CASES {
         for output in [
             Output::HalfBlocks(Colours::True),
@@ -180,10 +177,24 @@ fn ours(output: Output, frames: &[Vec<u8>; 2], size: (u32, u32), case: &Case) ->
     for _ in 0..RUNS {
         let mut encoder = Encoder::new(output);
         let mut out = Vec::new();
-        let _ = encoder.encode(Frame { rgba: &frames[0], size }, span, &mut out);
+        let _ = encoder.encode(
+            Frame {
+                rgba: &frames[0],
+                size,
+            },
+            span,
+            &mut out,
+        );
         out.clear();
         let began = Instant::now();
-        let _ = encoder.encode(Frame { rgba: &frames[1], size }, span, &mut out);
+        let _ = encoder.encode(
+            Frame {
+                rgba: &frames[1],
+                size,
+            },
+            span,
+            &mut out,
+        );
         times.push(began.elapsed());
         bytes = out.len();
     }
@@ -196,7 +207,9 @@ fn widget(
     size: (u32, u32),
     case: &Case,
 ) -> Result<(Duration, usize), Box<dyn std::error::Error>> {
-    let mut picker = Picker::from_fontsize(FontSize::new(CELL.0 as u16, CELL.1 as u16));
+    // The half-block picker assumes a 10×20 cell, the bench's own (`CELL`):
+    // no terminal is asked, so both libraries draw the same frame size.
+    let mut picker = Picker::halfblocks();
     picker.set_protocol_type(protocol);
     let area = Rect::new(0, 0, case.cols, case.rows - 1);
     let mut times = Vec::new();

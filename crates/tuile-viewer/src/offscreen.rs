@@ -8,10 +8,10 @@
 //! the session on its runtime, the camera controller and its eased gestures,
 //! the frame drawn by the same renderer into the same targets — with only
 //! the ends changed: the frame goes into a texture that is read back
-//! ([`crate::app::offscreen`]), and the events come from whoever holds the
+//! (the app's offscreen eyes), and the events come from whoever holds the
 //! [`OffscreenViewer`] instead of a windowing system. A shell that has no
-//! window to give (a terminal) draws through this; the control API's
-//! headless runs ([`crate::control`]) are brought up by the same code.
+//! window to give (a terminal) draws through this; the headless runs of the
+//! control API (feature `control`) are brought up by the same code.
 //!
 //! A frame is handed back only once the engine has drawn it and the GPU has
 //! finished with it: [`OffscreenViewer::turn`] answers `None` while the

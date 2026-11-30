@@ -30,7 +30,7 @@ fn encode(output: Output, rgba: &[u8], span: Span) -> Vec<u8> {
     let mut out = Vec::new();
     Encoder::new(output)
         .encode(Frame { rgba, size: SIZE }, span, &mut out)
-        .unwrap();
+        .expect("a 2×4 frame encodes");
     out
 }
 

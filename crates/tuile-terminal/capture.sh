@@ -34,15 +34,20 @@ VIEW=(--adapter software
       --imagery-scheme geographic --imagery-max-level 15
       --lon 10.0 --lat 0.0 --altitude 14000 --pitch 50)
 
-# name:answer — what the pseudo-terminal says it is.
-for run in cells:silent apc:apc sixel:sixel osc:osc; do
-    name="${run%%:*}"
-    answer="${run##*:}"
-    "$BIN/examples/pty_session" --bin "$BIN/examples/terminal" --out "$OUT" \
-        --name "$name" --answer "$answer" --cols 100 --rows 32 --cell 8x16 \
-        -- "${VIEW[@]}" || echo "pty_session $name failed: $?"
-    rm -rf "$OUT/dump-$name" "$OUT/bytes-$name.bin"
+# name:answer — what the pseudo-terminal says it is; each at two sizes.
+for size in 80x24 200x60; do
+    cols="${size%x*}"
+    rows="${size#*x}"
+    for run in cells:silent apc:apc sixel:sixel osc:osc; do
+        mode="${run%%:*}"
+        answer="${run##*:}"
+        name="$mode-$size"
+        "$BIN/examples/pty_session" --bin "$BIN/examples/terminal" --out "$OUT" \
+            --name "$name" --answer "$answer" --cols "$cols" --rows "$rows" --cell 8x16 \
+            -- "${VIEW[@]}" || echo "pty_session $name failed: $?"
+        rm -rf "$OUT/dump-$name"
+    done
 done
 
-"$BIN/examples/encode_bench" "$OUT/engine-apc-start.png" > "$OUT/bench.txt" || true
+"$BIN/examples/encode_bench" "$OUT/engine-apc-200x60-start.png" > "$OUT/bench.txt" || true
 ls -la "$OUT"
