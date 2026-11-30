@@ -866,16 +866,9 @@ impl Budget {
         }
     }
 
-    /// The step, into `d` (emptied by the caller, its buffers kept).
-    pub(super) fn step(&mut self, input: FrameInput<'_>, d: &mut Decisions) {
-        let now = input.now;
-        self.take_inputs(now);
-        let mut st = std::mem::take(&mut self.pending);
-        // The work counted so far, for the split by pass (`pass_done`).
-        let mut counted = 0u64;
-        let mut eff = self.eff();
-        self.scratch.room = None;
-        self.scratch.swap_looks = PerClass::splat(self.cfg.swap_looks_per_step);
+    /// The ranks of the step before are cleared: what is ranked this step
+    /// is ranked again (`set_ranks`).
+    fn clear_ranks(&mut self) {
         let mut ranked = std::mem::take(&mut self.ranked_last);
         self.walk(ranked.len());
         for r in &ranked {
@@ -885,12 +878,11 @@ impl Budget {
         }
         ranked.clear();
         self.ranked_last = ranked;
-        self.steps += 1;
+    }
 
-        let arrivals = self.events.len();
-        self.apply_events(now, &mut st);
-        // What the GPU holds untracked goes first; nothing of it is
-        // delivered this step (`deliver_one`).
+    /// What the GPU holds untracked goes first; nothing of it is delivered
+    /// this step (`deliver_one`).
+    fn evict_orphans(&mut self, d: &mut Decisions) {
         self.orphans_now.clear();
         for r in std::mem::take(&mut self.orphans) {
             let tracked = self
@@ -902,6 +894,188 @@ impl Budget {
                 self.orphans_now.push(r);
             }
         }
+    }
+
+    /// The work ranked (step 6): each wanted resource with a load or a
+    /// delivery to start, at its key, in the keys' order.
+    fn rank_jobs(
+        &self,
+        now: Micros,
+        wants: super::downstream::Wants<'_>,
+        is_coarsening: &dyn Fn(TileId) -> bool,
+        presence: &dyn super::tier::PresenceOracle,
+        jobs: &mut Vec<(PriorityKey, Job, Want)>,
+    ) {
+        jobs.clear();
+        for r in self.down.jobs() {
+            let Some(w) = wants.get(&r) else {
+                continue;
+            };
+            // The slot looked up once for both.
+            let e = self.arena.find(r);
+            let (Some(job), _) = self.job_of_at(r, w, now, e) else {
+                continue;
+            };
+            let key = self.key_of_at(r, w, now, is_coarsening, presence, e);
+            jobs.push((
+                key,
+                job,
+                Want {
+                    urgency: key.urgency,
+                    ..*w
+                },
+            ));
+        }
+        // Keys end in the resource: total, so unstable is stable.
+        jobs.sort_unstable_by_key(|j| j.0);
+        self.walk(jobs.len());
+    }
+
+    /// The ranked work's resources carry their rank, and are remembered
+    /// for the next step to clear.
+    fn set_ranks(&mut self, jobs: &[(PriorityKey, Job, Want)]) {
+        self.ranked_last.extend(jobs.iter().map(|j| j.0.resource));
+        // A burst of work does not keep its room once it is done.
+        let used = self.ranked_last.len();
+        super::sorted::trim(&mut self.ranked_last, used);
+        for (k, _, w) in jobs {
+            if let Some(s) = self.arena.find(k.resource) {
+                self.arena.set_rank(s, Some(w.urgency), Some(Rank::of(k)));
+            }
+        }
+    }
+
+    /// Whether the ranked work `j` is a load the step may start: a load
+    /// whose origin is down waits for its probe, out of the heap, so that
+    /// it holds no place work of another origin could take.
+    fn load_may_start(&self, j: &(PriorityKey, Job, Want), now: Micros) -> bool {
+        let (key, job, w) = j;
+        let r = key.resource;
+        *job == Job::Load
+            && (key.tier == Tier::Stored
+                || !self.origin_holds_back(r, self.class_of(r, w.class), now))
+    }
+
+    /// The loads ahead that wait, counted by level as they are filed; what
+    /// this step starts of them leaves the count (`start_ahead`).
+    fn count_queued_ahead(&self, st: &mut BudgetStats) {
+        for c in Class::ALL {
+            for (l, n) in self.down.ahead_queued()[c].iter().enumerate() {
+                st.levels.queued[c][l][LoadKind::Prefetch.index()] += n;
+            }
+        }
+    }
+
+    /// The loads ranked and not started: the queue, by level.
+    fn count_queued(&self, jobs: &[(PriorityKey, Job, Want)], st: &mut BudgetStats) {
+        for (k, job, w) in jobs {
+            let loading = self
+                .arena
+                .find(k.resource)
+                .is_some_and(|s| self.arena.loading(s));
+            if *job == Job::Load && !loading {
+                st.levels.queued[w.class][level_index(w.level)]
+                    [LoadKind::of(Some(w.urgency)).index()] += 1;
+            }
+        }
+    }
+
+    /// Compression before eviction (CB9, law 4). Both policies: in a film
+    /// a decision is a frame (law 2); nothing runs without a compressible
+    /// copy. `still`: a step whose need changed nothing, the view at rest
+    /// (law 2).
+    fn compress_step(
+        &mut self,
+        eff: &Eff,
+        still: bool,
+        wants: super::downstream::Wants<'_>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) {
+        let (pressed, hard) = self.compress_limits(eff);
+        // The compressions in flight: the specification's tiles, scaled
+        // with the thermal state as the encode lane is (CB9, law 6).
+        let tiles = u64::from(self.costed.params.compress.flight_tiles);
+        let flight = tiles.saturating_mul(super::cost::chain_blocks(256, 256));
+        let lane = if eff.encode == u64::MAX || self.cfg.encode_blocks_per_step == 0 {
+            flight
+        } else {
+            flight.saturating_mul(eff.encode) / self.cfg.encode_blocks_per_step
+        };
+        self.compress_pass(still, lane, &hard, &pressed, wants, d, st);
+    }
+
+    /// The detail scale's floor under the device's thermal state, in
+    /// thousandths: a batch keeps its detail whatever the state.
+    fn thermal_floor(&self, batch: bool) -> u32 {
+        match (batch, self.thermal) {
+            (true, _) => 1_000,
+            (_, Thermal::Serious) => 1_500,
+            (_, Thermal::Critical) => 2_000,
+            _ => 1_000,
+        }
+    }
+
+    /// The room for what a gesture may uncover: held until it moves past
+    /// the margin either way — the score's hysteresis — so the list a host
+    /// cuts to it holds while deliveries land and the sizes measured
+    /// settle: a list cut again every step is a need that changes every
+    /// step, and a view never at rest. A list a margin too long asks for
+    /// what finds no place: it is not started (`EnvUse::admits`). A
+    /// pressure, a retarget, a view that takes the room move it by more
+    /// than the margin, at the next step. What is there of the reach and
+    /// no pose lists holds its room (`Arena::kept_in_reach`): the list is
+    /// cut to what it leaves.
+    fn hold_reach_room(&mut self) {
+        let room = self.reach_room_now(self.arena.kept_in_reach());
+        let held = u64::from(self.reach_room);
+        let margin = held * u64::from(self.spec.params.margin_permille) / 1_000;
+        let moved = u64::from(room).saturating_add(margin) < held
+            || u64::from(room) > held.saturating_add(margin);
+        if moved {
+            self.reach_room = room;
+        }
+    }
+
+    /// Whether every drawn tile is drawn exactly: a batch's frame is
+    /// ready.
+    fn frame_exact(&self, tiles: &SortedMap<TileId, TileNeed>) -> bool {
+        tiles
+            .iter()
+            .filter(|(_, n)| n.membership == Membership::Drawn)
+            .all(|(t, tn)| self.tile_exact(*t, tn))
+    }
+
+    /// Whether `t` is drawn at its own mesh, wearing the drape of each of
+    /// its layers at the level it needs.
+    fn tile_exact(&self, t: TileId, tn: &TileNeed) -> bool {
+        let item = self.down.drawn(ResourceId::Mesh(t));
+        let exact = item.is_some_and(|i| i.role == Role::Exact);
+        let mut drapes = Vec::new();
+        self.drapes_of(t, tn, &mut drapes);
+        let drape_ok = drapes.iter().all(|&(l, n)| {
+            item.and_then(|i| i.drape(l))
+                .is_some_and(|x| x.resource == ResourceId::drape(t, l, n))
+        });
+        exact && drape_ok
+    }
+
+    /// The step, into `d` (emptied by the caller, its buffers kept).
+    pub(super) fn step(&mut self, input: FrameInput<'_>, d: &mut Decisions) {
+        let now = input.now;
+        self.take_inputs(now);
+        let mut st = std::mem::take(&mut self.pending);
+        // The work counted so far, for the split by pass (`pass_done`).
+        let mut counted = 0u64;
+        let mut eff = self.eff();
+        self.scratch.room = None;
+        self.scratch.swap_looks = PerClass::splat(self.cfg.swap_looks_per_step);
+        self.clear_ranks();
+        self.steps += 1;
+
+        let arrivals = self.events.len();
+        self.apply_events(now, &mut st);
+        self.evict_orphans(d);
         let mut need = std::mem::take(&mut self.need);
         self.read_need(&mut need, &input, &mut st);
         let tiles = need.tiles();
@@ -940,42 +1114,12 @@ impl Budget {
         let back = self.last_now.is_some_and(|l| now < l);
         self.update_jobs(now, wants, input.presence, full || taken.full || back);
         let mut jobs = std::mem::take(&mut self.scratch.jobs);
-        jobs.clear();
         let is_coarsening = |t: TileId| coarsening.contains_key(&t);
-        for r in self.down.jobs() {
-            let Some(w) = wants.get(&r) else {
-                continue;
-            };
-            // The slot looked up once for both.
-            let e = self.arena.find(r);
-            let (Some(job), _) = self.job_of_at(r, w, now, e) else {
-                continue;
-            };
-            let key = self.key_of_at(r, w, now, &is_coarsening, input.presence, e);
-            jobs.push((
-                key,
-                job,
-                Want {
-                    urgency: key.urgency,
-                    ..*w
-                },
-            ));
-        }
-        // Keys end in the resource: total, so unstable is stable.
-        jobs.sort_unstable_by_key(|j| j.0);
-        self.walk(jobs.len());
+        self.rank_jobs(now, wants, &is_coarsening, input.presence, &mut jobs);
         // The queue's clock, for the measures (`timings`): read by no
         // decision, and kept up where the work changes (`update_jobs`).
         self.queue_clock.drain(&mut d.timings);
-        self.ranked_last.extend(jobs.iter().map(|j| j.0.resource));
-        // A burst of work does not keep its room once it is done.
-        let used = self.ranked_last.len();
-        super::sorted::trim(&mut self.ranked_last, used);
-        for (k, _, w) in &jobs {
-            if let Some(s) = self.arena.find(k.resource) {
-                self.arena.set_rank(s, Some(w.urgency), Some(Rank::of(k)));
-            }
-        }
+        self.set_ranks(&jobs);
         // The key of a wanted resource, for those in flight or in transit.
         let key = |b: &Budget, r: ResourceId| {
             wants
@@ -992,33 +1136,17 @@ impl Budget {
         picked.clear();
         // Places: a `u32` each, as many as the jobs.
         let place = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
-        // A load whose origin is down waits for its probe, out of the
-        // heap, so that it holds no place work of another origin could take.
         picked.extend(
             jobs.iter()
                 .enumerate()
-                .filter(|(_, j)| {
-                    j.1 == Job::Load
-                        && !(j.0.tier != Tier::Stored
-                            && self.origin_holds_back(
-                                j.0.resource,
-                                self.class_of(j.0.resource, j.2.class),
-                                now,
-                            ))
-                })
+                .filter(|(_, j)| self.load_may_start(j, now))
                 .take(self.cfg.request_heap as usize)
                 .map(|(i, _)| place(i)),
         );
         st.heap_len = sat_u32(picked.len());
         self.walk(picked.len());
         self.pass_done(Pass::Rank, &mut counted, &mut st);
-        // The loads ahead that wait, counted by level as they are filed;
-        // what this step starts of them leaves the count (`start_ahead`).
-        for c in Class::ALL {
-            for (l, n) in self.down.ahead_queued()[c].iter().enumerate() {
-                st.levels.queued[c][l][LoadKind::Prefetch.index()] += n;
-            }
-        }
+        self.count_queued_ahead(&mut st);
         self.start(
             now,
             &eff,
@@ -1031,17 +1159,7 @@ impl Budget {
             d,
             &mut st,
         );
-        // The loads ranked and not started: the queue, by level.
-        for (k, job, w) in &jobs {
-            let loading = self
-                .arena
-                .find(k.resource)
-                .is_some_and(|s| self.arena.loading(s));
-            if *job == Job::Load && !loading {
-                st.levels.queued[w.class][level_index(w.level)]
-                    [LoadKind::of(Some(w.urgency)).index()] += 1;
-            }
-        }
+        self.count_queued(&jobs, &mut st);
 
         self.pass_done(Pass::Start, &mut counted, &mut st);
         // 7. Deliveries.
@@ -1066,23 +1184,8 @@ impl Budget {
         self.pass_done(Pass::Plan, &mut counted, &mut st);
 
         // 9. Compression before eviction (CB9, law 4), then eviction and
-        // release. Both policies: in a film a decision is a frame (law 2);
-        // nothing runs without a compressible copy.
-        {
-            let (pressed, hard) = self.compress_limits(&eff);
-            // The compressions in flight: the specification's tiles, scaled
-            // with the thermal state as the encode lane is (CB9, law 6).
-            let tiles = u64::from(self.costed.params.compress.flight_tiles);
-            let flight = tiles.saturating_mul(super::cost::chain_blocks(256, 256));
-            let lane = if eff.encode == u64::MAX || self.cfg.encode_blocks_per_step == 0 {
-                flight
-            } else {
-                flight.saturating_mul(eff.encode) / self.cfg.encode_blocks_per_step
-            };
-            // A step whose need changed nothing: the view at rest (law 2).
-            let still = named.is_empty();
-            self.compress_pass(still, lane, &hard, &pressed, wants, d, &mut st);
-        }
+        // release.
+        self.compress_step(&eff, named.is_empty(), wants, d, &mut st);
         self.pass_done(Pass::Compress, &mut counted, &mut st);
         if !eff.batch {
             self.evict(now, &eff, wants, d, &mut st);
@@ -1098,35 +1201,12 @@ impl Budget {
             (blocked, strained),
             !named.is_empty(),
         );
-        let thermal_floor = match (eff.batch, self.thermal) {
-            (true, _) => 1_000,
-            (_, Thermal::Serious) => 1_500,
-            (_, Thermal::Critical) => 2_000,
-            _ => 1_000,
-        };
-        d.sse_scale_milli = self.scale.max(thermal_floor);
+        d.sse_scale_milli = self.scale.max(self.thermal_floor(eff.batch));
         self.measure_uploads(now);
         st.envelope = eff.env;
         st.envelope_slots = eff.env_slots;
         self.last_now = Some(now);
-        // The room for what a gesture may uncover: held until it moves
-        // past the margin either way — the score's hysteresis — so the list
-        // a host cuts to it holds while deliveries land and the sizes
-        // measured settle: a list cut again every step is a need that
-        // changes every step, and a view never at rest. A list a margin
-        // too long asks for what finds no place: it is not started
-        // (`EnvUse::admits`). A pressure, a retarget, a view that takes the
-        // room move it by more than the margin, at the next step.
-        // What is there of the reach and no pose lists holds its room
-        // (`Arena::kept_in_reach`): the list is cut to what it leaves.
-        let room = self.reach_room_now(self.arena.kept_in_reach());
-        let held = u64::from(self.reach_room);
-        let margin = held * u64::from(self.spec.params.margin_permille) / 1_000;
-        if u64::from(room).saturating_add(margin) < held
-            || u64::from(room) > held.saturating_add(margin)
-        {
-            self.reach_room = room;
-        }
+        self.hold_reach_room();
 
         // Batch completeness. What the view waits on: work ranked, or in
         // flight or in transit — since the ranking, as nothing in flight
@@ -1137,21 +1217,7 @@ impl Budget {
             jobs.iter().any(|j| j.2.urgency <= Urgency::Drape) || self.down.view_waits();
         if eff.batch {
             self.walk(tiles.len());
-            let complete = need.blockers() == 0
-                && tiles
-                    .iter()
-                    .filter(|(_, n)| n.membership == Membership::Drawn)
-                    .all(|(t, tn)| {
-                        let item = self.down.drawn(ResourceId::Mesh(*t));
-                        let exact = item.is_some_and(|i| i.role == Role::Exact);
-                        let mut drapes = Vec::new();
-                        self.drapes_of(*t, tn, &mut drapes);
-                        let drape_ok = drapes.iter().all(|&(l, n)| {
-                            item.and_then(|i| i.drape(l))
-                                .is_some_and(|x| x.resource == ResourceId::drape(*t, l, n))
-                        });
-                        exact && drape_ok
-                    });
+            let complete = need.blockers() == 0 && self.frame_exact(tiles);
             d.frame_ready = complete && self.fatal.is_none();
         }
         d.fatal = self.fatal.clone();
