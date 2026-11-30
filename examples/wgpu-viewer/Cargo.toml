@@ -61,3 +61,6 @@ tuile-tape = { version = "0.19.0", path = "../../crates/tuile-tape" }
 arrow-array = "58.4.0"
 arrow-schema = "58.4.0"
 parquet = { version = "58.4.0", default-features = false, features = ["arrow", "snap"] }
+# The viewer in a terminal (`examples/terminal`): this host's application,
+# off screen, sent to the terminal as pixels or half-block cells.
+tuile-terminal = { version = "0.18.0", path = "../../crates/tuile-terminal" }
