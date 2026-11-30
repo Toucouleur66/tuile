@@ -385,15 +385,13 @@ pub struct Params {
     /// copies the sweep passes over before it leaves the rest to the next
     /// step (`sweep`): the bound of a frame's proactive releases.
     pub release_visits: u16,
-    /// The horizon of the proactive sweep, camera poses (Laurent,
-    /// 2026-11-24): under the target, the sweep down to the low watermark
-    /// releases only a copy the need does not want this step and has not
-    /// wanted in the last this many poses — never what the view wants now
-    /// or wanted within the horizon, which it is the likeliest to want
-    /// again within it. A pose is a step of the decider, whatever its
-    /// time: the law reads no clock. Room for a delivery is made by
-    /// admission, under its own law; a memory signal, the way back within
-    /// the target and I2 are not bound by it.
+    /// How many camera poses what the view stopped showing is not counted
+    /// as a preload (`Mark::Lately`): the envelope does not let it go and
+    /// no likelier preload replaces it meanwhile. It was the proactive
+    /// sweep's horizon too (Laurent, 2026-11-24); the sweep now keeps what
+    /// the camera can reach (`claim`, `reach` — a law of the scene,
+    /// 2026-11-30) and counts no poses. This is the decider's last count
+    /// of poses: the reach's mark replaces it.
     pub sweep_keep_poses: u32,
     /// The reachable floor's gap `G`, levels (§2.2 b of
     /// `docs/explorations/budget-preload-by-expected-value.md`): the

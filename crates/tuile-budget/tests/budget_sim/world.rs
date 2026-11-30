@@ -763,12 +763,34 @@ fn visit(
     }
 }
 
+/// Whether some pose within the camera's reach draws `id` at its own level
+/// (`tuile_budget::Reach`): the reachable floor's rule at no gap — the
+/// ground no finer than the present need (`need_level`) whose parent's
+/// error, at its distance shortened by `reach_m` from the eye it is worst
+/// from (any heading, any pitch), exceeds `tau`.
+pub fn reaches(views: &[View], tau: f64, reach_m: f64, need_level: u32, id: TileId) -> bool {
+    if is_city(id) || id.terrain_coord().0 > need_level {
+        return false;
+    }
+    let Some(p) = parent(id) else {
+        return true;
+    };
+    views.iter().any(|v| {
+        let d = (sight(v, p, 0.0).distance - reach_m).max(1.0);
+        sse(p, d, v.lens.focal()) > tau
+    })
+}
+
 /// The reachable floor's tiles (`docs/explorations/budget-preload-by-expected-value.md`
 /// D8), as the runtime's `tuile_core::pose::reachable_floor` walks them:
 /// every ground tile above the pinned floor and up to `need_level` whose
 /// parent's error, at its distance shortened by `reach_m` (any heading,
 /// any pitch: rotations are free), exceeds `tau · 2^gap`. Cut past
-/// `max_visits`: then nothing (and `true`).
+/// `max_visits`: then nothing (and `true`). No longer than the device has
+/// room for (`max_tiles`, `Budget::reach_room`): the tiles are taken in the
+/// order of the largest `2^G` each is still listed under, so the room ends
+/// at one gap for every pose, the smallest the device can hold.
+#[allow(clippy::too_many_arguments)]
 pub fn reachable_floor(
     views: &[View],
     tau: f64,
@@ -777,34 +799,65 @@ pub fn reachable_floor(
     need_level: u32,
     pinned: u32,
     max_visits: u32,
+    max_tiles: u32,
 ) -> (Vec<TileId>, bool) {
-    let coarser = f64::from(1u32 << gap.min(16));
-    let mut out = Vec::new();
-    let mut frontier = vec![tile(0, 0, 0)];
-    let mut visits = 0u32;
-    while !frontier.is_empty() {
-        let mut next = Vec::new();
-        for id in frontier {
-            visits += 1;
-            if visits > max_visits {
-                return (Vec::new(), true);
-            }
-            let level = id.terrain_coord().0;
-            if level > pinned {
-                out.push(id);
-            }
-            if level >= need_level || !has_children(id) {
-                continue;
-            }
-            let wants = views.iter().any(|v| {
-                let d = (sight(v, id, 0.0).distance - reach_m).max(1.0);
-                sse(id, d, v.lens.focal()) > tau * coarser
-            });
-            if wants {
-                next.extend(children(id));
-            }
+    /// A tile yet to list: the largest key first, then the coarser tile,
+    /// then the smaller id.
+    struct Next(f64, TileId);
+    impl Ord for Next {
+        fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+            let level = |t: TileId| t.terrain_coord().0;
+            self.0
+                .total_cmp(&o.0)
+                .then(level(o.1).cmp(&level(self.1)))
+                .then(o.1.cmp(&self.1))
         }
-        frontier = next;
+    }
+    impl PartialOrd for Next {
+        fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(o))
+        }
+    }
+    impl PartialEq for Next {
+        fn eq(&self, o: &Self) -> bool {
+            self.cmp(o) == std::cmp::Ordering::Equal
+        }
+    }
+    impl Eq for Next {}
+
+    let coarser = f64::from(1u32 << gap.min(16));
+    let room = max_tiles as usize;
+    let mut out = Vec::new();
+    let mut heap = std::collections::BinaryHeap::from([Next(f64::INFINITY, tile(0, 0, 0))]);
+    let mut visits = 0u32;
+    while let Some(Next(key, id)) = heap.pop() {
+        visits += 1;
+        if visits > max_visits {
+            return (Vec::new(), true);
+        }
+        let level = id.terrain_coord().0;
+        if level > pinned {
+            if out.len() >= room {
+                break;
+            }
+            out.push(id);
+        }
+        if level >= need_level || !has_children(id) {
+            continue;
+        }
+        // How many times over the threshold the tile's error is, from the
+        // eye it is worst from.
+        let over = views
+            .iter()
+            .map(|v| {
+                let d = (sight(v, id, 0.0).distance - reach_m).max(1.0);
+                sse(id, d, v.lens.focal()) / tau
+            })
+            .fold(0.0, f64::max);
+        if over > coarser {
+            let key = key.min(over);
+            heap.extend(children(id).into_iter().map(|c| Next(key, c)));
+        }
     }
     (out, false)
 }

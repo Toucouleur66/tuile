@@ -111,9 +111,15 @@ impl SimGpu {
     ) -> Result<Vec<(ResourceId, Generation, Bytes)>, String> {
         // The compressions begun last frame are done: the RGBA8 copy goes
         // (or, one in a hundred under a fallback rate, the compressed one,
-        // the encode refused); a copy evicted meanwhile went whole.
+        // the encode refused); a copy evicted meanwhile went whole — and
+        // so does one evicted in the frame its compression ends: nothing
+        // of it is acknowledged, and its encode, refused or not, is told
+        // to no one.
         self.compressed.clear();
         for (r, g, from, to) in std::mem::take(&mut self.compressing) {
+            if d.evict.contains(&r) {
+                continue;
+            }
             let refused = self.falls_back(r, g);
             let Some(b) = self.drawable.get_mut(&r) else {
                 continue;

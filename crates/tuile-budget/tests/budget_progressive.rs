@@ -469,6 +469,40 @@ fn a_preload_worth_more_by_the_margin_takes_a_weaker_ones_place() {
     }
 }
 
+/// A preload is fetched only into a place that keeps it (Laurent,
+/// 2026-11-29: no tile comes and goes without end; the exchanges are
+/// between the GPU and memory). A room of 10 MiB under a view whose poses
+/// name several times that, and the view stands: what has no place — on the
+/// GPU or decoded in memory — is not fetched, so nothing is fetched to be
+/// released and fetched again. Red when a preload starts whatever room its
+/// copy will find: the same tiles are then read step after step for as long
+/// as the view stands.
+#[test]
+fn a_still_view_fetches_no_preload_twice() {
+    let mut r = Rig::new(config(Bytes::mib(10)));
+    let need = View::at(0.3141, 0.2718, 12).need(4);
+    let mut starts: std::collections::BTreeMap<ResourceId, u32> = Default::default();
+    let mut preloads = 0;
+    for _ in 0..400 {
+        let d = r.step(&need);
+        preloads += d.scores.iter().filter(|e| e.side == Side::Preload).count();
+        for s in &d.start {
+            *starts.entry(s.resource).or_default() += 1;
+        }
+        r.complete(&d);
+    }
+    assert!(
+        preloads > 0,
+        "nothing was preloaded: the test proves nothing"
+    );
+    let again: u32 = starts.values().map(|n| n - 1).sum();
+    let worst = starts.iter().max_by_key(|(_, n)| **n);
+    assert_eq!(
+        again, 0,
+        "{again} fetches of what was fetched before, in 400 still steps (the most: {worst:?})"
+    );
+}
+
 /// A grazing view: tiles near the eye at level 13, the far ground towards
 /// the horizon drawn at level 7. The traversal places each ancestor against
 /// the need *at its place* — the finest level drawn under it — so the far
@@ -830,6 +864,58 @@ fn a_re_specification_changes_the_next_steps_order() {
     );
 }
 
+/// The room for what a gesture may uncover (`Budget::reach_room`) is the
+/// memory the view leaves, not a setting (Laurent, 2026-11-29: memory and
+/// GPU vary too much from a device to the next for a static number): a
+/// device with more memory has more of it, in proportion; a memory warning
+/// takes it down at the next step; what the view comes to hold comes off
+/// it; and it comes back when the pressure lifts. Red with a room that
+/// reads none of them.
+#[test]
+fn the_room_ahead_of_the_view_follows_the_memory_the_view_leaves() {
+    use tuile_budget::Pressure;
+    let fresh = |total: Bytes| Rig::new(config(total)).b.reach_room();
+    let (small, large) = (fresh(Bytes::mib(160)), fresh(Bytes::mib(768)));
+    assert!(small > 0, "a small device keeps something ahead");
+    assert!(
+        large >= small * 4 && large <= small * 6,
+        "768 MiB has room for {large} tiles, 160 MiB for {small}"
+    );
+    // What the view holds comes off the room: a view that takes more than
+    // the margin the room is held within leaves less.
+    let held = |reach: f64| {
+        let mut r = Rig::new(config(Bytes::mib(160)));
+        let view = View {
+            reach,
+            ..View::at(0.45, 0.55, 12)
+        };
+        let need = view.need(0);
+        for _ in 0..300 {
+            let d = r.step(&need);
+            r.complete(&d);
+        }
+        (r, need)
+    };
+    let (mut r, need) = held(1.5);
+    let narrow = r.b.reach_room();
+    let wide = held(8.0).0.b.reach_room();
+    assert!(
+        wide < narrow,
+        "{wide} tiles of room under a wide view, {narrow} under a narrow one"
+    );
+    // Memory pressure: down at the next step, and back when it lifts.
+    r.b.set_pressure(Pressure::Critical);
+    r.step(&need);
+    let pressed = r.b.reach_room();
+    assert!(
+        pressed < narrow,
+        "{pressed} under pressure, {narrow} before"
+    );
+    r.b.set_pressure(Pressure::Normal);
+    r.step(&need);
+    assert!(r.b.reach_room() > pressed);
+}
+
 /// Laurent's stall (Tuile.app on main 9a5ee85e, 2026-11-23, twice): the
 /// drapes' class at 97–99 % of its target, the picture relaxed, imagery
 /// under its need and nothing loading or even queued. The level of detail
@@ -1080,23 +1166,19 @@ fn a_wait_is_classified_first_load_or_reload_after_an_eviction() {
     );
 }
 
-/// The proactive sweep never takes what the view wants now or wanted within
-/// the horizon (Laurent, 2026-11-24): a view swinging between east and west
-/// every second under a budget its need and its poses' candidates overfill. Before the law
-/// (#289 at a7a4f720) every copy the sweep took was of a tile the need
-/// listed that very step (335 of 335), and every one was loaded again. With
-/// it the proactive sweep takes none; what the need holds over the target
-/// still goes back within it (192 copies, `fit_target`): at 24 MiB this
-/// need does not fit.
+/// The proactive sweep never takes what the view wants now or the camera
+/// can reach (Laurent, 2026-11-24 and 2026-11-30): a view swinging between
+/// east and west every second, the eye where it is, under a budget its need
+/// and its poses' candidates overfill. A turn is free: both headings are
+/// within the camera's reach, and the host lists them. Before the law (#289
+/// at a7a4f720) every copy the sweep took was of a tile the need listed
+/// that very step (335 of 335), and every one was loaded again. With it the
+/// proactive sweep takes none; what the need holds over the target still
+/// goes back within it (`fit_target`): at 24 MiB this need does not fit.
 #[test]
-fn the_sweep_never_takes_what_the_view_wants_within_the_horizon() {
+fn the_sweep_never_takes_what_the_view_wants_or_the_camera_can_reach() {
     use tuile_budget::score::Reason;
     let mut r = Rig::new(config(Bytes::mib(24)));
-    let keep = u64::from(
-        tuile_budget::spec::Specification::interactive()
-            .params
-            .sweep_keep_poses,
-    );
     let (fx, fy) = (0.6213, 0.3149);
     let east = View {
         reach: 3.0,
@@ -1107,23 +1189,30 @@ fn the_sweep_never_takes_what_the_view_wants_within_the_horizon() {
         look: Some((-1.0, 0.0)),
         ..east
     };
-    let mut last: std::collections::BTreeMap<TileId, u64> = Default::default();
+    let tiles = |need: &NeedSet| -> BTreeSet<TileId> {
+        need.drawn
+            .iter()
+            .chain(&need.blockers)
+            .chain(&need.ancestors)
+            .chain(&need.candidates)
+            .map(|x| x.0)
+            .collect()
+    };
+    // What a turn of the camera uncovers: either heading's tiles.
+    let reach: BTreeSet<TileId> = tiles(&east.need(4))
+        .union(&tiles(&west.need(4)))
+        .copied()
+        .collect();
+    r.reach = reach.clone();
     let (mut swept, mut bad, mut reloaded) = (0, Vec::new(), 0);
     let mut gone: BTreeSet<ResourceId> = BTreeSet::new();
     let mut over = 0;
     for k in 0..20 {
         let v = if k % 2 == 0 { east } else { west };
         let need = v.need(4);
-        let listed: BTreeSet<TileId> = need
-            .drawn
-            .iter()
-            .chain(&need.blockers)
-            .chain(&need.ancestors)
-            .chain(&need.candidates)
-            .map(|x| x.0)
-            .collect();
+        let listed = tiles(&need);
         for _ in 0..60 {
-            let (now, pose) = (r.now, r.frame);
+            let now = r.now;
             let d = r.step(&need);
             // Over the low watermark of its target: the sweep's to trim.
             let l = r.b.ledger();
@@ -1138,8 +1227,7 @@ fn the_sweep_never_takes_what_the_view_wants_within_the_horizon() {
                 }
                 swept += 1;
                 let tile = e.resource.tile();
-                let recent = last.get(&tile).is_some_and(|p| pose - p < keep);
-                if listed.contains(&tile) || recent {
+                if listed.contains(&tile) || reach.contains(&tile) {
                     bad.push((now, e.resource));
                     gone.insert(e.resource);
                 }
@@ -1147,15 +1235,12 @@ fn the_sweep_never_takes_what_the_view_wants_within_the_horizon() {
             for s in &d.start {
                 reloaded += usize::from(gone.remove(&s.resource));
             }
-            for t in &listed {
-                last.insert(*t, pose);
-            }
             r.complete(&d);
         }
     }
     assert!(
         bad.is_empty(),
-        "the sweep took {} copies the view wanted now or within {keep} poses (of {swept} swept), \
+        "the sweep took {} copies the view wanted now or the camera can reach (of {swept} swept), \
          {reloaded} loaded again; first {:?}",
         bad.len(),
         bad.first()

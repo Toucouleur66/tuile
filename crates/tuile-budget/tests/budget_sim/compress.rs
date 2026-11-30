@@ -43,6 +43,13 @@ fn a_still_view_compresses_what_survives() {
     let n = usize::from(tuile_budget::spec::COMPRESS.decisions);
     let mut sim = Sim::new(profile, 241);
     sim.run(8.0, &|_| home());
+    // The view's own drapes land within those eight seconds. The copies
+    // kept ahead of it go on arriving after them, and are compressed as
+    // they last: "once still" is once the budget is at rest
+    // (`Sim::run_to_rest`). Measured on this profile: its last load starts
+    // twelve to fifteen seconds in, and nothing is decided in the two
+    // minutes that follow.
+    sim.run_to_rest(home(), 60.0);
     let first_drawn = sim
         .log
         .iter()

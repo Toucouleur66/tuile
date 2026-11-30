@@ -56,6 +56,25 @@ pub struct Envelope {
     reserve: PerClass<u64>,
     /// The mean size of a delivered copy, per class (0: none seen yet).
     mean: PerClass<u64>,
+    /// The mean size of the decoded copy it was delivered from: what the
+    /// decoded tier holds of it (0: none seen yet).
+    mean_decoded: PerClass<u64>,
+    /// The mean size of a preload's delivered copy, per class (0: none
+    /// seen yet): what a tile asked ahead of the view costs, which the
+    /// view's own copies — drapes at the levels the eye is at — do not
+    /// tell.
+    mean_ahead: PerClass<u64>,
+}
+
+/// A mean an eighth of the way to `bytes` (the first sets it).
+fn towards(m: u64, bytes: u64) -> u64 {
+    if m == 0 {
+        bytes
+    } else if bytes >= m {
+        m + (bytes - m) / 8
+    } else {
+        m - (m - bytes) / 8
+    }
 }
 
 impl Envelope {
@@ -66,17 +85,27 @@ impl Envelope {
         }
     }
 
-    /// Learns the size of a delivered copy of `class`: an eighth of the way
-    /// from the mean (the first sets it).
-    pub fn learn(&mut self, class: Class, bytes: Bytes) {
-        let m = self.mean[class];
-        self.mean[class] = if m == 0 {
-            bytes.0
-        } else if bytes.0 >= m {
-            m + (bytes.0 - m) / 8
-        } else {
-            m - (m - bytes.0) / 8
-        };
+    /// Learns the size of a delivered copy of `class`, and of the decoded
+    /// copy it came from: each mean an eighth of the way to it (the first
+    /// sets it).
+    pub fn learn(&mut self, class: Class, bytes: Bytes, decoded: Bytes) {
+        self.mean[class] = towards(self.mean[class], bytes.0);
+        self.mean_decoded[class] = towards(self.mean_decoded[class], decoded.0);
+    }
+
+    /// Learns the size of a preload's delivered copy of `class`.
+    pub fn learn_ahead(&mut self, class: Class, bytes: Bytes) {
+        self.mean_ahead[class] = towards(self.mean_ahead[class], bytes.0);
+    }
+
+    /// A tile asked ahead's bytes in `class` before any is held: the mean
+    /// size the preloads were delivered at, and before any was, a load's
+    /// ([`Self::estimate`]).
+    pub fn estimate_ahead(&self, class: Class, fallback: Bytes) -> Bytes {
+        match self.mean_ahead[class] {
+            0 => self.estimate(class, fallback),
+            m => Bytes(m),
+        }
     }
 
     /// The bytes reserved for the present need in `class`.
@@ -88,6 +117,15 @@ impl Envelope {
     /// `fallback` before any was seen.
     pub fn estimate(&self, class: Class, fallback: Bytes) -> Bytes {
         match self.mean[class] {
+            0 => fallback,
+            m => Bytes(m),
+        }
+    }
+
+    /// What the decoded tier holds of a copy of `class`: the mean size of
+    /// the decoded copies delivered, `fallback` before any was seen.
+    pub fn estimate_decoded(&self, class: Class, fallback: Bytes) -> Bytes {
+        match self.mean_decoded[class] {
             0 => fallback,
             m => Bytes(m),
         }
@@ -158,10 +196,13 @@ mod tests {
     fn the_estimate_learns_the_mean_size() {
         let mut env = Envelope::default();
         assert_eq!(env.estimate(Class::Drape, Bytes(7)), Bytes(7));
-        env.learn(Class::Drape, Bytes(800));
+        assert_eq!(env.estimate_decoded(Class::Drape, Bytes(7)), Bytes(7));
+        env.learn(Class::Drape, Bytes(800), Bytes(3_200));
         assert_eq!(env.estimate(Class::Drape, Bytes(7)), Bytes(800));
-        env.learn(Class::Drape, Bytes(0));
+        assert_eq!(env.estimate_decoded(Class::Drape, Bytes(7)), Bytes(3_200));
+        env.learn(Class::Drape, Bytes(0), Bytes(4_000));
         assert_eq!(env.estimate(Class::Drape, Bytes(7)), Bytes(700));
+        assert_eq!(env.estimate_decoded(Class::Drape, Bytes(7)), Bytes(3_300));
     }
 
     #[test]

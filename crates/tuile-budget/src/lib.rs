@@ -10,6 +10,7 @@
 #![deny(clippy::cast_possible_truncation)]
 
 pub mod blocked;
+mod claim;
 pub mod compress;
 mod compress_pass;
 pub mod config;
@@ -29,6 +30,7 @@ mod need_state;
 pub mod observe;
 mod origin;
 pub mod priority;
+pub mod reach;
 pub mod regulator;
 pub mod score;
 #[doc(hidden)]
@@ -67,6 +69,7 @@ pub use observe::{
     Histogram, StepRecord, Violations,
 };
 pub use priority::{Precedence, PriorityKey, Quantised, Urgency};
+pub use reach::{NoReach, Reach};
 pub use spec::{
     Band, Facts, Params, Predicate, RestoreCosts, Rule, SpecError, SpecKind, Specification,
     Speculation, Term,
@@ -96,6 +99,8 @@ pub struct FrameInput<'a> {
     pub need: NeedInput<'a>,
     /// The local stores' presence index.
     pub presence: &'a dyn PresenceOracle,
+    /// What the camera can reach this step (`reach`).
+    pub reach: &'a dyn Reach,
 }
 
 /// What a step is told of the need.
@@ -112,6 +117,7 @@ pub enum NeedInput<'a> {
 }
 
 static NO_STORE: NoStore = NoStore;
+static NO_REACH: NoReach = NoReach;
 
 impl<'a> FrameInput<'a> {
     /// A step at `now` for the whole need `need`, with no local store.
@@ -121,6 +127,7 @@ impl<'a> FrameInput<'a> {
             now,
             need: NeedInput::Full(need),
             presence: &NO_STORE,
+            reach: &NO_REACH,
         }
     }
 
@@ -134,12 +141,19 @@ impl<'a> FrameInput<'a> {
             now,
             need: NeedInput::Delta(delta),
             presence: &NO_STORE,
+            reach: &NO_REACH,
         }
     }
 
     /// The same step, asking `presence` about local stores.
     pub fn with_presence(mut self, presence: &'a dyn PresenceOracle) -> Self {
         self.presence = presence;
+        self
+    }
+
+    /// The same step, asking `reach` what the camera can reach.
+    pub fn with_reach(mut self, reach: &'a dyn Reach) -> Self {
+        self.reach = reach;
         self
     }
 }
@@ -391,6 +405,11 @@ pub struct Budget {
     recycle: bool,
     next_gen: u64,
     last_now: Option<Micros>,
+    /// How many ground tiles the device has room to keep ahead of the view
+    /// (`engine`'s `reach_room_now`), as the last step left it: it falls
+    /// at once and rises only past the margin, so a list cut to it does not
+    /// change with every delivery.
+    reach_room: u32,
     scale: u32,
     scale_fine: u64,
     /// Where the scale's way back down stands (`engine::relax`).
@@ -410,17 +429,9 @@ pub struct Budget {
     /// (`engine::start`), which looks for a victim among the active loads
     /// only when there may be one.
     preloads_in_flight: PerClass<u32>,
-    /// Per class, when preloads' deliveries are parked
-    /// (`engine::PARKED`): the GPU bytes and the target the last parking
-    /// saw, and the highest probability of use it refused since the view
-    /// last moved. Fewer bytes or a higher target wakes them
-    /// (`wake_parked`); until then a preload worth no more is not fetched
-    /// either (`engine::start`).
-    parked: PerClass<Option<(Bytes, Bytes, u32)>>,
-    /// Whether the decoded tier was full at the last step's ranking: a
-    /// change re-reads every want's work (a preload's load waits while it
-    /// is full, `job_of_at`).
-    decoded_full_seen: bool,
+    /// The preloads being loaded, per class, as the step's envelope counted
+    /// them: the decoded copies they will bring (`engine::envelope_use`).
+    preloads_loading: PerClass<u32>,
     local_reads: u32,
     /// Load slots freed below zero (`engine::release`): never, unless an
     /// invariant broke; `audit` reports it.
@@ -497,6 +508,7 @@ impl Budget {
             recycle: false,
             next_gen: 1,
             last_now: None,
+            reach_room: 0,
             scale: 1_000,
             scale_fine: 1_000_000_000,
             scale_hold: ScaleHold::Free,
@@ -506,8 +518,7 @@ impl Budget {
             ledger: Ledger::default(),
             in_flight: PerClass::splat(0),
             preloads_in_flight: PerClass::splat(0),
-            parked: PerClass::splat(None),
-            decoded_full_seen: false,
+            preloads_loading: PerClass::splat(0),
             local_reads: 0,
             underflows: 0,
             fatal: None,
@@ -522,6 +533,7 @@ impl Budget {
         .map(|mut b: Budget| {
             let v = value::Valuation::of(&b.costed, b.cfg.pinned_level);
             b.arena.set_valuation(v);
+            b.reach_room = b.reach_room_now(PerClass::splat(Bytes::ZERO));
             b
         })
     }
@@ -530,6 +542,17 @@ impl Budget {
     /// (`docs/explorations/budget-eviction-prefetch-spec.md` §3).
     pub fn specification(&self) -> &spec::Specification {
         &self.spec
+    }
+
+    /// How many ground tiles this device has room to keep ahead of the
+    /// view, on the GPU and decoded in memory: where a host that lists the
+    /// reachable floor stops, coarse levels first. Not a setting: what the
+    /// present view leaves of the targets, at the size tiles are delivered
+    /// at — it follows the device's memory, the pressure it is under, a
+    /// retarget and the view itself, step after step. Asking for more than
+    /// this would be asking for what cannot be kept.
+    pub fn reach_room(&self) -> u32 {
+        self.reach_room
     }
 
     /// Gives the decider another specification, from the next step on: the
@@ -574,6 +597,8 @@ impl Budget {
             let v = value::Valuation::of(&self.costed, self.cfg.pinned_level);
             let refiled = self.arena.set_valuation(v);
             self.walk(refiled);
+            // The loads ahead are keyed by their gain, which these price.
+            self.down.ahead_again();
         }
     }
 
@@ -633,6 +658,14 @@ impl Budget {
     /// ([`score::WantReason`]). Read only, for a report.
     pub fn want_reason(&self, r: ResourceId) -> Option<score::WantReason> {
         self.want_reason_impl(r)
+    }
+
+    /// The urgency the last step wanted `r` at, if it did — its want's, not
+    /// the rank kept for a job ([`ResourceView::urgency`]): a resource in
+    /// flight or on its way to the GPU has a want and no rank. Read only,
+    /// for a report.
+    pub fn want_urgency(&self, r: ResourceId) -> Option<Urgency> {
+        self.wanted_urgency(r)
     }
 
     /// One decision step: applies the recorded arrivals, then decides.

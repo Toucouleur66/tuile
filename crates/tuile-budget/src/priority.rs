@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 
 use super::need::Need;
 use super::tier::Tier;
-use super::types::{Micros, ResourceId};
+use super::types::{LayerId, Micros, ResourceId, TileId};
 
 /// The urgency tiers, most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -197,4 +197,26 @@ pub struct PriorityKey {
     pub tier: Tier,
     /// The final tie-break.
     pub resource: ResourceId,
+}
+
+impl PriorityKey {
+    /// The keys every key lies between: the ends of a range over them.
+    pub(crate) const FIRST: PriorityKey = PriorityKey {
+        precedence: Precedence::Floor,
+        score: Reverse(i64::MAX),
+        urgency: Urgency::Floor,
+        tier: Tier::Gpu,
+        resource: ResourceId::Mesh(TileId(0)),
+    };
+    pub(crate) const LAST: PriorityKey = PriorityKey {
+        precedence: Precedence::Anticipation,
+        score: Reverse(i64::MIN),
+        urgency: Urgency::Refresh,
+        tier: Tier::Remote,
+        resource: ResourceId::Drape {
+            tile: TileId(u64::MAX),
+            layer: LayerId(u16::MAX),
+            level: u32::MAX,
+        },
+    };
 }

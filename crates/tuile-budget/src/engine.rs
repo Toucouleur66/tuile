@@ -41,10 +41,11 @@ use std::sync::atomic::Ordering::Relaxed;
 use smallvec::SmallVec;
 
 use super::blocked::{Blocked, BLOCKED};
+use super::claim::{self, Standing, Taker};
 use super::config::FailurePolicy;
 use super::cost::within_drift;
 use super::decisions::{Decisions, DrapeChoice, DrawItem, Role, Start, UploadPlan};
-use super::downstream::{Item, Wants};
+use super::downstream::{Filed, Item, Lane, Read, Turn, Wants};
 use super::error::{AuditError, SessionError};
 use super::imagery::{
     drape_rank, ideal_level, needed_level, DrapeCandidate, GeoRect, LevelClamp, UvTransform,
@@ -55,7 +56,9 @@ use super::origin::Origin;
 use super::priority::{score, PriorityKey, Quantised, Urgency};
 use super::score::{Reason, ScoreEvent, Side, Terms};
 use super::sorted::SortedMap;
-use super::state::{Arena, CpuCopy, EvictKey, Gpu, Held, Load, Mark, Rank, Slot, Transit};
+use super::state::{
+    Ahead, Arena, CpuCopy, EvictKey, Gpu, Held, Load, Mark, Rank, Slot, Spare, Transit,
+};
 use super::stats::{
     layer_index, level_index, prefetch_index, BudgetStats, CancelReason, EvictReason,
     LATENCY_BUCKETS,
@@ -119,36 +122,57 @@ pub(super) fn is_preload(urgency: Urgency, r: ResourceId) -> bool {
         || (urgency == Urgency::Ancestor && matches!(r, ResourceId::Drape { .. }))
 }
 
+/// What the loads a step starts share.
+#[derive(Default)]
+struct StartRun {
+    /// Stored resources left unstarted for any reason but their own quota:
+    /// a network load of lower priority starting after them is a local
+    /// wait (I15).
+    skipped_stored: u32,
+    /// The envelope (E1, E3), read at the first preload.
+    env: Option<EnvUse>,
+}
+
+/// What became of work given to `Budget::start_one` or
+/// `Budget::deliver_one`.
+enum Tried {
+    /// Started, or delivered.
+    Started,
+    /// Refused on its lane's terms ([`Lane`]): so is all the work of its
+    /// lane, this step.
+    Lane,
+    /// Left for a reason of its own.
+    Own,
+}
+
 /// What a step's preloads may still take (E1, E3): per class the GPU bytes
 /// held outside the cache (what nothing wants, which any admission takes
 /// first) with what the preloads have pending — in flight at their
 /// estimate, decoded at their cost — and the decoded bytes with the loads
 /// in flight.
 struct EnvUse {
-    gpu: PerClass<Bytes>,
-    pool: Bytes,
+    /// The decoded bytes a preload's copy must fit beside: those the tier
+    /// releases for none (`Arena::firm_decoded`), with the copies the
+    /// preloads being loaded will bring.
     decoded: Bytes,
+    /// The decoded bytes kept for the view to work in: a view's worth of
+    /// copies (`Budget::view_decoded`), or the present need's reserve if it
+    /// is larger.
+    working: Bytes,
 }
 
 impl EnvUse {
-    /// Whether a preload of `bytes` of class `c` fits every envelope it
-    /// will take: its class's, the pool's, the decoded tier's.
-    fn admits(&self, eff: &Eff, c: Class, bytes: Bytes) -> bool {
-        use super::regulator::fits;
-        fits(self.gpu[c], bytes, eff.target[c], eff.env[c])
-            && eff
-                .pool
-                .filter(|p| p.members[c])
-                .is_none_or(|p| fits(self.pool, bytes, p.target, eff.pool_env(&p)))
-            && fits(self.decoded, bytes, eff.decoded, eff.env_decoded)
+    /// Whether one more preload's decoded copy of `bytes` has a place to
+    /// stay in a decoded tier of `tier` bytes: the tier, less the room the
+    /// view works in. On the GPU if its delivery finds room there or a
+    /// weaker preload to take the place of (`make_room`), decoded in memory
+    /// otherwise — a preload is fetched only into a place that keeps it.
+    fn admits(&self, tier: Bytes, bytes: Bytes) -> bool {
+        super::regulator::fits(self.decoded, bytes, tier, self.working)
     }
 
-    /// Counts a preload of `bytes` of class `c` started.
-    fn take(&mut self, eff: &Eff, c: Class, bytes: Bytes) {
-        self.gpu[c] = self.gpu[c].plus(bytes);
-        if eff.pool.is_some_and(|p| p.members[c]) {
-            self.pool = self.pool.plus(bytes);
-        }
+    /// Counts a preload whose decoded copy holds `bytes` started.
+    fn take(&mut self, bytes: Bytes) {
         self.decoded = self.decoded.plus(bytes);
     }
 }
@@ -419,19 +443,24 @@ pub(super) struct Scratch {
     /// The loads, then the deliveries, picked from `jobs`: their places;
     /// then the plan's transits by group.
     picked: Vec<u32>,
+    /// The lanes' next work ahead, while a step starts or delivers from
+    /// them (`start_ahead`, `deliver_ahead`).
+    heads: Vec<(Turn, Lane)>,
     /// The plan's: the copies in transit with their key (their resource in
     /// it), bytes and group, and whether the plan took them.
     transit: Vec<(PriorityKey, Bytes, (u8, TileId), bool)>,
     /// What the step's read-only passes walk, added to its `work`.
     walked: std::sync::atomic::AtomicU32,
     /// Per class, the looks this step's preload swaps have left
-    /// ([`crate::BudgetConfig::swap_looks_per_step`]), and the highest probability
-    /// a swap found no room for: a preload worth no more finds none either.
+    /// ([`crate::BudgetConfig::swap_looks_per_step`]), and the weaker
+    /// copies a swap found (`make_room_ahead`).
     swap_looks: PerClass<u32>,
-    swap_failed: PerClass<Option<u32>>,
-    /// The decoded tier is full this step: a preload's load waits
-    /// (`job_of_at`).
-    decoded_full: bool,
+    weaker: Vec<Slot>,
+    /// The decoded tier's release: the decoded copies the need has just
+    /// left, which no index files yet, and those a crossfade holds under
+    /// its top, each sorted by key (`release_decoded`).
+    left: Vec<(EvictKey, Slot)>,
+    faded: Vec<(EvictKey, Slot)>,
     /// The copies the compression pass visits, and those it finds
     /// eligible (CB9).
     pub(super) compress_visit: Vec<ResourceId>,
@@ -465,15 +494,6 @@ fn want_bucket(w: Option<&Want>) -> usize {
 /// The bucket of a want of urgency `u`: one past it, in urgency order.
 fn urgency_bucket(u: Urgency) -> usize {
     1 + u as usize
-}
-
-/// Whether `room` holds grouped bytes of `class` wanted at a preload's
-/// urgency (`is_preload`; an ancestor's meshes counted with its drapes):
-/// what the envelope's release must walk the grouped copies for (E3).
-fn holds_preloads(room: &Room, class: Class) -> bool {
-    [Urgency::Candidate, Urgency::Ancestor, Urgency::Refresh]
-        .iter()
-        .any(|u| room.bytes[class][urgency_bucket(*u)] > Bytes::ZERO)
 }
 
 /// A walk of the eviction order: the arena's filed resources, by key,
@@ -598,15 +618,16 @@ fn latency_bucket(d: Micros) -> usize {
 impl Budget {
     /// Counts what the kept maps spent keeping their order since the last
     /// step took it.
-    pub(super) fn walk_upkeep(&mut self) {
-        let n = self
-            .tiles
-            .take_upkeep()
-            .saturating_add(self.held_last.take_upkeep())
-            .saturating_add(self.arena.take_upkeep())
-            .saturating_add(self.need.take_upkeep())
-            .saturating_add(self.down.take_upkeep());
+    pub(super) fn walk_upkeep(&mut self) -> [u32; super::stats::UPKEEP_MAPS.len()] {
+        let mut by = [0u64; super::stats::UPKEEP_MAPS.len()];
+        by[0] = self.tiles.take_upkeep();
+        by[1] = self.held_last.take_upkeep();
+        by[2..6].copy_from_slice(&self.arena.take_upkeep());
+        by[6] = self.need.take_upkeep();
+        by[7..].copy_from_slice(&self.down.take_upkeep());
+        let n = by.iter().fold(0u64, |a, b| a.saturating_add(*b));
         self.walk(usize::try_from(n).unwrap_or(usize::MAX));
+        by.map(|n| u32::try_from(n).unwrap_or(u32::MAX))
     }
 
     /// Files the work counted since `counted` (the step's direct counts and
@@ -1308,6 +1329,45 @@ impl Budget {
         self.arena.marked(s, Mark::Drawn)
             || self.arena.marked(s, Mark::Swap)
             || self.fades.holds(self.arena.id(s))
+    }
+
+    /// What holds the GPU copy of `s` this step (`claim`): what every
+    /// eviction asks of the law before it takes it.
+    pub(super) fn standing(&self, s: Slot, wants: Wants<'_>) -> Standing {
+        let a = &self.arena;
+        if self.kept(s) || self.is_floor(a.class(s), a.level(s)) || a.has_transit(s) {
+            return Standing::Fixed;
+        }
+        let r = a.id(s);
+        let want = wants.get(&r);
+        if let Some(w) = want.filter(|w| w.urgency < Urgency::Candidate) {
+            return Standing::Present(w.urgency);
+        }
+        // Within the camera's reach (`reach`): what its fastest gesture can
+        // uncover and is already there, whether a pose ahead wants it or
+        // none does.
+        if wants.reaches(&r) {
+            return Standing::Reach {
+                level: a.level(s),
+                listed: want.is_some(),
+            };
+        }
+        match want {
+            Some(w) => Standing::Ahead {
+                prob: a.place(s).1,
+                chain: !is_preload(w.urgency, r),
+            },
+            None => Standing::Free,
+        }
+    }
+
+    /// Whether `taker` may take the place of the GPU copy of `s` (`claim`).
+    fn takes(&self, taker: Taker, s: Slot, wants: Wants<'_>) -> bool {
+        claim::takes(
+            taker,
+            self.standing(s, wants),
+            self.spec.params.margin_permille,
+        )
     }
 
     /// The drapes `mesh` wore last step.
@@ -2118,12 +2178,7 @@ impl Budget {
             Some(s) if a.has_transit(s) => (None, None),
             Some(s) if a.fresh_cpu(s, epoch).is_some() => {
                 let after = a.cold(s).deliver_after;
-                // A parked preload the view comes to want (a blocker, a
-                // drawn tile's drape, an ancestor's mesh under what is
-                // drawn) is delivered as the present need's: parking is a
-                // preload's (`is_preload`).
-                let preload = is_preload(w.urgency, r);
-                if after <= now || (after == PARKED && !preload) {
+                if after <= now {
                     (Some(Job::Deliver), None)
                 } else {
                     (None, Some(after))
@@ -2131,41 +2186,75 @@ impl Budget {
             }
             Some(s) if a.loading(s) => (None, None),
             Some(s) if a.backing_off(s, now) => (None, Some(a.cold(s).retry_at)),
-            // Backpressure: a preload neither delivered nor kept decoded is
-            // not fetched (`start`), nor ranked while it lasts.
-            _ if self.scratch.decoded_full && w.urgency >= Urgency::Candidate => (None, None),
             _ => (Some(Job::Load), None),
         }
     }
 
-    /// Wakes the parked preloads' deliveries (`PARKED`) of each class whose
-    /// room grew since they were parked: fewer GPU bytes held (an eviction,
-    /// a compression, a release) or a higher target (a change of pressure,
-    /// of the pool's shares). They are ranked again this step.
-    fn wake_parked(&mut self, now: Micros, eff: &Eff) {
-        for c in Class::ALL {
-            let Some((gpu, target, _)) = self.parked[c] else {
-                continue;
-            };
-            if self.ledger.gpu[c] >= gpu && eff.target[c] <= target {
-                continue;
+    /// Where the work `job` of `r`, wanted as `w`, is kept when it is ahead
+    /// of the view: its lane and its key there. An anticipation's load — a
+    /// pose's candidate, a preloaded ancestor, a refresh — and a preload's
+    /// delivery, which waits decoded for a place on the GPU. Its key is
+    /// made of its want, its copies and its store's answer, and of no time:
+    /// it holds until one of them changes (`update_jobs`), and the store is
+    /// asked again when a load reaches the head of its lane
+    /// (`start_ahead`). The present need's work has no place: its score
+    /// ages, and the step ranks it; nor has the delivery of an ancestor's
+    /// mesh, which the envelope counts with the present need's, nor a
+    /// floor resource's, which goes with its swap group (`deliver`).
+    pub(super) fn ahead_place(
+        &self,
+        r: ResourceId,
+        w: &Want,
+        job: Job,
+        now: Micros,
+        e: Option<Slot>,
+        presence: &dyn PresenceOracle,
+    ) -> Option<Filed> {
+        let class = self.class_of(r, w.class);
+        let stale = e.is_some_and(|s| self.arena.stale_gpu(s, self.epoch(r, class)));
+        let urgency = if stale { Urgency::Refresh } else { w.urgency };
+        let preload = is_preload(urgency, r);
+        let ahead = match job {
+            Job::Load => {
+                super::priority::Precedence::of(urgency)
+                    == super::priority::Precedence::Anticipation
             }
-            self.parked[c] = None;
-            let mut woken = std::mem::take(&mut self.scratch.origin_due);
-            woken.clear();
-            let (parked, waiting) = self.down.waiting_on(PARKED);
-            woken.extend(
-                parked
-                    .filter_map(|r| self.arena.find(r))
-                    .filter(|&s| self.arena.class(s) == c),
-            );
-            self.walk(waiting);
-            for &s in &woken {
-                self.arena.cold_mut(s).deliver_after = now;
-                self.arena.note_work(s);
-            }
-            self.scratch.origin_due = woken;
+            Job::Deliver => preload && !self.is_floor(class, w.level),
+        };
+        if !ahead {
+            return None;
         }
+        let key = self.key_of_at(r, w, now, &|_| false, presence, e);
+        // A delivery's turn: the most likely used first, as its place on
+        // the GPU is found (`make_room_ahead`).
+        let turn = match job {
+            Job::Load => 0,
+            Job::Deliver => {
+                let certain = super::value::CERTAIN;
+                certain - super::value::probability(&self.spec, urgency, &w.q).min(certain)
+            }
+        };
+        let read = if job == Job::Deliver {
+            Read::Decoded
+        } else if key.tier == Tier::Stored {
+            Read::Stored
+        } else if e.is_some_and(|s| self.arena.cold(s).store_missed) {
+            Read::Missed
+        } else {
+            Read::Remote
+        };
+        Some(Filed {
+            lane: Lane {
+                class,
+                origin: Origin::of(r, class),
+                read,
+                preload,
+            },
+            turn,
+            key,
+            class: w.class,
+            level: w.level,
+        })
     }
 
     /// The priority key of `r`, wanted as `w`, now: its urgency (a stale
@@ -2253,7 +2342,6 @@ impl Budget {
         let mut eff = self.eff();
         self.scratch.room = None;
         self.scratch.swap_looks = PerClass::splat(self.cfg.swap_looks_per_step);
-        self.scratch.swap_failed = PerClass::splat(None);
         let mut ranked = std::mem::take(&mut self.ranked_last);
         self.walk(ranked.len());
         for r in &ranked {
@@ -2264,9 +2352,6 @@ impl Budget {
         ranked.clear();
         self.ranked_last = ranked;
         self.steps += 1;
-        // A step is a camera pose: the sweep's horizon counts them.
-        self.arena
-            .set_pose(self.steps, self.spec.params.sweep_keep_poses);
 
         let arrivals = self.events.len();
         self.apply_events(now, &mut st);
@@ -2294,7 +2379,7 @@ impl Budget {
         // wants: what may have changed read again (`downstream`).
         let taken = self.downstream(tiles, named, input.presence, &mut st);
         self.pass_done(1, &mut counted, &mut st);
-        let wants = taken.wants();
+        let wants = taken.wants(input.reach);
         let coarsening = taken.coarsening();
         // 3b. The crossfade: the drapes the draw set stopped wearing stay
         // under the ones it wears, kept, while those fade in — before the
@@ -2319,22 +2404,7 @@ impl Budget {
         // A time gone back reads every want's work again: a wait that ended
         // may have begun again.
         let back = self.last_now.is_some_and(|l| now < l);
-        // A preload's load waits while the decoded tier is full, and is
-        // ranked again the step it is not (every want's work read again).
-        let decoded_full = self.ledger.decoded >= eff.decoded;
-        self.scratch.decoded_full = decoded_full;
-        let flipped = std::mem::replace(&mut self.decoded_full_seen, decoded_full) != decoded_full;
-        self.wake_parked(now, &eff);
-        if !named.is_empty() {
-            // The view moved: what its residents are worth did too, and a
-            // preload refused at the door before may find room now.
-            for c in Class::ALL {
-                if let Some(p) = self.parked[c].as_mut() {
-                    p.2 = 0;
-                }
-            }
-        }
-        self.update_jobs(now, wants, full || taken.full || back || flipped);
+        self.update_jobs(now, wants, input.presence, full || taken.full || back);
         let mut jobs = std::mem::take(&mut self.scratch.jobs);
         jobs.clear();
         let is_coarsening = |t: TileId| coarsening.contains_key(&t);
@@ -2408,6 +2478,13 @@ impl Budget {
         st.heap_len = sat_u32(picked.len());
         self.walk(picked.len());
         self.pass_done(4, &mut counted, &mut st);
+        // The loads ahead that wait, counted by level as they are filed;
+        // what this step starts of them leaves the count (`start_ahead`).
+        for c in Class::ALL {
+            for (l, n) in self.down.ahead_queued()[c].iter().enumerate() {
+                st.levels.queued[c][l][prefetch_index(Some(Urgency::Candidate))] += n;
+            }
+        }
         self.start(
             now,
             &eff,
@@ -2470,7 +2547,7 @@ impl Budget {
             };
             // A step whose need changed nothing: the view at rest (law 2).
             let still = named.is_empty();
-            self.compress_pass(still, lane, &hard, &pressed, d, &mut st);
+            self.compress_pass(still, lane, &hard, &pressed, wants, d, &mut st);
         }
         self.pass_done(8, &mut counted, &mut st);
         if !eff.batch {
@@ -2498,6 +2575,35 @@ impl Budget {
         st.envelope = eff.env;
         st.envelope_slots = eff.env_slots;
         self.last_now = Some(now);
+        // The room for what a gesture may uncover: held until it moves
+        // past the margin either way — the score's hysteresis — so the list
+        // a host cuts to it holds while deliveries land and the sizes
+        // measured settle: a list cut again every step is a need that
+        // changes every step, and a view never at rest. A list a margin
+        // too long asks for what finds no place: it is not started
+        // (`EnvUse::admits`). A pressure, a retarget, a view that takes the
+        // room move it by more than the margin, at the next step.
+        // PROTOTYPE: what is there of the reach and no pose lists holds
+        // its room; the list is cut to what it leaves.
+        let mut kept = PerClass::splat(Bytes::ZERO);
+        {
+            let mut walk = Walk::default();
+            while let Some((_, s)) = walk.next(&self.arena, &[], |_| true, &Held::GPU) {
+                if let Standing::Reach { listed: false, .. } = self.standing(s, wants) {
+                    let c = self.arena.class(s);
+                    let b = self.arena.gpu(s).map_or(Bytes::ZERO, |g| g.bytes);
+                    kept[c] = kept[c].plus(b);
+                }
+            }
+        }
+        let room = self.reach_room_now(kept);
+        let held = u64::from(self.reach_room);
+        let margin = held * u64::from(self.spec.params.margin_permille) / 1_000;
+        if u64::from(room).saturating_add(margin) < held
+            || u64::from(room) > held.saturating_add(margin)
+        {
+            self.reach_room = room;
+        }
 
         // Batch completeness. What the view waits on: work ranked, or in
         // flight or in transit — since the ranking, as nothing in flight
@@ -2561,6 +2667,7 @@ impl Budget {
         self.scratch.walked_scale = d.sse_scale_milli;
         self.scratch.walked_counts = Some(walk_counts(&st));
         self.level_stats(tiles, quiet, d, wants, now, &mut st);
+        self.pass_done(12, &mut counted, &mut st);
         self.put_back(taken);
         self.need = need;
 
@@ -2598,10 +2705,11 @@ impl Budget {
             }
         }
         st.protected = protected;
+        self.pass_done(13, &mut counted, &mut st);
         // What keeping the kept maps in order cost, this step and the
         // events applied since the last.
-        self.walk_upkeep();
-        self.pass_done(12, &mut counted, &mut st);
+        st.upkeep_by_map = self.walk_upkeep();
+        self.pass_done(14, &mut counted, &mut st);
         st.work = st.work.saturating_add(self.scratch.walked.swap(0, Relaxed));
         self.score_stats(&d.scores, &mut st);
         d.stats = st;
@@ -3158,13 +3266,22 @@ impl Budget {
                 }
             }
         }
+        // The loads in flight, by what wants them now: the present need's
+        // are pending, the preloads' are counted for the decoded tier
+        // (`envelope_use`).
+        let mut preloads = PerClass::splat(0u32);
         for &s in a.active() {
-            let r = a.id(s);
-            if a.loading(s) && wants.get(&r).is_some_and(|w| !is_preload(w.urgency, r)) {
-                let c = a.class(s);
-                pending[c] = pending[c].plus(self.envelope.estimate(c, ref_bytes));
+            if !a.loading(s) {
+                continue;
+            }
+            let (r, c) = (a.id(s), a.class(s));
+            match wants.get(&r) {
+                Some(w) if is_preload(w.urgency, r) => preloads[c] = preloads[c].saturating_add(1),
+                Some(_) => pending[c] = pending[c].plus(self.envelope.estimate(c, ref_bytes)),
+                None => {}
             }
         }
+        self.preloads_loading = preloads;
         st.work = st
             .work
             .saturating_add(sat_u32(jobs.len() + a.active().len()));
@@ -3175,72 +3292,28 @@ impl Budget {
         eff.env_slots = PerClass::from_fn(|c| waiting[c].min(eff.quota[c]));
     }
 
-    /// The step's [`EnvUse`], with its [`Room`] (kept for the step's
-    /// admissions).
-    fn envelope_use(
-        &mut self,
-        eff: &Eff,
-        jobs: &[(PriorityKey, Job, Want)],
-        wants: Wants<'_>,
-        st: &mut BudgetStats,
-    ) -> EnvUse {
-        let room = match self.scratch.room.take() {
-            Some(room) => room,
-            None => self.room(wants, st),
-        };
-        let ref_bytes = self.spec.params.ref_bytes;
-        // What a start cannot count on: the GPU less the cache (unwanted)
-        // and less the candidates' and refreshes' evictable preloads, which a
-        // stronger preload may take the place of at its delivery (the
-        // margin's swap, which holds E1 there).
-        let mut gpu = PerClass::from_fn(|c| {
-            self.ledger.gpu[c]
-                .minus(self.arena.idle(c))
-                .minus(room.bytes[c][0])
-                .minus(room.bytes[c][urgency_bucket(Urgency::Candidate)])
-                .minus(room.bytes[c][urgency_bucket(Urgency::Refresh)])
+    /// The decoded tier as a preload's copy finds it ([`EnvUse`]), with
+    /// `reserve` bytes kept for the present need: what the tier releases
+    /// for none (`Arena::firm_decoded`: what is on its way to the GPU, what
+    /// is wanted and nowhere else), the copies the preloads being loaded
+    /// will bring (counted by `envelope_step`), and the room the view works
+    /// in.
+    fn envelope_use(&self, reserve: Bytes) -> EnvUse {
+        let loading = Class::ALL.iter().fold(Bytes::ZERO, |a, c| {
+            let copy = self.ahead_size(*c).1;
+            a.plus(Bytes(
+                copy.0.saturating_mul(u64::from(self.preloads_loading[*c])),
+            ))
         });
-        // The decoded tier: what is on its way to the GPU — the present
-        // need's in its reserve, the preloads' counted below. The rest is
-        // its cache (copies of residents, demoted copies), released for
-        // room down to its target.
-        let mut decoded = Bytes::ZERO;
-        let a = &self.arena;
-        st.work = st.work.saturating_add(sat_u32(a.active().len()));
-        for &vs in a.active() {
-            let vr = a.id(vs);
-            if !a.loading(vs) || !wants.get(&vr).is_some_and(|w| is_preload(w.urgency, vr)) {
-                continue;
-            }
-            let c = a.class(vs);
-            let est = self.envelope.estimate(c, ref_bytes);
-            gpu[c] = gpu[c].plus(est);
-            decoded = decoded.plus(est);
+        EnvUse {
+            decoded: self.arena.firm_decoded().plus(loading),
+            working: self.view_decoded().max(reserve),
         }
-        for (key, job, w) in jobs {
-            let r = key.resource;
-            if *job != Job::Deliver || !is_preload(w.urgency, r) {
-                continue;
-            }
-            if let Some(s) = a.find(r) {
-                let c = a.class(s);
-                if let Some(cpu) = a.fresh_cpu(s, self.epoch(r, c)) {
-                    gpu[c] = gpu[c].plus(cpu.cost.gpu);
-                    decoded = decoded.plus(cpu.cost.gpu);
-                }
-            }
-        }
-        st.work = st.work.saturating_add(sat_u32(jobs.len()));
-        let pool = eff.pool.map_or(Bytes::ZERO, |p| {
-            Class::ALL
-                .iter()
-                .filter(|c| p.members[**c])
-                .fold(Bytes::ZERO, |x, c| x.plus(gpu[*c]))
-        });
-        self.scratch.room = Some(room);
-        EnvUse { gpu, pool, decoded }
     }
 
+    /// Starts the loads: the present need's, picked from the step's ranking
+    /// in its order, then those ahead of the view, from the heads of their
+    /// lanes (`start_ahead`) — into the places the request heap has left.
     #[allow(clippy::too_many_arguments)]
     fn start(
         &mut self,
@@ -3255,251 +3328,357 @@ impl Budget {
         d: &mut Decisions,
         st: &mut BudgetStats,
     ) {
-        let decoded_full = self.ledger.decoded >= eff.decoded;
-        // Stored resources left unstarted for any reason but their own
-        // quota: a network load of lower priority starting after them is a
-        // local wait (I15).
-        let mut skipped_stored = 0u32;
-        // The envelope (E1, E3), read at the first preload.
-        let mut env: Option<EnvUse> = None;
-        let ref_bytes = self.spec.params.ref_bytes;
+        let mut run = StartRun::default();
         for (key, _, w) in loads.iter().filter_map(|i| jobs.get(*i as usize)) {
-            let r = &key.resource;
-            let class = self.class_of(*r, w.class);
-            let preload = is_preload(w.urgency, *r);
-            if preload && !eff.batch {
-                // A preload starts only into room it will find at its
-                // delivery, and into the slots the present need leaves.
-                let est = self.envelope.estimate(class, ref_bytes);
-                if env.is_none() {
-                    env = Some(self.envelope_use(eff, jobs, wants, st));
-                }
-                let roomy = env.as_ref().is_some_and(|u| u.admits(eff, class, est));
-                let slots = key.tier == Tier::Stored
-                    || self.in_flight[class].saturating_add(eff.env_slots[class])
-                        < eff.quota[class];
-                // Nor what its class refused at the door since the view last
-                // moved: a preload worth no more than one whose delivery
-                // found neither room nor a weaker preload to take the place
-                // of finds none either. Fetched all the same, its copy is
-                // decoded, refused, released by the decoded tier, and read
-                // again — every step for as long as the view stands
-                // (`Budget::parked`).
-                let refused = self.parked[class].is_some_and(|(.., p)| {
-                    p > 0 && super::value::probability(&self.spec, w.urgency, &w.q) <= p
-                });
-                if !roomy || !slots || refused {
-                    if key.tier == Tier::Stored {
-                        skipped_stored += 1;
-                    }
-                    continue;
-                }
-            }
-            if decoded_full && w.urgency >= Urgency::Candidate {
-                // Backpressure: preload that could neither be delivered nor
-                // kept decoded is not fetched.
-                if key.tier == Tier::Stored {
-                    skipped_stored += 1;
-                }
-                continue;
-            }
-            let source = if key.tier == Tier::Stored {
-                Source::Local
-            } else {
-                Source::Network
-            };
-            match source {
-                Source::Local => {
-                    if self.local_reads >= eff.local {
-                        continue;
-                    }
-                }
-                Source::Network => {
-                    if self.origin_holds_back(*r, class, now) {
-                        continue;
-                    }
-                    if self.in_flight[class] >= eff.quota[class] {
-                        // A prediction never delays the present need: a
-                        // hole takes the slot of any preload in flight, a
-                        // swap's blocker or a drawn tile's drape the slot of
-                        // a candidate's (a pose's prediction); nothing else
-                        // preempts.
-                        let present = w.urgency <= Urgency::Drape;
-                        if !present {
-                            if key.tier == Tier::Stored {
-                                skipped_stored += 1;
-                            }
-                            continue;
-                        }
-                        let hole = w.urgency <= Urgency::Hole;
-                        // A blocker or a drape takes the slot of a moving
-                        // pose's prediction only (`predicted`): a preload of
-                        // the rest's poses (exact, reachable) is never
-                        // cancelled by a still camera (I5). It looks for one
-                        // only when one may be in flight: a present need
-                        // waiting on a quota full of present loads costs
-                        // nothing step after step.
-                        if !hole && self.preloads_in_flight[class] == 0 {
-                            continue;
-                        }
-                        // Preempt the least urgent in-flight preload. Every
-                        // load is indexed in `active` (`start`).
-                        st.work = st.work.saturating_add(sat_u32(self.arena.active().len()));
-                        let victim = self
-                            .arena
-                            .active()
-                            .iter()
-                            .filter_map(|&vs| {
-                                let a = &self.arena;
-                                let vr = a.id(vs);
-                                (a.class(vs) == class
-                                    && matches!(
-                                        a.load(vs),
-                                        Load::Loading {
-                                            source: Source::Network,
-                                            ..
-                                        }
-                                    )
-                                    && (wants.get(&vr).is_some_and(|vw| {
-                                        (hole && vw.urgency == Urgency::Candidate)
-                                            || predicted(vw)
-                                            || (hole && vw.urgency == Urgency::Ancestor)
-                                    }) || (hole && a.stale_gpu(vs, self.epoch(vr, class)))))
-                                .then_some(vr)
-                            })
-                            .filter_map(|vr| key_now(self, vr).map(|k| (k, vr)))
-                            .max();
-                        let Some((_, vr)) = victim else {
-                            if !hole {
-                                // None of this class's loads is a
-                                // prediction's: none until one starts.
-                                self.preloads_in_flight[class] = 0;
-                            }
-                            continue;
-                        };
-                        if let Some(vs) = self.arena.find(vr) {
-                            if let Load::Loading { gen, .. } = self.arena.load(vs) {
-                                self.arena.set_load(vs, Load::Idle);
-                                release(&mut self.in_flight[class], &mut self.underflows);
-                                self.preloads_in_flight[class] =
-                                    self.preloads_in_flight[class].saturating_sub(1);
-                                d.cancel.push((vr, gen));
-                                st.cancelled += 1;
-                                st.cancels[CancelReason::Preempted as usize] += 1;
-                            }
-                        }
-                    }
-                    // A down origin's probe: the next waits for its delay.
-                    self.origins
-                        .started(Origin::of(*r, class), now, &self.cfg.origin);
-                }
-            }
-            let gen = Generation(self.next_gen);
-            self.next_gen += 1;
-            let epoch = self.epoch(*r, class);
-            let s = match self.arena.find(*r) {
-                Some(s) => s,
-                None => {
-                    // A new slot joins the newest group, `now`'s.
-                    self.newest_at(now);
-                    let s = self.arena.find_or_insert(*r, class, w.level, now);
-                    self.arena.mark(s, Mark::Wanted, true);
-                    self.made(*r);
-                    self.tile_slot(r.tile(), true, tiles);
-                    s
-                }
-            };
-            if self.arena.loading(s) {
-                st.duplicates_in_flight += 1;
-                continue;
-            }
-            let cold = self.arena.cold_mut(s);
-            if cold.presence.is_none() && !cold.store_missed {
-                cold.presence = Some(presence.holds(*r));
-            }
-            cold.first_wanted_or(now);
-            cold.set_unneeded_since(None);
-            self.arena.touch(s, now);
-            self.arena.set_rank(s, Some(w.urgency), Some(Rank::of(key)));
-            self.arena.set_load(
-                s,
-                Load::Loading {
-                    gen,
-                    source,
-                    started: now,
-                    epoch,
-                },
+            self.start_one(
+                now, eff, key, w, &mut run, key_now, wants, presence, tiles, d, st,
             );
-            if self.is_floor(w.class, w.level) {
-                self.arena.mark(s, Mark::FloorSet, true);
-            }
-            self.arena.list_active(s);
-            st.levels.starts[class][level_index(w.level)] += 1;
-            if let Some(l) = r.layer() {
-                st.layers.requests[layer_index(l)][usize::from(source == Source::Network)] += 1;
-            }
-            let timeout =
-                Self::load_timeout_after(self.cfg.load_timeout, self.arena.cold(s).failures);
-            self.deadline(now.plus(timeout), *r);
-            if w.urgency >= Urgency::Candidate {
-                d.scores.push(self.load_event(*r, class, w, key.tier));
-            }
-            match source {
-                Source::Network => {
-                    self.in_flight[class] += 1;
-                    if predicted(w) {
-                        self.preloads_in_flight[class] += 1;
-                    }
-                    st.started_network += 1;
-                    st.starts[class][1] += 1;
-                    st.local_waits += skipped_stored;
-                    skipped_stored = 0;
-                }
-                Source::Local => {
-                    self.local_reads += 1;
-                    st.started_local += 1;
-                    st.starts[class][0] += 1;
-                }
-            }
-            if let Some(t) = self.recent.remove(r) {
-                // An entry behind the horizon has left the window already.
-                if t >= self.recent_horizon && now.since(t) <= THRASH_WINDOW {
-                    // Back from a local store is a demotion paying off; back
-                    // from the network is thrash.
-                    match source {
-                        Source::Network => st.thrash += 1,
-                        Source::Local => st.rereads += 1,
-                    }
-                }
-            }
-            if preload {
-                if let Some(u) = env.as_mut() {
-                    u.take(eff, class, self.envelope.estimate(class, ref_bytes));
-                }
-            }
-            d.start.push(Start {
-                resource: *r,
-                gen,
-                class,
-                source,
-            });
-            let need = prefetch_index(Some(w.urgency)) == 0;
-            d.timings.queue_waits.push(super::timings::QueueWait {
-                resource: *r,
-                gen,
-                class,
-                level: w.level,
-                source,
-                need,
-                wait: self.queue_clock.started(now, r, need),
-            });
         }
+        let places = (self.cfg.request_heap as usize).saturating_sub(loads.len());
+        self.start_ahead(
+            now, eff, places, &mut run, key_now, wants, presence, tiles, d, st,
+        );
+    }
+
+    /// Starts the loads ahead of the view: the first of each lane, in the
+    /// order of their keys across the lanes, for as long as the `places`
+    /// and the lanes last. A lane whose first load is refused on the lane's
+    /// terms — no room in the decoded tier for a preload's copy, no slot,
+    /// no local read left, an origin held back — is left for the step: the
+    /// loads behind it would be refused the same, and are not looked at.
+    /// So a step looks at what it starts and at one load a lane, however
+    /// many wait: a still view whose preloads find no room spends a look a
+    /// lane on them, not their number.
+    ///
+    /// The store is asked again of a load at the head of its lane: its key
+    /// was made when it was filed, and a store fills as the session runs.
+    /// One whose answer changed is filed again at the next step, at its new
+    /// key (`Downstream::refile`), and starts from there.
+    #[allow(clippy::too_many_arguments)]
+    fn start_ahead(
+        &mut self,
+        now: Micros,
+        eff: &Eff,
+        places: usize,
+        run: &mut StartRun,
+        key_now: &dyn Fn(&Budget, ResourceId) -> Option<PriorityKey>,
+        wants: Wants<'_>,
+        presence: &dyn PresenceOracle,
+        tiles: &SortedMap<TileId, TileNeed>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) {
+        let mut heads = std::mem::take(&mut self.scratch.heads);
+        heads.clear();
+        heads.extend(
+            self.down
+                .lanes()
+                .filter(|l| l.read != Read::Decoded)
+                .filter_map(|l| self.down.ahead_next(l, None).map(|k| (k, l))),
+        );
+        let mut looked = heads.len();
+        let mut tried = 0usize;
+        while tried < places {
+            let Some(i) = (0..heads.len()).min_by_key(|i| heads[*i].0) else {
+                break;
+            };
+            let (turn, lane) = heads[i];
+            let key = turn.1;
+            tried += 1;
+            let r = key.resource;
+            let outcome = match wants.get(&r) {
+                Some(w) if self.tier(r, self.arena.find(r), lane.class, presence) == key.tier => {
+                    let w = Want {
+                        urgency: key.urgency,
+                        ..*w
+                    };
+                    let outcome = self.start_one(
+                        now, eff, &key, &w, run, key_now, wants, presence, tiles, d, st,
+                    );
+                    if matches!(outcome, Tried::Started) {
+                        // It leaves the queue, and its rank the next step.
+                        let q = &mut st.levels.queued[w.class][level_index(w.level)]
+                            [prefetch_index(Some(w.urgency))];
+                        *q = q.saturating_sub(1);
+                        self.ranked_last.push(r);
+                    }
+                    outcome
+                }
+                Some(_) => {
+                    self.down.refile(r);
+                    Tried::Own
+                }
+                None => Tried::Own,
+            };
+            match outcome {
+                Tried::Lane => {
+                    heads.swap_remove(i);
+                }
+                Tried::Started | Tried::Own => match self.down.ahead_next(lane, Some(turn)) {
+                    Some(next) => {
+                        heads[i].0 = next;
+                        looked += 1;
+                    }
+                    None => {
+                        heads.swap_remove(i);
+                    }
+                },
+            }
+        }
+        st.heap_len = st.heap_len.saturating_add(sat_u32(tried));
+        self.walk(looked);
+        self.scratch.heads = heads;
+    }
+
+    /// Starts the load of `key`'s resource, wanted as `w`, if its class's
+    /// room and slots, its origin and its source's quota let it.
+    #[allow(clippy::too_many_arguments)]
+    fn start_one(
+        &mut self,
+        now: Micros,
+        eff: &Eff,
+        key: &PriorityKey,
+        w: &Want,
+        run: &mut StartRun,
+        key_now: &dyn Fn(&Budget, ResourceId) -> Option<PriorityKey>,
+        wants: Wants<'_>,
+        presence: &dyn PresenceOracle,
+        tiles: &SortedMap<TileId, TileNeed>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) -> Tried {
+        let r = &key.resource;
+        let class = self.class_of(*r, w.class);
+        let preload = is_preload(w.urgency, *r);
+        // What the decoded tier will hold of it.
+        let copy = self.ahead_size(class).1;
+        if preload && !eff.batch {
+            // A preload starts only into a place that keeps it, and
+            // into the slots the present need leaves. Its place is the
+            // decoded tier: from there its delivery takes it to the GPU
+            // when there is room or a weaker preload to take the place
+            // of, and leaves it waiting, decoded, when there is not
+            // (`deliver_ahead`). With no room for its copy it is not fetched:
+            // it would be decoded, refused, released and read again,
+            // every step for as long as the view stands. It keeps its
+            // place in its lane, and the room is measured again at the
+            // next step.
+            let room = run
+                .env
+                .get_or_insert_with(|| self.envelope_use(eff.env_decoded));
+            if !room.admits(eff.decoded, copy) {
+                if key.tier == Tier::Stored {
+                    run.skipped_stored += 1;
+                }
+                return Tried::Lane;
+            }
+            let slots = key.tier == Tier::Stored
+                || self.in_flight[class].saturating_add(eff.env_slots[class]) < eff.quota[class];
+            if !slots {
+                if key.tier == Tier::Stored {
+                    run.skipped_stored += 1;
+                }
+                return Tried::Lane;
+            }
+        }
+        let source = if key.tier == Tier::Stored {
+            Source::Local
+        } else {
+            Source::Network
+        };
+        match source {
+            Source::Local => {
+                if self.local_reads >= eff.local {
+                    return Tried::Lane;
+                }
+            }
+            Source::Network => {
+                if self.origin_holds_back(*r, class, now) {
+                    return Tried::Lane;
+                }
+                if self.in_flight[class] >= eff.quota[class] {
+                    // A prediction never delays the present need: a
+                    // hole takes the slot of any preload in flight, a
+                    // swap's blocker or a drawn tile's drape the slot of
+                    // a candidate's (a pose's prediction); nothing else
+                    // preempts.
+                    let present = w.urgency <= Urgency::Drape;
+                    if !present {
+                        if key.tier == Tier::Stored {
+                            run.skipped_stored += 1;
+                        }
+                        return Tried::Lane;
+                    }
+                    let hole = w.urgency <= Urgency::Hole;
+                    // A blocker or a drape takes the slot of a moving
+                    // pose's prediction only (`predicted`): a preload of
+                    // the rest's poses (exact, reachable) is never
+                    // cancelled by a still camera (I5). It looks for one
+                    // only when one may be in flight: a present need
+                    // waiting on a quota full of present loads costs
+                    // nothing step after step.
+                    if !hole && self.preloads_in_flight[class] == 0 {
+                        return Tried::Own;
+                    }
+                    // Preempt the least urgent in-flight preload. Every
+                    // load is indexed in `active` (`start`).
+                    st.work = st.work.saturating_add(sat_u32(self.arena.active().len()));
+                    let victim = self
+                        .arena
+                        .active()
+                        .iter()
+                        .filter_map(|&vs| {
+                            let a = &self.arena;
+                            let vr = a.id(vs);
+                            (a.class(vs) == class
+                                && matches!(
+                                    a.load(vs),
+                                    Load::Loading {
+                                        source: Source::Network,
+                                        ..
+                                    }
+                                )
+                                && (wants.get(&vr).is_some_and(|vw| {
+                                    (hole && vw.urgency == Urgency::Candidate)
+                                        || predicted(vw)
+                                        || (hole && vw.urgency == Urgency::Ancestor)
+                                }) || (hole && a.stale_gpu(vs, self.epoch(vr, class)))))
+                            .then_some(vr)
+                        })
+                        .filter_map(|vr| key_now(self, vr).map(|k| (k, vr)))
+                        .max();
+                    let Some((_, vr)) = victim else {
+                        if !hole {
+                            // None of this class's loads is a
+                            // prediction's: none until one starts.
+                            self.preloads_in_flight[class] = 0;
+                        }
+                        return Tried::Own;
+                    };
+                    if let Some(vs) = self.arena.find(vr) {
+                        if let Load::Loading { gen, .. } = self.arena.load(vs) {
+                            self.arena.set_load(vs, Load::Idle);
+                            release(&mut self.in_flight[class], &mut self.underflows);
+                            self.preloads_in_flight[class] =
+                                self.preloads_in_flight[class].saturating_sub(1);
+                            d.cancel.push((vr, gen));
+                            st.cancelled += 1;
+                            st.cancels[CancelReason::Preempted as usize] += 1;
+                        }
+                    }
+                }
+                // A down origin's probe: the next waits for its delay.
+                self.origins
+                    .started(Origin::of(*r, class), now, &self.cfg.origin);
+            }
+        }
+        let gen = Generation(self.next_gen);
+        self.next_gen += 1;
+        let epoch = self.epoch(*r, class);
+        let s = match self.arena.find(*r) {
+            Some(s) => s,
+            None => {
+                // A new slot joins the newest group, `now`'s.
+                self.newest_at(now);
+                let s = self.arena.find_or_insert(*r, class, w.level, now);
+                self.arena.mark(s, Mark::Wanted, true);
+                self.made(*r);
+                self.tile_slot(r.tile(), true, tiles);
+                s
+            }
+        };
+        if self.arena.loading(s) {
+            st.duplicates_in_flight += 1;
+            return Tried::Own;
+        }
+        let cold = self.arena.cold_mut(s);
+        if cold.presence.is_none() && !cold.store_missed {
+            cold.presence = Some(presence.holds(*r));
+        }
+        cold.first_wanted_or(now);
+        cold.set_unneeded_since(None);
+        self.arena.touch(s, now);
+        self.arena.set_rank(s, Some(w.urgency), Some(Rank::of(key)));
+        self.arena.set_load(
+            s,
+            Load::Loading {
+                gen,
+                source,
+                started: now,
+                epoch,
+            },
+        );
+        if self.is_floor(w.class, w.level) {
+            self.arena.mark(s, Mark::FloorSet, true);
+        }
+        self.arena.list_active(s);
+        st.levels.starts[class][level_index(w.level)] += 1;
+        if let Some(l) = r.layer() {
+            st.layers.requests[layer_index(l)][usize::from(source == Source::Network)] += 1;
+        }
+        let timeout = Self::load_timeout_after(self.cfg.load_timeout, self.arena.cold(s).failures);
+        self.deadline(now.plus(timeout), *r);
+        if w.urgency >= Urgency::Candidate {
+            d.scores.push(self.load_event(*r, class, w, key.tier));
+        }
+        match source {
+            Source::Network => {
+                self.in_flight[class] += 1;
+                if predicted(w) {
+                    self.preloads_in_flight[class] += 1;
+                }
+                st.started_network += 1;
+                st.starts[class][1] += 1;
+                st.local_waits += run.skipped_stored;
+                run.skipped_stored = 0;
+            }
+            Source::Local => {
+                self.local_reads += 1;
+                st.started_local += 1;
+                st.starts[class][0] += 1;
+            }
+        }
+        if let Some(t) = self.recent.remove(r) {
+            // An entry behind the horizon has left the window already.
+            if t >= self.recent_horizon && now.since(t) <= THRASH_WINDOW {
+                // Back from a local store is a demotion paying off; back
+                // from the network is thrash.
+                match source {
+                    Source::Network => st.thrash += 1,
+                    Source::Local => st.rereads += 1,
+                }
+            }
+        }
+        if preload {
+            if let Some(u) = run.env.as_mut() {
+                u.take(copy);
+            }
+        }
+        d.start.push(Start {
+            resource: *r,
+            gen,
+            class,
+            source,
+        });
+        let need = prefetch_index(Some(w.urgency)) == 0;
+        d.timings.queue_waits.push(super::timings::QueueWait {
+            resource: *r,
+            gen,
+            class,
+            level: w.level,
+            source,
+            need,
+            wait: self.queue_clock.started(now, r, need),
+        });
+        Tried::Started
     }
 
     /// Returns whether the hard limit held anything back.
     /// Evicts unprotected residents of `class` worth less than work of
     /// `urgency`, in eviction order, until `bytes` more fit under `limit`.
     /// Admission preempts lower-value residents rather than refusing work.
+    /// Work ahead of the view makes its room from the kept orders
+    /// (`make_room_ahead`); the view's own, from the step's [`Room`].
     #[allow(clippy::too_many_arguments)]
     fn make_room(
         &mut self,
@@ -3508,7 +3687,7 @@ impl Budget {
         bytes: Bytes,
         limit: Bytes,
         urgency: Urgency,
-        prob: u32,
+        ahead: (u32, Option<u32>),
         wants: Wants<'_>,
         d: &mut Decisions,
         st: &mut BudgetStats,
@@ -3517,95 +3696,29 @@ impl Budget {
         if self.ledger.gpu[class].plus(bytes) <= limit {
             return true;
         }
-        let mut room = match self.scratch.room.take() {
-            Some(room) => room,
-            None => self.room(wants, st),
-        };
-        // The victims now: still evictable, and worth less than the work.
-        let victim = |b: &Budget, r: &ResourceId, s: Slot| -> Option<Bytes> {
-            let a = &b.arena;
-            let worth_less = wants
-                .get(r)
-                .is_none_or(|w| urgency < Urgency::Candidate && w.urgency > urgency);
-            (!a.has_transit(s) && worth_less).then_some(a.gpu(s)?.bytes)
+        if urgency >= Urgency::Candidate {
+            return self.make_room_ahead(now, class, bytes, limit, ahead, wants, d, st);
+        }
+        let mut room = self.take_room(wants, st);
+        // The victims now: what the law lets this work take (`claim`).
+        let taker = Taker::Present(urgency);
+        let victim = |b: &Budget, s: Slot| -> Option<Bytes> {
+            b.takes(taker, s, wants).then_some(b.arena.gpu(s)?.bytes)
         };
         let freeable = self.freeable(&room, class, urgency);
         debug_assert_eq!(
             freeable,
             self.arena
                 .iter()
-                .filter(|&s| {
-                    let a = &self.arena;
-                    a.class(s) == class
-                        && a.has_gpu(s)
-                        && !self.kept(s)
-                        && !self.is_floor(a.class(s), a.level(s))
-                })
-                .filter_map(|s| victim(self, &self.arena.id(s), s))
+                .filter(|&s| self.arena.class(s) == class)
+                .filter_map(|s| victim(self, s))
                 .fold(Bytes::ZERO, |a, b| a.plus(b)),
             "the bytes counted evictable are those a scan finds"
         );
-        // A preload's swap (`docs/explorations/budget-preload-by-expected-value.md`
-        // §3, P7): another preload, not drawn, whose probability of use is
-        // under this one's by more than the margin, makes room for it —
-        // the score's hysteresis (law 7).
-        let margin = u64::from(self.spec.params.margin_permille);
-        let swaps = |b: &Budget, r: &ResourceId, s: Slot| -> bool {
-            urgency >= Urgency::Candidate
-                && prob > 0
-                && wants
-                    .get(r)
-                    .is_some_and(|w| w.urgency >= Urgency::Candidate)
-                && {
-                    let (_, old, _) = b.arena.place(s);
-                    u64::from(old) * (1_000 + margin) < u64::from(prob) * 1_000
-                }
-        };
-        let mut swapping = false;
         if self.ledger.gpu[class].minus(freeable).plus(bytes) > limit {
-            // A preload worth no more than one this step found no room for
-            // finds none either.
-            let hopeless = self.scratch.swap_failed[class].is_some_and(|p| prob <= p);
-            if urgency >= Urgency::Candidate && prob > 0 && !hopeless {
-                let a = &self.arena;
-                // Lowest scores first, until enough: the scan stops as soon
-                // as the room is found (a step's work stays bounded by it).
-                let need = self.ledger.gpu[class]
-                    .minus(freeable)
-                    .plus(bytes)
-                    .minus(limit);
-                let mut extra = Bytes::ZERO;
-                let mut looked = 0u32;
-                let looks = self.scratch.swap_looks[class];
-                for &((.., r), s) in &room.grouped {
-                    if extra >= need || looked >= looks {
-                        break;
-                    }
-                    looked += 1;
-                    let ok = a.class(s) == class
-                        && a.has_gpu(s)
-                        && !a.has_transit(s)
-                        && !self.kept(s)
-                        && !self.is_floor(class, a.level(s))
-                        && victim(self, &r, s).is_none()
-                        && swaps(self, &r, s);
-                    if ok {
-                        extra = extra.plus(a.gpu(s).map_or(Bytes::ZERO, |g| g.bytes));
-                    }
-                }
-                st.work = st.work.saturating_add(looked);
-                self.scratch.swap_looks[class] = looks - looked;
-                swapping = extra >= need;
-                if !swapping {
-                    let failed = &mut self.scratch.swap_failed[class];
-                    *failed = Some(failed.map_or(prob, |p| p.max(prob)));
-                }
-            }
-            if !swapping {
-                *strained = true;
-                self.scratch.room = Some(room);
-                return false;
-            }
+            *strained = true;
+            self.scratch.room = Some(room);
+            return false;
         }
         let mut walk = Walk::default();
         while let Some(((.., r), s)) =
@@ -3615,39 +3728,179 @@ impl Budget {
                 break;
             }
             st.work = st.work.saturating_add(1);
-            // The order holds neither the kept set nor the floor.
-            if self.kept(s) || self.is_floor(self.arena.class(s), self.arena.level(s)) {
+            let Some(b) = victim(self, s) else {
                 continue;
-            }
-            let (b, reason) = match victim(self, &r, s) {
-                Some(b) => (b, Reason::Admission),
-                None if swapping && !self.arena.has_transit(s) && swaps(self, &r, s) => {
-                    let Some(g) = self.arena.gpu(s) else {
-                        continue;
-                    };
-                    (g.bytes, Reason::Swap)
-                }
-                None => continue,
             };
-            if wants.contains_key(&r) {
-                // Wanted work displaces wanted work: the view asks for more
-                // than the budget holds.
+            if wants.get(&r).is_some_and(|w| !is_preload(w.urgency, r)) {
+                // The present need displaces the present need: the view
+                // asks for more than the budget holds. A preload that
+                // gives its place is no strain — it is there to give it.
                 *strained = true;
             }
             if self.arena.grouped(s) {
                 let i = want_bucket(wants.get(&r));
                 room.bytes[class][i] = room.bytes[class][i].minus(b);
             }
-            d.scores.push(self.held_event(s, Side::Evict, reason));
-            self.arena.take_gpu(s, &mut self.ledger);
-            d.evict.push(r);
-            st.evicted += 1;
-            st.evictions[class][EvictReason::Admission as usize] += 1;
-            st.evictions_by_level[class][super::stats::level_index(self.arena.level(s))] += 1;
-            self.evicted(r, now);
+            self.evict_for(now, s, class, Reason::Admission, d, st);
         }
         self.scratch.room = Some(room);
         true
+    }
+
+    /// Room for work ahead of the view — a preload, a preloaded ancestor —
+    /// of probability of use `prob`: `bytes` more under `limit`, made from
+    /// what the arena keeps in order, without the step's [`Room`] (a sort
+    /// of every recent holder), and only of what the law lets work ahead
+    /// take (`claim`). What is free gives its place first, in eviction
+    /// order: nothing wants it and the camera cannot reach it — what it
+    /// can reach stays, until it no longer can or the present need takes
+    /// its place. Then the swap
+    /// (`docs/explorations/budget-preload-by-expected-value.md` §3, P7):
+    /// the copies wanted ahead whose probability of use is under this
+    /// one's by more than the margin — the score's hysteresis (law 7) —
+    /// the least likely first, the preloads before the meshes of the chain
+    /// (`Arena::next_ahead`). In that order the first copy not weaker ends
+    /// the look: work that finds no place costs a look, not the view,
+    /// however many copies are held. Nothing goes unless the whole place
+    /// is found.
+    #[allow(clippy::too_many_arguments)]
+    fn make_room_ahead(
+        &mut self,
+        now: Micros,
+        class: Class,
+        bytes: Bytes,
+        limit: Bytes,
+        (prob, within): (u32, Option<u32>),
+        wants: Wants<'_>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) -> bool {
+        let need = self.ledger.gpu[class].plus(bytes).minus(limit);
+        let taker = Taker::Ahead { prob, within };
+        let margin = self.spec.params.margin_permille;
+        let mut gives = std::mem::take(&mut self.scratch.weaker);
+        gives.clear();
+        let mut found = Bytes::ZERO;
+        // What is free, in eviction order: the oldest first, so the walk
+        // ends at the recent past, which it passes over as the sweep does.
+        let mut law = self.sweep_law();
+        let mut walk = Walk::default();
+        while found < need {
+            let Some((_, s)) = walk.next(&self.arena, &[], |c| c == class, &Held::GPU) else {
+                break;
+            };
+            st.work = st.work.saturating_add(1);
+            let standing = self.standing(s, wants);
+            let Some(g) = self.arena.gpu(s).filter(|_| standing != Standing::Fixed) else {
+                continue;
+            };
+            match law.pass(claim::takes(taker, standing, margin)) {
+                Verdict::Release => {
+                    found = found.plus(g.bytes);
+                    gives.push(s);
+                }
+                Verdict::Keep => {}
+                Verdict::Stop => break,
+            }
+        }
+        let free = gives.len();
+        if found < need {
+            let looks = self.scratch.swap_looks[class];
+            let mut looked = 0u32;
+            let a = &self.arena;
+            for kind in [Ahead::Preload, Ahead::Chain] {
+                let chain = kind == Ahead::Chain;
+                let mut after = None;
+                while found < need && looked < looks {
+                    let Some(k) = a.next_ahead(kind, after.as_ref(), |c| c == class) else {
+                        break;
+                    };
+                    after = Some(k);
+                    looked += 1;
+                    let (old, _, r) = k;
+                    let held = Standing::Ahead {
+                        prob: u32::from(old),
+                        chain,
+                    };
+                    if !claim::takes(taker, held, margin) {
+                        // None of its kind after it is weaker.
+                        break;
+                    }
+                    let Some(s) = a.find(r) else {
+                        continue;
+                    };
+                    if let Some(g) = a.gpu(s).filter(|_| self.takes(taker, s, wants)) {
+                        found = found.plus(g.bytes);
+                        gives.push(s);
+                    }
+                }
+            }
+            st.work = st.work.saturating_add(looked);
+            self.scratch.swap_looks[class] = looks - looked;
+            if found < need {
+                self.scratch.weaker = gives;
+                return false;
+            }
+        }
+        let fits = |b: &Budget| b.ledger.gpu[class].plus(bytes) <= limit;
+        for (i, &s) in gives.iter().enumerate() {
+            if fits(self) {
+                break;
+            }
+            if i < free {
+                self.evict_for(now, s, class, Reason::Admission, d, st);
+                continue;
+            }
+            let r = self.arena.id(s);
+            // A room built earlier in the step counts its bytes.
+            if let (true, Some(g)) = (self.arena.grouped(s), self.arena.gpu(s)) {
+                if let Some(room) = self.scratch.room.as_mut() {
+                    let i = want_bucket(wants.get(&r));
+                    room.bytes[class][i] = room.bytes[class][i].minus(g.bytes);
+                }
+            }
+            self.evict_for(now, s, class, Reason::Swap, d, st);
+        }
+        self.scratch.weaker = gives;
+        fits(self)
+    }
+
+    /// Evicts the GPU copy of `s`, of `class`, to admit other work.
+    fn evict_for(
+        &mut self,
+        now: Micros,
+        s: Slot,
+        class: Class,
+        reason: Reason,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) {
+        self.evict_gpu(now, s, class, reason, EvictReason::Admission, d, st);
+    }
+
+    /// Evicts the GPU copy of `s`, of `class`, for `reason`, counted as
+    /// `counted`: the one way a copy leaves the GPU by the budget's
+    /// choice. A compression in flight goes with its copy.
+    #[allow(clippy::too_many_arguments)]
+    fn evict_gpu(
+        &mut self,
+        now: Micros,
+        s: Slot,
+        class: Class,
+        reason: Reason,
+        counted: EvictReason,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) {
+        let r = self.arena.id(s);
+        self.compress.flights.remove(&r);
+        d.scores.push(self.held_event(s, Side::Evict, reason));
+        self.arena.take_gpu(s, &mut self.ledger);
+        d.evict.push(r);
+        st.evicted += 1;
+        st.evictions[class][counted as usize] += 1;
+        st.evictions_by_level[class][super::stats::level_index(self.arena.level(s))] += 1;
+        self.evicted(r, now);
     }
 
     /// This step's [`Room`], built at its first use, after the mark: the
@@ -3678,22 +3931,20 @@ impl Budget {
         Room { grouped, bytes }
     }
 
-    /// What `make_room` can evict of `class` for work of `urgency`: every
-    /// idle byte (nothing filed is wanted this step), and of the grouped
-    /// ones those not wanted, or wanted less than the work when the work is
-    /// the view's.
+    /// What `make_room` can evict of `class` for the view's work of
+    /// `urgency`: every idle byte (nothing filed is wanted this step), and
+    /// of the grouped ones those not wanted, or wanted less than the work.
     fn freeable(&self, room: &Room, class: Class, urgency: Urgency) -> Bytes {
         let b = &room.bytes[class];
-        let wanted_less = if urgency < Urgency::Candidate {
-            b[urgency_bucket(urgency) + 1..]
-                .iter()
-                .fold(Bytes::ZERO, |a, x| a.plus(*x))
-        } else {
-            Bytes::ZERO
-        };
+        let wanted_less = b[urgency_bucket(urgency) + 1..]
+            .iter()
+            .fold(Bytes::ZERO, |a, x| a.plus(*x));
         self.arena.idle(class).plus(b[0]).plus(wanted_less)
     }
 
+    /// Delivers the present need's, picked from the step's ranking in its
+    /// order, then the preloads' that wait decoded for a place on the GPU,
+    /// from the heads of their lanes (`deliver_ahead`).
     #[allow(clippy::too_many_arguments)]
     fn deliver(
         &mut self,
@@ -3709,34 +3960,128 @@ impl Budget {
     ) -> (bool, bool) {
         let mut flags = (false, false);
         for (key, _, w) in picked.iter().filter_map(|i| jobs.get(*i as usize)) {
-            let r = &key.resource;
-            let Some(group) = floor_group(tiles, *r, |c, l| self.is_floor(c, l)) else {
-                self.deliver_one(now, eff, *r, w, coarsening, wants, d, st, &mut flags);
-                continue;
-            };
-            // A floor mesh and its drapes are one swap group (D-A1): none
-            // goes until every one is loaded, then they go together.
-            let a = &self.arena;
-            let ready = group.clone().all(|m| {
-                a.find(m).is_some_and(|s| {
-                    a.has_gpu(s)
-                        || a.has_transit(s)
-                        || a.fresh_cpu(s, self.epoch(m, a.class(s))).is_some()
-                })
-            });
-            if !ready {
-                continue;
-            }
-            for m in group {
-                let mw = wants.get(&m).copied().unwrap_or(*w);
-                self.deliver_one(now, eff, m, &mw, coarsening, wants, d, st, &mut flags);
-            }
+            self.deliver_job(
+                now,
+                eff,
+                key.resource,
+                w,
+                tiles,
+                coarsening,
+                wants,
+                d,
+                st,
+                &mut flags,
+            );
         }
+        self.deliver_ahead(now, eff, tiles, coarsening, wants, d, st, &mut flags);
         flags
     }
 
+    /// Delivers the preloads that wait decoded for a place on the GPU: the
+    /// first of each lane, the most likely used first across the lanes
+    /// ([`Filed::turn`]), for as long as the lanes last. A lane whose first
+    /// delivery is refused — the delivery credit or the frame's upload lane
+    /// taken, the present need short of room, no place under its class's
+    /// line and none to take from a weaker preload (`make_room_ahead`) — is
+    /// left for the step: those behind it, no more likely used, would be
+    /// refused the same, and are not looked at. So a step looks at what it
+    /// delivers and at one delivery a lane, however many wait; and each
+    /// waits where it is, decoded, in its place in the order, with no clock
+    /// to wake it: the step that finds it room delivers it.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_ahead(
+        &mut self,
+        now: Micros,
+        eff: &Eff,
+        tiles: &SortedMap<TileId, TileNeed>,
+        coarsening: &SortedMap<TileId, ()>,
+        wants: Wants<'_>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+        flags: &mut (bool, bool),
+    ) {
+        let mut heads = std::mem::take(&mut self.scratch.heads);
+        heads.clear();
+        heads.extend(
+            self.down
+                .lanes()
+                .filter(|l| l.read == Read::Decoded)
+                .filter_map(|l| self.down.ahead_next(l, None).map(|k| (k, l))),
+        );
+        let mut looked = heads.len();
+        while let Some(i) = (0..heads.len()).min_by_key(|i| heads[*i].0) {
+            let (turn, lane) = heads[i];
+            let key = turn.1;
+            let r = key.resource;
+            let outcome = match wants.get(&r) {
+                Some(w) => {
+                    let w = Want {
+                        urgency: key.urgency,
+                        ..*w
+                    };
+                    self.deliver_job(now, eff, r, &w, tiles, coarsening, wants, d, st, flags)
+                }
+                None => Tried::Own,
+            };
+            let next = match outcome {
+                Tried::Lane => None,
+                Tried::Started | Tried::Own => self.down.ahead_next(lane, Some(turn)),
+            };
+            match next {
+                Some(next) => {
+                    heads[i].0 = next;
+                    looked += 1;
+                }
+                None => {
+                    heads.swap_remove(i);
+                }
+            }
+        }
+        self.walk(looked);
+        self.scratch.heads = heads;
+    }
+
+    /// Delivers `r`, wanted as `w` — with its swap group when it is of the
+    /// floor's.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_job(
+        &mut self,
+        now: Micros,
+        eff: &Eff,
+        r: ResourceId,
+        w: &Want,
+        tiles: &SortedMap<TileId, TileNeed>,
+        coarsening: &SortedMap<TileId, ()>,
+        wants: Wants<'_>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+        flags: &mut (bool, bool),
+    ) -> Tried {
+        let Some(group) = floor_group(tiles, r, |c, l| self.is_floor(c, l)) else {
+            return self.deliver_one(now, eff, r, w, coarsening, wants, d, st, flags);
+        };
+        // A floor mesh and its drapes are one swap group (D-A1): none
+        // goes until every one is loaded, then they go together.
+        let a = &self.arena;
+        let ready = group.clone().all(|m| {
+            a.find(m).is_some_and(|s| {
+                a.has_gpu(s)
+                    || a.has_transit(s)
+                    || a.fresh_cpu(s, self.epoch(m, a.class(s))).is_some()
+            })
+        });
+        if ready {
+            for m in group {
+                let mw = wants.get(&m).copied().unwrap_or(*w);
+                self.deliver_one(now, eff, m, &mw, coarsening, wants, d, st, flags);
+            }
+        }
+        Tried::Own
+    }
+
     /// Delivers `r` if it is decoded, not yet on its way, and fits the
-    /// credit and its class's limit. `flags`: (blocked, strained).
+    /// credit and its class's limit. `flags`: (blocked, strained). A
+    /// preload refused is refused on its lane's terms ([`Tried::Lane`]).
     #[allow(clippy::too_many_arguments)]
     fn deliver_one(
         &mut self,
@@ -3749,28 +4094,28 @@ impl Budget {
         d: &mut Decisions,
         st: &mut BudgetStats,
         flags: &mut (bool, bool),
-    ) {
+    ) -> Tried {
         let (blocked, strained) = (&mut flags.0, &mut flags.1);
         let Some(s) = self.arena.find(r) else {
-            return;
+            return Tried::Own;
         };
         if self.orphans_now.contains(&r) {
-            return;
+            return Tried::Own;
         }
         let class = self.arena.class(s);
         let epoch = self.epoch(r, class);
         // Already on its way, or on the GPU at the current epoch (a stale
         // GPU copy is redelivered: new before old).
         if self.arena.has_transit(s) || self.arena.gpu(s).is_some_and(|g| g.epoch == epoch) {
-            return;
+            return Tried::Own;
         }
         let Some(c) = self.arena.fresh_cpu(s, epoch) else {
-            return;
+            return Tried::Own;
         };
         let credit_ok = self.ledger.in_transit == Bytes::ZERO
             || self.ledger.in_transit.plus(c.cost.staging) <= self.cfg.delivery_credit;
         if !credit_ok {
-            return;
+            return Tried::Lane;
         }
         if !eff.batch {
             let shrinking = matches!(r, ResourceId::Mesh(t) if coarsening.contains_key(&t));
@@ -3805,7 +4150,21 @@ impl Budget {
                 limit = limit.min(whole.minus(p.others(class, &self.ledger.gpu)));
             }
             if preload && (*strained || *blocked) {
-                return;
+                return Tried::Lane;
+            }
+            // A preload goes to the GPU only within the frame's upload
+            // lane: what is on its way — the present need's first, delivered
+            // before it — and it are one frame's plan. Nothing delivered
+            // ahead of its use then waits in transit behind the present
+            // need, holding the delivery credit its next deliveries need.
+            // One larger than the lane goes when nothing is on its way:
+            // first and alone in the frame's plan (`plan`), on a step the
+            // present need delivers nothing.
+            if preload
+                && self.ledger.in_transit != Bytes::ZERO
+                && self.ledger.in_transit.plus(c.cost.staging) > eff.upload
+            {
+                return Tried::Lane;
             }
             // Speculation waits while the specification's fixed headroom
             // is short (0 by default) — it never evicts to make that room.
@@ -3813,11 +4172,14 @@ impl Budget {
                 let h = u64::from(self.spec.params.headroom_permille.min(1_000));
                 let line = eff.target[class].scaled(1_000 - h, 1_000);
                 if h > 0 && self.ledger.gpu[class].plus(c.cost.gpu) > line {
-                    return;
+                    return Tried::Lane;
                 }
             }
             let mut strain = false;
             let prob = super::value::probability(&self.spec, w.urgency, &w.q);
+            // Within the camera's reach, its level: coverage before detail
+            // there (`claim`).
+            let within = wants.reaches(&r).then(|| self.arena.level(s));
             // Room for its peak: resident, and what an encode on the GPU
             // holds beside it until it has run.
             let ok = self.make_room(
@@ -3826,7 +4188,7 @@ impl Budget {
                 c.cost.gpu.plus(c.cost.transient),
                 limit,
                 w.urgency,
-                prob,
+                (prob, within),
                 wants,
                 d,
                 st,
@@ -3839,19 +4201,9 @@ impl Budget {
                 if urgent || shrinking {
                     *blocked = true;
                 }
-                if preload {
-                    // No room and none to swap for: parked until the
-                    // class's room grows (`wake_parked`), not ranked again
-                    // every step.
-                    self.arena.cold_mut(s).deliver_after = PARKED;
-                    self.arena.note_work(s);
-                    let seen = (self.ledger.gpu[class], eff.target[class], prob);
-                    let p = &mut self.parked[class];
-                    *p = Some(p.map_or(seen, |(g, t, q)| {
-                        (g.max(seen.0), t.max(seen.1), q.max(seen.2))
-                    }));
-                }
-                return;
+                // A preload with no room and none to take waits where it
+                // is, decoded, at its place in its lane (`deliver_ahead`).
+                return Tried::Lane;
             }
         }
         let reused = c.delivered_before;
@@ -3888,12 +4240,16 @@ impl Budget {
         }
         st.delivered += 1;
         self.delivered_bytes = self.delivered_bytes.plus(c.cost.gpu);
-        self.envelope.learn(class, c.cost.gpu);
+        self.envelope.learn(class, c.cost.gpu, c.cost.transfer);
+        if is_preload(w.urgency, r) {
+            self.envelope.learn_ahead(class, c.cost.gpu);
+        }
         if !is_preload(w.urgency, r) {
             // Delivered: no longer room to make ahead of it.
             self.ahead[class] = self.ahead[class].minus(c.cost.gpu);
         }
         d.deliver.push((r, c.gen));
+        Tried::Started
     }
 
     /// The consumer's uploads this frame, into `plan`: the copies in
@@ -3986,7 +4342,12 @@ impl Budget {
                 break;
             }
             if over {
-                break;
+                // Passed over, not waited on: what is behind it and fits
+                // what is left of the lane goes this frame. A group that
+                // stopped the plan held back everything after it, frame
+                // after frame, for as long as more urgent work kept
+                // arriving ahead of it.
+                continue;
             }
             plan.items
                 .extend(members.iter().map(|&j| transit[j as usize].0.resource));
@@ -4032,6 +4393,59 @@ impl Budget {
         })
     }
 
+    /// The step's [`Room`], taken: the one built earlier in the step, or
+    /// built now. Its taker puts it back (`scratch.room`).
+    fn take_room(&mut self, wants: Wants<'_>, st: &mut BudgetStats) -> Room {
+        match self.scratch.room.take() {
+            Some(room) => room,
+            None => self.room(wants, st),
+        }
+    }
+
+    /// E3: the preloads leave the envelope — the GPU copies held ahead of
+    /// the view, of the classes `class` takes, the least likely used first
+    /// (`Arena::next_ahead`) — for as long as `over` says so: `None` when
+    /// nothing is over any more, else whether a copy of that class and
+    /// those bytes goes. A class whose copy stays is left: the walk looks
+    /// at what it evicts and at one copy a class, not at what is held.
+    fn release_ahead(
+        &mut self,
+        now: Micros,
+        class: impl Fn(Class) -> bool,
+        wants: Wants<'_>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+        mut over: impl FnMut(&Budget, (Class, Bytes)) -> Option<bool>,
+    ) {
+        let mut open = PerClass::from_fn(&class);
+        let mut after = None;
+        while let Some(k) = self
+            .arena
+            .next_ahead(Ahead::Preload, after.as_ref(), |c| open[c])
+        {
+            after = Some(k);
+            st.work = st.work.saturating_add(1);
+            let r = k.2;
+            let a = &self.arena;
+            let Some((s, g)) = a.find(r).and_then(|s| Some((s, a.gpu(s)?))) else {
+                continue;
+            };
+            let c = a.class(s);
+            let Some(goes) = over(self, (c, g.bytes)) else {
+                break;
+            };
+            // Still a preload's, by the law (`claim`).
+            if !self.takes(Taker::Envelope, s, wants) {
+                continue;
+            }
+            if goes {
+                self.evict_as(now, s, c, Some(Reason::Envelope), d, st);
+            } else {
+                open[c] = false;
+            }
+        }
+    }
+
     fn evict(
         &mut self,
         now: Micros,
@@ -4064,43 +4478,34 @@ impl Budget {
             if used <= low {
                 continue;
             }
-            let room = match self.scratch.room.take() {
-                Some(room) => room,
-                None => self.room(wants, st),
-            };
             let mut law = self.sweep_law();
-            let grouped: &[_] = if law.walks_grouped() || holds_preloads(&room, class) {
-                &room.grouped
-            } else {
-                &[]
+            // The copies needed at the step's time or the step before are
+            // the sweep's a step or two later: the walk is the filed
+            // copies', and the step's room — a sort of every one of those
+            // — is built only under a memory signal (`walks_grouped`).
+            let mut room = match law.walks_grouped() {
+                true => Some(self.take_room(wants, st)),
+                false => None,
             };
+            let grouped: &[_] = room.as_ref().map_or(&[], |r| &r.grouped);
             let mut walk = Walk::default();
-            while let Some(((.., r), s)) =
-                walk.next(&self.arena, grouped, |c| c == class, &Held::GPU)
-            {
+            while let Some((_, s)) = walk.next(&self.arena, grouped, |c| c == class, &Held::GPU) {
                 if self.settled().gpu[class] <= low {
                     break;
                 }
                 st.work = st.work.saturating_add(1);
-                // The order holds neither the kept set nor the floor.
-                if self.kept(s) || self.is_floor(self.arena.class(s), self.arena.level(s)) {
+                // The order holds no copy that is fixed, and none gone
+                // from the GPU: not the law's to pass over.
+                let standing = self.standing(s, wants);
+                if standing == Standing::Fixed || !self.arena.has_gpu(s) {
                     continue;
                 }
-                // Still on the GPU, and not on its way again.
-                let evictable = self.arena.has_gpu(s) && !self.arena.has_transit(s);
-                if !evictable {
-                    continue;
-                }
-                // Not what the view wants now or wanted within the horizon;
-                // a preload leaves the envelope first (E3).
-                let preload = wants.get(&r).is_some_and(|w| is_preload(w.urgency, r));
-                if !preload && wants.contains_key(&r) && !law.walks_grouped() {
-                    // Walked for the preloads among the grouped copies: one
-                    // the view wants now is passed over, uncounted.
-                    continue;
-                }
+                // A preload leaves the envelope (E3); the rest goes as
+                // the law lets the sweep take it (`claim`).
+                let margin = self.spec.params.margin_permille;
+                let preload = claim::takes(Taker::Envelope, standing, margin);
                 if !preload {
-                    match law.judge(wants.contains_key(&r), self.arena.poses_since_wanted(s)) {
+                    match law.pass(claim::takes(law.taker(), standing, margin)) {
                         Verdict::Release => {}
                         Verdict::Keep => continue,
                         Verdict::Stop => break,
@@ -4109,27 +4514,41 @@ impl Budget {
                 let why = preload.then_some(Reason::Envelope);
                 self.evict_as(now, s, class, why, d, st);
             }
+            if room.is_none() {
+                self.release_ahead(
+                    now,
+                    |c| c == class,
+                    wants,
+                    d,
+                    st,
+                    |b, _| (b.settled().gpu[class] > low).then_some(true),
+                );
+            }
             // Still over the target: back within it, the law's keepers
             // included (`Reason::Fit`).
-            let mut walk = Walk::default();
-            while let Some((_, s)) =
-                walk.next(&self.arena, &room.grouped, |c| c == class, &Held::GPU)
-            {
-                if self.ledger.gpu[class] <= high {
-                    break;
-                }
-                st.work = st.work.saturating_add(1);
-                let a = &self.arena;
-                if self.kept(s)
-                    || self.is_floor(a.class(s), a.level(s))
-                    || !a.has_gpu(s)
-                    || a.has_transit(s)
+            if self.ledger.gpu[class] > high {
+                let all = match room.take() {
+                    Some(room) => room,
+                    None => self.take_room(wants, st),
+                };
+                let mut walk = Walk::default();
+                while let Some((_, s)) =
+                    walk.next(&self.arena, &all.grouped, |c| c == class, &Held::GPU)
                 {
-                    continue;
+                    if self.ledger.gpu[class] <= high {
+                        break;
+                    }
+                    st.work = st.work.saturating_add(1);
+                    if !self.arena.has_gpu(s) || !self.takes(Taker::Fit, s, wants) {
+                        continue;
+                    }
+                    self.evict_as(now, s, class, Some(Reason::Fit), d, st);
                 }
-                self.evict_as(now, s, class, Some(Reason::Fit), d, st);
+                room = Some(all);
             }
-            self.scratch.room = Some(room);
+            if room.is_some() {
+                self.scratch.room = room;
+            }
         }
         // Only a step under pressure built one: nothing kept across steps.
         self.scratch.room = None;
@@ -4142,55 +4561,181 @@ impl Budget {
         }
     }
 
-    /// Releases decoded copies outside transit, down to `target`. Release
-    /// order: copies of protected GPU residents first (they will not be
-    /// evicted soon), then of evictable GPU residents (their copy is what an
-    /// eviction demotes to), then copies already demoted (they save a
-    /// re-read when the view comes back); each in eviction order.
+    /// Releases decoded copies outside transit, down to `target`, each kind
+    /// in eviction order. The doubles first — a copy of what the GPU holds,
+    /// whose loss costs nothing while it stays there: of the protected
+    /// residents (they will not be evicted soon), of what nothing wants,
+    /// then of the preloads delivered. Then the only copies, whose loss is
+    /// a fetch if they are used again: those nothing wants now (demoted
+    /// from the GPU), then the preloads' — waiting for room on the GPU —
+    /// and last what the present need waits to upload: the view's loads
+    /// give way to nothing a preload holds, whatever their sizes and
+    /// levels.
+    ///
+    /// A release costs what it releases, not what the view holds: the
+    /// copies of what the view is shown or wants are read from the orders
+    /// the arena keeps of them (`Spare`), those nothing wants from the
+    /// eviction index and from the few the need has just left, which no
+    /// index files yet.
     fn release_decoded(&mut self, target: Bytes, d: &mut Decisions, st: &mut BudgetStats) {
         let a = &self.arena;
-        let held = |s: Slot| a.has_cpu(s) && !a.has_transit(s);
-        // The protected first: the kept set, sorted by key. Drawn or in a
-        // swap, it was needed this step: grouped.
-        let mut kept: Vec<(EvictKey, Slot)> = a
-            .grouped_slots()
-            .filter(|&s| self.kept(s) && held(s) && a.has_gpu(s))
-            .map(|s| (a.evict_key(s), s))
-            .collect();
-        kept.sort_unstable();
-        kept.dedup();
-        // The grouped holders, sorted, merged with the filed ones below.
-        let mut grouped: Vec<(EvictKey, Slot)> = a
-            .grouped_slots()
-            .filter(|&s| held(s))
-            .map(|s| (a.evict_key(s), s))
-            .collect();
-        grouped.sort_unstable();
-        grouped.dedup();
+        // What the need has just left: the older group's members, and the
+        // newest's leavers while its time stood.
+        let mut left = std::mem::take(&mut self.scratch.left);
+        left.clear();
+        left.extend(
+            a.left_slots()
+                .chain(self.down.leavers.iter().copied())
+                .filter(|&s| {
+                    a.live_slot(s)
+                        && a.grouped(s)
+                        && a.has_cpu(s)
+                        && !a.has_transit(s)
+                        && !a.marked(s, Mark::Wanted)
+                })
+                .map(|s| (a.evict_key(s), s)),
+        );
+        left.sort_unstable();
+        left.dedup();
+        // What a crossfade holds under its top, neither drawn nor in a
+        // swap: protected as those are.
+        let mut faded = std::mem::take(&mut self.scratch.faded);
+        faded.clear();
+        faded.extend(
+            self.fades
+                .held()
+                .filter_map(|r| a.find(r))
+                .filter(|&s| {
+                    a.grouped(s)
+                        && a.has_cpu(s)
+                        && a.has_gpu(s)
+                        && !a.has_transit(s)
+                        && !a.marked(s, Mark::Drawn)
+                        && !a.marked(s, Mark::Swap)
+                })
+                .map(|s| (a.evict_key(s), s)),
+        );
+        faded.sort_unstable();
         st.work = st
             .work
-            .saturating_add(sat_u32(kept.len()))
-            .saturating_add(sat_u32(grouped.len()));
-        for &(_, s) in &kept {
+            .saturating_add(sat_u32(left.len()))
+            .saturating_add(sat_u32(faded.len()));
+        let _met = self.release_shown(target, &faded, d, st)
+            || self.release_unwanted(target, &left, Held::Both, d, st)
+            || self.release_spares(target, Spare::Double, d, st)
+            || self.release_unwanted(target, &left, Held::Cpu, d, st)
+            || self.release_spares(target, Spare::Preload, d, st)
+            || self.release_spares(target, Spare::Present, d, st);
+        self.scratch.left = left;
+        self.scratch.faded = faded;
+    }
+
+    /// Releases, down to `target`, the doubles of the protected residents:
+    /// the drawn and the swaps' in their kept order, merged with `faded`.
+    /// Whether the target is met.
+    fn release_shown(
+        &mut self,
+        target: Bytes,
+        faded: &[(EvictKey, Slot)],
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) -> bool {
+        let mut after: Option<EvictKey> = None;
+        let mut next = 0;
+        loop {
             if self.ledger.decoded <= target {
-                return;
+                return true;
+            }
+            let a = &self.arena;
+            let shown = a.next_spare(Spare::Shown, after.as_ref());
+            let s = match (shown, faded.get(next)) {
+                (Some(k), fade) => {
+                    let Some(s) = a.find(k.3) else {
+                        after = Some(k);
+                        continue;
+                    };
+                    match fade {
+                        Some(&(fk, fs)) if fk < a.evict_key(s) => {
+                            next += 1;
+                            fs
+                        }
+                        _ => {
+                            after = Some(k);
+                            s
+                        }
+                    }
+                }
+                (None, Some(&(_, fs))) => {
+                    next += 1;
+                    fs
+                }
+                (None, None) => return false,
+            };
+            st.work = st.work.saturating_add(1);
+            self.release_one(s, d, st);
+        }
+    }
+
+    /// Releases, down to `target`, the decoded copies nothing wants among
+    /// the resources holding `held`: the filed ones in eviction order,
+    /// merged with `left`. Whether the target is met.
+    fn release_unwanted(
+        &mut self,
+        target: Bytes,
+        left: &[(EvictKey, Slot)],
+        held: Held,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) -> bool {
+        let gpu = held == Held::Both;
+        let mut walk = Walk::default();
+        loop {
+            if self.ledger.decoded <= target {
+                return true;
+            }
+            let Some((_, s)) = walk.next(&self.arena, left, |_| true, &[held]) else {
+                return false;
+            };
+            st.work = st.work.saturating_add(1);
+            let a = &self.arena;
+            if !a.has_cpu(s)
+                || a.has_gpu(s) != gpu
+                || a.marked(s, Mark::Wanted)
+                || (gpu && self.kept(s))
+            {
+                continue;
             }
             self.release_one(s, d, st);
         }
-        // Then the evictable GPU residents' copies, then the demoted ones.
-        for (held, gpu) in [(&Held::GPU[..1], true), (&[Held::Cpu][..], false)] {
-            let mut walk = Walk::default();
-            while let Some((_, s)) = walk.next(&self.arena, &grouped, |_| true, held) {
-                st.work = st.work.saturating_add(1);
-                let a = &self.arena;
-                if !a.has_cpu(s) || a.has_gpu(s) != gpu || (gpu && self.kept(s)) {
-                    continue;
-                }
-                if self.ledger.decoded <= target {
-                    return;
-                }
-                self.release_one(s, d, st);
+    }
+
+    /// Releases, down to `target`, the decoded copies of `kind` in their
+    /// kept order. Whether the target is met.
+    fn release_spares(
+        &mut self,
+        target: Bytes,
+        kind: Spare,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) -> bool {
+        let mut after: Option<EvictKey> = None;
+        loop {
+            if self.ledger.decoded <= target {
+                return true;
             }
+            let Some(k) = self.arena.next_spare(kind, after.as_ref()) else {
+                return false;
+            };
+            after = Some(k);
+            st.work = st.work.saturating_add(1);
+            let Some(s) = self.arena.find(k.3) else {
+                continue;
+            };
+            // A crossfade's: gone with the protected, or held.
+            if self.arena.has_gpu(s) && self.kept(s) {
+                continue;
+            }
+            self.release_one(s, d, st);
         }
     }
 
@@ -4370,24 +4915,25 @@ impl Budget {
         let short = |l: &Ledger, c: Class| {
             p.members[c] && l.gpu[c].minus(protected[c]) > p.target(c, &l.gpu)
         };
-        let room = match self.scratch.room.take() {
-            Some(room) => room,
-            None => self.room(wants, st),
-        };
         let member = |c: Class| p.members[c];
-        // A candidate: a member's GPU resident outside the kept set, the
-        // floor and transit.
-        let candidate = |b: &Budget, s: Slot| {
-            let a = &b.arena;
-            a.has_gpu(s) && !a.has_transit(s) && !b.kept(s) && !b.is_floor(a.class(s), a.level(s))
-        };
+        // A candidate: a member's GPU resident that is not fixed (`claim`).
+        let candidate = |b: &Budget, s: Slot| b.arena.has_gpu(s) && b.takes(Taker::Fit, s, wants);
         // Two passes in the one order. The first is proactive: down to the
         // low watermarks, under the law (`sweep`) — not what the view wants
-        // now or wanted within the horizon. The second brings what is still
+        // now or the camera can reach. The second brings what is still
         // over its high watermark (the target) back within it, the law's
         // keepers included: they fit the target (`Reason::Fit`), as I2's
         // pass below.
         let mut law = self.sweep_law();
+        // The copies needed at the step's time or the step before are the
+        // sweep's a step or two later: its walk is the filed copies', and
+        // the step's room — a sort of every one of those — is built only
+        // for the walks that take from them: the law's under a memory
+        // signal (`walks_grouped`), the way back within the target, I2's.
+        let mut room = match law.walks_grouped() {
+            true => Some(self.take_room(wants, st)),
+            false => None,
+        };
         for lawful in [true, false] {
             let line = |c: Class| {
                 if lawful {
@@ -4410,26 +4956,23 @@ impl Budget {
                     ceiling_high(c)
                 }
             };
-            let preloads = Class::ALL
-                .iter()
-                .any(|c| p.members[*c] && holds_preloads(&room, *c));
-            let grouped: &[_] = if !lawful || law.walks_grouped() || preloads {
-                &room.grouped
-            } else {
-                &[]
-            };
+            if !lawful && room.is_none() {
+                room = Some(self.take_room(wants, st));
+            }
+            let grouped: &[_] = room.as_ref().map_or(&[], |r| &r.grouped);
             let mut walk = Walk::default();
-            while let Some(((.., r), s)) = walk.next(&self.arena, grouped, member, &Held::GPU) {
+            while let Some((_, s)) = walk.next(&self.arena, grouped, member, &Held::GPU) {
                 st.work = st.work.saturating_add(1);
                 if !candidate(self, s) {
                     continue;
                 }
-                let preload = wants.get(&r).is_some_and(|w| is_preload(w.urgency, r));
-                if lawful && !preload && wants.contains_key(&r) && !law.walks_grouped() {
-                    continue;
-                }
+                // A preload leaves the envelope (E3); the rest goes as
+                // the law lets the sweep take it (`claim`).
+                let standing = self.standing(s, wants);
+                let margin = self.spec.params.margin_permille;
+                let preload = claim::takes(Taker::Envelope, standing, margin);
                 if lawful && !preload {
-                    match law.judge(wants.contains_key(&r), self.arena.poses_since_wanted(s)) {
+                    match law.pass(claim::takes(law.taker(), standing, margin)) {
                         Verdict::Release => {}
                         Verdict::Keep => continue,
                         Verdict::Stop => break,
@@ -4460,30 +5003,58 @@ impl Budget {
                     self.evict_as(now, s, class, why, d, st);
                 }
             }
+            if lawful && room.is_none() {
+                // The preloads leave the envelope after what nothing
+                // wants (E3), on the walk's terms: over its ceiling a copy
+                // goes; for the pool's sake, only down to its member's
+                // floor.
+                self.release_ahead(now, member, wants, d, st, |b, (class, bytes)| {
+                    let settled = b.settled();
+                    for c in Class::ALL {
+                        over[c] &= settled.gpu[c] > ceiling(c);
+                    }
+                    let pool_trim = pool_over && used(&settled) > pool_bound;
+                    if !pool_trim && Class::ALL.iter().all(|c| !over[*c]) {
+                        return None;
+                    }
+                    Some(
+                        over[class]
+                            || (pool_trim && settled.gpu[class].minus(bytes) >= floor(class)),
+                    )
+                });
+            }
         }
         // The floor yields to I2 (Laurent, 2026-10-21), and only as far as
         // I2 needs: a member whose unprotected bytes are still over its
         // target once the pool is trimmed goes below its floor, in the same
         // order, until they fit.
-        let mut walk = Walk::default();
-        while let Some((_, s)) = walk.next(&self.arena, &room.grouped, member, &Held::GPU) {
-            if Class::ALL.iter().all(|c| !short(&self.ledger, *c)) {
-                break;
+        if Class::ALL.iter().any(|c| short(&self.ledger, *c)) {
+            let all = match room.take() {
+                Some(room) => room,
+                None => self.take_room(wants, st),
+            };
+            let mut walk = Walk::default();
+            while let Some((_, s)) = walk.next(&self.arena, &all.grouped, member, &Held::GPU) {
+                if Class::ALL.iter().all(|c| !short(&self.ledger, *c)) {
+                    break;
+                }
+                st.work = st.work.saturating_add(1);
+                let class = self.arena.class(s);
+                if candidate(self, s) && short(&self.ledger, class) {
+                    self.evict_as(now, s, class, Some(Reason::Fit), d, st);
+                }
             }
-            st.work = st.work.saturating_add(1);
-            let class = self.arena.class(s);
-            if candidate(self, s) && short(&self.ledger, class) {
-                self.evict_as(now, s, class, Some(Reason::Fit), d, st);
-            }
+            room = Some(all);
         }
-        self.scratch.room = Some(room);
+        if room.is_some() {
+            self.scratch.room = room;
+        }
     }
 
-    /// The proactive sweep's law (`sweep`): its horizon in camera poses,
-    /// bound but under a memory signal.
+    /// The proactive sweep's law (`sweep`), bound but under a memory
+    /// signal.
     fn sweep_law(&self) -> super::sweep::SweepLaw {
         super::sweep::SweepLaw::new(
-            self.spec.params.sweep_keep_poses,
             self.spec.params.release_visits,
             self.pressure == Pressure::Normal,
         )
@@ -4500,9 +5071,6 @@ impl Budget {
         d: &mut Decisions,
         st: &mut BudgetStats,
     ) {
-        let r = self.arena.id(s);
-        // A compression in flight goes with its copy.
-        self.compress.flights.remove(&r);
         let why = if self.pressure == Pressure::Normal {
             EvictReason::Sweep
         } else {
@@ -4512,13 +5080,7 @@ impl Budget {
             EvictReason::Sweep => Reason::Sweep,
             _ => Reason::Pressure,
         });
-        d.scores.push(self.held_event(s, Side::Evict, reason));
-        self.arena.take_gpu(s, &mut self.ledger);
-        d.evict.push(r);
-        st.evicted += 1;
-        st.evictions[class][why as usize] += 1;
-        st.evictions_by_level[class][super::stats::level_index(self.arena.level(s))] += 1;
-        self.evicted(r, now);
+        self.evict_gpu(now, s, class, reason, why, d, st);
     }
 
     /// The relaxation of the detail: the scale rises while the view
@@ -4738,6 +5300,7 @@ impl Budget {
     pub(super) fn view(&self, r: ResourceId) -> Option<ResourceView> {
         let a = &self.arena;
         let s = a.find(r)?;
+        let filed = self.down.filed(r);
         let cold = a.cold(s);
         let now = self.last_now.unwrap_or(Micros::ZERO);
         let load = a.load(s);
@@ -4777,8 +5340,12 @@ impl Budget {
             gpu: a.gpu(s).map(|g| g.bytes).unwrap_or(Bytes::ZERO),
             decoded: a.cpu(s).map(|c| c.cost.transfer).unwrap_or(Bytes::ZERO),
             protected: self.protection_of(r, s),
-            urgency: a.urgency(s),
-            priority: a.priority(s).map(|p| p.key(r)),
+            // Ranked this step, or kept in its lane's order.
+            urgency: a.urgency(s).or(filed.map(|f| f.key.urgency)),
+            priority: a
+                .priority(s)
+                .or(filed.map(|f| Rank::of(&f.key)))
+                .map(|p| p.key(r)),
         })
     }
 
@@ -4928,6 +5495,88 @@ impl Budget {
                 ref_bytes,
             ),
         }
+    }
+
+    /// What a tile kept ahead of the view holds on the GPU in `class`, and
+    /// decoded: the mean of the preloads held there now (`Arena::ahead`) —
+    /// a measure of what is there, which a burst of deliveries of another
+    /// size does not move — and while none is held, the mean size the
+    /// preloads were delivered at. Decoded, in the ratio the copies are
+    /// delivered at.
+    pub(super) fn ahead_size(&self, class: Class) -> (Bytes, Bytes) {
+        let ref_bytes = self.spec.params.ref_bytes;
+        let mean = self.envelope.estimate(class, ref_bytes);
+        let mean_decoded = self.envelope.estimate_decoded(class, ref_bytes);
+        let (bytes, tiles) = self.arena.ahead();
+        let gpu = match tiles[class] {
+            0 => self.envelope.estimate_ahead(class, ref_bytes),
+            n => Bytes(bytes[class].0 / u64::from(n)),
+        };
+        let gpu = Bytes(gpu.0.max(1));
+        (gpu, gpu.scaled(mean_decoded.0, mean.0.max(1)))
+    }
+
+    /// The decoded bytes of one view: what the protected set's copies hold
+    /// decoded, at the sizes delivered (`regulator`'s means). The decoded
+    /// tier keeps that much for the view to work in — the copies of a view
+    /// that changes whole pass through it on their way to the GPU — and
+    /// holds there, meanwhile, the copies of what the view draws. A
+    /// preload's copy waits in what is left: the view's loads never take
+    /// its place, and it is not fetched twice.
+    pub(super) fn view_decoded(&self) -> Bytes {
+        let ref_bytes = self.spec.params.ref_bytes;
+        let protected = self.arena.protected();
+        Class::ALL.iter().fold(Bytes::ZERO, |a, c| {
+            let gpu = self.envelope.estimate(*c, ref_bytes).0.max(1);
+            let decoded = self.envelope.estimate_decoded(*c, ref_bytes).0;
+            a.plus(protected[*c].scaled(decoded, gpu))
+        })
+    }
+
+    /// The ground tiles there is room to keep ahead of the view, now: on
+    /// the GPU what the view leaves of the targets — each ground class's
+    /// own ceiling and the pool's, less the bytes the view protects — and
+    /// in the decoded tier what a view's working room leaves
+    /// (`view_decoded`), at the mean size a tile's mesh and drape are
+    /// delivered at. A device's memory, the pressure it is under, a
+    /// retarget and the view move it; nothing in it is a setting, and
+    /// nothing in it is a passing state — the present need's reserve bounds
+    /// what a preload may start and deliver (E1), not what is asked ahead,
+    /// so that a burst of loads does not empty the list and fill it again.
+    /// Unbounded under Batch, which lists no such floor.
+    pub(super) fn reach_room_now(&self, kept: PerClass<Bytes>) -> u32 {
+        let eff = self.eff();
+        if eff.batch {
+            return u32::MAX;
+        }
+        let ground = [Class::TerrainMesh, Class::Drape];
+        let size = |c: Class| self.ahead_size(c).0 .0;
+        let tile = ground.iter().fold(0u64, |a, c| a.saturating_add(size(*c)));
+        let protected = self.arena.protected();
+        let mut gpu = u64::MAX;
+        for c in ground {
+            let ceiling = match &eff.pool {
+                Some(p) if p.members[c] => p.ceil_target[c],
+                _ => eff.target[c],
+            };
+            gpu = gpu.min(ceiling.minus(protected[c]).minus(kept[c]).0 / size(c));
+        }
+        if let Some(p) = eff
+            .pool
+            .as_ref()
+            .filter(|p| ground.iter().any(|c| p.members[*c]))
+        {
+            let members = Class::ALL
+                .iter()
+                .filter(|c| p.members[**c])
+                .fold(Bytes::ZERO, |a, c| a.plus(protected[*c]).plus(kept[*c]));
+            gpu = gpu.min(p.target.minus(members).0 / tile);
+        }
+        let decoded = ground.iter().fold(0u64, |a, c| {
+            a.saturating_add(self.ahead_size(*c).1 .0.max(1))
+        });
+        let ram = eff.decoded.minus(self.view_decoded()).0 / decoded;
+        u32::try_from(gpu.saturating_add(ram)).unwrap_or(u32::MAX)
     }
 
     /// The score's parameters in force.
@@ -5096,10 +5745,6 @@ impl Budget {
         report
     }
 }
-
-/// A parked preload's delivery time (`deliver_after`): never by the clock,
-/// only when its class's room grows (`Budget::wake_parked`).
-const PARKED: Micros = Micros(u64::MAX);
 
 /// A moving pose's prediction: a candidate whose first use is
 /// [`crate::UseKind::Predicted`], the one preload the present need (a

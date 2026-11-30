@@ -145,7 +145,7 @@ pub fn prefetch_index(urgency: Option<crate::priority::Urgency>) -> usize {
 
 /// The passes of a step, in their order, that [`BudgetStats::work_by_pass`]
 /// splits the step's work by.
-pub const WORK_PASSES: [&str; 13] = [
+pub const WORK_PASSES: [&str; 15] = [
     "need",
     "downstream",
     "mark",
@@ -158,7 +158,47 @@ pub const WORK_PASSES: [&str; 13] = [
     "evict",
     "relax",
     "prune",
+    "levels",
     "stats",
+    "upkeep",
+];
+
+/// The kept maps whose upkeep [`BudgetStats::upkeep_by_map`] splits: the
+/// need's tiles, the last holders, the arena's transits, loads, ranks and
+/// copies held ahead, the need's own map, then the downstream's, in the
+/// order it keeps them.
+pub const UPKEEP_MAPS: [&str; 31] = [
+    "tiles",
+    "held",
+    "transit",
+    "load",
+    "ranks",
+    "held_ahead",
+    "need",
+    "sums",
+    "capped_sums",
+    "levels_far",
+    "levels_moved",
+    "coarsening",
+    "capped_coarsening",
+    "jobs",
+    "ahead",
+    "inflight",
+    "entries",
+    "contrib",
+    "floor",
+    "sel",
+    "reach",
+    "readers",
+    "items",
+    "worn",
+    "wants",
+    "refresh",
+    "waiting",
+    "held_regular",
+    "held_irregular",
+    "kept_empty",
+    "kids",
 ];
 
 /// One step's statistics. Counters count this step only.
@@ -240,6 +280,10 @@ pub struct BudgetStats {
     /// [`Self::work`] by the pass of the step that did it, in the step's
     /// order ([`WORK_PASSES`]): their sum is `work`.
     pub work_by_pass: [u32; WORK_PASSES.len()],
+    /// The `upkeep` pass by the kept map that spent it ([`UPKEEP_MAPS`]):
+    /// what each paid to keep its order, this step and on the events
+    /// applied since the last.
+    pub upkeep_by_map: [u32; UPKEEP_MAPS.len()],
     /// Draped tiles whose imagery level moved this step (or the level its
     /// hysteresis carries under a stand-in): a change the need
     /// did not name (the level follows the footprint, the scale, what the

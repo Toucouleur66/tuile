@@ -1016,13 +1016,20 @@ impl P64 {
         let log = u64::from(64 - (tracked + 2).leading_zeros()); // ⌈log2⌉
         let bound = P64_A * (dn + e) * log + P64_B;
         let split = || {
-            tuile_budget::stats::WORK_PASSES
-                .iter()
-                .zip(d.stats.work_by_pass)
-                .filter(|(_, n)| *n > 0)
-                .map(|(p, n)| format!("{p} {n}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            let named = |names: &[&str], by: &[u32]| {
+                names
+                    .iter()
+                    .zip(by)
+                    .filter(|(_, n)| **n > 0)
+                    .map(|(p, n)| format!("{p} {n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            format!(
+                "{} [upkeep: {}]",
+                named(&tuile_budget::stats::WORK_PASSES, &d.stats.work_by_pass),
+                named(&tuile_budget::stats::UPKEEP_MAPS, &d.stats.upkeep_by_map),
+            )
         };
         if w as f64 > self.margin * bound as f64 {
             self.over

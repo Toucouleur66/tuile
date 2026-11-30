@@ -3,7 +3,9 @@
 
 //! The scenarios of spec §8.
 
-use tuile_budget::{Bytes, Class, Decisions, Micros, NeedSet, Pressure, Thermal, BACKOFF_KEEP_MAX};
+use tuile_budget::{
+    Bytes, CancelReason, Class, Decisions, Micros, NeedSet, Pressure, Thermal, BACKOFF_KEEP_MAX,
+};
 
 use super::detmath;
 use super::net::NetProfile;
@@ -232,6 +234,45 @@ pub fn zoom_in_slow(t: f64) -> Camera {
     }
 }
 
+/// What a device asks for ahead of the view is cut to the room it has
+/// (`Budget::reach_room`: what the view leaves of its GPU targets and of
+/// its decoded tier), step after step: no device lists more reachable
+/// ground than its room, and near the ground a small phone lists less than
+/// a phone, a phone less than a desktop — the same specification on all
+/// three, their memory alone apart. Red with the list left whole.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn the_reachable_floor_is_cut_to_each_devices_room() {
+    let listed = |p: Profile| {
+        let mut sim = Sim::new(p, 98);
+        let end = sim.now.plus(Micros::from_secs(8));
+        let (mut most, mut last) = (0, 0);
+        while sim.now < end {
+            let room = sim.budget.reach_room() as usize;
+            sim.step(zoom_in_slow(9.0));
+            last = sim.reachable_tiles.borrow().1.len();
+            assert!(last <= room, "{last} tiles listed, room for {room}");
+            most = most.max(last);
+        }
+        (most, last)
+    };
+    let (low_most, low) = listed(Profile::handheld_low());
+    let (phone_most, phone) = listed(Profile::handheld());
+    let (desktop_most, desktop) = listed(Profile::desktop());
+    eprintln!(
+        "at rest {low} / {phone} / {desktop} tiles ahead, at most {low_most} / {phone_most} / \
+         {desktop_most}"
+    );
+    assert!(low > 0, "a small phone still keeps something ahead");
+    assert!(
+        low < phone && phone < desktop,
+        "at rest: {low} tiles on a small phone, {phone} on a phone, {desktop} on a desktop"
+    );
+}
+
 /// I3, E3 at the start: a phone on a good connection, at rest after a zoom
 /// in, fetches nothing. Its targets are full of preloads by the end of the
 /// dive; what is left to preload is worth no more than what is held, and
@@ -296,17 +337,38 @@ fn ten_still_minutes_cancel_nothing_flap_nothing_and_hold_the_digest() {
     let after = sim.converged_after(stop).expect(RED);
     let from = stop.plus(after);
     let still: Vec<_> = sim.log.iter().filter(|l| l.now >= from).collect();
-    let cancelled: u32 = still.iter().map(|l| l.stats.cancelled).sum();
-    assert_eq!(cancelled, 0, "I5: a still camera cancelled loads");
+    // Once the view has converged the budget takes back nothing it asked
+    // for: no load cancelled for having left the need, none for another's
+    // place. The copies kept ahead of the view go on arriving after it,
+    // and one of those the network leaves unanswered still ends on its
+    // timeout — the network's, not the camera's (measured on this seed:
+    // four, between 8.8 s and 12 s, the last load starting at 15 s).
+    let taken_back: u32 = still
+        .iter()
+        .map(|l| {
+            l.stats.cancels[CancelReason::Grace as usize]
+                + l.stats.cancels[CancelReason::Preempted as usize]
+        })
+        .sum();
+    assert_eq!(taken_back, 0, "I5: a still camera took back loads");
     assert_eq!(
         sim.worst_flapping(),
         0,
         "I4: a tile went back to a level it left within 10 s"
     );
-    // Once the budget has nothing left to do (the poses' preloads included),
-    // its decisions do not move.
-    let idle = stop.plus(sim.settled_after(stop).expect("settled"));
+    // Once the budget has nothing left to do (the poses' preloads included)
+    // — the rest the run ends in, measured, not a second of quiet between
+    // two arrivals — nothing is in flight, nothing is cancelled and its
+    // decisions do not move.
+    let idle = sim.rest_from().expect("at rest");
     let rest: Vec<_> = sim.log.iter().filter(|l| l.now >= idle).collect();
+    let cancelled: u32 = rest.iter().map(|l| l.stats.cancelled).sum();
+    assert_eq!(cancelled, 0, "I5: a still camera cancelled loads at rest");
+    assert!(
+        rest.iter()
+            .all(|l| Class::ALL.iter().all(|c| l.stats.in_flight[*c] == 0)),
+        "I5: loads in flight at rest"
+    );
     let first = rest.first().map(|l| l.digest);
     assert!(
         rest.iter().all(|l| Some(l.digest) == first),
@@ -602,6 +664,54 @@ fn a_lossy_stalling_network_never_blocks_the_view() {
     let stop = settle(&mut sim, 30.0);
     let took = sim.converged_after(stop).expect(RED);
     assert!(took <= Micros::from_secs(20), "{took:?}");
+}
+
+/// D1: a preload is delivered only within the frame's upload lane — with
+/// what is already on its way it is at most one frame's plan — and one
+/// larger than the lane only when nothing is on its way, alone. Nothing
+/// delivered ahead of its use then waits in transit behind the present
+/// need, holding the delivery credit the view's next deliveries need. Red
+/// with a preload delivered under the credit alone: on the approach an
+/// ancestor's drape of 21.8 MiB, never first in a plan of 8 MiB a frame,
+/// stayed in transit with 33 others behind it (31.5 of the credit's
+/// 32 MiB), and the view delivered one drape or three meshes a step — 101
+/// tiles drawn when the camera stopped, against 351.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn a_preload_is_delivered_only_within_the_frames_upload_lane() {
+    use tuile_budget::{ResourceId, Urgency};
+    for seed in [7, 8, 9] {
+        let profile = Profile::desktop();
+        let lane = profile.budget.upload_bytes_per_frame;
+        let mut sim = Sim::new(profile, seed);
+        let end = Micros::from_secs(8);
+        let mut ahead = 0u32;
+        while sim.now < end {
+            let t = sim.now.0 as f64 / 1e6;
+            let (_, d) = sim.step(approach(t));
+            let preloads = d
+                .deliver
+                .iter()
+                .filter(|(r, _)| match sim.budget.want_urgency(*r) {
+                    Some(Urgency::Candidate | Urgency::Refresh) => true,
+                    Some(Urgency::Ancestor) => matches!(r, ResourceId::Drape { .. }),
+                    _ => false,
+                })
+                .count();
+            ahead += preloads as u32;
+            assert!(
+                preloads == 0 || d.stats.in_transit <= lane || d.deliver.len() == 1,
+                "{RED}: seed {seed}, t = {t:.2} s: {preloads} preloads among {} deliveries, \
+                 {:?} in transit for a lane of {lane:?}",
+                d.deliver.len(),
+                d.stats.in_transit
+            );
+        }
+        assert!(ahead > 0, "seed {seed}: no preload was delivered");
+    }
 }
 
 /// The tracked resources holding nothing — no copy, nothing in transit, no

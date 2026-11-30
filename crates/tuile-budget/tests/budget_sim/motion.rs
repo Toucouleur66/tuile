@@ -1061,11 +1061,6 @@ fn compressed_clients_hold_blocks_and_their_fallbacks_are_counted() {
         let gpu_plan = profile.plan == super::world::SimPlan::Gpu;
         let mut sim = Sim::new(clean(profile), seed);
         sim.run(8.0, &|_| home());
-        let counted: u64 = sim
-            .log
-            .iter()
-            .map(|l| u64::from(l.stats.fallbacks[Class::Drape] + l.stats.compress.refused))
-            .sum();
         // The drapes drawn, against the same drapes as RGBA8 and as blocks:
         // a GPU plan compresses what has lasted (CB9) — the drawn drapes
         // after eight still seconds, under a third of RGBA8 with the few
@@ -1083,7 +1078,18 @@ fn compressed_clients_hold_blocks_and_their_fallbacks_are_counted() {
             held > 0 && held * 3 < as_rgba8,
             "{name}: drawn drapes hold {held} bytes, {as_blocks} as blocks, {as_rgba8} as RGBA8"
         );
+        // Every fallback the executor made is counted by the budget, once.
+        // A frame's acknowledgements are read at the step after it — an
+        // encode refused at the run's last frame is counted by no step yet
+        // — so one more step reads them, and what that step's own frame
+        // makes fall back is left out of both counts.
         let fell = sim.gpu.fallbacks;
+        sim.step(home());
+        let counted: u64 = sim
+            .log
+            .iter()
+            .map(|l| u64::from(l.stats.fallbacks[Class::Drape] + l.stats.compress.refused))
+            .sum();
         assert_eq!(counted, fell, "{name}: a fallback not counted as one");
         // A CPU plan never refuses: its blocks come encoded.
         assert!(gpu_plan || fell == 0, "{name}: fallbacks {fell}");

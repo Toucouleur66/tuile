@@ -1391,6 +1391,61 @@ mod tiers {
         assert!(r.b.ledger().decoded <= Bytes(MESH.0 * 8), "{RED}");
     }
 
+    /// The decoded tier over its target releases what a preload holds
+    /// before what the view waits to upload: the view's loads give way to
+    /// nothing held ahead of it. A draped view of two tiles arrives at once
+    /// and goes to the GPU one resource a step (the delivery credit): its
+    /// other copies wait decoded, beside a candidate's mesh parked there for
+    /// room, in a tier with room for the view's copies alone. Red when the
+    /// tier releases by value per byte alone: a drape the view waits on —
+    /// three and a half meshes, so worth less per byte than a likely mesh —
+    /// goes before the candidate's, and is fetched again.
+    #[test]
+    fn the_decoded_tier_releases_a_preloads_copy_before_the_views() {
+        let view = [t(6, 9, 9), t(6, 10, 9)];
+        let copies = Bytes(2 * (MESH.0 + est(dr(view[0], 6)).transfer.0));
+        let mut c = small(1);
+        c.decoded_target = copies;
+        c.delivery_credit = MESH;
+        let mut r = Rig::new(c);
+        let (a, ahead) = (t(6, 0, 0), t(3, 5, 5));
+        let with_candidate = |mut ns: NeedSet| {
+            ns.candidates.push((ahead, posed(need(ahead))));
+            ns
+        };
+        // The first view's tile, then the candidate once the reserve its
+        // load raised has fallen: parked decoded, the GPU's room taken.
+        let before = with_candidate(drawn(&[a]));
+        for _ in 0..30 {
+            let d = r.step(&before);
+            r.complete(&d);
+        }
+        let v = r.b.resource(mesh(ahead)).expect("the candidate is tracked");
+        assert!(
+            v.decoded > Bytes::ZERO && v.gpu == Bytes::ZERO,
+            "the candidate waits decoded for room on the GPU: {v:?}"
+        );
+        let need = with_candidate(drawn_draped(&view, 6));
+        let mut starts = std::collections::BTreeMap::<ResourceId, u32>::new();
+        for _ in 0..12 {
+            let d = r.step(&need);
+            for s in &d.start {
+                *starts.entry(s.resource).or_default() += 1;
+            }
+            r.complete(&d);
+            assert!(r.b.ledger().decoded <= copies);
+        }
+        let drapes = starts.keys().filter(|r| r.layer().is_some()).count();
+        assert_eq!(drapes, 2, "the view's drapes were asked for");
+        let again: Vec<_> = starts.iter().filter(|(_, n)| **n > 1).collect();
+        assert!(again.is_empty(), "fetched again: {again:?}");
+        let v = r.b.resource(mesh(ahead)).map(|v| v.decoded);
+        assert!(
+            v.is_none_or(|b| b == Bytes::ZERO),
+            "the candidate's copy is what the tier let go of"
+        );
+    }
+
     /// I15: a stored tile is read locally, without a network slot.
     #[test]
     fn a_stored_tile_is_read_locally_without_a_network_slot() {
@@ -1672,11 +1727,10 @@ mod protection {
 
     /// C3, E3 (`regulator`): the sweep makes room ahead of the present
     /// need — down to the target less what it has pending — under the
-    /// target, only what has been out of the need for the horizon
-    /// (`Params::sweep_keep_poses`); what was needed within it is only
-    /// brought back within the target. No hysteresis: each crossing that
-    /// asks for two meshes makes their room (the watermarks waited for the
-    /// high one).
+    /// target, only of what the need left and the camera cannot reach
+    /// (`claim`); the rest is only brought back within the target. No
+    /// hysteresis: each crossing that asks for two meshes makes their room
+    /// (the watermarks waited for the high one).
     #[test]
     fn eviction_trims_to_the_line_the_present_need_leaves() {
         let mut r = Rig::new(small(10));
@@ -1684,17 +1738,11 @@ mod protection {
         let held = Class::TerrainMesh;
         r.settle(&drawn(&row(0, 9)), 30);
         r.settle(&drawn(&row(1, 2)), 30);
-        // Row 0 was needed a step ago: back to the target, not under it.
+        // Row 0 left the need: back to the target, not under it.
         assert_eq!(r.b.ledger().gpu[held], Bytes(MESH.0 * 10), "{RED}");
-        let keep = tuile_budget::spec::Specification::interactive()
-            .params
-            .sweep_keep_poses;
-        for _ in 0..keep {
-            r.step(&drawn(&row(1, 2)));
-        }
-        // Past the horizon, the next crossing makes its two meshes' room
-        // ahead, as their loads start: row 0 trimmed to the target less
-        // them.
+        // Out of the camera's reach, the next crossing makes its two
+        // meshes' room ahead, as their loads start: row 0 trimmed to the
+        // target less them.
         let d = r.step(&drawn(&row(2, 2)));
         assert_eq!(r.b.ledger().gpu[held], Bytes(MESH.0 * 8), "{RED}");
         r.complete(&d);
@@ -1704,31 +1752,23 @@ mod protection {
         assert_eq!(r.b.ledger().gpu[held], Bytes(MESH.0 * 10), "{RED}");
     }
 
-    /// The GPU meshes once a crossing's loads started, `since` poses of
-    /// `dt` after the last pose that wanted row 0, under a horizon of
-    /// [`KEEP_POSES`] poses: 10 when row 0 was kept, 8 when the sweep made
-    /// the crossing's room ahead.
-    fn swept_after(dt: Micros, since: u64) -> Bytes {
+    /// The GPU meshes once a crossing's loads started, `idle` steps of `dt`
+    /// after row 1 replaced row 0 in the need; `within`: the host says the
+    /// camera can still reach row 0. 10 when row 0 was kept, 8 when the
+    /// sweep made the crossing's room ahead.
+    fn swept_after(within: bool, dt: Micros, idle: u64) -> Bytes {
         let mut r = Rig::new(small(10));
         r.dt = dt;
-        let mut s = tuile_budget::spec::Specification::interactive();
-        s.params.sweep_keep_poses = KEEP_POSES;
-        r.b.specify(s).expect("a valid specification");
         let row = |y: u64, n: u64| (0..n).map(|x| t(4, x, y)).collect::<Vec<_>>();
+        if within {
+            r.reach = row(0, 9).into_iter().collect();
+        }
         r.settle(&drawn(&row(0, 9)), 30);
-        // The last pose that wanted row 0.
-        let wanted = r.frame - 1;
         r.settle(&drawn(&row(1, 2)), 30);
-        // Row 2's first step starts its loads and makes their room ahead:
-        // at `wanted + since`.
-        let sweep = wanted + since;
-        let idle = sweep
-            .checked_sub(r.frame)
-            .expect("row 1 settled within the poses asked");
         for _ in 0..idle {
             r.step(&drawn(&row(1, 2)));
         }
-        assert_eq!(r.frame, sweep, "the sweep's pose");
+        // Row 2's first step starts its loads and makes their room ahead.
         let d = r.step(&drawn(&row(2, 2)));
         assert!(
             !d.evict.iter().any(|e| row(2, 2).contains(&e.tile())),
@@ -1737,23 +1777,21 @@ mod protection {
         r.b.ledger().gpu[Class::TerrainMesh]
     }
 
-    /// The horizon of [`swept_after`].
-    const KEEP_POSES: u32 = 40;
-
-    /// C3 (Laurent, 2026-11-24): the sweep's horizon counts camera poses,
-    /// not seconds. A copy wanted N − 1 poses ago is not swept, though the
-    /// poses were a second apart: 39 s.
+    /// C3 (Laurent, 2026-11-30): what the view left stays while the camera
+    /// can reach it — a law of the scene, no count of poses, no clock. A
+    /// copy the need left a thousand poses ago, a second apart, is not
+    /// swept for the crossing's room.
     #[test]
-    fn a_copy_wanted_within_the_horizon_poses_is_not_swept_however_long_ago() {
-        let held = swept_after(Micros::from_secs(1), u64::from(KEEP_POSES) - 1);
+    fn a_copy_within_the_cameras_reach_is_not_swept_however_long_ago() {
+        let held = swept_after(true, Micros::from_secs(1), 1_000);
         assert_eq!(held, Bytes(MESH.0 * 10), "{RED}");
     }
 
-    /// C3: a copy wanted N + 1 poses ago is swept for the crossing's room,
-    /// though the poses were a millisecond apart: 41 ms.
+    /// C3: out of the camera's reach it is swept for the crossing's room at
+    /// the next step, a millisecond later.
     #[test]
-    fn a_copy_wanted_beyond_the_horizon_poses_is_swept_however_recently() {
-        let held = swept_after(Micros(1_000), u64::from(KEEP_POSES) + 1);
+    fn a_copy_out_of_the_cameras_reach_is_swept_however_recently() {
+        let held = swept_after(false, Micros(1_000), 0);
         assert_eq!(held, Bytes(MESH.0 * 8), "{RED}");
     }
 
@@ -2145,6 +2183,37 @@ mod upload {
         c.upload_bytes_per_frame = Bytes(1);
         let (_, d) = loaded(c, &drawn(&tiles));
         assert_eq!(d.upload_plan.items.len(), 1, "the first item always goes");
+    }
+
+    /// C23: a group larger than what is left of the frame's lane is passed
+    /// over, not waited on — what is behind it and fits goes this frame —
+    /// and it goes alone the frame it is first. Red with the plan stopping
+    /// at it: the copies behind it waited for as long as more urgent work
+    /// kept arriving ahead of it, and held the delivery credit meanwhile.
+    #[test]
+    fn the_upload_plan_passes_over_a_group_that_does_not_fit() {
+        let mut c = Rig::interactive_config();
+        c.upload_bytes_per_frame = Bytes(MESH.0 * 5 / 2);
+        let tiles = [t(4, 0, 0), t(4, 1, 0), t(4, 2, 0)];
+        let (first, large, last) = (mesh(tiles[0]), mesh(tiles[1]), mesh(tiles[2]));
+        let view = drawn(&tiles);
+        let mut r = Rig::new(c);
+        let d = r.step(&view);
+        // The second tile's mesh is four frames of the lane.
+        for s in &d.start {
+            let cost = if s.resource == large {
+                Cost::flat(Bytes(MESH.0 * 10))
+            } else {
+                est(s.resource)
+            };
+            r.pending.remove(&s.resource);
+            r.b.on_loaded(s.resource, s.gen, cost);
+        }
+        let d = r.step(&view);
+        assert_eq!(d.upload_plan.items, [first, last], "{RED}");
+        r.upload(&d);
+        let d = r.step(&view);
+        assert_eq!(d.upload_plan.items, [large], "first in the frame: alone");
     }
 
     /// C23, S2 (M2.6): the plan follows priority, not arrival.
