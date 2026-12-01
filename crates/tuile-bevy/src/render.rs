@@ -214,6 +214,8 @@ fn advance_globe(
         )
         .with_imagery_plan(plan)
     });
+    // This host states no sea: none is derived.
+    globe.pump.set_sea_drawn(gpu, false);
     let shell = globe.shell.get_or_insert_with(|| {
         tuile_wgpu::prepare(gpu, &tuile_terrain::globe_shell(BARE_GROUND), DVec3::ZERO)
     });
