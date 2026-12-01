@@ -432,7 +432,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let fp = max(length(dpdx(in.world)), length(dpdy(in.world)));
     if (mode == DIAGNOSTIC_SEA) {
         let texel = textureSampleLevel(sea_tex, base_samp, sea_uv(in.uv), 0.0);
-        if (texel.a <= 0.0) { return vec4f(0.3, 0.3, 0.3, first); }
+        // Land, grey; darker where the tile came with no mask at all.
+        if (texel.a <= 0.0) { return vec4f(select(vec3f(0.3), vec3f(0.1), texel.r > 0.5), first); }
         let uncoloured = 1.0 - step(1.0 / 255.0, max(texel.r, max(texel.g, texel.b)));
         return vec4f(uncoloured, 0.3 + 0.7 * (1.0 - texel.a), 1.0, 1.0);
     }
