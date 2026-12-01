@@ -462,7 +462,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // Unlit: the imagery exactly as sampled, with lighting and air removed. If
     // the black survives this, no amount of sun or atmosphere caused it.
     if (mode == DIAGNOSTIC_UNLIT) {
-        var c = albedo.rgb;
+        // The sea where the mask says water, over the imagery as sampled:
+        // the real picture is drawn this way with the lighting off, the
+        // viewer's default, and the sea replaces the imagery rather than
+        // lighting it. Composed for the display, as the lit paths take it.
+        let water = sea_here(in.uv, in.world, albedo.rgb, view.air.eye.xyz, -view.sun_dir.xyz, fp);
+        var c = mix(albedo.rgb, sea_srgb_to_linear(water.rgb), water.a);
         if (outlines) { c = outlined(c, in.uv, uv_d); }
         return vec4f(c, opacity);
     }
