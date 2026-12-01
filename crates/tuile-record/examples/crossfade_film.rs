@@ -145,6 +145,7 @@ fn quad(i: u64) -> ServerMessage {
         imagery: Vec::new(),
         local_origin_ecef: DVec3::ZERO,
         transform_local: Mat4::IDENTITY,
+        water: None,
     };
     ServerMessage::Content {
         resource: ResourceId::Mesh(tile(i)),
