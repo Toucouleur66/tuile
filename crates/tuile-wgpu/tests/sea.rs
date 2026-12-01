@@ -259,6 +259,33 @@ fn a_water_tile_is_drawn_as_the_sea_and_a_land_tile_as_its_imagery() {
 }
 
 #[test]
+fn the_unlit_view_draws_the_sea_too() {
+    let Some(gpu) = gpu() else { return };
+    let renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let water = prepare(
+        &gpu,
+        &quad(Some(WaterMask::Uniform(WaterMask::WATER))),
+        ORIGIN,
+    );
+    let land = prepare(
+        &gpu,
+        &quad(Some(WaterMask::Uniform(WaterMask::LAND))),
+        ORIGIN,
+    );
+    let sea = sea_at(3.0);
+    // Mode 1: the imagery as sampled, which is how the real picture is
+    // drawn with the lighting off — the viewer's default. The sea is
+    // drawn there too, and land stays the imagery.
+    let [r, g, b, _] = centre(&render(&gpu, &renderer, &water, Some(&sea), 1.0));
+    assert!(b > r && b > g, "the sea is blue unlit too: {:?}", [r, g, b]);
+    let grey = centre(&render(&gpu, &renderer, &land, Some(&sea), 1.0));
+    assert!(
+        grey[0].abs_diff(grey[2]) <= 2,
+        "land is the grey imagery: {grey:?}"
+    );
+}
+
+#[test]
 fn a_frame_that_states_no_sea_leaves_a_water_tile_as_its_imagery() {
     let Some(gpu) = gpu() else { return };
     let renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
