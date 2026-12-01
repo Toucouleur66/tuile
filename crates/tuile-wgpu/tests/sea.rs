@@ -286,6 +286,30 @@ fn the_unlit_view_draws_the_sea_too() {
 }
 
 #[test]
+fn the_gusts_mark_the_sea_and_none_leave_it_plain() {
+    let Some(gpu) = gpu() else { return };
+    let renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let water = prepare(
+        &gpu,
+        &quad(Some(WaterMask::Uniform(WaterMask::WATER))),
+        ORIGIN,
+    );
+    let gusty = sea_at(3.0);
+    let plain = SeaField {
+        gusts: 0.0,
+        ..sea_at(3.0)
+    };
+    let with = render(&gpu, &renderer, &water, Some(&gusty), 0.0);
+    let without = render(&gpu, &renderer, &water, Some(&plain), 0.0);
+    assert_ne!(with, without, "the gusts mark the picture");
+    assert_eq!(
+        without,
+        render(&gpu, &renderer, &water, Some(&plain), 0.0),
+        "and a plain sea is the same plain sea"
+    );
+}
+
+#[test]
 fn a_frame_that_states_no_sea_leaves_a_water_tile_as_its_imagery() {
     let Some(gpu) = gpu() else { return };
     let renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
