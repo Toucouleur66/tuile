@@ -2208,9 +2208,10 @@ mod tests {
         // Metal reports 96–128: the ceiling decides.
         assert_eq!(imagery_slots_capped(96, MIN_IMAGERY_SLOTS), 9);
         assert_eq!(imagery_slots_capped(96, 16), 16);
-        assert_eq!(imagery_slots_capped(128, 1024), 127);
-        // WebGL2 and the WebGPU baseline report 16, one for the base colour.
-        assert_eq!(imagery_slots_capped(16, 25), 15);
+        assert_eq!(imagery_slots_capped(128, 1024), 126);
+        // WebGL2 and the WebGPU baseline report 16, one for the base colour
+        // and one for the sea.
+        assert_eq!(imagery_slots_capped(16, 25), 14);
         assert_eq!(imagery_slots_capped(16, 9), 9);
         // A ceiling under the floor is the floor.
         assert_eq!(imagery_slots_capped(96, 0), MIN_IMAGERY_SLOTS);
