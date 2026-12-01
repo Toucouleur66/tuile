@@ -84,9 +84,40 @@ the engine frame and the reconstructed picture side by side. `mutations.sh`
 reverts each tested behaviour and checks that its test then fails.
 `examples/encode_bench.rs` measures the encoders against ratatui-image.
 
-**Status: not run yet.** The code has not compiled green on the builder, and
-the captures, the mutations and the bench are still to come. Never verified:
-any real terminal's protocol support, the feel of the interaction, macOS.
+Results, on the Linux builder (lavapipe, no GPU, no real terminal), 1 Dec. 2026:
+
+- fmt, clippy `-D warnings` (tuile-terminal; tuile-wgpu, tuile-viewer and
+  the viewer example; tuile-viewer with only `offscreen`), rustdoc
+  `-D warnings`, and the wasm check of tuile-core are clean. The tests of
+  tuile-terminal, tuile-wgpu and tuile-viewer (`--features offscreen`) pass.
+- `mutations.sh`: 4 of 4 reverted behaviours make their test fail.
+- Eight sessions (cells, APC, OSC, sixel at 80×24 and 200×60) quit with
+  exit 0. Each one gives the terminal back, and its replay reports no
+  problem. Engine frame and reconstructed picture agree in every phase, and
+  no frame is black.
+
+Measured over the whole session, on the software adapter (the frame interval
+is the engine on lavapipe, not the encoder):
+
+| output | terminal | frame interval p50 | encode p50 / p95 | write p50 / p95 | bytes/frame p50 |
+|---|---|---|---|---|---|
+| cells | 80×24 | 252 ms | 0.05 / 0.09 ms | 0.16 / 0.66 ms | 26 kB |
+| APC | 80×24 | 641 ms | 5.6 / 7.5 ms | 3.5 / 56 ms | 481 kB |
+| OSC | 80×24 | 607 ms | 1.9 / 2.6 ms | 2.1 / 35 ms | 318 kB |
+| sixel | 80×24 | 634 ms | 18.6 / 23.8 ms | 1.1 / 13.5 ms | 166 kB |
+| cells | 200×60 | 282 ms | 0.56 / 1.0 ms | 2.4 / 50 ms | 364 kB |
+| APC | 200×60 | 1619 ms | 26 / 31 ms | 13 / 110 ms | 2.0 MB |
+| OSC | 200×60 | 1482 ms | 6.0 / 7.7 ms | 3.2 / 14 ms | 493 kB |
+| sixel | 200×60 | 1575 ms | 109 / 117 ms | 1.5 / 7.6 ms | 237 kB |
+
+`encode_bench` (10×20 cells, the second frame): our encoders and
+ratatui-image cost the same for OSC (5.0 against 4.9 ms at 200×60) and sixel
+(167 against 173 ms), both on icy_sixel. Its APC path sends uncompressed RGBA
+(12.7 MB against our 1.0 MB zlib at 200×60). Its half blocks rewrite only the
+cells that changed.
+
+Never verified: any real terminal's protocol support, the feel of the
+interaction, a GPU adapter, macOS.
 
 ## Crates
 
