@@ -121,11 +121,12 @@ pub struct AtmosphereUniform {
     /// xyz: the Earth's centre from the eye; w: 1 when there are night
     /// lights.
     pub earth: [f32; 4],
-    /// x: the sun's disc's scale; y: the Moon's; z: the glare's strength.
+    /// x: the sun's disc's scale; y: the Moon's; z: the glare's strength;
+    /// w: the air's saturation ([`SkyLook::air_saturation`]).
     pub discs: [f32; 4],
     /// x: the veil's bound ([`SkyLook::veil_bound`]); y, z: the march's
     /// steps under 10 km and from over it ([`SkyLook::march_steps`]); w:
-    /// nothing.
+    /// the air's gain over the ground's, linear ([`SkyLook::air_ev`]).
     pub tuning: [f32; 4],
     /// xyz: the eye from the origin the renderer's positions are relative
     /// to: nothing for a film, whose positions are the eye's.
@@ -285,13 +286,13 @@ impl AtmosphereUniform {
                 look.sun_scale.max(0.0),
                 look.moon_scale.max(0.0),
                 look.glare.max(0.0),
-                0.0,
+                look.air_saturation.max(0.0),
             ],
             tuning: [
                 look.veil_bound,
                 look.march_steps[0] as f32,
                 look.march_steps[1] as f32,
-                0.0,
+                look.air_ev.exp2(),
             ],
             eye: [0.0; 4],
             ambient: sh(0),

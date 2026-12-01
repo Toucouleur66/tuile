@@ -29,6 +29,19 @@ pub struct SkyLook {
     pub white_balance: [f32; 3],
     /// The linear luminance where the roll-off of highlights begins.
     pub highlight_knee: f32,
+    /// The air's light over the ground's, in stops: the sky and the veil
+    /// the air lays over far ground, both raised (or lowered) by it, the
+    /// ground's own light not. A host that exposes for its imagery (a
+    /// photograph already lit, shown near its own brightness) takes the
+    /// air down with it; this brings the air back. Zero for a film, whose
+    /// exposure is one for the whole frame. Read by the viewer's sky and
+    /// ground (`air_graded`), not by a film's passes.
+    pub air_ev: f32,
+    /// The air's saturation, about its luminance: the sky and the veil,
+    /// not the ground's own light. One is none. A film grades its whole
+    /// frame's saturation (`tuile_film::Look::saturation`) and keeps this at
+    /// one.
+    pub air_saturation: f32,
     /// How many times its true size the sun's disc is drawn, and the
     /// Moon's.
     pub sun_scale: f32,
@@ -57,6 +70,8 @@ impl Default for SkyLook {
             exposure_ev: 1.0,
             white_balance: [1.0; 3],
             highlight_knee: DEFAULT_HIGHLIGHT_KNEE,
+            air_ev: 0.0,
+            air_saturation: 1.0,
             sun_scale: 1.0,
             moon_scale: 1.0,
             glare: 1.0,

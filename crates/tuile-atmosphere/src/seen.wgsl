@@ -297,3 +297,13 @@ fn roll_off(linear: vec3f, knee: f32) -> vec3f {
 fn graded(linear: vec3f) -> vec3f {
     return roll_off(linear * atmosphere.grade.xyz, atmosphere.grade.w);
 }
+
+// The air's light — the sky, the veil over far ground — at its own
+// exposure over the ground's (`SkyLook::air_ev`) and its own saturation
+// about its luminance (`SkyLook::air_saturation`); the ground's own light
+// is left as it is. Both one for a film, which grades the whole frame.
+fn air_graded(air: vec3f) -> vec3f {
+    let raised = air * atmosphere.tuning.w;
+    let luma = dot(raised, vec3f(0.2126, 0.7152, 0.0722));
+    return max(vec3f(luma) + (raised - vec3f(luma)) * atmosphere.discs.w, vec3f(0.0));
+}

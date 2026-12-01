@@ -437,7 +437,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         );
         let air = air_seen(ground);
         var seen = graded(ground_seen_through(
-            albedo.rgb, p, ground, facing, ambient, 1.0, air.veil, air.through,
+            albedo.rgb, p, ground, facing, ambient, 1.0, air_graded(air.veil), air.through,
         ));
         if (outlines) { seen = outlined(seen, in.uv, uv_d); }
         return vec4f(seen, albedo.a);
