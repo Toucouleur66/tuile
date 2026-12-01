@@ -138,12 +138,14 @@ impl SeaTile {
             };
             let (texture, view) = derive.run(
                 gpu,
-                &self.mask,
-                self.mask_side,
+                &crate::sea_derive::SeaDeriveOver {
+                    mask: &self.mask,
+                    mask_side: self.mask_side,
+                    side,
+                    tile_metres: self.tile_metres,
+                },
                 &[],
                 [None; 4],
-                side,
-                self.tile_metres,
             );
             let bytes = (side as usize) * (side as usize) * 4;
             charged = bytes;
@@ -1089,12 +1091,14 @@ impl PreparedDrape {
                 let passes = passes(gpu, &worn);
                 let (texture, view) = derive.run(
                     gpu,
-                    &mask.mask,
-                    mask.mask_side,
+                    &crate::sea_derive::SeaDeriveOver {
+                        mask: &mask.mask,
+                        mask_side: mask.mask_side,
+                        side,
+                        tile_metres: mask.tile_metres,
+                    },
                     &passes,
                     lent,
-                    side,
-                    mask.tile_metres,
                 );
                 let bytes = (side as usize) * (side as usize) * 4;
                 Some(Arc::new(SeaDerived {
@@ -1482,8 +1486,15 @@ fn prepare_mesh(
 ) -> PreparedMesh {
     let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, mesh);
     *gpu_bytes += bytes;
-    let (material_bgs, material_bufs) =
-        materials(gpu, mesh, textures, passes, Levels::default(), sea, UvTransform::IDENTITY);
+    let (material_bgs, material_bufs) = materials(
+        gpu,
+        mesh,
+        textures,
+        passes,
+        Levels::default(),
+        sea,
+        UvTransform::IDENTITY,
+    );
     PreparedMesh {
         vertex_buf,
         index_buf,
