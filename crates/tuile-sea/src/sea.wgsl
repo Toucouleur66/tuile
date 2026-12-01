@@ -280,7 +280,17 @@ fn sea_sun_colour(sun_z: f32) -> vec3f {
 fn sea_compose(p: vec2f, depth: f32, fp: f32, s: SeaSurface, local: vec3f, has_local: f32, v: vec3f, sun: vec3f, sun_col: vec3f, sky_r: vec3f, f: f32, r: vec3f) -> vec4f {
     let t = sea.params.x;
     let deep = sea.look.xyz;
-    var body = mix(mix(deep, local * 1.1, has_local), deep, smoothstep(25.0, 110.0, depth));
+    // Far away, where a pixel spans metres, the colour the imagery has for
+    // the water and the depth read from it are below the scale of what they
+    // show, and what shows instead is the survey's mosaic — a tile of
+    // another tone, a tile with no picture — seaming the sea along tile
+    // edges and leaving a shallow reading half transparent over the raster.
+    // From two metres a pixel the body hands over to deep water, and by
+    // twelve the water is deep everywhere: the surface closes over the
+    // picture. Nearer, a lagoon or a bank keeps its colour.
+    let far = smoothstep(2.0, 12.0, fp);
+    let d = mix(depth, max(depth, 110.0), far);
+    var body = mix(mix(deep, local * 1.1, has_local), deep, smoothstep(25.0, 110.0, d));
     body *= 0.90 + 0.22 * sea_vnoise(p / 380.0 + t * 0.004);
     body *= 0.80 + 0.20 * s.state;
     // The slope facing the sun.
@@ -297,16 +307,16 @@ fn sea_compose(p: vec2f, depth: f32, fp: f32, s: SeaSurface, local: vec3f, has_l
     let spec = pow(rl, mix(110.0, 28.0, rough)) * 0.50 + pow(rl, 9.0) * 0.07;
 
     var col = mix(body, sky_r, f) + sun_col * spec;
-    var alpha = mix(1.0 - exp(-depth * 0.45), 1.0, f);
+    var alpha = mix(1.0 - exp(-d * 0.45), 1.0, f);
 
     var foam_n = 0.6 * sea_vnoise(p * 1.3 + t * 0.15) + 0.4 * sea_vnoise(p * 4.1 - t * 0.22);
     foam_n = mix(foam_n, 0.5, smoothstep(0.5, 3.0, fp));
     // A lace on the waterline that comes and goes along the shore.
-    let lace = (1.0 - smoothstep(0.0, 0.38, depth)) * (0.45 + 0.75 * foam_n)
+    let lace = (1.0 - smoothstep(0.0, 0.38, d)) * (0.45 + 0.75 * foam_n)
         * smoothstep(0.30, 0.70, sea_vnoise(p / 9.0 + t * 0.10));
     // Thin bands running up the beach.
-    let run = sin(depth * 2.2 + t * 0.9 + 5.0 * sea_vnoise(p / 25.0));
-    let bands = smoothstep(0.80, 1.0, run) * (1.0 - smoothstep(0.25, 0.9, depth)) * smoothstep(0.35, 0.65, foam_n);
+    let run = sin(d * 2.2 + t * 0.9 + 5.0 * sea_vnoise(p / 25.0));
+    let bands = smoothstep(0.80, 1.0, run) * (1.0 - smoothstep(0.25, 0.9, d)) * smoothstep(0.35, 0.65, foam_n);
     // Fresh foam is a solid patch on the breaking crest; as it ages it is
     // eroded against a web fixed on the water, into lace and streaks.
     let pw = p + 1.6 * (vec2f(sea_vnoise(p * 0.31), sea_vnoise(p * 0.31 + 17.0)) - 0.5);
