@@ -84,11 +84,13 @@ struct Atmosphere {
     // xyz: the Earth's centre from the eye; w: 1 when the renderer holds
     // night lights.
     earth: vec4f,
-    // x: the sun's disc's scale; y: the Moon's; z: the glare's strength.
+    // x: the sun's disc's scale; y: the Moon's; z: the glare's strength;
+    // w: the air's saturation (`air_graded`), one for a film.
     discs: vec4f,
     // x: the veil's bound; y, z: the steps of the air between the eye and
-    // the ground, under 10 km and from over it; w: nothing. Tuning values
-    // a host reads (`tuning.rs`), never the shader.
+    // the ground, under 10 km and from over it — tuning values a host
+    // reads (`tuning.rs`), never the shader; w: the air's gain over the
+    // ground's, linear (`air_graded`), one for a film.
     tuning: vec4f,
     // xyz: the eye from the origin the renderer's positions are relative
     // to — nothing where they are the eye's already, as a film's are; w:

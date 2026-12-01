@@ -48,5 +48,5 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4f {
     // from the eye.
     let h = sky.inverse_view_proj * vec4f(in.ndc, 0.5, 1.0);
     let d = h.xyz / h.w - atmosphere.eye.xyz;
-    return vec4f(graded(sky_seen(d, sky.stars.x)), 1.0);
+    return vec4f(graded(air_graded(sky_seen(d, sky.stars.x))), 1.0);
 }
