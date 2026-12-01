@@ -20,6 +20,15 @@ pub(crate) use tuile_sea::gpu::SEA_TEXTURE_FORMAT;
 /// binds per pass: a pass's table and textures bind as they are.
 pub(crate) struct SeaDerive(tuile_sea::gpu::SeaDerive);
 
+/// What a tile's sea is derived over: its mask, `mask_side` texels a side,
+/// and the texture to make, `side` texels over `tile_metres` of ground.
+pub(crate) struct SeaDeriveOver<'a> {
+    pub mask: &'a wgpu::TextureView,
+    pub mask_side: u32,
+    pub side: u32,
+    pub tile_metres: f32,
+}
+
 impl SeaDerive {
     /// For a device with compute and storage textures; `None` without
     /// (WebGL2), where a tile binds its mask alone and the sea keeps the
@@ -28,10 +37,10 @@ impl SeaDerive {
         tuile_sea::gpu::SeaDerive::new(device, slots).map(Self)
     }
 
-    /// Derives the sea texture of a tile `tile_metres` across, `side`
-    /// texels a side, from its `mask` (`mask_side` texels a side), the
-    /// imagery `passes` bind and the `neighbours`' masks lent past its
-    /// west, east, north and south edges, and returns it with its view.
+    /// Derives the sea texture `over` says — a tile's mask, and the side
+    /// and ground of the texture to make — from the imagery `passes` bind
+    /// and the `neighbours`' masks lent past the tile's west, east, north
+    /// and south edges, and returns it with its view.
     /// Submitted before this returns: what binds it next draws the result.
     /// What it reads — the passes' tables, imagery uploaded this frame —
     /// may still be in the frame's batched uploads
@@ -40,12 +49,9 @@ impl SeaDerive {
     pub(crate) fn run(
         &self,
         gpu: &GpuContext,
-        mask: &wgpu::TextureView,
-        mask_side: u32,
+        over: &SeaDeriveOver<'_>,
         passes: &[ImageryPass],
         neighbours: [Option<(&wgpu::TextureView, SeaNeighbour)>; 4],
-        side: u32,
-        tile_metres: f32,
     ) -> (wgpu::Texture, wgpu::TextureView) {
         let views: Vec<Vec<&wgpu::TextureView>> = passes
             .iter()
@@ -68,12 +74,12 @@ impl SeaDerive {
             &SeaDeriveJob {
                 sampler: &gpu.sampler,
                 placeholder: &gpu.white_view,
-                mask,
-                mask_side,
+                mask: over.mask,
+                mask_side: over.mask_side,
                 batches: &batches,
                 neighbours,
-                side,
-                tile_metres,
+                side: over.side,
+                tile_metres: over.tile_metres,
             },
         )
     }
