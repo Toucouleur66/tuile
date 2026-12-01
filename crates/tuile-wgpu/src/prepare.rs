@@ -352,8 +352,12 @@ pub struct PreparedTile {
     /// The levels the tile was last told ([`Self::dress`]).
     levels: Levels,
     /// The tile's sea, when its source says where it is water
-    /// (`DecodedTileContent::water`): its mask. `None` binds the land texel.
+    /// (`DecodedTileContent::water`): its mask. `None` binds the land texel
+    /// — or, for a tile whose source said nothing of water, the unmasked
+    /// one, which the sea view tells apart.
     sea: Option<SeaTile>,
+    /// Whether the source said anything of water at all.
+    masked: bool,
     /// The sea texture the tile wears, and through which uv transform: the
     /// one derived for the drape it is dressed with (`PreparedDrape::sea`),
     /// so a tile wearing an ancestor's drape wears the same sea cut the
@@ -636,7 +640,8 @@ impl PreparedTile {
         // to the raster, whatever the imagery there is.
         let mut charged = 0;
         let (sea, place) = match (&self.sea, &worn) {
-            (None, _) => (&gpu.land_view, UvTransform::IDENTITY),
+            (None, _) if self.masked => (&gpu.land_view, UvTransform::IDENTITY),
+            (None, _) => (&gpu.unmasked_view, UvTransform::IDENTITY),
             (Some(_), Some((derived, uv))) => (&derived.view, *uv),
             (Some(mask), None) => {
                 let (view, bytes) = mask.alone(gpu);
@@ -889,7 +894,8 @@ pub(crate) fn prepare_in(
             charged = bytes;
             view
         }
-        None => &gpu.land_view,
+        None if content.water.is_some() => &gpu.land_view,
+        None => &gpu.unmasked_view,
     };
     let meshes = source
         .iter()
@@ -924,6 +930,7 @@ pub(crate) fn prepare_in(
         faded_at: None,
         levels: Levels::default(),
         sea,
+        masked: content.water.is_some(),
         sea_worn: None,
         gpu_bytes,
     }
