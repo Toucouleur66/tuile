@@ -131,6 +131,24 @@ fn sea_state(p: vec2f) -> f32 {
         + 0.50 * sea_vnoise(p / 640.0 + vec2f(9.2, -3.1) - t * 0.0040);
 }
 
+// The wind's mark on the water at the scale a far view resolves: gust
+// streaks, long along the wind, with slicks between them, drifting
+// downwind. A statistical texture rather than geometry, so it survives any
+// footprint where the waves themselves do not: a rough patch scatters the
+// sun wide and shows less sky, a slick mirrors the sky and holds a tight
+// glint, and the whitecaps gather in the gusts. 0 in a slick, 1 in a gust;
+// `sea.wind.x` says how far the sea is taken from plain.
+fn sea_gust(p: vec2f) -> f32 {
+    let t = sea.params.x;
+    let wd = sea.waves[0].xy;
+    let along = vec2f(dot(p, wd), dot(p, vec2f(-wd.y, wd.x)));
+    let drift = vec2f(t * 3.0, 0.0);
+    let g = 0.50 * sea_vnoise((along - drift * 0.5) / vec2f(2600.0, 520.0))
+        + 0.30 * sea_vnoise((along - drift) / vec2f(900.0, 190.0) + vec2f(7.1, 3.3))
+        + 0.20 * sea_vnoise((along - drift * 1.5) / vec2f(330.0, 75.0) + vec2f(-2.4, 9.8));
+    return smoothstep(0.28, 0.72, g);
+}
+
 // A train's phase at `q`: its dispersion is folded into the epoch phase.
 fn sea_phase(i: u32, q: vec2f) -> f32 {
     let w = sea.waves[i];
@@ -148,6 +166,8 @@ struct SeaSurface {
     aerated: f32,
     // The sea-state patch here.
     state: f32,
+    // The wind's far-field mark here: 0 in a slick, 1 in a gust.
+    gust: f32,
 }
 
 // The surface at `p`, over `depth` metres of water, drawn for a pixel of
@@ -163,6 +183,7 @@ fn sea_surface(p: vec2f, depth: f32, fp: f32) -> SeaSurface {
     var breaking = vec4f(0.0);
     let q = sea_wave_warp(p);
     let state = sea_state(p);
+    let gust = sea_gust(p);
     let count = u32(sea.look.w);
     for (var i = 0u; i < count; i++) {
         let w = sea.waves[i];
@@ -201,9 +222,12 @@ fn sea_surface(p: vec2f, depth: f32, fp: f32) -> SeaSurface {
     let br = (breaking / sea.foam.x - sea.foam.y) / 0.26 - vec4f(0.0, 0.20, 0.45, 0.75);
     let peak = max(max(br.x, br.y), max(br.z, br.w));
     let near = (1.0 - smoothstep(4.0, 14.0, fp)) * sea.params.w;
-    out.foam_age = clamp(peak, 0.0, 1.0) * near;
+    // Whitecaps gather in the gusts and thin out in the slicks.
+    let gathered = mix(1.0, 0.4 + 1.2 * gust, sea.wind.x);
+    out.foam_age = clamp(peak, 0.0, 1.0) * near * gathered;
     out.aerated = clamp(peak * 0.9 + 0.35, 0.0, 1.0) * near;
     out.state = state;
+    out.gust = gust;
     return out;
 }
 
@@ -237,7 +261,8 @@ fn sea_displacement(p: vec2f, depth: f32, cell: f32) -> vec3f {
 // `sea_compose`.
 fn sea_reflection(s: SeaSurface, v: vec3f) -> vec4f {
     let ndv = clamp(dot(s.normal, v), 0.0, 1.0);
-    let f = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    // A slick mirrors the sky; a gust scatters it.
+    let f = min(1.0, (0.02 + 0.98 * pow(1.0 - ndv, 5.0)) * mix(1.0, 1.25 - 0.50 * s.gust, sea.wind.x));
     var r = reflect(-v, s.normal);
     r.z = abs(r.z);
     return vec4f(r, f);
@@ -293,6 +318,8 @@ fn sea_compose(p: vec2f, depth: f32, fp: f32, s: SeaSurface, local: vec3f, has_l
     var body = mix(mix(deep, local * 1.1, has_local), deep, smoothstep(25.0, 110.0, d));
     body *= 0.90 + 0.22 * sea_vnoise(p / 380.0 + t * 0.004);
     body *= 0.80 + 0.20 * s.state;
+    // Gust streaks read darker, slicks lighter.
+    body *= mix(1.0, 1.10 - 0.32 * s.gust, sea.wind.x);
     // The slope facing the sun.
     let lam = clamp(dot(s.normal, sun) / max(sun.z, 0.15), 0.0, 2.0);
     body *= mix(1.0, lam * lam, 0.85 - 0.45 * smoothstep(1.5, 10.0, fp));
@@ -302,7 +329,8 @@ fn sea_compose(p: vec2f, depth: f32, fp: f32, s: SeaSurface, local: vec3f, has_l
     body = mix(body, vec3f(0.10, 0.36, 0.37), 0.45 * s.aerated * s.aerated);
     body *= 0.30 + 0.70 * smoothstep(0.0, 0.45, sun.z);
 
-    let rough = smoothstep(0.2, 6.0, fp);
+    // Gusts widen the sun's glitter, slicks tighten it.
+    let rough = clamp(smoothstep(0.2, 6.0, fp) + sea.wind.x * (s.gust - 0.5) * 0.9, 0.0, 1.0);
     let rl = max(dot(r, sun), 0.0);
     let spec = pow(rl, mix(110.0, 28.0, rough)) * 0.50 + pow(rl, 9.0) * 0.07;
 

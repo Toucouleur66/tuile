@@ -62,11 +62,19 @@ pub struct SeaField {
     /// past a hundred metres of depth, and what stands in where the
     /// imagery knows no colour.
     pub deep: [f32; 3],
+    /// How far the wind's far-field mark is taken, 0 (a plain sea) to 1:
+    /// gust streaks long along the wind and slicks between them, which
+    /// shade the water, the sky it mirrors, the sun's glitter and where
+    /// the whitecaps gather — a texture that survives any pixel footprint,
+    /// so a sea seen from far is never one even nappe.
+    pub gusts: f64,
 }
 
 impl SeaField {
     /// The colour of deep water the POC settled on.
     pub const DEEP: [f32; 3] = [0.010, 0.075, 0.160];
+    /// The gusts' strength the POC settled on.
+    pub const GUSTS: f64 = 0.7;
 
     /// A moderate sea about `anchor`: swell 1, travelling north, foaming,
     /// at its epoch.
@@ -78,6 +86,7 @@ impl SeaField {
             lips: true,
             time: 0.0,
             deep: Self::DEEP,
+            gusts: Self::GUSTS,
         }
     }
 
@@ -229,6 +238,8 @@ pub struct SeaUniform {
     pub foam: [f32; 4],
     /// Deep water's colour; w: how many trains the shader sums.
     pub look: [f32; 4],
+    /// x: the gusts' strength ([`SeaField::gusts`]); the rest unused.
+    pub wind: [f32; 4],
     pub waves: [[f32; 4]; WAVES],
     /// The phases at the time, four a row.
     pub phases: [[f32; 4]; WAVES / 4],
@@ -250,6 +261,7 @@ impl Default for SeaUniform {
                 SeaField::DEEP[2],
                 WAVES as f32,
             ],
+            wind: [0.0; 4],
             waves: [[0.0; 4]; WAVES],
             phases: [[0.0; 4]; WAVES / 4],
         }
@@ -299,6 +311,7 @@ impl SeaUniform {
                 field.deep[2],
                 trains.clamp(1, WAVES as u32) as f32,
             ],
+            wind: [field.gusts.clamp(0.0, 1.0) as f32, 0.0, 0.0, 0.0],
             waves: table.waves,
             phases: rows,
         }
@@ -314,7 +327,7 @@ impl SeaUniform {
 /// [`WGSL`], to a stage that draws the sea.
 pub fn wgsl_bindings(group: u32, binding: u32) -> String {
     format!(
-        "struct Sea {{\n    east: vec4f,\n    north: vec4f,\n    up: vec4f,\n    anchor: vec4f,\n    params: vec4f,\n    foam: vec4f,\n    look: vec4f,\n    waves: array<vec4f, {WAVES}>,\n    phases: array<vec4f, {}>,\n}}\n\
+        "struct Sea {{\n    east: vec4f,\n    north: vec4f,\n    up: vec4f,\n    anchor: vec4f,\n    params: vec4f,\n    foam: vec4f,\n    look: vec4f,\n    wind: vec4f,\n    waves: array<vec4f, {WAVES}>,\n    phases: array<vec4f, {}>,\n}}\n\
          @group({group}) @binding({binding}) var<uniform> sea: Sea;\n",
         WAVES / 4
     )
@@ -685,11 +698,14 @@ mod tests {
         assert_eq!(u.params[0], 10.0);
         assert_eq!(u.params[3], 1.0, "lips on");
         assert_eq!(u.look[3], 16.0);
+        assert!((u.wind[0] - SeaField::GUSTS as f32).abs() < 1e-6, "the gusts as stated");
         assert!(u.is_on());
         assert_eq!(SeaUniform::of(&f, &view, 8).look[3], 8.0);
+        let plain = SeaField { gusts: 0.0, ..f.clone() };
+        assert_eq!(SeaUniform::of(&plain, &view, 8).wind[0], 0.0);
         assert_eq!(
             std::mem::size_of::<SeaUniform>(),
-            7 * 16 + WAVES * 16 + (WAVES / 4) * 16
+            8 * 16 + WAVES * 16 + (WAVES / 4) * 16
         );
     }
 
