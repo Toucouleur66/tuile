@@ -124,8 +124,9 @@ fn sea_bake(@builtin(global_invocation_id) id: vec3u) {
     var colour = vec3f(0.0);
     if (covered) {
         colour = sea_derive_to_srgb(ground.rgb);
-        // Within the band about the mask's shoreline the imagery decides.
-        let reach = derive.reach.x / derive.size.z;
+        // Within the band about the mask's shoreline the imagery decides:
+        // a fraction of the tile, two texels of a full grid.
+        let reach = derive.reach.x;
         var lo = m;
         var hi = m;
         for (var j = -1; j <= 1; j++) {
