@@ -143,6 +143,7 @@ fn sea_at(time: f64) -> SeaField {
         lips: true,
         time,
         deep: SeaField::DEEP,
+        gusts: SeaField::GUSTS,
     }
 }
 
