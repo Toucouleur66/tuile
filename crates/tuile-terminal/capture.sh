@@ -6,7 +6,7 @@
 # builder: lavapipe): the terminal viewer run under a pseudo-terminal, once
 # per output mode, over the relief heightfield-serve draws on this machine
 # (no network, no token), on the software adapter. For each mode and each
-# phase of the scripted session (start, zoom, pan, tilt), the engine's frame
+# phase of the scripted session (start, pan, zoom, tilt), the engine's frame
 # and the picture rebuilt from the bytes the viewer wrote; then the encoders
 # measured against the TUI framework's image widget.
 #
@@ -60,7 +60,7 @@ for size in 80x24 200x60; do
         answer="${run##*:}"
         name="$mode-$size"
         "$PTY_SESSION" --bin "$TERMINAL" --out "$OUT" \
-            --name "$name" --answer "$answer" --cols "$cols" --rows "$rows" --cell 8x16 \
+            --name "$name" --answer "$answer" --cols "$cols" --rows "$rows" --cell 8x16 --cap-s 90 \
             -- "${VIEW[@]}" || echo "pty_session $name failed: $?"
         rm -rf "$OUT/dump-$name"
     done

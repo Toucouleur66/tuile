@@ -269,26 +269,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reply = answers(&s.args.answer, &s.args);
     s.send(&reply);
     let centre = (s.args.cols / 2, s.args.rows / 2);
+    // The relief the scene opens on lies in the lower part of the frame,
+    // the plain above it is one flat colour: the gestures aim at the relief.
+    let relief = (s.args.cols / 3, s.args.rows * 7 / 8);
 
     let n = s.settle(0);
     s.snapshot("start");
 
+    // Drag the relief up to the middle of the screen.
+    s.send(&mouse(LEFT, relief, true));
+    let rise = relief.1 - centre.1;
+    for step in 1..=rise {
+        s.send(&mouse(LEFT_DRAG, (relief.0, relief.1 - step), true));
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    s.send(&mouse(LEFT, (relief.0, centre.1), false));
+    let n = s.settle(n);
+    s.snapshot("pan");
+
+    // Zoom in on it.
     for _ in 0..3 {
-        s.send(&mouse(WHEEL_UP, centre, true));
+        s.send(&mouse(WHEEL_UP, (relief.0, centre.1), true));
         std::thread::sleep(Duration::from_millis(150));
     }
     let n = s.settle(n);
     s.snapshot("zoom");
-
-    s.send(&mouse(LEFT, centre, true));
-    let steps = s.args.cols / 4;
-    for step in 1..=steps {
-        s.send(&mouse(LEFT_DRAG, (centre.0 - step, centre.1), true));
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    s.send(&mouse(LEFT, (centre.0 - steps, centre.1), false));
-    let n = s.settle(n);
-    s.snapshot("pan");
 
     for _ in 0..6 {
         s.send(PAGE_UP);
