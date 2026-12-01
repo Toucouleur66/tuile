@@ -1929,12 +1929,11 @@ fn visit(
     // globe it is the larger of the two by far: a frustum from near the ground
     // passes through the planet and comes out the other side, so the far
     // hemisphere is *inside* it and passes the first test. See [`Occluder`].
-    if config.cull
-        && !views.iter().any(|v| {
-            props.bounding_volume.intersects_frustum(v.frustum())
-                && !occluder.is_some_and(|o| o.hides(&props.bounding_volume, v.position()))
-        })
-    {
+    let sees = |v: &ViewState| {
+        props.bounding_volume.intersects_frustum(v.frustum())
+            && !occluder.is_some_and(|o| o.hides(&props.bounding_volume, v.position()))
+    };
+    if config.cull && !views.iter().any(sees) {
         out.stats.culled += 1;
         // With the distance, because "culled at depth 10" says nothing on its
         // own: ground 20 km away and ground behind the planet are both depth
@@ -2002,6 +2001,13 @@ fn visit(
     // at (what the envelopes are priced from).
     let (mut sse, mut sse_at) = (0.0f64, 0.0f64);
     for v in views {
+        // Of the views that see the tile: one that does not has no say in
+        // how finely it is drawn. A second view held on ground behind the
+        // first would otherwise draw it as finely as the first would,
+        // turned round. A single view that got here sees it.
+        if config.cull && views.len() > 1 && !sees(v) {
+            continue;
+        }
         // Uniform detail by threshold: inside `radius × d_near` every
         // tile is priced at d_near (one level, no LOD wall in the
         // foreground); beyond, the shifted true distance takes over,
@@ -4677,6 +4683,35 @@ pub(crate) mod tests {
             4,
             "adding a near view forces refinement"
         );
+    }
+
+    /// A view prices the tiles it sees: one turned away from the ground, at
+    /// the distance that refines it, leaves it at the level the other view
+    /// asks.
+    #[test]
+    fn a_view_turned_away_does_not_refine_what_another_sees() {
+        let ts = mini_tileset();
+        let root = ts.root();
+        let mut residency = ResidentSet::default();
+        residency.insert(root);
+
+        let far = camera_at(1.0e6);
+        let near = camera_at(150.0);
+        // The same eye as `near`, its back to the tiles.
+        let away = ViewState::perspective(
+            near.position(),
+            -near.direction(),
+            DVec3::Y,
+            DVec2::new(1920.0, 1080.0),
+            60f64.to_radians(),
+        );
+        assert!(!ts
+            .tile(root)
+            .bounding_volume
+            .intersects_frustum(away.frustum()));
+        let out = run(&ts, &residency, &[far, away]);
+        assert_eq!(ids(&out.selected), vec![root]);
+        assert!(out.requests.is_empty(), "nobody near sees the root");
     }
 
     #[test]
