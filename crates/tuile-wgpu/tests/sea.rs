@@ -330,9 +330,12 @@ fn the_sea_diagnostic_shows_the_mask_and_nothing_else() {
         &quad(Some(WaterMask::Uniform(WaterMask::LAND))),
         ORIGIN,
     );
-    // Mode 7 (`DIAGNOSTIC_SEA`): the sea texture itself, whatever the frame states.
-    let [r, _, b, _] = centre(&render(&gpu, &renderer, &water, None, 7.0));
-    assert!(b > 200 && r < 20, "water reads blue");
+    // Mode 7 (`DIAGNOSTIC_SEA`): the sea texture itself, whatever the frame
+    // states. A bare tile's sea is its mask's alone: water, blue at full —
+    // red with it, the view's mark for water the imagery gave no colour,
+    // and green by how shallow a quad this small reads.
+    let [_, _, b, _] = centre(&render(&gpu, &renderer, &water, None, 7.0));
+    assert!(b > 200, "water reads blue: {b}");
     let grey = centre(&render(&gpu, &renderer, &land, None, 7.0));
     assert!(
         grey[0].abs_diff(grey[2]) <= 2 && grey[0] > 100,
