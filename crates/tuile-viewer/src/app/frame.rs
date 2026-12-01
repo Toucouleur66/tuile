@@ -365,6 +365,8 @@ impl App {
         let now = web_time::Instant::now();
         let loading = !active.pump.converged || active.pump.pending_uploads() > 0;
         let send = !self.views.freeze && self.view_sends.due(&views, loading, now);
+        // No sea stated, none derived nor held.
+        active.pump.set_sea_drawn(&active.gpu, self.sea.is_some());
         let uploaded = if send {
             self.view_sends.sent(&views, now);
             active

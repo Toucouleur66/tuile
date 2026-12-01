@@ -193,6 +193,15 @@ pub struct ContentPump {
     pub stats: TraversalStats,
     /// Sum of GPU bytes of prepared meshes (drapes not included).
     pub gpu_bytes: usize,
+    /// The bytes of the seas derived for the drapes held
+    /// ([`PreparedDrape::sea_bytes`]): outside any resource, so the budget
+    /// knows of them by a reservation ([`Self::reserve_seas`]).
+    sea_bytes: usize,
+    /// What the host reserves of the drapes besides, and the reservation
+    /// last sent: `None` until the host asks for the seas to be reserved.
+    sea_reserve: Option<(u64, u64)>,
+    /// Whether a sea is drawn: none is derived otherwise.
+    sea_drawn: bool,
     /// True once the server side hung up.
     pub closed: bool,
     /// The floor, as last reported by the server. `None` until it has said
@@ -270,6 +279,10 @@ pub struct ContentPump {
 /// changes: a fifth of a second at sixty frames a second.
 pub const STITCH_SLIDE_FRAMES: u32 = 12;
 
+/// The seas' reservation moves by steps of this many bytes: one sea more or
+/// less is not a message, nor a new limit for the budget to settle at.
+const SEA_RESERVE_STEP: u64 = 8 << 20;
+
 /// How many levels the sharpest draped imagery may sit above a tile before
 /// the tile counts as smeared in [`Resolution::smeared_drawn`]. Two levels is
 /// a 4× stretch per axis — visibly soft; beyond it is a flat wall.
@@ -299,6 +312,9 @@ impl ContentPump {
             ancestry: HashMap::new(),
             stats: TraversalStats::default(),
             gpu_bytes: 0,
+            sea_bytes: 0,
+            sea_reserve: None,
+            sea_drawn: true,
             closed: false,
             priming: None,
             errors: Vec::new(),
@@ -589,6 +605,70 @@ impl ContentPump {
         self.sliding.len()
     }
 
+    /// Whether the host draws a sea; `true` until told otherwise. While it
+    /// draws none, no drape's sea is derived, and those held are let go of:
+    /// the tiles wearing one are undressed, and dressed again without it by
+    /// the next [`Self::resolve`]. Called before it, never between it and
+    /// the draw.
+    pub fn set_sea_drawn(&mut self, gpu: &GpuContext, drawn: bool) {
+        if std::mem::replace(&mut self.sea_drawn, drawn) == drawn {
+            return;
+        }
+        if !drawn {
+            let freed: usize = self.drapes.values().map(PreparedDrape::forget_sea).sum();
+            self.sea_resized(-(freed as isize));
+            for tile in self.prepared.values_mut() {
+                if tile.sea_texture().is_some() {
+                    tile.undress_in(gpu);
+                }
+            }
+            gpu.flush_uploads();
+        }
+        self.changed();
+    }
+
+    /// Has the seas derived for the drapes held reserved off the drapes'
+    /// limits from the next [`Self::pump`] on, beside the `besides` bytes
+    /// the host reserves of them itself (its encoder's scratch): the two
+    /// share one reservation, which a [`ClientMessage::Reserve`] replaces.
+    /// A host that changes its own calls this again.
+    pub fn reserve_seas(&mut self, besides: Bytes) {
+        // Never what a reservation in force could be: the next one is sent.
+        self.sea_reserve = Some((besides.0, u64::MAX));
+    }
+
+    /// The bytes of the seas derived for the drapes held.
+    pub fn sea_bytes(&self) -> usize {
+        self.sea_bytes
+    }
+
+    /// Tells the server what the seas hold, in steps of
+    /// [`SEA_RESERVE_STEP`], when that changed.
+    fn send_sea_reserve<S: GeometryStream>(&mut self, stream: &mut S) {
+        let Some((besides, sent)) = self.sea_reserve else {
+            return;
+        };
+        let seas = (self.sea_bytes as u64).next_multiple_of(SEA_RESERVE_STEP);
+        // More than the class may hold would be refused, and the stale
+        // reservation kept.
+        let bytes = (besides + seas).min(self.hard_limit[Class::Drape].0);
+        if bytes == sent {
+            return;
+        }
+        self.sea_reserve = Some((besides, bytes));
+        // Best effort: a closed stream just means the session is over.
+        let _ = stream.send(ClientMessage::Reserve {
+            class: Class::Drape,
+            bytes,
+        });
+    }
+
+    /// The seas derived grew or shrank by `delta` bytes.
+    fn sea_resized(&mut self, delta: isize) {
+        self.gpu_bytes = self.gpu_bytes.saturating_add_signed(delta);
+        self.sea_bytes = self.sea_bytes.saturating_add_signed(delta);
+    }
+
     /// A tile's surface grew or shrank where it is — stitched to its
     /// neighbours, or let go of them — from `before` bytes to `after`: the
     /// totals follow it. They used not to, so every stitch moved the real
@@ -677,6 +757,7 @@ impl ContentPump {
         self.await_encode_acks(gpu);
         self.send_finished_acks(stream, gpu);
         let uploaded = self.upload(stream, gpu, deadline);
+        self.send_sea_reserve(stream);
         // What is drawn may have changed — a draw set, an upload: the tiles
         // are stitched for this frame before anyone draws it.
         self.restitch(gpu);
@@ -989,7 +1070,9 @@ impl ContentPump {
                     Box::new(move |pump: &mut Self| {
                         // Every mesh wearing the drape it replaces is dressed
                         // again at its next draw.
-                        pump.drapes.insert(r, prepared);
+                        if let Some(old) = pump.drapes.insert(r, prepared) {
+                            pump.sea_resized(-(old.sea_bytes() as isize));
+                        }
                     }),
                 )
             }
@@ -1170,7 +1253,7 @@ impl ContentPump {
                         }
                         ResourceId::Drape { .. } => {
                             if let Some(drape) = self.drapes.remove(r) {
-                                self.gpu_bytes = self.gpu_bytes.saturating_sub(drape.sea_bytes());
+                                self.sea_resized(-(drape.sea_bytes() as isize));
                                 gone = true;
                                 drapes_gone.push(*r);
                             }
@@ -1251,8 +1334,13 @@ impl ContentPump {
                 let Some(owner) = self.prepared.get(&owner_id) else {
                     continue;
                 };
-                self.gpu_bytes =
-                    sea_derived(gpu, self.gpu_bytes, drape, owner_id, owner, &self.prepared);
+                let grown = if self.sea_drawn {
+                    sea_derived(gpu, drape, owner_id, owner, &self.prepared)
+                } else {
+                    0
+                };
+                self.gpu_bytes = self.gpu_bytes.saturating_add_signed(grown);
+                self.sea_bytes = self.sea_bytes.saturating_add_signed(grown);
             }
         }
         for item in &self.draw.items {
@@ -1418,9 +1506,10 @@ impl ContentPump {
                             .map(|(r, d)| (r, d, tuile_core::budget::UvTransform::IDENTITY))
                             .collect();
                     if let Some(mesh) = self.prepared.get(&tile) {
-                        for (_, drape, _) in &wear {
-                            self.gpu_bytes =
-                                sea_derived(gpu, self.gpu_bytes, drape, tile, mesh, &self.prepared);
+                        for (_, drape, _) in wear.iter().filter(|_| self.sea_drawn) {
+                            let grown = sea_derived(gpu, drape, tile, mesh, &self.prepared);
+                            self.gpu_bytes = self.gpu_bytes.saturating_add_signed(grown);
+                            self.sea_bytes = self.sea_bytes.saturating_add_signed(grown);
                         }
                     }
                     // The backdrop asks nothing: it wears what it holds.
@@ -1620,6 +1709,11 @@ impl ContentPump {
     /// this side has no tree to ask. See [`Ancestry`].
     pub fn level(&self, tile: TileId) -> u32 {
         self.ancestry.get(&tile).map_or(0, |a| a.level)
+    }
+
+    /// The tile held for `id`, drawn or not.
+    pub fn prepared(&self, id: TileId) -> Option<&PreparedTile> {
+        self.prepared.get(&id)
     }
 
     pub fn prepared_count(&self) -> usize {
@@ -1893,27 +1987,25 @@ impl Resolution {
 
 /// Derives `drape`'s sea over `owner`, the tile it is of, with the masks of
 /// the neighbours among `prepared` — the first time, and again when one it
-/// lacked has arrived — and returns `gpu_bytes` with the change charged.
+/// lacked has arrived — and returns the change in bytes.
 /// Nothing for a tile that is not of the terrain quadtree's water, or a
 /// sea already derived with every neighbour it could have.
 fn sea_derived(
     gpu: &GpuContext,
-    gpu_bytes: usize,
     drape: &PreparedDrape,
     owner_id: TileId,
     owner: &PreparedTile,
     prepared: &HashMap<TileId, PreparedTile>,
-) -> usize {
+) -> isize {
     if !drape.sea_pending() && drape.sea_lacking() == 0 {
-        return gpu_bytes;
+        return 0;
     }
     let neighbours = crate::prepare::sea_neighbours(owner_id, |id| prepared.get(&id));
     let lacking = crate::prepare::sea_lacking_of(&neighbours);
     if !drape.sea_pending() && drape.sea_lacking() & !lacking == 0 {
-        return gpu_bytes;
+        return 0;
     }
-    let delta = drape.derive_sea(gpu, owner, neighbours);
-    gpu_bytes.saturating_add_signed(delta)
+    drape.derive_sea(gpu, owner, neighbours)
 }
 
 #[cfg(test)]
