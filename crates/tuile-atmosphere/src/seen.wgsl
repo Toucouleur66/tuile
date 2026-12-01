@@ -307,3 +307,9 @@ fn air_graded(air: vec3f) -> vec3f {
     let luma = dot(raised, vec3f(0.2126, 0.7152, 0.0722));
     return max(vec3f(luma) + (raised - vec3f(luma)) * atmosphere.discs.w, vec3f(0.0));
 }
+
+// The veil over the ground, graded by its share of the air's grade
+// (`SkyLook::air_veil`): all of it as the sky, none of it left as it is.
+fn veil_graded(veil: vec3f) -> vec3f {
+    return mix(veil, air_graded(veil), atmosphere.bodies.z);
+}

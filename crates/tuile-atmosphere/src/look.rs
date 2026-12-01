@@ -42,6 +42,13 @@ pub struct SkyLook {
     /// frame's saturation (`tuile_film::Look::saturation`) and keeps this at
     /// one.
     pub air_saturation: f32,
+    /// How much of the air's grade (`air_ev`, `air_saturation`) the veil
+    /// over the ground takes, 0 to 1; one, the default, grades it as the
+    /// sky. Seen from high over the ground the veil is most of what the
+    /// ground is seen through, and a grade that brings a slate sky back to
+    /// blue turns the whole ground blue with it: a host lowers this to keep
+    /// the sky's grade off the ground.
+    pub air_veil: f32,
     /// How many times its true size the sun's disc is drawn, and the
     /// Moon's.
     pub sun_scale: f32,
@@ -72,6 +79,7 @@ impl Default for SkyLook {
             highlight_knee: DEFAULT_HIGHLIGHT_KNEE,
             air_ev: 0.0,
             air_saturation: 1.0,
+            air_veil: 1.0,
             sun_scale: 1.0,
             moon_scale: 1.0,
             glare: 1.0,
