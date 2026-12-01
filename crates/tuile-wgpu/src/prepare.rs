@@ -1119,6 +1119,15 @@ impl PreparedDrape {
         after - before
     }
 
+    /// Lets go of the sea derived, as if [`Self::derive_sea`] had never
+    /// run. Returns the bytes it was charged.
+    pub(crate) fn forget_sea(&self) -> usize {
+        let bytes = self.sea_bytes();
+        self.sea.replace(None);
+        self.sea_lacking.set(0);
+        bytes
+    }
+
     /// Whether [`Self::derive_sea`] has yet to run.
     pub(crate) fn sea_pending(&self) -> bool {
         self.sea.borrow().is_none()

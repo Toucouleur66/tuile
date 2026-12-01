@@ -428,3 +428,87 @@ fn a_shore_just_past_the_edge_is_seen_through_the_neighbours_mask() {
     // Asked again with the same neighbours, nothing is derived.
     assert_eq!(drape.derive_sea(&gpu, &tile, east), 0);
 }
+
+/// The seas derived for the drapes are in the budget's hands: reserved off
+/// the drapes' limits beside the host's own reservation, given back when
+/// the drape is replaced, evicted, or no sea is drawn — and none is derived
+/// while none is.
+#[test]
+fn the_seas_derived_are_reserved_off_the_drapes() {
+    use tuile_core::budget::{Bytes, Class, FrameDeadline};
+    use tuile_core::protocol::{ClientMessage, ServerMessage};
+    let Some(gpu) = gpu() else { return };
+    const STEP: u64 = 8 << 20;
+    const SCRATCH: u64 = 3 << 20;
+    let id = TileId::from_terrain(5, 3, 7);
+    let content = || {
+        let texture = painted(&gpu, 256, 256, |_, _| [20, 60, 120, 255]);
+        whole_drape(id, 5, texture)
+    };
+    let r = ResourceId::drape(id, content().layer, content().level);
+    let drawn = |generation| {
+        let item = support::exact(id);
+        support::select(
+            vec![support::wearing(item, r, 5, UvTransform::IDENTITY)],
+            generation,
+        )
+    };
+    let mut stream = support::Scripted::new([
+        support::mesh(id, 1, coast()),
+        support::drape(id, 1, content()),
+        drawn(1),
+    ]);
+    let mut pump = tuile_wgpu::ContentPump::new(ORIGIN);
+    pump.reserve_seas(Bytes(SCRATCH));
+    let mut turn = |pump: &mut tuile_wgpu::ContentPump, message: Option<ServerMessage>| {
+        stream.inbox.extend(message);
+        for _ in 0..2 {
+            pump.pump(&mut stream, &gpu, FrameDeadline::UNBOUNDED);
+            let _ = pump.resolve(&gpu);
+        }
+        stream
+            .sent
+            .lock()
+            .expect("sent")
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                ClientMessage::Reserve {
+                    class: Class::Drape,
+                    bytes,
+                } => Some(*bytes),
+                _ => None,
+            })
+    };
+    assert_eq!(turn(&mut pump, None), Some(SCRATCH + STEP));
+    let sea = pump.sea_bytes();
+    assert!(sea > 0, "a sea derived");
+    let held = pump.gpu_bytes;
+    // Replaced in place: the old sea goes with the old drape.
+    turn(&mut pump, Some(support::drape(id, 2, content())));
+    assert_eq!((pump.sea_bytes(), pump.gpu_bytes), (sea, held));
+    // Out of the draw set as the sea is cut: held, so it lets go as well.
+    turn(&mut pump, Some(support::select(Vec::new(), 2)));
+    pump.set_sea_drawn(&gpu, false);
+    let held_tile = pump.prepared(id).expect("held, not drawn");
+    assert!(held_tile.sea_texture().is_none());
+    pump.set_sea_drawn(&gpu, true);
+    turn(&mut pump, Some(drawn(3)));
+    assert_eq!((pump.sea_bytes(), pump.gpu_bytes), (sea, held));
+    // No sea drawn: none held, none derived, the scratch alone reserved.
+    pump.set_sea_drawn(&gpu, false);
+    assert_eq!(turn(&mut pump, None), Some(SCRATCH));
+    assert_eq!((pump.sea_bytes(), pump.gpu_bytes), (0, held - sea));
+    let worn = |pump: &mut tuile_wgpu::ContentPump| {
+        let (drawn, _) = pump.resolve(&gpu);
+        drawn.exact[0].sea_texture().is_some()
+    };
+    assert!(!worn(&mut pump));
+    pump.set_sea_drawn(&gpu, true);
+    assert_eq!(turn(&mut pump, None), Some(SCRATCH + STEP));
+    assert!(worn(&mut pump));
+    // Evicted: given back.
+    let gone = ServerMessage::Evict { resources: vec![r] };
+    assert_eq!(turn(&mut pump, Some(gone)), Some(SCRATCH));
+    assert_eq!(pump.sea_bytes(), 0);
+}
