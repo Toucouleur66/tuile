@@ -93,6 +93,14 @@ pub(crate) struct SeaTile {
     /// How far across the tile is, metres: what the derivation's bands and
     /// blurs are stated in.
     tile_metres: f32,
+    /// The sea derived from the mask alone — the waterline the mask gives,
+    /// no colour of the imagery — for a tile wearing no drape's sea: bare,
+    /// or dressed with a drape whose own tile is not held to lend its mask,
+    /// as a stand-in far out is when the budget never loads its ancestor.
+    /// Derived once, the first time it is bound; the drape's own sea takes
+    /// its place when it comes. `None` inside on a device that cannot
+    /// derive, where the mask is bound as it is.
+    alone: std::cell::OnceCell<Option<Arc<SeaDerived>>>,
 }
 
 impl SeaTile {
@@ -111,7 +119,44 @@ impl SeaTile {
             mask_side,
             shoreline: matches!(mask, tuile_core::ground::WaterMask::Grid { .. }),
             tile_metres,
+            alone: std::cell::OnceCell::new(),
         })
+    }
+
+    /// What the ground binds while no drape's sea is worn: the sea of the
+    /// mask alone, made the first time it is asked for — the bytes it is
+    /// charged come back then, 0 after — or the mask as it is where nothing
+    /// can derive.
+    fn alone(&self, gpu: &GpuContext) -> (&wgpu::TextureView, usize) {
+        let mut charged = 0;
+        let derived = self.alone.get_or_init(|| {
+            let derive = gpu.sea_derive.as_ref()?;
+            let side = if self.shoreline {
+                tuile_sea::DERIVED_SIDE_COARSE
+            } else {
+                tuile_sea::DERIVED_SIDE_OPEN
+            };
+            let (texture, view) = derive.run(
+                gpu,
+                &self.mask,
+                self.mask_side,
+                &[],
+                [None; 4],
+                side,
+                self.tile_metres,
+            );
+            let bytes = (side as usize) * (side as usize) * 4;
+            charged = bytes;
+            Some(Arc::new(SeaDerived {
+                texture,
+                view,
+                bytes,
+            }))
+        });
+        match derived {
+            Some(d) => (&d.view, charged),
+            None => (&self.mask, 0),
+        }
     }
 }
 
@@ -585,15 +630,21 @@ impl PreparedTile {
             .filter(|(pass, _, _)| *pass < passes.len())
             .collect();
         // What the ground binds as the sea: the drape's derived texture
-        // through the drape's transform; the mask alone on a bare tile, as
-        // the picture is bare too; and no sea at all under a drape whose
-        // sea is not derived yet — the imagery as it is, until it is.
+        // through the drape's transform; and, while no drape's sea is worn
+        // — bare, or under a drape whose tile is not held to lend its mask
+        // — the sea of the mask alone, so that water far out is never left
+        // to the raster, whatever the imagery there is.
+        let mut charged = 0;
         let (sea, place) = match (&self.sea, &worn) {
             (None, _) => (&gpu.land_view, UvTransform::IDENTITY),
             (Some(_), Some((derived, uv))) => (&derived.view, *uv),
-            (Some(mask), None) if drapes.is_empty() => (&mask.mask, UvTransform::IDENTITY),
-            (Some(_), None) => (&gpu.land_view, UvTransform::IDENTITY),
+            (Some(mask), None) => {
+                let (view, bytes) = mask.alone(gpu);
+                charged = bytes;
+                (view, UvTransform::IDENTITY)
+            }
         };
+        self.gpu_bytes += charged;
         for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
             let (bgs, bufs) = materials(gpu, mesh, &self._textures, &passes, levels, sea, place);
             prepared.material_bgs = bgs;
@@ -830,19 +881,21 @@ pub(crate) fn prepare_in(
         .water
         .as_ref()
         .and_then(|mask| SeaTile::new(gpu, mask, tile_metres(&edges, &source), &mut gpu_bytes));
+    // Undressed, the tile wears the sea of its mask alone.
+    let mut charged = 0;
+    let bound = match sea.as_ref() {
+        Some(s) => {
+            let (view, bytes) = s.alone(gpu);
+            charged = bytes;
+            view
+        }
+        None => &gpu.land_view,
+    };
     let meshes = source
         .iter()
-        .map(|m| {
-            prepare_mesh(
-                gpu,
-                m,
-                &textures,
-                &passes,
-                sea.as_ref().map_or(&gpu.land_view, |s| &s.mask),
-                &mut gpu_bytes,
-            )
-        })
+        .map(|m| prepare_mesh(gpu, m, &textures, &passes, bound, &mut gpu_bytes))
         .collect::<Vec<_>>();
+    gpu_bytes += charged;
 
     PreparedTile {
         sharpest_imagery_level,
