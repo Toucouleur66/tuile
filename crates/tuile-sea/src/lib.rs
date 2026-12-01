@@ -386,9 +386,12 @@ pub struct SeaDeriveParams {
     /// covers; z the mask's side, texels (1 for a uniform mask); w 1 on the
     /// first batch of imagery, 0 on the ones after.
     pub size: [f32; 4],
-    /// x the band about the mask's shoreline the imagery decides in, mask
-    /// texels; y the stride of the wide blur, texels; z the farthest ring
-    /// looked at for the shore, texels; w unused.
+    /// x the band about the mask's shoreline the imagery decides in, as a
+    /// fraction of the tile — [`Self::BAND`] texels of the mask's grid, or
+    /// of a full grid for a uniform mask, which is one texel across and
+    /// must not make the band the tile itself; y the stride of the wide
+    /// blur, texels; z the farthest ring looked at for the shore, texels;
+    /// w unused.
     pub reach: [f32; 4],
     /// The four neighbours' masks, west, east, north, south — past the
     /// tile's u < 0, u > 1, v < 0, v > 1 edges: `[offset.u, offset.v,
@@ -401,6 +404,9 @@ pub struct SeaDeriveParams {
 impl SeaDeriveParams {
     /// The band about the mask's shoreline, mask texels either side.
     pub const BAND: f32 = 2.0;
+    /// The side of a full mask grid, texels: what the band is measured
+    /// against for a uniform mask.
+    pub const GRID_SIDE: u32 = 256;
     /// The blur's stride, metres: the proof of concept blurred at its
     /// mosaic's thirty-six metre pixels.
     pub const STRIDE_METRES: f32 = 40.0;
@@ -420,7 +426,7 @@ impl SeaDeriveParams {
                 f32::from(u8::from(first)),
             ],
             reach: [
-                Self::BAND,
+                Self::BAND / (if mask_side <= 1 { Self::GRID_SIDE } else { mask_side }) as f32,
                 (Self::STRIDE_METRES / texel).round().clamp(1.0, 8.0),
                 (Self::FAR_METRES / texel).clamp(4.0, 160.0),
                 0.0,
@@ -537,6 +543,11 @@ mod tests {
             p.reach[1], 2.0,
             "the blur strides two texels of twenty metres"
         );
+        assert!((p.reach[0] - 2.0 / 256.0).abs() < 1e-7, "the band: two texels of the grid");
+        // A uniform mask is one texel across: the band is still two texels
+        // of a full grid, not twice the tile.
+        let uniform = SeaDeriveParams::of(64, 10_000.0, 1, true);
+        assert!((uniform.reach[0] - 2.0 / 256.0).abs() < 1e-7);
         assert!((p.reach[2] - 600.0 / (10_000.0 / 512.0)).abs() < 1e-3);
         // Fine texels: the stride and the reach are clamped.
         let fine = SeaDeriveParams::of(512, 500.0, 256, false);

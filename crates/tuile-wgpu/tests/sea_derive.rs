@@ -104,6 +104,15 @@ fn drape_of(gpu: &GpuContext, id: TileId, with_imagery: bool) -> (ResourceId, Pr
     (resource, prepare_drape(gpu, &content))
 }
 
+/// A drape of imagery that is black everywhere over `id`: what Bing serves
+/// over the open sea at many levels.
+fn drape_black(gpu: &GpuContext, id: TileId) -> (ResourceId, PreparedDrape) {
+    let texture = painted(gpu, 256, 256, |_, _| [0, 0, 0, 255]);
+    let content = whole_drape(id, 5, texture);
+    let resource = ResourceId::drape(id, content.layer, content.level);
+    (resource, prepare_drape(gpu, &content))
+}
+
 /// The tile, dressed with a drape of the imagery above whose sea was
 /// derived over it, and that sea read back: RGBA8, `SIDE` square.
 fn derived(gpu: &GpuContext, with_imagery: bool) -> (PreparedTile, Vec<u8>) {
@@ -304,6 +313,36 @@ fn a_tile_standing_in_wears_its_ancestors_sea_through_the_same_transform() {
     // Undressed, it wears none.
     finer.undress(&gpu);
     assert!(finer.sea_texture().is_none());
+}
+
+/// A tile of open sea — a uniform mask, one texel across — under black
+/// imagery, with a land neighbour lent: the band about the shoreline is
+/// two texels of a full grid, so the tile stays water but for its very
+/// edge. Measured against the mask's one texel, the band was the tile
+/// twice over, every texel saw the neighbour's land, and the black imagery
+/// made the whole tile land.
+#[test]
+fn open_sea_under_black_imagery_stays_water_beside_a_land_neighbour() {
+    let Some(gpu) = gpu() else { return };
+    let mut open = coast();
+    open.water = Some(WaterMask::Uniform(WaterMask::WATER));
+    let mut tile = prepare(&gpu, &open, ORIGIN);
+    let mut shore = coast();
+    shore.water = Some(WaterMask::Uniform(WaterMask::LAND));
+    let land = prepare(&gpu, &shore, ORIGIN);
+    let id = TileId::from_terrain(5, 3, 7);
+    let (resource, drape) = drape_black(&gpu, id);
+    let east = [None, Some((&land, SeaNeighbour::WHOLE)), None, None];
+    drape.derive_sea(&gpu, &tile, east);
+    tile.dress(&gpu, &[(resource, &drape, UvTransform::IDENTITY)], Levels::default());
+    let texture = tile.sea_texture().expect("a sea");
+    let side = texture.width();
+    let bytes = read_back(&gpu, texture);
+    for u in [0.1f32, 0.5, 0.9] {
+        let x = ((u * side as f32) as u32).min(side - 1);
+        let i = ((side / 2 * side + x) * 4) as usize;
+        assert!(bytes[i + 3] > 0, "open sea is water at {u}: {:?}", &bytes[i..i + 4]);
+    }
 }
 
 #[test]
