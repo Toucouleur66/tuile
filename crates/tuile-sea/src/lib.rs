@@ -439,7 +439,12 @@ impl SeaDeriveParams {
                 f32::from(u8::from(first)),
             ],
             reach: [
-                Self::BAND / (if mask_side <= 1 { Self::GRID_SIDE } else { mask_side }) as f32,
+                Self::BAND
+                    / (if mask_side <= 1 {
+                        Self::GRID_SIDE
+                    } else {
+                        mask_side
+                    }) as f32,
                 (Self::STRIDE_METRES / texel).round().clamp(1.0, 8.0),
                 (Self::FAR_METRES / texel).clamp(4.0, 160.0),
                 0.0,
@@ -556,7 +561,10 @@ mod tests {
             p.reach[1], 2.0,
             "the blur strides two texels of twenty metres"
         );
-        assert!((p.reach[0] - 2.0 / 256.0).abs() < 1e-7, "the band: two texels of the grid");
+        assert!(
+            (p.reach[0] - 2.0 / 256.0).abs() < 1e-7,
+            "the band: two texels of the grid"
+        );
         // A uniform mask is one texel across: the band is still two texels
         // of a full grid, not twice the tile.
         let uniform = SeaDeriveParams::of(64, 10_000.0, 1, true);
@@ -698,10 +706,16 @@ mod tests {
         assert_eq!(u.params[0], 10.0);
         assert_eq!(u.params[3], 1.0, "lips on");
         assert_eq!(u.look[3], 16.0);
-        assert!((u.wind[0] - SeaField::GUSTS as f32).abs() < 1e-6, "the gusts as stated");
+        assert!(
+            (u.wind[0] - SeaField::GUSTS as f32).abs() < 1e-6,
+            "the gusts as stated"
+        );
         assert!(u.is_on());
         assert_eq!(SeaUniform::of(&f, &view, 8).look[3], 8.0);
-        let plain = SeaField { gusts: 0.0, ..f.clone() };
+        let plain = SeaField {
+            gusts: 0.0,
+            ..f.clone()
+        };
         assert_eq!(SeaUniform::of(&plain, &view, 8).wind[0], 0.0);
         assert_eq!(
             std::mem::size_of::<SeaUniform>(),

@@ -38,7 +38,8 @@ pub use host::{view_proj_from_world, DepthDirection, HostFrame, HostPass, Target
 pub use ops::UploadOps;
 pub use overlay::{OverlayMask, OverlayRenderer, OverlayVertex};
 pub use prepare::{
-    prepare, prepare_drape, sea_lacking_of, sea_neighbours, Levels, PreparedDrape, PreparedMesh, PreparedTile, Vertex, STITCH_ROWS,
+    prepare, prepare_drape, sea_lacking_of, sea_neighbours, Levels, PreparedDrape, PreparedMesh,
+    PreparedTile, Vertex, STITCH_ROWS,
 };
 pub use pump::{
     ContentPump, Drawn, FrameUploads, PumpTotals, Resolution, STITCH_SLIDE_FRAMES,

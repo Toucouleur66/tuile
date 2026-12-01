@@ -600,7 +600,6 @@ fn penumbra_tangent(scale: f32) -> f32 {
     (SUN_ANGULAR_RADIUS * scale).min(1.2).tan()
 }
 
-
 /// The tile frame's flag for a sea texture: bit 3, `HAS_SEA` in
 /// `common.wgsl`.
 const HAS_SEA: u32 = 8;
