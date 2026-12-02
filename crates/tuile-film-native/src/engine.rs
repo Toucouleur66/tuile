@@ -139,6 +139,18 @@ pub struct RenderSpec {
     pub town_colour_kelvin: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub town_lights_exponent: Option<f32>,
+    /// The tileset's brightness, when its material carries its light: its
+    /// texels' luminance is multiplied by this whatever the light; absent,
+    /// the law's (`tuile_atmosphere::baked`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tileset_brightness: Option<f32>,
+    /// Its contrast: a power on its texels' luminance about the pivot;
+    /// absent, the law's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tileset_contrast: Option<f32>,
+    /// The luminance its contrast turns about, linear; absent, middle grey.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tileset_pivot: Option<f32>,
 }
 
 /// A film for two eyes, as a caller writes it: see [`tuile_film::Stereo`].
@@ -254,6 +266,9 @@ impl Default for RenderSpec {
             town_passage_width: None,
             town_colour_kelvin: None,
             town_lights_exponent: None,
+            tileset_brightness: None,
+            tileset_contrast: None,
+            tileset_pivot: None,
         }
     }
 }
@@ -398,12 +413,30 @@ impl RenderSpec {
     /// no tileset, or one that is not a number of pixels, is refused.
     fn tileset_order(&self) -> Result<Option<crate::tileset::TilesetOrder>, Error> {
         use crate::tileset::{TilesetFrom, TilesetOrder};
+        let stated = tuile_atmosphere::baked::BakedFilter {
+            brightness: self.tileset_brightness,
+            contrast: self.tileset_contrast,
+            pivot: self.tileset_pivot,
+        };
         let Some(from) = self.tileset.as_deref() else {
-            return match self.tileset_sse {
-                Some(_) => Err("a tileset's error is given, and no tileset".into()),
-                None => Ok(None),
+            return match (self.tileset_sse, stated == Default::default()) {
+                (None, true) => Ok(None),
+                _ => Err("a tileset's error or filter is given, and no tileset".into()),
             };
         };
+        for (what, value) in [
+            ("brightness", stated.brightness),
+            ("contrast", stated.contrast),
+            ("pivot", stated.pivot),
+        ] {
+            if let Some(v) = value {
+                if !(v.is_finite() && v > 0.0) {
+                    return Err(
+                        format!("a tileset's {what} is a number above zero, not {v}").into(),
+                    );
+                }
+            }
+        }
         let mut order = TilesetOrder::of(TilesetFrom::parse(from)?);
         if let Some(sse) = self.tileset_sse {
             if !(sse.is_finite() && sse > 0.0) {
@@ -411,6 +444,7 @@ impl RenderSpec {
             }
             order.sse = sse;
         }
+        order.filter = stated;
         Ok(Some(order))
     }
 }
@@ -433,7 +467,7 @@ pub fn film_prefix(packs: &str, rendering: &Rendering) -> String {
 #[cfg(test)]
 const FROZEN_DEFAULT_LOOK: &str = "ff9e7af3dbfa95e5";
 
-const LATER_FIELDS: [&str; 12] = [
+const LATER_FIELDS: [&str; 13] = [
     ", clock: None",
     ", sun_scale: 1.0",
     ", moon_scale: 1.0",
@@ -450,6 +484,8 @@ const LATER_FIELDS: [&str; 12] = [
     ", tileset: None",
     // How towns are drawn: today's law at its defaults.
     ", towns: TownLook { level: 0.0, level_rounding: 1.0, floor_share: 0.8, passage: TownPassage { centre: 15.0, width: 6.0 }, colour_kelvin: 4130.0, lights_exponent: 2.2 }",
+    // A tileset's filter at the law's: the films there were.
+    ", filter: BakedFilter { brightness: None, contrast: None, pivot: None }",
 ];
 
 /// The text a rendering is named by: everything but which frames are
@@ -773,6 +809,9 @@ mod tests {
             r#"{"tileset": "ion:x"}"#,
             r#"{"tileset": "ftp://tiles.example/root.json"}"#,
             r#"{"tileset": "ion:42", "tileset_sse": 0}"#,
+            r#"{"tileset_brightness": 0.8}"#,
+            r#"{"tileset": "ion:42", "tileset_contrast": 0}"#,
+            r#"{"tileset": "ion:42", "tileset_pivot": -1}"#,
         ] {
             let spec: RenderSpec = serde_json::from_str(wrong).expect("parsed");
             assert!(spec.rendering().is_err(), "{wrong}");
@@ -1000,5 +1039,27 @@ mod tests {
         );
         let unset = RenderSpec::default().rendering().expect("a rendering");
         assert_eq!(unset.order.look.towns, d);
+    }
+
+    /// A tileset's filter stated is a film of its own; at the law's it
+    /// names the film as before it could be stated.
+    #[test]
+    fn a_tileset_filter_stated_names_its_own_film() {
+        let spec = |brightness: Option<f32>| RenderSpec {
+            tileset: Some("ion:42".into()),
+            tileset_brightness: brightness,
+            ..RenderSpec::default()
+        };
+        let law = spec(None).rendering().expect("rendering");
+        let stated = spec(Some(0.8)).rendering().expect("rendering");
+        assert_eq!(
+            stated.order.tileset.as_ref().map(|t| t.filter.brightness),
+            Some(Some(0.8))
+        );
+        assert!(!canonical(&law).contains("filter"), "{}", canonical(&law));
+        assert_ne!(
+            film_prefix("packs/abc.references", &law),
+            film_prefix("packs/abc.references", &stated)
+        );
     }
 }
