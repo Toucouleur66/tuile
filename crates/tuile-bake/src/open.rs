@@ -367,8 +367,7 @@ impl Sight {
     fn bounds(&self, range: f64) -> (Vec<glam::DVec3>, [bool; 2]) {
         let mut points = Vec::new();
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-        for k in 0..4 {
-            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        for (&a, &b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
             for i in 0..=EDGE_RAYS {
                 let t = f64::from(i) / f64::from(EDGE_RAYS);
                 let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
@@ -1346,6 +1345,50 @@ mod tests {
         assert!(orbit.fits(&spec));
         // The same cameras, the same plan: the bake and the render agree.
         assert_eq!(night_plan(&[low_eye], HD, &spec), low);
+    }
+
+    #[test]
+    fn a_4k_camera_in_orbit_reads_the_finest_level_whose_near_field_fits() {
+        // 3 840 by 2 160, 0.6 rad down, 25° below the horizontal: from 400
+        // and from 100 km a camera resolves level 7 straight below. The
+        // window is the finest level whose near field — where a texel spans
+        // a pixel — fits the default budget and the texture; a finer one
+        // does not.
+        let spec = NightSpec::default();
+        for height in [400_000.0, 100_000.0] {
+            let pose = tuile_tape::Frame {
+                fovy: 0.6,
+                ..eye(2.35, 45.0, height)
+            };
+            let viewport = (3840.0, 2160.0);
+            let sight = Sight::of(&pose, viewport);
+            assert_eq!(sight.resolves, NIGHT_FINEST, "{height} m");
+            let plan = night_plan(&[pose], viewport, &spec);
+            let w = plan.window.expect("a window");
+            assert!(w.fits(&spec), "{height} m: {w:?}");
+            for level in w.level + 1..=NIGHT_FINEST {
+                let finer = window_at(level, std::slice::from_ref(&sight));
+                if let Some(f) = finer {
+                    let (width, rows) = f.size();
+                    eprintln!(
+                        "NIGHT-PLAN {height} m: level {level} would be {width}x{rows} = {} texels",
+                        u64::from(width) * u64::from(rows)
+                    );
+                }
+                assert!(
+                    finer.is_none_or(|f| !f.fits(&spec)),
+                    "{height} m: {finer:?}"
+                );
+            }
+            let (width, rows) = w.size();
+            eprintln!(
+                "NIGHT-PLAN {height} m: level {} {width}x{rows} = {} texels, {} tiles",
+                w.level,
+                u64::from(width) * u64::from(rows),
+                w.across * w.down
+            );
+            assert!(w.level >= NIGHT_FINEST - 1, "{height} m: {w:?}");
+        }
     }
 
     #[test]
