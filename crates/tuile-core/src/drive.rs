@@ -443,6 +443,7 @@ mod tests {
                 need: drape.level,
                 capped: 0,
                 uv: crate::budget::UvTransform::IDENTITY,
+                sea: false,
             }]
             .into_iter()
             .collect(),
@@ -581,6 +582,7 @@ mod tests {
                 need: drape.level,
                 capped: 0,
                 uv: UvTransform::IDENTITY,
+                sea: false,
             }]
             .into_iter()
             .collect(),

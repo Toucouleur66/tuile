@@ -74,6 +74,19 @@ pub struct DrapeChoice {
     pub capped: u32,
     /// The mapping of the mesh's UV square into it.
     pub uv: UvTransform,
+    /// Whether the drape's sea ([`ResourceId::sea_of`]) is drawable and
+    /// worn with it: the consumer draws the sea derived from this drape
+    /// only then, and the sea of the tile's mask alone otherwise.
+    pub sea: bool,
+}
+
+impl DrapeChoice {
+    /// The sea worn with the drape, when [`Self::sea`].
+    pub fn worn_sea(&self) -> Option<ResourceId> {
+        self.sea
+            .then(|| ResourceId::sea_of(self.resource))
+            .flatten()
+    }
 }
 
 /// A drape a drawn mesh still wears under the one it now wears for the same
@@ -91,6 +104,17 @@ pub struct Underlay {
     pub level: u32,
     /// The mapping of the mesh's UV square into it.
     pub uv: UvTransform,
+    /// Whether its sea is worn with it, as [`DrapeChoice::sea`].
+    pub sea: bool,
+}
+
+impl Underlay {
+    /// The sea worn with the drape, when [`Self::sea`].
+    pub fn worn_sea(&self) -> Option<ResourceId> {
+        self.sea
+            .then(|| ResourceId::sea_of(self.resource))
+            .flatten()
+    }
 }
 
 /// One drawn mesh.
@@ -335,6 +359,10 @@ impl Decisions {
                 for f in d.uv.scale.iter().chain(&d.uv.offset) {
                     h.u64(f.to_bits());
                 }
+                // Only when worn: a digest with no sea is the one it was.
+                if d.sea {
+                    h.u64(0x5ea);
+                }
             }
             h.u64(i.serves.len() as u64);
             for t in &i.serves {
@@ -353,6 +381,9 @@ impl Decisions {
                 h.u64(u64::from(u.level));
                 for f in u.uv.scale.iter().chain(&u.uv.offset) {
                     h.u64(f.to_bits());
+                }
+                if u.sea {
+                    h.u64(0x5ea);
                 }
             }
         }

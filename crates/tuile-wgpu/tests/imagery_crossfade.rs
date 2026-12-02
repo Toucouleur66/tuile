@@ -102,6 +102,7 @@ fn wears(top: ResourceId, under: &[ResourceId], generation: u64) -> ServerMessag
             resource: *r,
             level: level(*r),
             uv: UvTransform::IDENTITY,
+            sea: false,
         })
         .collect();
     let mut msg = select(vec![item], generation);

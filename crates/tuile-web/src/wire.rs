@@ -743,6 +743,7 @@ impl Writer {
             need,
             capped,
             uv,
+            sea,
         } in drapes
         {
             self.resource(resource);
@@ -753,6 +754,7 @@ impl Writer {
             for v in uv.scale.iter().chain(&uv.offset) {
                 self.f64(*v);
             }
+            self.u8(u8::from(*sea));
         }
         self.tiles(serves);
     }
@@ -763,6 +765,7 @@ impl Writer {
             resource,
             level,
             uv,
+            sea,
         } = u;
         self.resource(mesh);
         self.u32(u32::from(layer.0));
@@ -771,6 +774,7 @@ impl Writer {
         for v in uv.scale.iter().chain(&uv.offset) {
             self.f64(*v);
         }
+        self.u8(u8::from(*sea));
     }
     fn layer(&mut self, layer: &ImageryLayer) {
         let ImageryLayer {
@@ -1139,6 +1143,7 @@ impl<'a> Reader<'a> {
                     scale: [self.f64()?, self.f64()?],
                     offset: [self.f64()?, self.f64()?],
                 },
+                sea: self.flag()?,
             });
         }
         Ok(DrawItem {
@@ -1158,6 +1163,7 @@ impl<'a> Reader<'a> {
                 scale: [self.f64()?, self.f64()?],
                 offset: [self.f64()?, self.f64()?],
             },
+            sea: self.flag()?,
         })
     }
     fn layer(&mut self) -> Result<ImageryLayer, WireError> {
@@ -1666,6 +1672,8 @@ mod tests {
                             scale: [0.5, 0.25],
                             offset: [0.5, 1.0 / 3.0],
                         },
+                        // Its sea worn with it crosses as such.
+                        sea: true,
                     }]
                     .into_iter()
                     .collect(),
@@ -1693,6 +1701,7 @@ mod tests {
                     scale: [0.25, 0.5],
                     offset: [0.75, 1.0 / 7.0],
                 },
+                sea: true,
             }],
             fade: tuile_core::budget::Micros(250_000),
         };

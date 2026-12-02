@@ -480,3 +480,101 @@ mod wants {
         assert!(r.b.ledger().gpu[Class::Sea] >= one, "one sea held");
     }
 }
+
+/// What the draw set says of the seas: a drape whose sea is drawable wears
+/// it, and a sea worn is drawn, so protected; shed, it is neither.
+mod worn {
+    use super::budget_common::*;
+    use tuile_budget::{
+        Decisions, LayerId, NeedSet, Protection, ResourceId, Thermal, TileId, Water,
+    };
+
+    fn watery(tiles: &[TileId]) -> NeedSet {
+        let mut need = drawn_layered(tiles, 3, &[0, 1]);
+        for (_, n) in &mut need.drawn {
+            n.water = Some(Water::Shore);
+        }
+        need
+    }
+
+    fn run(r: &mut Rig, need: &NeedSet, n: usize) -> Decisions {
+        let mut last = r.step(need);
+        for _ in 0..n {
+            r.complete(&last);
+            last = r.step(need);
+        }
+        last
+    }
+
+    /// **A drape wears its sea once the sea is drawable**: the base layer's
+    /// choice says so, the overlay's never does, and the sea worn is drawn —
+    /// protected from the sweep like the drape it is worn with.
+    #[test]
+    fn a_drawable_sea_is_worn_with_its_drape_and_drawn() {
+        let tile = t(3, 1, 1);
+        let need = watery(&[tile]);
+        let mut r = Rig::interactive();
+        let d = run(&mut r, &need, 20);
+        let item = d.draw.get(ResourceId::Mesh(tile)).unwrap();
+        let base = item.drape(LayerId(0)).unwrap();
+        let sea = ResourceId::sea_of(base.resource).unwrap();
+        assert!(base.sea && base.worn_sea() == Some(sea));
+        assert!(
+            !item.drape(LayerId(1)).unwrap().sea,
+            "no overlay wears a sea"
+        );
+        assert_eq!(
+            r.b.resource(sea).unwrap().protected,
+            Some(Protection::Drawn)
+        );
+    }
+
+    /// **Shed, a sea is neither worn nor protected**: the drape stops
+    /// wearing it the step the strain begins, and wears it again when it
+    /// ends.
+    #[test]
+    fn a_shed_sea_is_not_worn_nor_protected() {
+        let tile = t(3, 1, 1);
+        let need = watery(&[tile]);
+        let mut r = Rig::interactive();
+        run(&mut r, &need, 20);
+        r.b.set_thermal(Thermal::Serious);
+        let d = run(&mut r, &need, 1);
+        let base = *d
+            .draw
+            .get(ResourceId::Mesh(tile))
+            .unwrap()
+            .drape(LayerId(0))
+            .unwrap();
+        assert!(!base.sea, "shed, the sea is not worn");
+        let sea = ResourceId::sea_of(base.resource).unwrap();
+        if let Some(v) = r.b.resource(sea) {
+            assert_eq!(v.protected, None);
+        }
+        r.b.set_thermal(Thermal::Nominal);
+        let d = run(&mut r, &need, 20);
+        let base = *d
+            .draw
+            .get(ResourceId::Mesh(tile))
+            .unwrap()
+            .drape(LayerId(0))
+            .unwrap();
+        assert!(base.sea, "eased, it is worn again");
+    }
+
+    /// The digest hashes a sea worn: a draw set that wears one is not the
+    /// one that does not.
+    #[test]
+    fn the_digest_tells_a_sea_worn() {
+        let tile = t(3, 1, 1);
+        let mut r = Rig::interactive();
+        let mut d = run(&mut r, &watery(&[tile]), 20);
+        let worn = d.digest();
+        for i in &mut d.draw.items {
+            for c in &mut i.drapes {
+                c.sea = false;
+            }
+        }
+        assert_ne!(worn, d.digest());
+    }
+}

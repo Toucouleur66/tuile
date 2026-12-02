@@ -2269,6 +2269,7 @@ mod tests {
                 need: 3,
                 capped: 0,
                 uv: quarter,
+                sea: false,
             },
             DrawItem {
                 mesh: ResourceId::Mesh(TileId(2)),

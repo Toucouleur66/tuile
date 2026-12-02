@@ -94,6 +94,11 @@ impl PartialOrd for ByTile {
     }
 }
 
+/// What wearing `c` draws: its drape, and its sea when worn with it.
+fn worn_by(c: &DrapeChoice) -> impl Iterator<Item = ResourceId> {
+    std::iter::once(c.resource).chain(c.worn_sea())
+}
+
 /// A batch of changes to a sorted map: a value to set, or `None` to remove.
 type Changes<K, V> = Vec<(K, Option<V>)>;
 
@@ -821,6 +826,12 @@ impl Downstream {
     /// Every unit is read again at the next step.
     pub fn everything_again(&mut self) {
         self.again = true;
+    }
+
+    /// Whether the optional classes were shed when the wants were last
+    /// read.
+    pub fn shedding(&self) -> bool {
+        self.shedding
     }
 
     /// Files what its maps spent keeping their order since the last call.
@@ -1846,11 +1857,11 @@ impl Budget {
         l.wants_dirty.push(m.tile());
         if let Some(o) = old {
             d.sums.item(o, false);
-            l.worn.extend(o.drapes().map(|x| (x.resource, -1)));
+            l.worn.extend(o.drapes().flat_map(worn_by).map(|r| (r, -1)));
         }
         if let Some(n) = &new {
             d.sums.item(n, true);
-            l.worn.extend(n.drapes().map(|x| (x.resource, 1)));
+            l.worn.extend(n.drapes().flat_map(worn_by).map(|r| (r, 1)));
         }
         let held = |i: Option<&Item>| i.is_some_and(|i| i.role != Role::Fallback);
         if held(old) != held(new.as_ref()) {
@@ -3763,7 +3774,7 @@ impl Budget {
         let mut worn: Vec<ResourceId> = Vec::new();
         for (_, i, _) in expected {
             sums.item(i, true);
-            worn.extend(i.drapes().map(|d| d.resource));
+            worn.extend(i.drapes().flat_map(worn_by));
         }
         let s = &self.down.sums;
         assert_eq!(

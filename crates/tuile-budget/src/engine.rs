@@ -1080,8 +1080,12 @@ impl Budget {
 
         let arrivals = self.events.len();
         self.apply_events(now, &mut st);
-        // What the device's strain sheds, read once for the step.
+        // What the device's strain sheds, read once for the step: the seas
+        // worn are read again when it moves.
         self.shedding = self.sheds_optional();
+        if self.shedding != self.down.shedding() && self.ledger.gpu[Class::Sea] != Bytes::ZERO {
+            self.down.everything_again();
+        }
         self.evict_orphans(d);
         let mut need = std::mem::take(&mut self.need);
         self.read_need(&mut need, &input, &mut st);
@@ -1322,12 +1326,17 @@ impl Budget {
         let hold = self.cfg.imagery_fade.plus(self.cfg.imagery_fade_lag);
         let down = &self.down;
         let arena = &self.arena;
+        let shedding = self.shedding;
         let done = self.fades.step(
             now,
             hold,
             pressed,
             |m| down.drawn(m).map(|i| i.drapes()),
-            |r| arena.find(r).is_some_and(|s| arena.has_gpu(s)),
+            // A sea is drawn only while the optional classes are not shed.
+            |r| {
+                (!shedding || !matches!(r, ResourceId::Sea { .. }))
+                    && arena.find(r).is_some_and(|s| arena.has_gpu(s))
+            },
         );
         st.fades_started = done.started;
         st.fades_yielded = done.yielded;

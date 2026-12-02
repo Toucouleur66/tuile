@@ -267,6 +267,7 @@ pub fn wearing(mut item: DrawItem, drape: ResourceId, level: u32, uv: UvTransfor
         need: level,
         capped: 0,
         uv,
+        sea: false,
     });
     item
 }

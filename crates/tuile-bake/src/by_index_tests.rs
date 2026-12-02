@@ -243,6 +243,7 @@ fn dressed(
             need: drape.level,
             capped: 0,
             uv: UvTransform::IDENTITY,
+            sea: false,
         }]
         .into_iter()
         .collect(),
