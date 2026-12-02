@@ -478,9 +478,6 @@ impl App {
             }
         }
         let mut pump = ContentPump::new(self.controller.camera.position);
-        // The seas' bytes, beside the encoder's scratch the budget started
-        // with.
-        pump.reserve_seas(tuile_wgpu::encode_reservation(gpu.imagery_plan(), 1));
         // The floor drawn behind everything, each tile in its own drape.
         if crate::backdrop::shell_enabled() {
             pump.set_backdrop_level(Some(crate::backdrop::BASE_LEVEL));

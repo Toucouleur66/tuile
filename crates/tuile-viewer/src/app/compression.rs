@@ -92,8 +92,13 @@ impl App {
             reserved = switched.reserved.0,
             "imagery compression switched"
         );
-        // The pump sends it, with the seas' beside it: one reservation.
-        active.pump.reserve_seas(switched.reserved);
+        super::gestures::Carry::send(
+            self,
+            tuile_core::protocol::ClientMessage::Reserve {
+                class: tuile_core::budget::Class::Drape,
+                bytes: switched.reserved.0,
+            },
+        );
         self.imagery_compression = choice;
         if self.keeps_choices {
             crate::shell::keep_compression(choice);
