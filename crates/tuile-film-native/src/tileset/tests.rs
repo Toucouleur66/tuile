@@ -38,8 +38,17 @@ impl TileFetcher for Served {
 
 const BASE: &str = "https://tiles.example/set/";
 
+/// A sphere about the tiles' own origin, which the root's transform sets
+/// at null island.
 fn sphere_at_null_island() -> serde_json::Value {
-    serde_json::json!({ "sphere": [A, 0.0, 0.0, 100.0] })
+    serde_json::json!({ "sphere": [0.0, 0.0, 0.0, 100.0] })
+}
+
+/// The root's transform, column-major: null island's ECEF position.
+fn at_null_island() -> serde_json::Value {
+    serde_json::json!([
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, A, 0.0, 0.0, 1.0
+    ])
 }
 
 fn served() -> Arc<Served> {
@@ -47,6 +56,7 @@ fn served() -> Arc<Served> {
         "asset": { "version": "1.1" },
         "geometricError": 1000.0,
         "root": {
+            "transform": at_null_island(),
             "boundingVolume": sphere_at_null_island(),
             "geometricError": 1000.0,
             "refine": "REPLACE",

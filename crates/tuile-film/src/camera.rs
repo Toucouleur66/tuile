@@ -145,7 +145,9 @@ fn nearest_triangle(eye: DVec3, mesh: &NearMesh<'_>) -> Option<f64> {
             .map(|p| DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])))
     };
     mesh.indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter_map(|t| Some((corner(t[0])?, corner(t[1])?, corner(t[2])?)))
         .map(|(a, b, c)| (closest_on_triangle(at, a, b, c) - at).length())
         .min_by(f64::total_cmp)
