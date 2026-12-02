@@ -676,7 +676,7 @@ impl Taken {
 /// one range.
 fn of_tile<V>(m: &SortedMap<ByTile, V>, t: TileId) -> impl Iterator<Item = (ResourceId, &V)> {
     let lo = ByTile(ResourceId::Mesh(t));
-    let hi = ByTile(ResourceId::drape(t, LayerId(u16::MAX), u32::MAX));
+    let hi = ByTile(ResourceId::last_of(t));
     m.range(lo..=hi).map(|(k, v)| (k.0, v))
 }
 
@@ -693,11 +693,7 @@ fn sel_entries(
         Some(_) => out.extend(
             rows.range(
                 (t, ResourceId::Mesh(TileId(0)), Role::Exact)
-                    ..=(
-                        t,
-                        ResourceId::drape(TileId(u64::MAX), LayerId(u16::MAX), u32::MAX),
-                        Role::Fallback,
-                    ),
+                    ..=(t, ResourceId::last_of(TileId(u64::MAX)), Role::Fallback),
             )
             .map(|((_, m, r), _)| (*m, *r)),
         ),
@@ -2004,7 +2000,7 @@ impl Budget {
             // the places hold).
             l.old_wants.clear();
             let lo = ByTile(ResourceId::Mesh(t));
-            let hi = ByTile(ResourceId::drape(t, LayerId(u16::MAX), u32::MAX));
+            let hi = ByTile(ResourceId::last_of(t));
             l.old_wants.extend(
                 self.down
                     .wants

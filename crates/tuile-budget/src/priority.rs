@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 
 use super::need::Need;
 use super::tier::Tier;
-use super::types::{LayerId, Micros, ResourceId, TileId};
+use super::types::{Micros, ResourceId, TileId};
 
 /// The urgency tiers, most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -213,10 +213,6 @@ impl PriorityKey {
         score: Reverse(i64::MIN),
         urgency: Urgency::Refresh,
         tier: Tier::Remote,
-        resource: ResourceId::Drape {
-            tile: TileId(u64::MAX),
-            layer: LayerId(u16::MAX),
-            level: u32::MAX,
-        },
+        resource: ResourceId::last_of(TileId(u64::MAX)),
     };
 }

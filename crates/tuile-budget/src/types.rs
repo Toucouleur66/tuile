@@ -278,6 +278,19 @@ impl ResourceId {
         }
     }
 
+    /// The greatest resource of tile `t`, whatever its kind: every resource
+    /// of `t` lies between [`ResourceId::Mesh`]`(t)` and it. A range over
+    /// one tile's resources, in a map ordered by tile first, ends here, so a
+    /// kind of resource added after the drapes falls in the range without
+    /// touching its readers.
+    pub const fn last_of(t: TileId) -> Self {
+        ResourceId::Drape {
+            tile: t,
+            layer: LayerId(u16::MAX),
+            level: u32::MAX,
+        }
+    }
+
     /// A drape's layer; `None` for a mesh.
     pub const fn layer(self) -> Option<LayerId> {
         match self {
