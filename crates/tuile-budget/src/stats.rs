@@ -46,6 +46,8 @@ crate::labelled::labelled! {
         Pressure => "pressure",
         /// Room made for a delivery (admission preempts lower-value residents).
         Admission => "admission",
+        /// Gone with the resource it is derived from (a drape's sea).
+        Dependent => "dependent",
     }
 }
 

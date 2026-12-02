@@ -578,3 +578,248 @@ mod worn {
         assert_ne!(worn, d.digest());
     }
 }
+
+/// A sea goes with its drape, and a host can let every sea go at once.
+mod dependent {
+    use super::budget_common::*;
+    use tuile_budget::config::Pool;
+    use tuile_budget::cost::{sea_cost, SEA_SIDE};
+    use tuile_budget::{
+        check, Bytes, Class, NeedSet, Pressure, ResourceId, ResourceState, StepRecord, TileId,
+        Violations, Water,
+    };
+
+    fn watery(tiles: &[TileId]) -> NeedSet {
+        let mut need = drawn_draped(tiles, 3);
+        for (_, n) in &mut need.drawn {
+            n.water = Some(Water::Shore);
+        }
+        need
+    }
+
+    /// Whether `r` is on the GPU.
+    fn drawable(r: &Rig, x: ResourceId) -> bool {
+        r.b.resource(x)
+            .is_some_and(|v| v.state == ResourceState::Drawable)
+    }
+
+    /// A rig whose drapes have room for three, seas plenty, outside any
+    /// pool: a pan evicts drapes to make room for the next.
+    fn tight() -> Rig {
+        let mut c = Rig::interactive_config();
+        c.pool = Pool::NONE;
+        let three = drape().scaled(7, 2);
+        c.target[Class::Drape] = three;
+        c.overflow[Class::Drape] = Bytes::ZERO;
+        c.hard_limit[Class::Drape] = three.scaled(3, 2);
+        c.hard_limit[Class::Sea] = Bytes::mib(64);
+        c.target[Class::Sea] = Bytes::mib(32);
+        Rig::new(c)
+    }
+
+    /// **A drape evicted takes its sea in the same step** (I-S1): across a
+    /// pan that evicts drapes for room, no sea is ever held without its
+    /// drape, and the evictions name both.
+    #[test]
+    fn a_drape_evicted_takes_its_sea_in_the_same_step() {
+        let mut r = tight();
+        let mut together = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        for x in 0..12u64 {
+            let need = watery(&[t(4, x, 3), t(4, x + 1, 3)]);
+            for _ in 0..6 {
+                let d = r.step(&need);
+                for e in &d.evict {
+                    if let Some(sea) = ResourceId::sea_of(*e) {
+                        if d.evict.contains(&sea) {
+                            together += 1;
+                        }
+                    }
+                }
+                r.complete(&d);
+                for y in 0..14u64 {
+                    let sea = ResourceId::sea_of(dr(t(4, y, 3), 3)).unwrap();
+                    if drawable(&r, sea) {
+                        seen.insert(sea);
+                        assert!(drawable(&r, dr(t(4, y, 3), 3)), "{sea:?} held alone");
+                    }
+                }
+            }
+        }
+        assert!(seen.len() > 2, "seas were derived along the pan");
+        assert!(together > 0, "a drape and its sea evicted together");
+    }
+
+    /// **A memory warning sheds the seas before any drape**: the sweep
+    /// takes every sea, worn no more, before the drapes it must trim.
+    #[test]
+    fn a_memory_warning_sheds_seas_before_any_drape() {
+        let tiles: Vec<TileId> = (0..4).map(|x| t(4, x, 3)).collect();
+        let need = watery(&tiles);
+        let mut r = Rig::interactive();
+        r.settle(&need, 30);
+        let seas = r.b.ledger().gpu[Class::Sea];
+        assert!(
+            seas >= sea_cost(SEA_SIDE).gpu.scaled(4, 1),
+            "the four seas held"
+        );
+        // A device of 16 MiB under a critical warning: the pool's target
+        // holds the drapes and not the seas.
+        r.b.retarget(Bytes::mib(16));
+        r.b.set_pressure(Pressure::Critical);
+        let d = r.step(&need);
+        let first_drape = d
+            .evict
+            .iter()
+            .position(|e| matches!(e, ResourceId::Drape { .. }));
+        let last_sea = d
+            .evict
+            .iter()
+            .rposition(|e| matches!(e, ResourceId::Sea { .. }));
+        if let (Some(fd), Some(ls)) = (first_drape, last_sea) {
+            assert!(ls < fd, "a drape went before a sea");
+        }
+        let mut shed = d
+            .scores
+            .iter()
+            .any(|e| e.reason == tuile_budget::score::Reason::Shed);
+        r.complete(&d);
+        for _ in 0..10 {
+            let d = r.step(&need);
+            shed |= d
+                .scores
+                .iter()
+                .any(|e| e.reason == tuile_budget::score::Reason::Shed && e.class == Class::Sea);
+            r.complete(&d);
+        }
+        assert!(shed, "the seas evicted as shed");
+        assert!(
+            r.b.ledger().gpu[Class::Sea] < seas,
+            "the critical warning let seas go"
+        );
+        for x in &tiles {
+            assert!(drawable(&r, dr(*x, 3)), "the drapes stay");
+        }
+    }
+
+    /// **A host that stops drawing seas lets every one go at once**, worn
+    /// or not; the drapes stay.
+    #[test]
+    fn release_class_lets_every_sea_go() {
+        let tiles = [t(4, 0, 3), t(4, 1, 3)];
+        let need = watery(&tiles);
+        let mut r = Rig::interactive();
+        r.settle(&need, 30);
+        let drapes = r.b.ledger().gpu[Class::Drape];
+        assert!(r.b.ledger().gpu[Class::Sea] > Bytes::ZERO);
+        let out = r.b.release_class(Class::Sea);
+        assert_eq!(out.gpu.len(), 2);
+        assert!(out.gpu.iter().all(|x| matches!(x, ResourceId::Sea { .. })));
+        assert_eq!(r.b.ledger().gpu[Class::Sea], Bytes::ZERO);
+        assert_eq!(r.b.ledger().gpu[Class::Drape], drapes);
+        assert!(r.b.audit().is_ok());
+    }
+
+    /// Letting the drapes go takes their seas: no sea is left alone.
+    #[test]
+    fn release_class_of_the_drapes_takes_their_seas() {
+        let need = watery(&[t(4, 0, 3)]);
+        let mut r = Rig::interactive();
+        r.settle(&need, 30);
+        let out = r.b.release_class(Class::Drape);
+        assert!(out.gpu.iter().any(|x| matches!(x, ResourceId::Sea { .. })));
+        assert_eq!(r.b.ledger().gpu[Class::Sea], Bytes::ZERO);
+    }
+
+    /// **The sea's invariants hold on a watery session**, and the record
+    /// check sees a sea worn under a memory signal.
+    #[test]
+    fn the_sea_invariants_hold_and_are_checked() {
+        let tiles = [t(4, 0, 3), t(4, 1, 3)];
+        let need = watery(&tiles);
+        let mut r = Rig::interactive();
+        let mut v = Violations::default();
+        let cfg = Rig::interactive_config();
+        let mut last = None;
+        for i in 0..40u64 {
+            let d = r.step(&need);
+            let rec = StepRecord {
+                step: i,
+                frame: i,
+                now: r.now,
+                views_changed: false,
+                eyes: 1,
+                need: &need,
+                events: &[],
+                presence: &[],
+                decisions: &d,
+                ledger: r.b.ledger(),
+                pressure: Pressure::Normal,
+                thermal: tuile_budget::Thermal::Nominal,
+                decide_wall: None,
+            };
+            check(&rec, &cfg, &mut v);
+            r.complete(&d);
+            last = Some(d);
+        }
+        for i in tuile_budget::observe::IS1..tuile_budget::observe::IS1 + 4 {
+            assert_eq!(v.of(i), 0, "I-S{}", i + 1 - tuile_budget::observe::IS1);
+        }
+        // The same record, told it ran under a memory warning: a sea worn.
+        let d = last.unwrap();
+        assert!(d.draw.items.iter().any(|i| i.drapes.iter().any(|c| c.sea)));
+        let rec = StepRecord {
+            step: 40,
+            frame: 40,
+            now: r.now,
+            views_changed: false,
+            eyes: 1,
+            need: &need,
+            events: &[],
+            presence: &[],
+            decisions: &d,
+            ledger: r.b.ledger(),
+            pressure: Pressure::Warning,
+            thermal: tuile_budget::Thermal::Nominal,
+            decide_wall: None,
+        };
+        let mut w = Violations::default();
+        check(&rec, &cfg, &mut w);
+        assert_eq!(w.of(tuile_budget::observe::IS1 + 1), 1);
+    }
+
+    /// **The pool's hard limit holds with seas in it, and no sea takes the
+    /// room of anything else**: on a small device a watery view fills the
+    /// pool; its members never cross its hard limit, and every eviction
+    /// made for a sea's room is a sea's.
+    #[test]
+    fn the_pool_holds_and_seas_take_no_other_room() {
+        let mut c = tuile_budget::BudgetConfig::interactive(Bytes::mib(24));
+        c.pinned_level = None;
+        let pool = c.pool;
+        let mut r = Rig::new(c);
+        let tiles: Vec<TileId> = (0..8).map(|x| t(4, x, 3)).collect();
+        let need = watery(&tiles);
+        let mut held = Bytes::ZERO;
+        for _ in 0..60 {
+            let d = r.step(&need);
+            held = held.max(d.stats.gpu[Class::Sea]);
+            let pooled = Class::ALL
+                .iter()
+                .filter(|c| pool.holds(**c))
+                .fold(Bytes::ZERO, |a, c| a.plus(d.stats.gpu[*c]));
+            assert!(pooled <= pool.hard_limit, "{pooled:?}");
+            let seas_only = !d.deliver.is_empty()
+                && d.deliver
+                    .iter()
+                    .all(|(x, _)| matches!(x, ResourceId::Sea { .. }));
+            if seas_only {
+                assert!(!d.scores.iter().any(|e| {
+                    e.reason == tuile_budget::score::Reason::Admission && e.class != Class::Sea
+                }));
+            }
+            r.complete(&d);
+        }
+        assert!(held > Bytes::ZERO, "seas were held in the pool");
+    }
+}

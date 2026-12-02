@@ -9,10 +9,10 @@ use crate::decisions::Decisions;
 use crate::downstream::Wants;
 use crate::priority::Urgency;
 use crate::score::{Reason, Side};
-use crate::state::{Ahead, EvictKey, Held, Mark, Scope, Slot};
+use crate::state::{Ahead, EvictKey, Held, Load, Mark, Scope, Slot};
 use crate::stats::{BudgetStats, EvictReason};
 use crate::sweep::Verdict;
-use crate::types::{sat_u32, Bytes, Class, Micros, PerClass};
+use crate::types::{sat_u32, Bytes, Class, Micros, PerClass, ResourceId};
 use crate::Budget;
 
 use super::{is_preload, urgency_bucket, want_bucket, Room, Walk, WANT_BUCKETS};
@@ -329,6 +329,54 @@ impl Budget {
         st.evictions[class][counted.index()] += 1;
         st.evictions_by_level[class][crate::stats::level_index(self.arena.level(s))] += 1;
         self.evicted(r, now);
+    }
+
+    /// The seas of the drapes the step evicted, and those that landed after their drape had gone
+    /// (`Budget::dependents`): evicted with them, their deliveries in
+    /// transit withdrawn and their loads cancelled. No sea is held without
+    /// its drape (I-S1).
+    pub(super) fn evict_dependents(
+        &mut self,
+        now: Micros,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) {
+        let mut seas = std::mem::take(&mut self.dependents);
+        seas.extend(d.evict.iter().filter_map(|r| ResourceId::sea_of(*r)));
+        self.walk(seas.len());
+        for sea in seas.drain(..) {
+            let Some(s) = self.arena.find(sea) else {
+                continue;
+            };
+            if let Some(drape) = sea.sea_drape() {
+                if self.drawable(drape) {
+                    continue;
+                }
+            }
+            if let Load::Loading { gen, source, .. } = self.arena.load(s) {
+                self.arena.set_load(s, Load::Idle);
+                self.release_load(Class::Sea, source);
+                d.cancel.push((sea, gen));
+                st.cancelled += 1;
+            }
+            if let Some(t) = self.arena.transit(s) {
+                self.arena.take_transit(s, &mut self.ledger);
+                d.cancel.push((sea, t.gen));
+                st.cancelled += 1;
+            }
+            if self.arena.has_gpu(s) {
+                self.evict_gpu(
+                    now,
+                    s,
+                    Class::Sea,
+                    Reason::Dependent,
+                    EvictReason::Dependent,
+                    d,
+                    st,
+                );
+            }
+        }
+        self.dependents = seas;
     }
 
     /// This step's [`Room`], built at its first use, after the mark: the

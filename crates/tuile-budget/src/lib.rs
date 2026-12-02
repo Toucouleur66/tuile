@@ -322,6 +322,9 @@ pub struct Budget {
     orphans: Vec<ResourceId>,
     /// The orphans this step evicts: none of them is delivered in it.
     orphans_now: Vec<ResourceId>,
+    /// Seas that landed after their drape had gone: the next step evicts
+    /// them (`engine::evict_dependents`).
+    dependents: Vec<ResourceId>,
     /// Each drawn or blocking tile's imagery level per layer, as last
     /// chosen (the hysteresis reads it), and those of the tiles held. Its
     /// upkeep is not counted into `work` (on the sorted blocks it put P6.4
@@ -486,6 +489,7 @@ impl Budget {
             need: Default::default(),
             orphans: Vec::new(),
             orphans_now: Vec::new(),
+            dependents: Vec::new(),
             imagery_prev: Default::default(),
             imagery_stood_in: Default::default(),
             imagery_short: Default::default(),
@@ -859,6 +863,17 @@ impl Budget {
     /// waiting for the pool to need their room. Deterministic.
     pub fn release_source(&mut self, tag: u8) -> Released {
         self.release_source_impl(tag)
+    }
+
+    /// Lets go of every copy of `class` outside transit, both copies of
+    /// each resource, whole, whatever wanted or wore it: for a host that
+    /// stops drawing an optional class (the procedural sea), so that none
+    /// waits for the pool to need its room. Its GPU copies are the
+    /// consumer's to drop (announced as `Evict`) at once; the next step
+    /// wears none, and wants none once the need asks for none. A drape let
+    /// go of takes its sea. Deterministic.
+    pub fn release_class(&mut self, class: Class) -> Released {
+        self.release_class_impl(class)
     }
 
     /// Whether the budget tracks any resource of source `tag`: a load in

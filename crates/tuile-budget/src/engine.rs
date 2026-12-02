@@ -1201,6 +1201,8 @@ impl Budget {
         if !eff.batch {
             self.evict(now, &eff, wants, d, &mut st);
         }
+        // Every drape evicted this step, at whatever pass, takes its sea.
+        self.evict_dependents(now, d, &mut st);
         self.pass_done(Pass::Evict, &mut counted, &mut st);
 
         // 10. Relaxation.

@@ -413,7 +413,7 @@ fn the_evictions_signal_names_its_reason() {
     );
     let mut quiet = Metered::interactive();
     quiet.settle(&drawn(&tiles), 30);
-    assert_eq!(quiet.s().evictions_total[Class::TerrainMesh], [0; 4]);
+    assert_eq!(quiet.s().evictions_total[Class::TerrainMesh], [0; 5]);
 }
 
 /// `bytes_by_level{class,state,level}` splits `bytes` by the level of each

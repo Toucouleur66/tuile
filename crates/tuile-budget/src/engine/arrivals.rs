@@ -64,7 +64,7 @@ impl Budget {
 
     /// Gives back what a load from `source` held: its class's slot, or a
     /// local read.
-    fn release_load(&mut self, class: Class, source: Source) {
+    pub(super) fn release_load(&mut self, class: Class, source: Source) {
         match source {
             Source::Network | Source::Derived => {
                 release(&mut self.in_flight[class], &mut self.underflows)
@@ -216,6 +216,10 @@ impl Budget {
         };
         if self.arena.has_gpu(s) {
             self.landed_in_reach(s);
+            // A sea that lands after its drape has gone goes at the step.
+            if r.sea_drape().is_some_and(|drape| !self.drawable(drape)) {
+                self.dependents.push(r);
+            }
         }
         if let Some(cost) = landed {
             self.compress_admit(r, g, cost, actual);

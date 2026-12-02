@@ -430,6 +430,8 @@ impl Budget {
             EvictReason::Pressure
         };
         let reason = reason.unwrap_or(match why {
+            // An optional resource is let go of as shed while it is.
+            _ if self.shedding && class.is_optional() => Reason::Shed,
             EvictReason::Sweep => Reason::Sweep,
             _ => Reason::Pressure,
         });
