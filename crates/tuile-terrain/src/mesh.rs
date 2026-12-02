@@ -91,6 +91,8 @@ pub fn to_decoded_with(
     DecodedTileContent {
         shed: Vec::new(),
         apart: None,
+        // Where the tile is water, as the quantized mesh states it.
+        water: mesh.watermask.clone(),
         withheld_drape: None,
         copyright: None,
         meshes: vec![DecodedMesh {
@@ -551,6 +553,7 @@ mod tests {
             normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
             edges: [vec![0, 2], vec![0, 1], vec![1, 3], vec![2, 3]],
             metadata_available: None,
+            watermask: None,
             cut: 0,
         }
     }
@@ -610,6 +613,7 @@ mod tests {
                 line(&|k| (n - 1) * n + k),
             ],
             metadata_available: None,
+            watermask: None,
             cut: 0,
         }
     }
@@ -883,6 +887,7 @@ mod tests {
                 vec![7, 8, 6], // north
             ],
             metadata_available: None,
+            watermask: None,
             cut: 0,
         }
     }
@@ -1275,6 +1280,7 @@ pub fn fill_content(
     DecodedTileContent {
         shed: Vec::new(),
         apart: None,
+        water: None,
         withheld_drape: None,
         copyright: None,
         meshes: vec![DecodedMesh {
@@ -1448,6 +1454,7 @@ pub fn globe_shell(colour: [f32; 4]) -> DecodedTileContent {
     DecodedTileContent {
         shed: Vec::new(),
         apart: None,
+        water: None,
         withheld_drape: None,
         copyright: None,
         meshes: vec![DecodedMesh {

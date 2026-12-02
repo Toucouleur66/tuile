@@ -43,20 +43,27 @@ pub struct Prepare {
 /// dropped unless kept, then smoothed; and what smoothing did.
 pub fn prepared(mesh: Mesh, how: Prepare) -> (Mesh, Smoothed) {
     let origin = DVec3::from_array(mesh.origin_ecef);
+    // The mesh is rebuilt from its vertices below, and its vertices say
+    // nothing of water: the tile's mask is kept across each rebuild.
+    let water = mesh.water.clone();
+    let with_water = |mut rebuilt: Mesh| {
+        rebuilt.water = water.clone();
+        rebuilt
+    };
     let mesh = if how.skirts {
         mesh
     } else {
-        encoded(
+        with_water(encoded(
             &stitch::without_skirts(&decoded(&mesh), origin),
             mesh.origin_ecef,
             mesh.base_color_factor,
-        )
+        ))
     };
     let (smoothed, did) = smoothing::smooth(&decoded(&mesh), origin, how.smooth);
     let out = if how.smooth == Smooth::Off {
         mesh
     } else {
-        encoded(&smoothed, mesh.origin_ecef, mesh.base_color_factor)
+        with_water(encoded(&smoothed, mesh.origin_ecef, mesh.base_color_factor))
     };
     (out, did)
 }
@@ -912,6 +919,7 @@ mod tests {
                 line(&|k| (m - 1) * m + k),
             ],
             metadata_available: None,
+            watermask: None,
             cut: 0,
         };
         let content = tuile_terrain::mesh::to_ground(&source, &rect);

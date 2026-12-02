@@ -114,6 +114,7 @@ fn grid_mesh(rect: &GeoRect, steps: usize) -> QuantizedMesh {
             (0..n).rev().map(|col| at(col, n - 1)).collect(),
         ],
         metadata_available: None,
+        watermask: None,
         cut: 0,
     }
 }

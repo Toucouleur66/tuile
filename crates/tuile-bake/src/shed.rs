@@ -334,6 +334,7 @@ mod tests {
                 line(&|k| (n - 1) * n + k),
             ],
             metadata_available: None,
+            watermask: None,
             cut: 0,
         };
         (mesh, rect)

@@ -491,6 +491,7 @@ fn contents(stitched: bool) -> Vec<((u32, u64, u64), tuile_core::content::Decode
             let content = tuile_core::content::DecodedTileContent {
                 shed: Vec::new(),
                 apart: None,
+                water: None,
                 withheld_drape: None,
                 copyright: None,
                 meshes: vec![stitching::decoded(&mesh)],

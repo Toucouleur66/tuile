@@ -197,6 +197,7 @@ pub fn dress_named(
             .chain(mesh.shed.iter().copied())
             .collect(),
         apart: mesh.apart.clone(),
+        water: mesh.water.clone(),
         withheld_drape: mesh.withheld_drape,
         copyright: mesh.copyright.clone(),
         local_origin_ecef: mesh.local_origin_ecef,
@@ -395,6 +396,7 @@ mod tests {
             imagery: Vec::new(),
             shed: Vec::new(),
             apart: None,
+            water: None,
             withheld_drape: None,
             copyright: None,
             local_origin_ecef: glam::DVec3::ZERO,
@@ -595,6 +597,7 @@ mod tests {
             imagery: Vec::new(),
             shed: Vec::new(),
             apart: None,
+            water: None,
             withheld_drape: None,
             copyright: None,
             local_origin_ecef: glam::DVec3::new(1.0e6, 2.0e6, 3.0e6),
