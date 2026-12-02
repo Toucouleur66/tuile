@@ -512,3 +512,48 @@ fn the_seas_derived_are_reserved_off_the_drapes() {
     assert_eq!(turn(&mut pump, Some(gone)), Some(SCRATCH));
     assert_eq!(pump.sea_bytes(), 0);
 }
+
+/// **What water adds to a mesh is acknowledged at its estimate**: its mask
+/// and the sea of its mask alone, derived at prepare, are what its cost
+/// counts, so a watery mesh's acknowledgement is its estimate, give or take
+/// the byte a one-texel texture holds.
+#[test]
+fn a_watery_mesh_is_acknowledged_at_its_estimate() {
+    use tuile_core::budget::FrameDeadline;
+    use tuile_core::protocol::ClientMessage;
+    let Some(gpu) = gpu() else { return };
+    let id = TileId::from_terrain(5, 3, 7);
+    let dry = DecodedTileContent {
+        water: None,
+        ..coast()
+    };
+    let open = DecodedTileContent {
+        water: Some(WaterMask::Uniform(WaterMask::WATER)),
+        ..coast()
+    };
+    let mut offsets = Vec::new();
+    for content in [dry, coast(), open] {
+        let estimate = content.cost_held(true).gpu.0;
+        let mut stream = support::Scripted::new([support::mesh(id, 1, content)]);
+        let mut pump = tuile_wgpu::ContentPump::new(ORIGIN);
+        for _ in 0..3 {
+            pump.pump(&mut stream, &gpu, FrameDeadline::UNBOUNDED);
+            pump.acknowledge(&mut stream, &gpu);
+        }
+        let acked = stream
+            .sent
+            .lock()
+            .expect("sent")
+            .iter()
+            .find_map(|m| match m {
+                ClientMessage::Ack { bytes, .. } => Some(*bytes),
+                _ => None,
+            })
+            .expect("acknowledged");
+        offsets.push(acked as i64 - estimate as i64);
+    }
+    // A byte or so: the one-texel textures a mesh binds when it has no
+    // mask, or one of a single value, which the estimate leaves out. The
+    // sea of the mask alone is 256² or 64² texels of four bytes.
+    assert!(offsets.iter().all(|o| o.abs() <= 4), "{offsets:?}");
+}

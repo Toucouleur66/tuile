@@ -331,6 +331,14 @@ impl DecodedTileContent {
             cost.gpu = cost.gpu.plus(bytes);
             cost.staging = cost.staging.plus(bytes);
         }
+        // And the sea of the mask alone, derived from it on the GPU and
+        // worn while no drape's sea is (`cost::sea_side` at the tile's own
+        // level: nothing crosses for it, and its derivation's scratch goes
+        // within the upload). A tile all land has none.
+        if let Some(water) = self.water.as_ref().and_then(|m| m.water()) {
+            use crate::budget::cost::{sea_cost, sea_side};
+            cost.gpu = cost.gpu.plus(sea_cost(sea_side(water, 0)).gpu);
+        }
         cost
     }
 }

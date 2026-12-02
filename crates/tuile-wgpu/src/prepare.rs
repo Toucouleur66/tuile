@@ -88,8 +88,8 @@ pub(crate) struct SeaTile {
     /// cannot, bound as the sea texture then, which reads it as a depth.
     mask: wgpu::TextureView,
     mask_side: u32,
-    /// Whether the mask has a shoreline (a grid) or is all water.
-    shoreline: bool,
+    /// The water the mask shows: a shoreline (a grid) or all water.
+    water: tuile_core::budget::Water,
     /// How far across the tile is, metres: what the derivation's bands and
     /// blurs are stated in.
     tile_metres: f32,
@@ -111,13 +111,13 @@ impl SeaTile {
         tile_metres: f32,
         gpu_bytes: &mut usize,
     ) -> Option<Self> {
-        tuile_sea::SeaDeriveParams::side_for(mask, 0)?;
+        let water = mask.water()?;
         let (view, mask_side, bytes) = sea_texture(gpu, mask);
         *gpu_bytes += bytes;
         Some(Self {
             mask: view,
             mask_side,
-            shoreline: matches!(mask, tuile_core::ground::WaterMask::Grid { .. }),
+            water,
             tile_metres,
             alone: std::cell::OnceCell::new(),
         })
@@ -131,11 +131,8 @@ impl SeaTile {
         let mut charged = 0;
         let derived = self.alone.get_or_init(|| {
             let derive = gpu.sea_derive.as_ref()?;
-            let side = if self.shoreline {
-                tuile_sea::DERIVED_SIDE_COARSE
-            } else {
-                tuile_sea::DERIVED_SIDE_OPEN
-            };
+            // At the tile's own level: what the mesh's cost counts.
+            let side = tuile_core::budget::cost::sea_side(self.water, 0);
             let (texture, view) = derive.run(
                 gpu,
                 &crate::sea_derive::SeaDeriveOver {
@@ -1074,15 +1071,10 @@ impl PreparedDrape {
         let derived = match (tile.sea.as_ref(), gpu.sea_derive.as_ref()) {
             (Some(mask), Some(derive)) => {
                 let sharpest = self.layers.iter().map(|l| l.coord.level).max();
-                let side = if mask.shoreline {
-                    if imagery_finer_by(sharpest, tile.cell) >= 1 {
-                        tuile_sea::DERIVED_SIDE
-                    } else {
-                        tuile_sea::DERIVED_SIDE_COARSE
-                    }
-                } else {
-                    tuile_sea::DERIVED_SIDE_OPEN
-                };
+                let side = tuile_core::budget::cost::sea_side(
+                    mask.water,
+                    imagery_finer_by(sharpest, tile.cell),
+                );
                 let worn: Vec<(Placement, &Arc<GpuImagery>, ImageryCoord, u32)> = self
                     .layers
                     .iter()
