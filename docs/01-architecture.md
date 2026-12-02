@@ -173,7 +173,7 @@ pub enum TileContent {
 }
 ```
 
-The server decides and the consumer executes. `Select` carries the draw set — built from acknowledged resources only, so drawable by construction — and the upload plan in priority order; the consumer uploads within its frame's deadline, acknowledges each upload with the bytes it really holds, and releases what `Evict` names after the draw that stops using it. A tile's mesh and each of its imagery drapes are separate resources (`ResourceContent::Mesh` / `Drape`), so imagery changes without resending geometry.
+The server decides and the consumer executes. `Select` carries the draw set — built from acknowledged resources only, so drawable by construction — and the upload plan in priority order; the consumer uploads within its frame's deadline, acknowledges each upload with the bytes it really holds, and releases what `Evict` names after the draw that stops using it. A tile's mesh and each of its imagery drapes are separate resources (`ResourceContent::Mesh` / `Drape`), so imagery changes without resending geometry. A drape's procedural sea is a resource of its own too, derived rather than fetched: `ResourceContent::Sea` carries only the order, the consumer derives the sea on its GPU and acknowledges its bytes, and wears it where the draw set says; a consumer that draws no sea says so (`ClientMessage::Draws`) and is sent none.
 
 Bindings, one protocol:
 

@@ -366,7 +366,7 @@ impl Budget {
 
     /// The camera's reach on the copies the GPU holds (`Mark::Reach`): the
     /// tiles that entered it or left it at this step mark their mesh and
-    /// their drapes there, or stop marking them. A copy that lands is
+    /// their drapes (and the drapes' seas) there, or stop marking them. A copy that lands is
     /// marked as it lands (`landed_in_reach`); a copy that leaves loses its
     /// mark with it. The mark is all a walk reads of the reach
     /// afterwards: what the reach keeps is in orders of its own, and costs
@@ -388,6 +388,11 @@ impl Budget {
             self.walk(drapes.len());
             for r in &drapes {
                 if let Some(s) = self.arena.find(*r) {
+                    self.arena.mark(s, Mark::Reach, within);
+                }
+                // And the drape's sea, on the GPU with it.
+                let sea = ResourceId::sea_of(*r).and_then(|x| self.arena.find(x));
+                if let Some(s) = sea.filter(|s| self.arena.has_gpu(*s)) {
                     self.arena.mark(s, Mark::Reach, within);
                 }
             }

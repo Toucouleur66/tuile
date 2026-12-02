@@ -57,6 +57,18 @@ The test plan is `graphics-budget-test-plan.md`.
 | I17 | All eyes draw from one decision (2026-10-19) | every eye of a render frame draws the same `DrawSet` (one step, one generation), each culling it by its own frustum. Since the need is the union, no eye shows a hole or a bare item that another lacks: I1 is checked per eye against that eye's frustum (simulation) and by a per-eye black scan (headless, devices) |
 | I18 | Per-frame deadline (2026-10-19) | per render frame the executor uploads, in the plan's order, at most `FrameDeadline::bytes`, derived from the display rate (§15.4), and never past a class's hard limit; the first item always goes. What it defers is counted as a deviation and reaches the budget only as later acks, never as an input of `decide`. `upload_bytes_per_frame` stays the plan's deterministic per-step cap. Measure: bytes uploaded per frame ≤ the deadline except a lone first item; I1 holds under any deferral pattern |
 
+The procedural sea, the first optional class (`Class::Sea`, `ResourceId::Sea`: a drape's
+sea, derived on the GPU from the drape and its tile's water mask; lapoule-dev/tuile#419),
+adds four invariants, checked by `observe::check` on every record and by the simulation's
+coastal scenarios (`budget_sim::coastal`):
+
+| # | Invariant | Measure |
+|---|---|---|
+| I-S1 | No sea without its drape | a drape evicted or released takes its sea in the same step (its copy evicted, its delivery withdrawn, its load cancelled); no draw set wears a sea whose drape the step evicts |
+| I-S2 | No sea while the device strains, none where none is drawn | while `Budget::sheds_optional` holds — a memory signal, `Thermal::Serious` or over, the detail relaxed, a needed class at its hard limit or held back by the optional bytes — no sea is wanted, started, worn or protected; no sea is started where no tile of the need has water, and a host that draws no sea (`ClientMessage::Draws`) has none |
+| I-S3 | A sea takes no other's room | a sea's load and delivery fit or wait (its class's own slots, the preload line); room is made for a sea only of other seas, and a class the scene needs takes the room of the unprotected seas before it waits |
+| I-S4 | Seas never coarsen the detail | the relaxation reads the classes the scene needs alone; a delivery held back by the pool's optional bytes is no strain, it sheds the optional classes instead |
+
 ## 2. Where it lives
 
 - **A new module `tuile_core::budget`.**

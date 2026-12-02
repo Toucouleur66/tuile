@@ -1083,6 +1083,7 @@ impl Budget {
         // What the device's strain sheds, read once for the step: the seas
         // worn are read again when it moves.
         self.shedding = self.sheds_optional();
+        self.optional_in_way = false;
         if self.shedding != self.down.shedding() && self.ledger.gpu[Class::Sea] != Bytes::ZERO {
             self.down.everything_again();
         }

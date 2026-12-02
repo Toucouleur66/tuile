@@ -191,7 +191,16 @@ impl Budget {
             if preload && self.preload_waits(eff, class, c.cost, *flags) {
                 return Tried::Lane;
             }
-            let limit = self.delivery_limit(eff, class, shrinking, urgent, preload);
+            let mut limit = self.delivery_limit(eff, class, shrinking, urgent, preload);
+            let peak = c.cost.gpu.plus(c.cost.transient);
+            // A class the scene needs, held back by the pool's optional
+            // bytes: those nothing protects give their room first.
+            if !class.is_optional() && self.ledger.gpu[class].plus(peak) > limit {
+                let short = self.ledger.gpu[class].plus(peak).minus(limit);
+                if self.yield_optional(now, eff, class, short, wants, d, st) {
+                    limit = self.delivery_limit(eff, class, shrinking, urgent, preload);
+                }
+            }
             let mut strain = false;
             let prob = crate::value::probability(&self.spec, w.urgency, &w.q);
             // Within the camera's reach, its level: coverage before detail
@@ -217,12 +226,103 @@ impl Budget {
             if !ok {
                 // A preload with no room and none to take waits where it
                 // is, decoded, at its place in its lane (`deliver_ahead`).
-                flags.0 |= urgent || shrinking;
+                // One the pool's optional bytes alone hold back is no
+                // strain of the scene's — the optional classes are shed at
+                // the next step, and give their room — and never relaxes
+                // the detail (I-S4).
+                let held_back = urgent || shrinking;
+                if held_back && self.optional_in_way(eff, class, peak, limit) {
+                    self.optional_in_way = true;
+                } else {
+                    flags.0 |= held_back;
+                }
                 return Tried::Lane;
             }
         }
         self.send(r, s, w, c, d, st);
         Tried::Started
+    }
+
+    /// The GPU bytes the optional members of `class`'s pool hold.
+    fn pooled_optional(&self, eff: &Eff, class: Class) -> Bytes {
+        let Some(p) = eff.pool.filter(|p| p.members[class]) else {
+            return Bytes::ZERO;
+        };
+        Class::ALL
+            .iter()
+            .filter(|c| c.is_optional() && p.members[**c])
+            .fold(Bytes::ZERO, |a, c| a.plus(self.ledger.gpu[*c]))
+    }
+
+    /// Whether `class`, a class the scene needs, would take `peak` bytes
+    /// under `limit` but for its pool's optional bytes.
+    fn optional_in_way(&self, eff: &Eff, class: Class, peak: Bytes, limit: Bytes) -> bool {
+        let optional = self.pooled_optional(eff, class);
+        !class.is_optional()
+            && optional > Bytes::ZERO
+            && self.ledger.gpu[class].plus(peak) <= limit.plus(optional)
+    }
+
+    /// Evicts the optional members' GPU copies of `class`'s pool that
+    /// nothing keeps — not drawn, in no swap, not in transit — in eviction
+    /// order, until `short` bytes are given back or none is left: the room
+    /// a class the scene needs takes before it waits. Returns whether any
+    /// went.
+    #[allow(clippy::too_many_arguments)]
+    fn yield_optional(
+        &mut self,
+        now: Micros,
+        eff: &Eff,
+        class: Class,
+        short: Bytes,
+        wants: Wants<'_>,
+        d: &mut Decisions,
+        st: &mut BudgetStats,
+    ) -> bool {
+        let optional = |c: Class| c.is_optional() && eff.pool.is_some_and(|p| p.members[c]);
+        if self.pooled_optional(eff, class) == Bytes::ZERO {
+            return false;
+        }
+        let mut room = self.take_room(wants, st);
+        let mut freed = Bytes::ZERO;
+        let mut walk = super::Walk::default();
+        while freed < short {
+            let Some(((.., r), s)) = walk.next(
+                &self.arena,
+                &room.grouped,
+                optional,
+                &crate::state::Held::GPU,
+                crate::state::Scope::Every,
+            ) else {
+                break;
+            };
+            st.work = st.work.saturating_add(1);
+            let a = &self.arena;
+            if self.kept(s) || a.has_transit(s) {
+                continue;
+            }
+            let Some(g) = a.gpu(s) else {
+                continue;
+            };
+            freed = freed.plus(g.bytes);
+            let c = a.class(s);
+            // The step's room counts what is left of the grouped.
+            if a.grouped(s) {
+                let i = super::want_bucket(wants.get(&r));
+                room.bytes[c][i] = room.bytes[c][i].minus(g.bytes);
+            }
+            self.evict_gpu(
+                now,
+                s,
+                c,
+                crate::score::Reason::Shed,
+                crate::stats::EvictReason::Admission,
+                d,
+                st,
+            );
+        }
+        self.scratch.room = Some(room);
+        freed > Bytes::ZERO
     }
 
     /// `r`'s slot and its decoded copy, when it can be delivered: tracked,

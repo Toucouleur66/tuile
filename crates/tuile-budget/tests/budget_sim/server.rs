@@ -477,6 +477,12 @@ pub struct Sim {
     /// step, so a run can be compared with and without preloads (the
     /// regulator's T5).
     pub no_preloads: bool,
+    /// The host draws the procedural sea: every tile of the need carries
+    /// the water its mask shows (`world::water`), and the budget orders
+    /// the seas of the drapes over it. Off, the default: no water.
+    pub coastal: bool,
+    /// The thermal state last set ([`Sim::thermal`]).
+    pub thermal_set: Thermal,
 }
 
 impl Sim {
@@ -535,6 +541,8 @@ impl Sim {
             city: false,
             ahead: Vec::new(),
             no_preloads: false,
+            coastal: false,
+            thermal_set: Thermal::Nominal,
             profile,
         }
     }
@@ -824,6 +832,18 @@ impl Sim {
         self.add_the_poses(&mut need, drawn_last, cam, views);
         if self.no_preloads {
             need.candidates.clear();
+        }
+        if self.coastal {
+            for list in [
+                &mut need.drawn,
+                &mut need.blockers,
+                &mut need.ancestors,
+                &mut need.candidates,
+            ] {
+                for (t, n) in list.iter_mut() {
+                    n.water = super::world::water(*t);
+                }
+            }
         }
         // What the camera can reach, by the reachable floor's own numbers.
         need.reach = self.reach_of(&need, cam, views);
@@ -1142,6 +1162,39 @@ impl Sim {
         self.check_protected(d);
         self.check_starts(d);
         self.check_batch(need, d);
+        self.check_seas(need, d);
+    }
+
+    /// I-S1 to I-S4, the sea's invariants, as the record check counts
+    /// them (`tuile_budget::check`): no sea worn with a drape evicted;
+    /// none started or worn under a memory signal or on a hot device, none
+    /// started where no tile has water; a step that delivers seas alone
+    /// makes no room of anything else; the detail never relaxed for an
+    /// optional class alone.
+    fn check_seas(&self, need: &NeedSet, d: &Decisions) {
+        let record = tuile_budget::StepRecord {
+            step: self.steps,
+            frame: self.frame,
+            now: self.now,
+            views_changed: false,
+            eyes: 1,
+            need,
+            events: &[],
+            presence: &[],
+            decisions: d,
+            ledger: self.budget.ledger(),
+            pressure: self.pressure_set,
+            thermal: self.thermal_set,
+            decide_wall: None,
+        };
+        let mut v = tuile_budget::Violations::default();
+        tuile_budget::check(&record, &self.profile.budget, &mut v);
+        let is1 = tuile_budget::observe::IS1;
+        for i in is1..is1 + 4 {
+            if v.of(i) > 0 {
+                self.fail(&format!("I-S{}: a sea's invariant broken", i + 1 - is1));
+            }
+        }
     }
 
     /// CB9: what the step asks to be compressed in place.
@@ -1333,16 +1386,19 @@ impl Sim {
         let cfg = &self.profile.budget;
         // I11: nothing protected is evicted.
         for e in &d.evict {
-            let drawn = d
-                .draw
-                .items
-                .iter()
-                .any(|i| i.mesh == *e || i.drapes.iter().any(|x| x.resource == *e));
+            let drawn = d.draw.items.iter().any(|i| {
+                i.mesh == *e
+                    || i.drapes
+                        .iter()
+                        .any(|x| x.resource == *e || x.worn_sea() == Some(*e))
+            });
             if drawn
                 || self.gpu.pending.contains_key(e)
                 || e.tile().terrain_coord().0 <= self.pinned()
                     && cfg.pinned_level.is_some()
                     && !is_city(e.tile())
+                    // A sea is no floor, at whatever level: optional.
+                    && !matches!(e, ResourceId::Sea { .. })
             {
                 self.fail(&format!("I11: protected {e:?} evicted"));
             }
@@ -1454,6 +1510,7 @@ impl Sim {
     /// Applies a thermal state.
     pub fn thermal(&mut self, t: Thermal) {
         self.budget.set_thermal(t);
+        self.thermal_set = t;
     }
 
     /// Seconds from `since` to the first converged step, if any.

@@ -429,6 +429,9 @@ pub struct Budget {
     /// Whether the optional classes are shed this step: read once, at its
     /// start ([`Budget::sheds_optional`]).
     shedding: bool,
+    /// Whether a delivery of a class the scene needs waited on the pool's
+    /// optional bytes alone since the shedding was last read.
+    optional_in_way: bool,
     ledger: Ledger,
     in_flight: PerClass<u32>,
     /// Per class, the network loads in flight for a moving pose's
@@ -528,6 +531,7 @@ impl Budget {
             relax_lifted: false,
             relax_at_hard: false,
             shedding: false,
+            optional_in_way: false,
             ledger: Ledger::default(),
             in_flight: PerClass::splat(0),
             preloads_in_flight: PerClass::splat(0),
@@ -827,15 +831,17 @@ impl Budget {
     /// of theirs is wanted, drawn or protected, and the sweep takes them
     /// first. It does under a memory signal (any [`Pressure`] but
     /// `Normal`), a hot device ([`Thermal::Serious`] and over), a level of
-    /// detail relaxed (the scale over 1.0) and at a hard limit of a class
-    /// the scene needs. They come back when it eases. A batch sheds
+    /// detail relaxed (the scale over 1.0), at a hard limit of a class the
+    /// scene needs, and when a delivery of such a class waited on the
+    /// optional bytes alone. They come back when it eases. A batch sheds
     /// nothing: it wants no optional resource.
     pub fn sheds_optional(&self) -> bool {
         self.cfg.policy == Policy::Interactive
             && (self.pressure != Pressure::Normal
                 || self.thermal >= Thermal::Serious
                 || self.scale > 1_000
-                || self.relax_at_hard)
+                || self.relax_at_hard
+                || self.optional_in_way)
     }
 
     /// The platform's thermal state; takes effect at the next step.

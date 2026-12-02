@@ -16,6 +16,7 @@
 #![allow(unsafe_code)]
 
 mod alloc;
+mod coastal;
 mod compress;
 mod depth;
 mod detmath;
