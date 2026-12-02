@@ -220,6 +220,9 @@ pub struct Look {
     pub march_steps: [u32; 2],
     /// The linear luminance where the roll-off of highlights begins.
     pub highlight_knee: f32,
+    /// How the night lights' towns are drawn, under [`Look::atmosphere`]
+    /// with night lights ([`tuile_atmosphere::towns`]).
+    pub towns: tuile_atmosphere::TownLook,
 }
 
 impl Default for Look {
@@ -247,6 +250,7 @@ impl Default for Look {
             veil_bound: tuile_atmosphere::tuning::DEFAULT_VEIL_BOUND,
             march_steps: tuile_atmosphere::tuning::DEFAULT_MARCH_STEPS,
             highlight_knee: tuile_atmosphere::tuning::DEFAULT_HIGHLIGHT_KNEE,
+            towns: tuile_atmosphere::TownLook::default(),
         }
     }
 }

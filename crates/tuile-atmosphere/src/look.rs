@@ -15,6 +15,7 @@
 
 use crate::hillaire::{Calibration, SkyLight};
 use crate::illumination::CameraResponse;
+use crate::towns::TownLook;
 use crate::tuning::{AirTuning, DEFAULT_HIGHLIGHT_KNEE, DEFAULT_MARCH_STEPS, DEFAULT_VEIL_BOUND};
 
 /// What a renderer's look says of the physical atmosphere.
@@ -59,6 +60,9 @@ pub struct SkyLook {
     pub veil_bound: f32,
     /// [`crate::tuning::MARCH_STEPS`] and its high twin.
     pub march_steps: [u32; 2],
+    /// How the night lights' towns are drawn, where a renderer holds night
+    /// lights ([`crate::towns`]).
+    pub towns: TownLook,
 }
 
 impl Default for SkyLook {
@@ -85,6 +89,7 @@ impl Default for SkyLook {
             glare: 1.0,
             veil_bound: DEFAULT_VEIL_BOUND,
             march_steps: DEFAULT_MARCH_STEPS,
+            towns: TownLook::default(),
         }
     }
 }

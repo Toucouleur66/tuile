@@ -121,6 +121,10 @@ struct Atmosphere {
     // picture takes (x, y: at its top left), then the window's (z, w:
     // under it).
     night_atlas: vec4f,
+    // How towns are drawn: x the brightest's display level, y its share of
+    // the least light, z and w the passage's centre and width, in stops of
+    // the ground's own light over the night floor.
+    towns: vec4f,
 }
 
 const ATMOSPHERE_PI: f32 = 3.14159265358979;
@@ -547,16 +551,22 @@ fn ground_lights(height: f32, up: vec3f) -> GroundLights {
 // The light a ground point under `lights` is lit by, facing `normal`, in
 // the renderer's units: its own sun and Moon through the air above it and
 // its own sky — the frame's harmonic scaled by how its level ground's sky
-// stands against the frame's — the night floor on all of it, and never
-// less than the least light. `lit` takes the sun's share a shadow leaves.
-fn ground_light_of(lights: GroundLights, normal: vec3f, frame_sky: vec3f, lit: f32) -> vec3f {
+// stands against the frame's — the night floor on all of it. `lit` takes
+// the sun's share a shadow leaves.
+fn ground_own_light(lights: GroundLights, normal: vec3f, frame_sky: vec3f, lit: f32) -> vec3f {
     var direct = lights.sun * max(dot(normal, atmosphere.sun.xyz), 0.0) * lit;
     if (atmosphere.moon.w > 0.0) {
         direct += lights.moon * max(dot(normal, atmosphere.moon.xyz), 0.0);
     }
     let ratio = lights.level / max(atmosphere.level_ref.xyz, vec3f(1e-30));
     let sky = max(frame_sky, vec3f(0.0)) * ratio;
-    return max(sky + direct, atmosphere.least.xyz);
+    return sky + direct;
+}
+
+// `ground_own_light`, never less than the least light: what the ground is
+// drawn by.
+fn ground_light_of(lights: GroundLights, normal: vec3f, frame_sky: vec3f, lit: f32) -> vec3f {
+    return max(ground_own_light(lights, normal, frame_sky, lit), atmosphere.least.xyz);
 }
 
 // The light a ground fragment at `height`, up `up`, facing `normal`, is lit
@@ -718,25 +728,39 @@ fn night_lit(lon: f32, lat: f32) -> f32 {
     return mix(coarse, fine, smoothstep(0.0, 1.0, inside));
 }
 
+// The brightest town's level and how much of a town shows, `towns.rs`'s
+// twins: the level a smooth maximum of the least light's share and the
+// look's own (exactly the larger away from where they meet); the passage a
+// smoothstep over the stops of the ground's own light over the night floor
+// — both pre-exposed alike, so it sits at one place on the globe whatever
+// the exposure.
+fn town_light(lit: f32, own: vec3f) -> vec3f {
+    let towns = atmosphere.towns;
+    let luma = vec3f(0.2126, 0.7152, 0.0722);
+    let share = towns.y * max(dot(atmosphere.least.xyz, luma), 1e-30);
+    var level = max(share, towns.x);
+    if (towns.x > 0.0) {
+        let h = max(towns.x - abs(share - towns.x), 0.0);
+        level += h * h / (4.0 * towns.x);
+    }
+    let floor = max(dot(atmosphere.added.xyz, luma), 1e-30);
+    let stops = log2(max(dot(own, luma), 1e-30) / floor);
+    let half = 0.5 * max(towns.w, 1e-3);
+    let fade = 1.0 - smoothstep(towns.z - half, towns.z + half, stops);
+    // Sodium and LED: a warm white.
+    return vec3f(1.0, 0.78, 0.5) * (pow(max(lit, 0.0), 2.2) * level * fade);
+}
+
 // The light of towns at night at `p` (eye-relative), in the renderer's
 // units, from the night-lights map (a geographic grid, row 0 at the north
-// pole). Towns light up as the ground's own light falls: shown at a few
-// times the night floor where the ground is lit by little more than it,
-// gone in daylight.
-fn city_light(p: vec3f, ground: vec3f) -> vec3f {
+// pole), over ground whose own light, unclamped, is `own`: towns come on as
+// it falls towards the night floor, and are gone where the sun reaches.
+fn city_light(p: vec3f, own: vec3f) -> vec3f {
     if (atmosphere.earth.w == 0.0) { return vec3f(0.0); }
     let x = p - atmosphere.earth.xyz;
     let lon = atan2(x.y, x.x);
     // Geocentric to geodetic: the tangent over 1 − e².
     let lat = atan(x.z / (length(x.xy) * (1.0 - 0.00669438)));
-    let lit = night_lit(lon, lat);
-    let luma = vec3f(0.2126, 0.7152, 0.0722);
-    let floor = max(dot(atmosphere.least.xyz, luma), 1e-30);
-    let fade = 1.0 - smoothstep(2.0 * floor, 40.0 * floor, dot(ground, luma));
-    // Sodium and LED: a warm white.
-    // The brightest about eight times ground of a tenth's reflectance under
-    // the floor: a city is the brightest thing on a night side, never a
-    // flare.
-    return vec3f(1.0, 0.78, 0.5) * pow(lit, 2.2) * 0.8 * floor * fade;
+    return town_light(night_lit(lon, lat), own);
 }
 

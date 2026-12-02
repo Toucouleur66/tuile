@@ -232,10 +232,11 @@ fn ground_seen_through(
     let lights = ground_lights(r - atmosphere.centre.w, up);
     var radiance = vec3f(0.0);
     {
-        let light = ground_light_of(lights, normal, ambient, lit);
+        let own = ground_own_light(lights, normal, ambient, lit);
+        let light = max(own, atmosphere.least.xyz);
         let texel_floor = 0.025 * atmosphere.illuminance.y
             / (ATMOSPHERE_PI * max(atmosphere.ground.y, 1e-30));
-        radiance = max(base, vec3f(texel_floor)) * light + city_light(p, light);
+        radiance = max(base, vec3f(texel_floor)) * light + city_light(p, own);
     }
     var veil = veil_in;
     {

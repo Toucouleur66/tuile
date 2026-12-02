@@ -19,6 +19,7 @@ pub mod scenes;
 pub mod sky;
 pub mod stars;
 pub mod sun;
+pub mod towns;
 pub mod tuning;
 
 pub use aerial::{AerialAir, AerialPerspective, WGSL};
@@ -35,4 +36,5 @@ pub use moon::{celestial_to_ecef, moon_irradiance, Moon, MoonSeen};
 pub use params::{AtmosphereFrame, AtmosphereParams};
 pub use sky::SkyShell;
 pub use sun::{Sun, SunSeen};
+pub use towns::TownLook;
 pub use tuning::{AirTuning, LookTuning, TuningError};

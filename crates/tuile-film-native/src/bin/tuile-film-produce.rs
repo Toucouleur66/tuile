@@ -173,6 +173,23 @@ struct Args {
     /// 16 MiB of texture).
     #[arg(long)]
     night_texels: Option<u64>,
+    /// The display level the brightest town is raised to where the frame's
+    /// least light would draw it dimmer, under --night-lights (0, the
+    /// default: none — the least light's share alone).
+    #[arg(long)]
+    town_level: Option<f32>,
+    /// The brightest town's share of the frame's least light (default 0.8).
+    #[arg(long)]
+    town_floor_share: Option<f32>,
+    /// The centre of the towns' passage, in stops of the ground's own light
+    /// over the night floor (default 15: towns half on where the sun is
+    /// about 3° under the horizon).
+    #[arg(long)]
+    town_passage_centre: Option<f32>,
+    /// The width of the towns' passage, in stops (default 6: fully on 3
+    /// stops under its centre, gone 3 over).
+    #[arg(long)]
+    town_passage_width: Option<f32>,
     /// The sun's disc drawn this many times its size (1: as it is).
     #[arg(long)]
     sun_scale: Option<f32>,
@@ -381,6 +398,10 @@ fn rendering(args: &Args, tape_clock: Option<tuile_tape::Clock>) -> Result<Rende
         tileset: args.tileset.clone(),
         tileset_sse: args.tileset_sse,
         night_texels: args.night_texels,
+        town_level: args.town_level,
+        town_floor_share: args.town_floor_share,
+        town_passage_centre: args.town_passage_centre,
+        town_passage_width: args.town_passage_width,
         stereo: args.stereo.as_deref().map(|packing| StereoSpec {
             packing: if packing == "top-bottom" {
                 StereoPacking::TopBottom

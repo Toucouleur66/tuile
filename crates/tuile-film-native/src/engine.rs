@@ -118,6 +118,19 @@ pub struct RenderSpec {
     /// render's alike. Absent: the spec's default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub night_texels: Option<u64>,
+    /// How the night lights' towns are drawn (`Look::towns`,
+    /// `tuile_atmosphere::TownLook`): the brightest's display level, its
+    /// share of the frame's least light, and the passage's centre and width
+    /// in stops of the ground's own light over the night floor. Absent: the
+    /// defaults.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_level: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_floor_share: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_passage_centre: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_passage_width: Option<f32>,
 }
 
 /// A film for two eyes, as a caller writes it: see [`tuile_film::Stereo`].
@@ -226,6 +239,10 @@ impl Default for RenderSpec {
             tileset: None,
             tileset_sse: None,
             night_texels: None,
+            town_level: None,
+            town_floor_share: None,
+            town_passage_centre: None,
+            town_passage_width: None,
         }
     }
 }
@@ -278,6 +295,11 @@ impl RenderSpec {
         if let Some(texels) = self.night_texels {
             order.night.texels = texels;
         }
+        let towns = &mut order.look.towns;
+        towns.level = self.town_level.unwrap_or(towns.level);
+        towns.floor_share = self.town_floor_share.unwrap_or(towns.floor_share);
+        towns.passage[0] = self.town_passage_centre.unwrap_or(towns.passage[0]);
+        towns.passage[1] = self.town_passage_width.unwrap_or(towns.passage[1]);
         if let Some(scale) = self.sun_scale {
             order.look.sun_scale = scale;
         }
@@ -392,7 +414,7 @@ pub fn film_prefix(packs: &str, rendering: &Rendering) -> String {
 #[cfg(test)]
 const FROZEN_DEFAULT_LOOK: &str = "ff9e7af3dbfa95e5";
 
-const LATER_FIELDS: [&str; 11] = [
+const LATER_FIELDS: [&str; 12] = [
     ", clock: None",
     ", sun_scale: 1.0",
     ", moon_scale: 1.0",
@@ -407,6 +429,8 @@ const LATER_FIELDS: [&str; 11] = [
     ", highlight_knee: 0.5",
     // A tileset over the globe: none, the films there were.
     ", tileset: None",
+    // How towns are drawn: today's law at its defaults.
+    ", towns: TownLook { level: 0.0, floor_share: 0.8, passage: [15.0, 6.0] }",
 ];
 
 /// The text a rendering is named by: everything but which frames are
@@ -825,6 +849,10 @@ mod tests {
                     crate::tileset::TilesetFrom::Ion(1),
                 ))
             },
+            |r| r.order.look.towns.level = 0.3,
+            |r| r.order.look.towns.floor_share = 0.6,
+            |r| r.order.look.towns.passage = [14.0, 6.0],
+            |r| r.order.look.towns.passage = [15.0, 4.0],
             |r| r.order.look.reflectance = 5.0,
             |r| r.order.look.atmosphere = Some(tuile_film::AtmosphereParams::default()),
             |r| {
@@ -865,6 +893,7 @@ mod tests {
             "veil_bound",
             "march_steps",
             "highlight_knee",
+            "towns",
         ] {
             assert!(!text.contains(gone), "{gone} in {text}");
         }
