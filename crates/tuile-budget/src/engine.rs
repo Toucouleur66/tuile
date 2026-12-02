@@ -125,12 +125,15 @@ impl Eff {
 }
 
 /// Whether work of `urgency` on `r` is a preload (`regulator`): a pose's
-/// candidate, a refresh, an ancestor's own drapes (E4) — never what the
-/// view draws, the chain of meshes it falls back on, or a drape a drawn
-/// tile wears.
+/// candidate, a refresh, an ancestor's own drapes (E4), a sea — never what
+/// the view draws, the chain of meshes it falls back on, or a drape a
+/// drawn tile wears. A sea fits or waits as a preload does: optional work
+/// takes no other work's room.
 pub(super) fn is_preload(urgency: Urgency, r: ResourceId) -> bool {
-    matches!(urgency, Urgency::Candidate | Urgency::Refresh)
-        || (urgency == Urgency::Ancestor && matches!(r, ResourceId::Drape { .. }))
+    matches!(
+        urgency,
+        Urgency::Sea | Urgency::Candidate | Urgency::Refresh
+    ) || (urgency == Urgency::Ancestor && matches!(r, ResourceId::Drape { .. }))
 }
 
 /// What the loads a step starts share.
@@ -732,14 +735,16 @@ impl Budget {
         match r {
             ResourceId::Mesh(_) => mesh_class,
             ResourceId::Drape { .. } => Class::Drape,
+            ResourceId::Sea { .. } => Class::Sea,
         }
     }
 
     /// The content epoch `r` must be of: its class's, plus its layer's for
-    /// a drape (D-A4: a layer refreshes on its own).
+    /// a drape (D-A4: a layer refreshes on its own) and for a sea, its
+    /// drape's layer: new imagery is a new sea.
     fn epoch(&self, r: ResourceId, class: Class) -> u64 {
         self.epochs[class]
-            + r.layer()
+            + r.epoch_layer()
                 .map_or(0, |l| self.layer_epochs.get(&l).copied().unwrap_or(0))
     }
 
@@ -1075,6 +1080,13 @@ impl Budget {
 
         let arrivals = self.events.len();
         self.apply_events(now, &mut st);
+        // What the device's strain sheds, read once for the step: the seas
+        // worn are read again when it moves.
+        self.shedding = self.sheds_optional();
+        self.optional_in_way = false;
+        if self.shedding != self.down.shedding() && self.ledger.gpu[Class::Sea] != Bytes::ZERO {
+            self.down.everything_again();
+        }
         self.evict_orphans(d);
         let mut need = std::mem::take(&mut self.need);
         self.read_need(&mut need, &input, &mut st);
@@ -1190,6 +1202,8 @@ impl Budget {
         if !eff.batch {
             self.evict(now, &eff, wants, d, &mut st);
         }
+        // Every drape evicted this step, at whatever pass, takes its sea.
+        self.evict_dependents(now, d, &mut st);
         self.pass_done(Pass::Evict, &mut counted, &mut st);
 
         // 10. Relaxation.
@@ -1315,12 +1329,17 @@ impl Budget {
         let hold = self.cfg.imagery_fade.plus(self.cfg.imagery_fade_lag);
         let down = &self.down;
         let arena = &self.arena;
+        let shedding = self.shedding;
         let done = self.fades.step(
             now,
             hold,
             pressed,
             |m| down.drawn(m).map(|i| i.drapes()),
-            |r| arena.find(r).is_some_and(|s| arena.has_gpu(s)),
+            // A sea is drawn only while the optional classes are not shed.
+            |r| {
+                (!shedding || !matches!(r, ResourceId::Sea { .. }))
+                    && arena.find(r).is_some_and(|s| arena.has_gpu(s))
+            },
         );
         st.fades_started = done.started;
         st.fades_yielded = done.yielded;

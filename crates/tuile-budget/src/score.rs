@@ -104,7 +104,7 @@ impl WantReason {
         use crate::priority::Urgency;
         match u {
             Urgency::Floor => WantReason::Floor,
-            Urgency::Hole | Urgency::Blocker | Urgency::Drape => WantReason::Present,
+            Urgency::Hole | Urgency::Blocker | Urgency::Drape | Urgency::Sea => WantReason::Present,
             Urgency::Ancestor => WantReason::Ancestor,
             Urgency::Refresh => WantReason::Refresh,
             Urgency::Candidate => match kind {
@@ -398,6 +398,12 @@ pub enum Reason {
     /// A preload leaving the envelope as it tightens (`regulator`, E3):
     /// the present need, or its reserve, needs its room.
     Envelope,
+    /// An optional resource the sweep takes while the device struggles
+    /// (`Budget::sheds_optional`): nothing wants or protects it then.
+    Shed,
+    /// A resource that goes with the one it is derived from: a drape's sea
+    /// with its drape.
+    Dependent,
 }
 
 impl Reason {
@@ -413,6 +419,8 @@ impl Reason {
             Reason::Fit => "fit_target",
             Reason::Recycled => "recycled",
             Reason::Envelope => "envelope",
+            Reason::Shed => "shed",
+            Reason::Dependent => "dependent",
         }
     }
 }
@@ -714,10 +722,10 @@ pub const RELEASE_REASONS: [&str; 3] = ["headroom", "below_floor_value", "make_r
 /// The [`RELEASE_REASONS`] index of `r`; `None` for an epoch's recycling.
 pub fn release_reason(r: Reason) -> Option<usize> {
     match r {
-        Reason::Sweep | Reason::Pressure | Reason::Envelope => Some(0),
+        Reason::Sweep | Reason::Pressure | Reason::Envelope | Reason::Shed => Some(0),
         Reason::BelowFloorValue => Some(1),
         Reason::Admission | Reason::Swap | Reason::Fit => Some(2),
-        Reason::Preload | Reason::Recycled => None,
+        Reason::Preload | Reason::Recycled | Reason::Dependent => None,
     }
 }
 

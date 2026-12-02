@@ -83,6 +83,9 @@ pub enum BudgetEvent {
     /// (`tuile_camera::predict::PredictConfig::digest`), as the consumer
     /// sent it with them.
     Predictor(u64),
+    /// What the host draws of the optional layers changed
+    /// ([`crate::Draws`]).
+    Draws(crate::Draws),
 }
 
 /// One decision step, as the host saw it.
@@ -234,12 +237,19 @@ impl Histogram {
 }
 
 /// The invariants one record allows, as `check` counts them, indexed by
-/// invariant: `[0]` is I1, `[17]` I18.
+/// invariant: `[0]` is I1, `[17]` I18, then the sea's, `[18]` I-S1 to
+/// `[21]` I-S4 ([`IS1`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Violations {
     /// Counts per invariant.
-    pub counts: [u64; 18],
+    pub counts: [u64; 22],
 }
+
+/// The place of I-S1 among the invariants (`Violations::of(IS1)`), I-S2
+/// to I-S4 after it: the procedural sea's
+/// (`docs/explorations/budget-extensible-resource-classes.md`, the design
+/// of lapoule-dev/tuile#419).
+pub const IS1: usize = 19;
 
 impl Violations {
     /// The violations of `In` (1-based).
@@ -317,6 +327,62 @@ pub fn check(s: &StepRecord<'_>, cfg: &BudgetConfig, out: &mut Violations) {
         if !d.evict.is_empty() || !exact || !s.need.blockers.is_empty() {
             out.add(13);
         }
+    }
+    check_seas(s, out);
+}
+
+/// The sea's invariants a record allows: I-S1, no sea worn with a drape
+/// the step evicts; I-S2, none started or worn under a memory signal or on
+/// a hot device, and none started when no tile has water; I-S3, a step that delivers
+/// seas alone makes no room of anything else; I-S4, the level of detail
+/// relaxed with every class the scene needs within its target and
+/// overflow and under its hard limit, while an optional one is over them
+/// (what only an optional class could have raised it for).
+fn check_seas(s: &StepRecord<'_>, out: &mut Violations) {
+    let d = s.decisions;
+    let st = &d.stats;
+    let is_sea = |r: &ResourceId| matches!(r, ResourceId::Sea { .. });
+    let seas_worn = || {
+        d.draw
+            .items
+            .iter()
+            .flat_map(|i| i.drapes.iter().filter_map(|c| c.worn_sea()))
+            .chain(d.draw.under.iter().filter_map(|u| u.worn_sea()))
+    };
+    if !d.evict.is_empty()
+        && seas_worn().any(|sea| sea.sea_drape().is_some_and(|dr| d.evict.contains(&dr)))
+    {
+        out.add(IS1);
+    }
+    let strained = s.pressure != Pressure::Normal || s.thermal >= Thermal::Serious;
+    let water = s.need.entries().any(|(_, _, n)| n.water.is_some());
+    let started = d.start.iter().any(|x| is_sea(&x.resource));
+    if (started && (strained || !water)) || (strained && seas_worn().next().is_some()) {
+        out.add(IS1 + 1);
+    }
+    let seas_only = !d.deliver.is_empty() && d.deliver.iter().all(|(r, _)| is_sea(r));
+    if seas_only
+        && d.scores.iter().any(|e| {
+            e.side == crate::score::Side::Evict
+                && e.reason == crate::score::Reason::Admission
+                && !e.class.is_optional()
+        })
+    {
+        out.add(IS1 + 2);
+    }
+    let fits = |c: Class| {
+        st.protected[c] <= st.target[c].plus(st.overflow[c]) && st.gpu[c] < st.hard_limit[c]
+    };
+    let needed_fit = Class::ALL
+        .iter()
+        .filter(|c| !c.is_optional())
+        .all(|c| fits(*c));
+    let optional_over = Class::ALL
+        .iter()
+        .filter(|c| c.is_optional())
+        .any(|c| !fits(*c));
+    if st.sse_scale_milli > 1_000 && s.thermal < Thermal::Serious && needed_fit && optional_over {
+        out.add(IS1 + 3);
     }
 }
 
@@ -533,7 +599,7 @@ pub struct BudgetSignals {
     /// `batch_fatal_total`.
     pub batch_fatal_total: u64,
     /// `invariant_violations_total{invariant}`, I1 to I18.
-    pub invariant_violations_total: [u64; 18],
+    pub invariant_violations_total: [u64; 22],
     /// The score (`docs/explorations/budget-preload-by-expected-value.md`
     /// §2.3): `param{name}`, the parameters in force.
     pub score_params: crate::score::ScoreParams,
@@ -1263,7 +1329,8 @@ impl BudgetSignals {
                     "load_service_ms_sum",
                 ],
                 "source",
-                Source::labels(),
+                // A derivation's service is not timed (`timings`).
+                [Source::Local.label(), Source::Network.label()],
             ),
             (
                 &t.upload,
@@ -2237,6 +2304,7 @@ impl BudgetObserver for BudgetMeter {
             let c = match r {
                 ResourceId::Mesh(_) => Class::TerrainMesh,
                 ResourceId::Drape { .. } => Class::Drape,
+                ResourceId::Sea { .. } => Class::Sea,
             };
             s.uploads_total[c] += 1;
             s.upload_bytes_total[c] += b.0;
@@ -2248,6 +2316,8 @@ impl BudgetObserver for BudgetMeter {
                 ResourceId::Drape { tile, .. } => {
                     drapes.insert(*tile);
                 }
+                // A sea's upload swaps no mesh and no drape.
+                ResourceId::Sea { .. } => {}
             }
         }
         s.swaps_total[SwapKind::MeshDrape.index()] += meshes.intersection(&drapes).count() as u64;

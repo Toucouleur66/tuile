@@ -107,11 +107,11 @@ pub struct Pool {
 impl Pool {
     /// No pool: every class keeps its own target.
     pub const NONE: Pool = Pool {
-        members: PerClass([false; 4]),
+        members: PerClass([false; 5]),
         target: Bytes::ZERO,
         overflow: Bytes::ZERO,
         hard_limit: Bytes::ZERO,
-        floor_percent: PerClass([0; 4]),
+        floor_percent: PerClass([0; 5]),
     };
 
     /// Whether `c` shares the pool.
@@ -119,6 +119,12 @@ impl Pool {
         self.members[c]
     }
 }
+
+/// The ceiling of the procedural sea's bytes ([`Class::Sea`]) in a viewer,
+/// percent of the ground's figure (82 % of the device): its hard limit, its
+/// target and overflow following by the rule of every other class. A first
+/// proposal, to tune from simulated curves.
+pub const SEA_CEILING_PERCENT: u64 = 20;
 
 /// The imagery crossfade's default duration ([`BudgetConfig::imagery_fade`]).
 pub const IMAGERY_FADE: Micros = Micros::from_millis(250);
@@ -247,9 +253,11 @@ impl BudgetConfig {
     /// the view needs it. Within it terrain keeps between 25 % and 60 % (of
     /// the 82 %), imagery between 40 % and 75 %, 3D Tiles from nothing to
     /// what the ground's floors leave (35 %): the ground's floors hold only
-    /// when it is contested. Overlays keep 3 % of their own. Every other
-    /// number is a first proposal (decision D5), tuned per profile from
-    /// simulated curves.
+    /// when it is contested. The procedural sea shares the pool from
+    /// nothing to [`SEA_CEILING_PERCENT`] of the ground's figure: an
+    /// optional class holds no floor. Overlays keep 3 % of their own. Every
+    /// other number is a first proposal (decision D5), tuned per profile
+    /// from simulated curves.
     pub fn interactive(gpu: Bytes) -> Self {
         let share = |pct: u64| gpu.scaled(pct, 100);
         // What the targets are measured on: the ground's pool of before.
@@ -258,6 +266,7 @@ impl BudgetConfig {
         members[Class::TerrainMesh] = true;
         members[Class::Tiles3dMesh] = true;
         members[Class::Drape] = true;
+        members[Class::Sea] = true;
         let mut floor_percent = PerClass::splat(0u8);
         floor_percent[Class::TerrainMesh] = 25;
         floor_percent[Class::Drape] = 40;
@@ -274,6 +283,7 @@ impl BudgetConfig {
             ground.scaled(35, 100),
             ground.scaled(75, 100),
             share(3),
+            ground.scaled(SEA_CEILING_PERCENT, 100),
         ]);
         BudgetConfig {
             policy: Policy::Interactive,
@@ -282,7 +292,7 @@ impl BudgetConfig {
             hard_limit,
             hard_reserve_percent: 15,
             decoded_target: gpu.scaled(1, 4),
-            max_in_flight: PerClass([16, 16, 16, 4]),
+            max_in_flight: PerClass([16, 16, 16, 4, 4]),
             max_local_reads: 8,
             swap_looks_per_step: 64,
             request_heap: 256,
@@ -328,7 +338,7 @@ impl BudgetConfig {
             hard_limit: PerClass::splat(Bytes::MAX),
             hard_reserve_percent: 0,
             decoded_target: Bytes::MAX,
-            max_in_flight: PerClass([64, 32, 64, 8]),
+            max_in_flight: PerClass([64, 32, 64, 8, 8]),
             max_local_reads: 32,
             swap_looks_per_step: 64,
             request_heap: 4_096,

@@ -19,9 +19,9 @@ use std::collections::BTreeSet;
 
 use super::detmath;
 
-use tuile_budget::cost::{chain_blocks, drape_cost, Cost, TextureFormat};
+use tuile_budget::cost::{chain_blocks, drape_cost, sea_cost, Cost, TextureFormat, SEA_SIDE};
 use tuile_budget::{
-    Bytes, Class, GeoRect, ImageryNeed, Need, NeedSet, ResourceId, TexelFootprint, TileId,
+    Bytes, Class, GeoRect, ImageryNeed, Need, NeedSet, ResourceId, TexelFootprint, TileId, Water,
 };
 
 /// The world's side, metres.
@@ -339,6 +339,26 @@ pub fn square(id: TileId) -> [f64; 4] {
     ]
 }
 
+/// Where the sea meets the plain, west to east: the sea's edge
+/// ([`Region::at`]).
+pub const COAST_X: f64 = 0.45 * SIDE;
+
+/// The water a ground tile's mask shows: open water wholly over the sea, a
+/// shore where it straddles the coast, none over land or for the city.
+pub fn water(id: TileId) -> Option<Water> {
+    if is_city(id) {
+        return None;
+    }
+    let [x0, x1, ..] = square(id);
+    if x1 <= COAST_X {
+        Some(Water::Open)
+    } else if x0 < COAST_X {
+        Some(Water::Shore)
+    } else {
+        None
+    }
+}
+
 /// Its footprint in the budget's radians (the world is the unit square).
 pub fn rect(id: TileId) -> GeoRect {
     let [x0, x1, y0, y1] = square(id);
@@ -403,6 +423,7 @@ pub fn cost_for(r: ResourceId, plan: SimPlan) -> Cost {
                 SimPlan::Gpu => rgba8.compressible(blocks.gpu, chain_blocks(side, side)),
             }
         }
+        ResourceId::Sea { .. } => sea_cost(SEA_SIDE),
     }
 }
 

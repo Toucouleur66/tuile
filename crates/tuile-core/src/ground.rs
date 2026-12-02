@@ -105,6 +105,18 @@ impl WaterMask {
     /// rather than shrinking to nothing.
     pub const SMALLEST_CUT: u32 = 16;
 
+    /// The water the mask shows, as the budget names it: open water for a
+    /// tile of one coverage other than land, a shore for a grid (it has
+    /// both, a grid of one value being collapsed), none for a tile all
+    /// land.
+    pub fn water(&self) -> Option<crate::budget::Water> {
+        match self {
+            Self::Uniform(c) if *c == Self::LAND => None,
+            Self::Uniform(_) => Some(crate::budget::Water::Open),
+            Self::Grid { .. } => Some(crate::budget::Water::Shore),
+        }
+    }
+
     /// A grid of `side × side` coverages, or `None` when `coverage` is not
     /// that many bytes. A grid of one value collapses to that value.
     pub fn grid(side: u32, coverage: impl Into<std::sync::Arc<[u8]>>) -> Option<Self> {

@@ -16,6 +16,7 @@ mod pump;
 mod readback;
 mod renderer;
 mod scene_light;
+mod sea_derive;
 mod sky;
 mod surface;
 mod targets;
@@ -37,14 +38,15 @@ pub use host::{view_proj_from_world, DepthDirection, HostFrame, HostPass, Target
 pub use ops::UploadOps;
 pub use overlay::{OverlayMask, OverlayRenderer, OverlayVertex};
 pub use prepare::{
-    prepare, prepare_drape, Levels, PreparedDrape, PreparedMesh, PreparedTile, Vertex, STITCH_ROWS,
+    prepare, prepare_drape, sea_lacking_of, sea_neighbours, Levels, PreparedDrape, PreparedMesh,
+    PreparedTile, Vertex, STITCH_ROWS,
 };
 pub use pump::{
     ContentPump, Drawn, FrameUploads, PumpTotals, Resolution, STITCH_SLIDE_FRAMES,
     UPLOAD_SHARE_PERMILLE,
 };
 pub use readback::{MappedFrame, Readback, ReadbackRing};
-pub use renderer::{sky_wgsl, LineVertex, SkyLightRead, TileRenderer, ViewUniform};
+pub use renderer::{sky_wgsl, LineVertex, SeaFrame, SkyLightRead, TileRenderer, ViewUniform};
 pub use scene_light::{
     ground_params, ground_view, haze_strength, sky_still, Lighting, SceneLight, GROUND_AMBIENT,
     HAZE_STRENGTH, SKY_RADIANS_PER_SECOND, SKY_STILL_RADIANS, VIEW_REAL, VIEW_UNLIT,

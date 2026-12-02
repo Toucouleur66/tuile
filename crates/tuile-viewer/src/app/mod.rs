@@ -245,6 +245,7 @@ struct Active {
 /// | levels | never black: each tile coloured by the imagery level it wears |
 /// | lag | never black: each tile coloured by how far under the level it asked for it wears |
 /// | cap | never black: each tile coloured by the levels its terrain's level denies its imagery |
+/// | sea | the tile's sea texture as it is: grey = land, blue by depth, red = water the imagery gave no colour |
 ///
 /// So: black in *normal* that turns to picture in *unlit* is a lighting or
 /// atmosphere fault. Black that survives *unlit* and shows magenta in
@@ -270,7 +271,7 @@ struct Active {
 /// mesh drawn in another's place (held, standing in) is hatched. The log
 /// line gives the same numbers: how many meshes wear each level, how many
 /// wear less than they asked for, how many the terrain caps.
-pub(crate) const DIAGNOSTICS: [(&str, &str); 7] = [
+pub(crate) const DIAGNOSTICS: [(&str, &str); 8] = [
     ("normal", "the real picture"),
     ("unlit", "imagery only; sun and air off"),
     (
@@ -290,6 +291,10 @@ pub(crate) const DIAGNOSTICS: [(&str, &str); 7] = [
         "cap",
         "levels the terrain's level denies the imagery: green none, yellow 1, orange 2, red 3+",
     ),
+    (
+        "sea",
+        "the sea texture: grey = land, cyan shallow to blue deep, red = water without a colour",
+    ),
 ];
 
 pub struct App {
@@ -300,6 +305,8 @@ pub struct App {
     /// its clock running from the wall's — the instant each frame is lit
     /// for — its lights, its air and its look.
     atmosphere: tuile_wgpu::Atmosphere,
+    /// The sea a host states ([`crate::HostFrame::sea`]).
+    sea: Option<tuile_sea::SeaField>,
     /// The rate the clock ran at before it was paused: what `P` runs it at
     /// again.
     resume_rate: f64,
@@ -545,6 +552,7 @@ impl App {
             instant: atmosphere.instant(wall),
             sun: tuile_atmosphere::Sun::at_unix_seconds(atmosphere.instant(wall)),
             atmosphere,
+            sea: None,
             air: config.air.viewer,
             active: None,
             session: None,
@@ -617,6 +625,8 @@ impl App {
                 last_seconds: 0.0,
                 frames_at_last_log: 0,
                 last_heading: None,
+                last_camera: None,
+                last_stated: None,
             },
             watch: pacing::Watch {
                 had_holes: false,

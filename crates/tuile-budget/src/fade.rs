@@ -78,8 +78,8 @@ impl Stack {
 pub(crate) struct Fades {
     /// By mesh, then layer.
     stacks: BTreeMap<(ResourceId, LayerId), Stack>,
-    /// The drapes under a top, and how many stacks hold each: kept from
-    /// eviction while in one.
+    /// The drapes under a top, and the seas worn with them, and how many
+    /// stacks hold each: kept from eviction while in one.
     held: BTreeMap<ResourceId, u32>,
     /// The drapes drawn meshes wore that this step's items replace, for
     /// the same layer: where a fade may start.
@@ -118,11 +118,13 @@ impl Fades {
     }
 
     /// The step: `worn(mesh)` is what each mesh now wears (none for a mesh
-    /// not drawn), `drawable(r)` whether a drape is on the GPU. A changed
+    /// not drawn), `drawable(r)` whether a drape (or its sea) is on the
+    /// GPU and may be drawn. A changed
     /// mesh whose worn drape of a layer differs from the one it wore starts
     /// a fade, or puts the new drape on top of the stack it has, unless the
     /// step is `pressed`; every stack then drops what has been covered for
-    /// `hold`, or everything when `pressed`, and what is no longer drawable.
+    /// `hold`, or everything when `pressed`, and what is no longer drawable;
+    /// a sea under a top no longer drawable stops being worn.
     pub fn step<'a, W, I>(
         &mut self,
         now: Micros,
@@ -164,6 +166,7 @@ impl Fades {
                     resource: old.resource,
                     level: old.level,
                     uv: old.uv,
+                    sea: old.sea,
                 },
                 since: Micros::ZERO,
             };
@@ -210,12 +213,19 @@ impl Fades {
             }
             st.expire(now, hold);
             st.under.retain(|e| drawable(e.drape.resource));
+            // A sea under a fade stays worn while it is drawable.
+            for e in &mut st.under {
+                e.drape.sea &= e.drape.worn_sea().is_some_and(&drawable);
+            }
             !st.under.is_empty()
         });
         self.held.clear();
         for st in self.stacks.values() {
             for e in &st.under {
                 *self.held.entry(e.drape.resource).or_insert(0) += 1;
+                if let Some(sea) = e.drape.worn_sea() {
+                    *self.held.entry(sea).or_insert(0) += 1;
+                }
             }
         }
         out
@@ -269,6 +279,7 @@ mod tests {
             need: level,
             capped: 0,
             uv: UvTransform::IDENTITY,
+            sea: false,
         }
     }
 

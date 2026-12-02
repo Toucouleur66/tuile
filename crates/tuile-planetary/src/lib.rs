@@ -2223,6 +2223,8 @@ impl<T: TerrainSource + 'static, I: ImageryProvider + 'static> TileLoader
                     }
                 }
             }
+            // A sea is derived on the GPU: no store holds one.
+            ResourceId::Sea { .. } => false,
         };
         if held {
             Presence::Stored

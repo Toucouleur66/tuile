@@ -32,6 +32,9 @@ const RESOLVE_ROW: u32 = 1024u;
 @group(1) @binding(2) var<storage, read> uvs: array<f32>;
 @group(1) @binding(3) var<storage, read> indices: array<u32>;
 @group(1) @binding(4) var albedo: texture_2d<f32>;
+// The tile's sea texture (`tuile_sea::derive_wgsl`): the water colour the
+// imagery has, display bytes, and the depth ladder in alpha, 0 land.
+@group(1) @binding(5) var sea_tex: texture_2d<f32>;
 
 struct Slot { slot: u32 }
 @group(2) @binding(0) var<uniform> current: Slot;
@@ -102,6 +105,28 @@ fn meant_ground(p: vec3f, a: vec3f, e1: vec3f, e2: vec3f, held: vec2f, centre: v
     return p + normalize(q + w) * sag;
 }
 
+// The sea where the tile's sea texture says the ground is water: its
+// surface, by `tuile_sea`'s one implementation — the viewer's `sea_here`,
+// from an eye at the origin. `world` is the point eye-relative, `albedo`
+// the imagery there, `sun` towards the sun, `fp` the metres a pixel
+// covers. Returns the sea's colour as a reflectance, and its share of the
+// pixel — 0 wherever there is no sea to draw.
+fn sea_here(uv: vec2f, world: vec3f, albedo: vec3f, sun: vec3f, fp: f32) -> vec4f {
+    let texel = textureSampleLevel(sea_tex, samp, uv, 0.0);
+    let depth = sea_depth_of(texel.a);
+    if (sea.anchor.w == 0.0 || depth <= 0.0) { return vec4f(0.0); }
+    let p = sea_enu(world - sea.anchor.xyz);
+    let surface = sea_surface(p, depth, fp);
+    let v = sea_to_enu(normalize(-world));
+    let s = sea_to_enu(normalize(sun));
+    let sun_col = sea_sun_colour(s.z);
+    let reflection = sea_reflection(surface, v);
+    let sky_r = sea_flat_sky(reflection.xyz, s, sun_col);
+    let has_local = step(1.0 / 255.0, max(texel.r, max(texel.g, texel.b)));
+    let local = sea_srgb_to_linear(texel.rgb);
+    return sea_compose(p, depth, fp, surface, local, has_local, v, s, sun_col, sky_r, reflection.w, reflection.xyz);
+}
+
 @compute @workgroup_size(RESOLVE_GROUP)
 fn resolve(@builtin(global_invocation_id) id: vec3u) {
     let slot = current.slot;
@@ -162,6 +187,21 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             third / length(vec2f(bx.x + bx.y, by.x + by.y)),
         );
         base = mix(vec3f(0.02, 0.02, 0.05), vec3f(0.55), smoothstep(0.6, 1.6, near));
+    }
+    // The sea, as a reflectance in the imagery's place where the tile's
+    // sea texture says water and the frame states a sea: lit, shadowed
+    // and seen through the air as the ground is (the viewer's own way
+    // under its physical atmosphere).
+    if ((tile.flags & (HAS_UVS | HAS_SEA)) == (HAS_UVS | HAS_SEA) && sea.anchor.w != 0.0) {
+        let uv = lerp3(b, uv_at(i0), uv_at(i1), uv_at(i2));
+        let hit = a + b.x * e1 + b.y * e2;
+        let bx = bary(ray(px + vec2f(1.0, 0.0)), a, e1, e2) - b;
+        let by = bary(ray(px + vec2f(0.0, 1.0)), a, e1, e2) - b;
+        let fp = max(length(bx.x * e1 + bx.y * e2), length(by.x * e1 + by.y * e2));
+        let water = sea_here(uv, hit, base, frame.to_sun.xyz, fp);
+        // The surface's colour is composed for the display; the ground's
+        // light and the picture's exposure are applied to linear light.
+        base = mix(base, sea_srgb_to_linear(water.rgb), water.a);
     }
     let cos = max(dot(normal, frame.to_sun.xyz), 0.0);
     // The sky's light on this facing: the look's dome, and under a physical

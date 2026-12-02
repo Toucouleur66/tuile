@@ -25,15 +25,15 @@ use std::sync::Arc;
 
 use glam::{DVec2, DVec3, Mat4};
 use tuile_core::budget::{
-    Bytes, Class, DrapeChoice, DrawItem, DrawSet, Generation, LayerId, PerClass, Pressure,
-    ResourceId, Role, SwapGroup, Thermal, Underlay, UploadPlan, UvTransform,
+    Bytes, Class, DrapeChoice, DrawItem, DrawSet, Draws, Generation, LayerId, PerClass, Pressure,
+    ResourceId, Role, SwapGroup, Thermal, Underlay, UploadPlan, UvTransform, Water,
 };
 use tuile_core::content::{
     DecodedMesh, DecodedTexture, DecodedTileContent, DrapeContent, MaterialDesc,
 };
 use tuile_core::ground::WaterMask;
 use tuile_core::protocol::{
-    AheadView, Ancestry, ClientMessage, Priming, Reach, ResourceContent, ServerMessage,
+    AheadView, Ancestry, ClientMessage, Priming, Reach, ResourceContent, SeaOrder, ServerMessage,
 };
 use tuile_core::raster::{ImageryCoord, ImageryLayer};
 use tuile_core::source::TileId;
@@ -165,6 +165,10 @@ pub fn encode_client(message: &ClientMessage) -> Vec<u8> {
             w.resource(resource);
             w.u64(gen.0);
             w.u64(*bytes);
+        }
+        ClientMessage::Draws(draws) => {
+            w.u8(12);
+            w.u8(u8::from(draws.sea));
         }
     }
     w.0
@@ -344,6 +348,7 @@ pub fn decode_client(bytes: &[u8]) -> Result<ClientMessage, WireError> {
             gen: Generation(r.u64()?),
             bytes: r.u64()?,
         },
+        12 => ClientMessage::Draws(Draws::NONE.with_sea(r.flag()?)),
         tag => {
             return Err(WireError::Tag {
                 what: "a client message",
@@ -418,6 +423,7 @@ pub fn encode_server(message: &ServerMessage) -> Vec<u8> {
                 Class::Tiles3dMesh => 1,
                 Class::Drape => 2,
                 Class::Overlay => 3,
+                Class::Sea => 4,
             });
             w.ancestry(ancestry);
             match content {
@@ -428,6 +434,14 @@ pub fn encode_server(message: &ServerMessage) -> Vec<u8> {
                 ResourceContent::Drape(drape) => {
                     w.u8(1);
                     w.drape(drape);
+                }
+                ResourceContent::Sea(order) => {
+                    w.u8(2);
+                    w.u8(match order.water {
+                        Water::Open => 0,
+                        Water::Shore => 1,
+                    });
+                    w.u32(order.side);
                 }
             }
         }
@@ -509,6 +523,7 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
                 Bytes(r.u64()?),
                 Bytes(r.u64()?),
                 Bytes(r.u64()?),
+                Bytes(r.u64()?),
             ]);
             ServerMessage::Select {
                 draw: DrawSet { items, under, fade },
@@ -536,6 +551,7 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
                 1 => Class::Tiles3dMesh,
                 2 => Class::Drape,
                 3 => Class::Overlay,
+                4 => Class::Sea,
                 tag => {
                     return Err(WireError::Tag {
                         what: "a class",
@@ -547,6 +563,19 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
             let content = match r.u8()? {
                 0 => ResourceContent::Mesh(Arc::new(r.decoded()?)),
                 1 => ResourceContent::Drape(Arc::new(r.drape()?)),
+                2 => ResourceContent::Sea(SeaOrder {
+                    water: match r.u8()? {
+                        0 => Water::Open,
+                        1 => Water::Shore,
+                        tag => {
+                            return Err(WireError::Tag {
+                                what: "a water",
+                                tag,
+                            })
+                        }
+                    },
+                    side: r.u32()?,
+                }),
                 tag => {
                     return Err(WireError::Tag {
                         what: "a resource content",
@@ -705,6 +734,12 @@ impl Writer {
                 self.u32(u32::from(layer.0));
                 self.u32(*level);
             }
+            ResourceId::Sea { tile, layer, level } => {
+                self.u8(2);
+                self.u64(tile.0);
+                self.u32(u32::from(layer.0));
+                self.u32(*level);
+            }
         }
     }
     fn resources(&mut self, rs: &[ResourceId]) {
@@ -734,6 +769,7 @@ impl Writer {
             need,
             capped,
             uv,
+            sea,
         } in drapes
         {
             self.resource(resource);
@@ -744,6 +780,7 @@ impl Writer {
             for v in uv.scale.iter().chain(&uv.offset) {
                 self.f64(*v);
             }
+            self.u8(u8::from(*sea));
         }
         self.tiles(serves);
     }
@@ -754,6 +791,7 @@ impl Writer {
             resource,
             level,
             uv,
+            sea,
         } = u;
         self.resource(mesh);
         self.u32(u32::from(layer.0));
@@ -762,6 +800,7 @@ impl Writer {
         for v in uv.scale.iter().chain(&uv.offset) {
             self.f64(*v);
         }
+        self.u8(u8::from(*sea));
     }
     fn layer(&mut self, layer: &ImageryLayer) {
         let ImageryLayer {
@@ -1085,6 +1124,11 @@ impl<'a> Reader<'a> {
                 layer: self.layer_id()?,
                 level: self.u32()?,
             }),
+            2 => Ok(ResourceId::Sea {
+                tile: TileId(self.u64()?),
+                layer: self.layer_id()?,
+                level: self.u32()?,
+            }),
             tag => Err(WireError::Tag {
                 what: "a resource",
                 tag,
@@ -1125,6 +1169,7 @@ impl<'a> Reader<'a> {
                     scale: [self.f64()?, self.f64()?],
                     offset: [self.f64()?, self.f64()?],
                 },
+                sea: self.flag()?,
             });
         }
         Ok(DrawItem {
@@ -1144,6 +1189,7 @@ impl<'a> Reader<'a> {
                 scale: [self.f64()?, self.f64()?],
                 offset: [self.f64()?, self.f64()?],
             },
+            sea: self.flag()?,
         })
     }
     fn layer(&mut self) -> Result<ImageryLayer, WireError> {
@@ -1581,6 +1627,77 @@ mod tests {
         }
     }
 
+    /// Every class crosses as itself, the sea's tag (4) with the others'.
+    #[test]
+    fn every_class_crosses() {
+        for c in Class::ALL {
+            let back = round_trip(&ServerMessage::Content {
+                resource: ResourceId::drape(TileId(42), LayerId(0), 3),
+                gen: Generation(1),
+                class: c,
+                ancestry: Ancestry {
+                    level: 3,
+                    parent: None,
+                    covers: false,
+                },
+                content: ResourceContent::Drape(Arc::new(drape_content())),
+            });
+            let ServerMessage::Content { class, .. } = back else {
+                panic!("not a content: {back:?}");
+            };
+            assert_eq!(class, c);
+        }
+    }
+
+    /// An order to derive a sea crosses whole (content tag 2): the water
+    /// under it and its side, with its resource and class.
+    #[test]
+    fn a_sea_order_crosses_whole() {
+        let sea = ResourceId::sea_of(ResourceId::drape(TileId(42), LayerId(0), 12)).unwrap();
+        for water in [Water::Open, Water::Shore] {
+            let order = SeaOrder { water, side: 512 };
+            let back = round_trip(&ServerMessage::Content {
+                resource: sea,
+                gen: Generation(4),
+                class: Class::Sea,
+                ancestry: Ancestry {
+                    level: 7,
+                    parent: None,
+                    covers: false,
+                },
+                content: ResourceContent::Sea(order),
+            });
+            let ServerMessage::Content {
+                resource,
+                class,
+                content: ResourceContent::Sea(o),
+                ..
+            } = back
+            else {
+                panic!("not a sea's order: {back:?}");
+            };
+            assert_eq!((resource, class, o), (sea, Class::Sea, order));
+        }
+    }
+
+    /// A sea crosses as itself (resource tag 2), never as its drape.
+    #[test]
+    fn a_sea_crosses_apart_from_its_drape() {
+        let drape = ResourceId::drape(TileId(42), LayerId(3).substitute(), 11);
+        let sea = ResourceId::sea_of(drape).expect("a drape's sea");
+        let ServerMessage::Evict { resources } = round_trip(&ServerMessage::Evict {
+            resources: vec![drape, sea],
+        }) else {
+            panic!("not an eviction");
+        };
+        assert_eq!(resources, [drape, sea]);
+        let bytes = encode_server(&ServerMessage::Evict {
+            resources: vec![sea],
+        });
+        // The message's tag, the count, then the resource's tag.
+        assert_eq!(bytes[1 + 4], 2, "a sea's tag");
+    }
+
     /// The draw set crosses as the budget decided it — roles, worn drapes
     /// and their uv transforms bit for bit, what each item serves — with the
     /// upload plan, the ancestry, the hard limits and the frame's signals.
@@ -1612,6 +1729,8 @@ mod tests {
                             scale: [0.5, 0.25],
                             offset: [0.5, 1.0 / 3.0],
                         },
+                        // Its sea worn with it crosses as such.
+                        sea: true,
                     }]
                     .into_iter()
                     .collect(),
@@ -1639,6 +1758,7 @@ mod tests {
                     scale: [0.25, 0.5],
                     offset: [0.75, 1.0 / 7.0],
                 },
+                sea: true,
             }],
             fade: tuile_core::budget::Micros(250_000),
         };
@@ -1650,7 +1770,7 @@ mod tests {
                 members: vec![drape, ResourceId::Mesh(TileId(5))],
             }],
         };
-        let hard_limit = PerClass([Bytes(1), Bytes(2), Bytes(3), Bytes::MAX]);
+        let hard_limit = PerClass([Bytes(1), Bytes(2), Bytes(3), Bytes::MAX, Bytes(5)]);
         let message = ServerMessage::Select {
             draw: draw.clone(),
             plan: plan.clone(),
@@ -1702,6 +1822,11 @@ mod tests {
         let resources = vec![
             ResourceId::Mesh(TileId(1)),
             ResourceId::drape(TileId(u64::MAX), LayerId(u16::MAX), u32::MAX),
+            ResourceId::Sea {
+                tile: TileId(u64::MAX),
+                layer: LayerId(u16::MAX),
+                level: u32::MAX,
+            },
         ];
         assert!(matches!(
             round_trip(&ServerMessage::Evict { resources: resources.clone() }),
@@ -1891,6 +2016,9 @@ mod tests {
                 gen: Generation(7),
                 bytes: 87_408,
             },
+            // The sea drawn, then not (client tag 12).
+            ClientMessage::Draws(Draws::NONE.with_sea(true)),
+            ClientMessage::Draws(Draws::NONE),
         ];
         messages.extend(
             [

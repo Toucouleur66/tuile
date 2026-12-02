@@ -180,7 +180,7 @@ const GPU: u16 = 1 << 4;
 /// A load in flight: `load` holds it.
 const LOADING: u16 = 1 << 5;
 /// The load in flight reads a local store (`Source::Local`); else the
-/// network.
+/// network, or a derivation as its payload says.
 const LOCAL: u16 = 1 << 6;
 /// Needed at one of the two most recent times: listed in that time's group,
 /// not filed in the eviction index.
@@ -266,15 +266,35 @@ pub(super) enum Advance {
 
 /// The release order, the low end of the decider's one value
 /// (`docs/explorations/budget-eviction-prefetch-spec.md` §3.1, §8): the
-/// band first — the fine before the coarse, whatever the value (law 2) —
-/// packed in the top bits of the value; then the value, lowest first; then
-/// finer, then farther; the resource last, so the order is total.
+/// band first — an optional class's before the fine, the fine before the
+/// coarse, whatever the value (law 2) — packed in the top bits of the
+/// value; then the value, lowest first; then finer, then farther; the
+/// resource last, so the order is total.
 pub(super) type EvictKey = (u64, Reverse<u32>, Reverse<u32>, ResourceId);
 
 /// The band's place in [`EvictKey`]'s first field: its top two bits.
 const BAND_SHIFT: u32 = 62;
 /// The value's bits under the band's.
 const VALUE_MASK: u64 = (1 << BAND_SHIFT) - 1;
+
+// The bands, released first to last. The three of the ground keep their
+// order among themselves, so their release order is the one it was.
+/// An optional class's ([`Class::is_optional`]): the scene is whole
+/// without it, so it goes first, whatever its value.
+const BAND_OPTIONAL: u64 = 0;
+/// Finer than [`super::spec::Params::coarse_through`].
+const BAND_FINE: u64 = 1;
+/// Up to `coarse_through`, above the floor.
+const BAND_COARSE: u64 = 2;
+/// The pinned floor.
+const BAND_FLOOR: u64 = 3;
+// In order, and in the band's two bits.
+const _: () = assert!(
+    BAND_OPTIONAL < BAND_FINE
+        && BAND_FINE < BAND_COARSE
+        && BAND_COARSE < BAND_FLOOR
+        && BAND_FLOOR < 1 << (64 - BAND_SHIFT)
+);
 
 /// The copies a resource outside transit holds, as the eviction index files
 /// it.
@@ -424,12 +444,15 @@ struct CostExtra {
     compress_blocks: u64,
 }
 
-/// A load's payload; its source is a flag.
+/// A load's payload; its source is a flag, or its `derived`.
 #[derive(Clone, Copy, Debug, Default)]
 struct LoadPayload {
     gen: Generation,
     started: Micros,
     epoch: u64,
+    /// A derivation (`Source::Derived`): neither a store's read, which the
+    /// slot's flags tell, nor the network.
+    derived: bool,
 }
 
 /// What a slot keeps that no full scan reads.
@@ -1359,12 +1382,14 @@ impl Arena {
         let v = &self.valuation;
         let class = self.class(s);
         let at = level_index(o.level());
-        let band: u64 = if self.is_floor(s) {
-            2
+        let band: u64 = if class.is_optional() {
+            BAND_OPTIONAL
+        } else if self.is_floor(s) {
+            BAND_FLOOR
         } else if v.coarse(o.level()) {
-            1
+            BAND_COARSE
         } else {
-            0
+            BAND_FINE
         };
         let held = self.held(s).map(|h| {
             let bytes = match h {
@@ -2202,7 +2227,7 @@ impl Arena {
 
     /// The content key the GPU copy of `s` is counted under.
     fn epoch_key(&self, s: Slot, epoch: u64) -> (Class, Option<LayerId>, u64) {
-        (self.class(s), self.id(s).layer(), epoch)
+        (self.class(s), self.id(s).epoch_layer(), epoch)
     }
 
     /// A GPU copy of epoch `epoch` came (`+1`) or went (`-1`).
@@ -2307,6 +2332,8 @@ impl Arena {
             gen: l.gen,
             source: if self.has(s, LOCAL) {
                 Source::Local
+            } else if l.derived {
+                Source::Derived
             } else {
                 Source::Network
             },
@@ -2338,6 +2365,7 @@ impl Arena {
                         gen,
                         started,
                         epoch,
+                        derived: source == Source::Derived,
                     },
                 );
                 self.set(s, LOADING, true);
@@ -2786,6 +2814,54 @@ mod tests {
             filed(&a, Class::TerrainMesh, &Held::GPU[..]),
             vec![mesh(2), mesh(3), mesh(4), mesh(1)]
         );
+    }
+
+    /// The bands, released first to last: an optional class's, whatever
+    /// its level, then the fine, the coarse and the floor, in the order the
+    /// three of the ground always had.
+    #[test]
+    fn an_optional_class_is_released_before_every_band_of_the_ground() {
+        use crate::spec::Specification;
+        use crate::value::Valuation;
+        let mut a = Arena::new(Some(1));
+        let mut spec = Specification::interactive();
+        spec.params.coarse_through = 5;
+        a.set_valuation(Valuation::of(&spec, Some(1)));
+        let mut l = Ledger::default();
+        let g = Gpu {
+            gen: Generation(1),
+            bytes: Bytes(256 << 10),
+            epoch: 0,
+        };
+        a.advance(Micros(10), &[]);
+        let mut at = |a: &mut Arena, r, class, level| {
+            let s = a.find_or_insert(r, class, level, Micros(10));
+            a.put_gpu(s, &mut l, g);
+            s
+        };
+        let floor = at(&mut a, mesh(1), Class::TerrainMesh, 1);
+        let coarse = at(&mut a, mesh(2), Class::TerrainMesh, 4);
+        let fine = at(&mut a, mesh(3), Class::TerrainMesh, 9);
+        // Optional at the floor's level, at a coarse one and at a fine one:
+        // its band is its class's, not its level's.
+        let optional: Vec<Slot> = [1, 4, 9]
+            .into_iter()
+            .map(|level| {
+                let r = ResourceId::drape(TileId(9), crate::LayerId(0), level);
+                at(&mut a, r, Class::Sea, level)
+            })
+            .collect();
+        let band = |s| a.evict_key(s).0 >> BAND_SHIFT;
+        assert_eq!(
+            [band(fine), band(coarse), band(floor)],
+            [BAND_FINE, BAND_COARSE, BAND_FLOOR]
+        );
+        for &o in &optional {
+            assert_eq!(band(o), BAND_OPTIONAL);
+            assert!(a.evict_key(o) < a.evict_key(fine));
+        }
+        assert!(a.evict_key(fine) < a.evict_key(coarse));
+        assert!(a.evict_key(coarse) < a.evict_key(floor));
     }
 
     #[test]

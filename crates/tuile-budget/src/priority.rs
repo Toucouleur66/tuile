@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 
 use super::need::Need;
 use super::tier::Tier;
-use super::types::{LayerId, Micros, ResourceId, TileId};
+use super::types::{Micros, ResourceId, TileId};
 
 /// The urgency tiers, most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -31,6 +31,11 @@ pub enum Urgency {
     Blocker,
     /// The drape a drawn tile needs, when the one it wears is not it.
     Drape,
+    /// The sea of a drape a drawn tile wears or stands in with
+    /// ([`Class::Sea`](crate::Class::Sea)): optional, so after the present
+    /// need's other loads and with anticipation, never taking another's
+    /// place.
+    Sea,
     /// A candidate of a pose beyond the present one: what a prediction,
     /// an exact path or the reachable floor wants and the present view
     /// does not list.
@@ -176,7 +181,9 @@ impl Precedence {
             Urgency::Hole => Precedence::Coverage,
             Urgency::Blocker => Precedence::Swap,
             Urgency::Drape => Precedence::Value,
-            Urgency::Candidate | Urgency::Ancestor | Urgency::Refresh => Precedence::Anticipation,
+            Urgency::Sea | Urgency::Candidate | Urgency::Ancestor | Urgency::Refresh => {
+                Precedence::Anticipation
+            }
         }
     }
 }
@@ -213,10 +220,6 @@ impl PriorityKey {
         score: Reverse(i64::MIN),
         urgency: Urgency::Refresh,
         tier: Tier::Remote,
-        resource: ResourceId::Drape {
-            tile: TileId(u64::MAX),
-            layer: LayerId(u16::MAX),
-            level: u32::MAX,
-        },
+        resource: ResourceId::last_of(TileId(u64::MAX)),
     };
 }

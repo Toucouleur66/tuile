@@ -366,7 +366,55 @@ impl Budget {
                 out.decoded.push(r);
             }
         }
+        self.release_dependents(&mut out);
         out
+    }
+
+    pub(crate) fn release_class_impl(&mut self, class: Class) -> crate::Released {
+        let a = &self.arena;
+        let mut slots: Vec<(ResourceId, Slot)> = a
+            .iter()
+            .filter(|&s| a.class(s) == class && (a.has_gpu(s) || a.has_cpu(s)) && !a.has_transit(s))
+            .map(|s| (a.id(s), s))
+            .collect();
+        // By resource: the order the consumer is told in.
+        slots.sort_unstable();
+        let mut out = crate::Released::default();
+        for (r, s) in slots {
+            if self.arena.take_gpu(s, &mut self.ledger).is_some() {
+                out.gpu.push(r);
+            }
+            if self.arena.take_cpu(s, &mut self.ledger).is_some() {
+                out.decoded.push(r);
+            }
+        }
+        self.release_dependents(&mut out);
+        out
+    }
+
+    /// The seas of the drapes `out` lets go of, let go of with them: no sea
+    /// is held without its drape (I-S1). One in transit lands to be evicted
+    /// at the next step (`evict_dependents`).
+    fn release_dependents(&mut self, out: &mut crate::Released) {
+        let seas: Vec<ResourceId> = out
+            .gpu
+            .iter()
+            .filter_map(|r| ResourceId::sea_of(*r))
+            .collect();
+        for sea in seas {
+            let Some(s) = self.arena.find(sea) else {
+                continue;
+            };
+            if self.arena.has_transit(s) {
+                continue;
+            }
+            if self.arena.take_gpu(s, &mut self.ledger).is_some() {
+                out.gpu.push(sea);
+            }
+            if self.arena.take_cpu(s, &mut self.ledger).is_some() {
+                out.decoded.push(sea);
+            }
+        }
     }
 
     pub(crate) fn release_source_impl(&mut self, tag: u8) -> crate::Released {
@@ -393,6 +441,7 @@ impl Budget {
                 out.decoded.push(r);
             }
         }
+        self.release_dependents(&mut out);
         out
     }
 }

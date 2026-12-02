@@ -46,6 +46,8 @@ crate::labelled::labelled! {
         Pressure => "pressure",
         /// Room made for a delivery (admission preempts lower-value residents).
         Admission => "admission",
+        /// Gone with the resource it is derived from (a drape's sea).
+        Dependent => "dependent",
     }
 }
 
@@ -595,7 +597,10 @@ impl BudgetStats {
         for (_, n) in self.in_flight.iter() {
             put(u64::from(n));
         }
-        for (_, [a, b]) in self.starts.iter().chain(self.failures.iter()) {
+        for (_, n) in self.starts.iter() {
+            n.into_iter().for_each(|x| put(u64::from(x)));
+        }
+        for (_, [a, b]) in self.failures.iter() {
             put(u64::from(a));
             put(u64::from(b));
         }

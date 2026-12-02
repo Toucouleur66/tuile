@@ -94,6 +94,11 @@ impl PartialOrd for ByTile {
     }
 }
 
+/// What wearing `c` draws: its drape, and its sea when worn with it.
+fn worn_by(c: &DrapeChoice) -> impl Iterator<Item = ResourceId> {
+    std::iter::once(c.resource).chain(c.worn_sea())
+}
+
 /// A batch of changes to a sorted map: a value to set, or `None` to remove.
 type Changes<K, V> = Vec<(K, Option<V>)>;
 
@@ -309,6 +314,8 @@ pub(super) enum Read {
     Missed,
     /// The decoded tier: a delivery, waiting for a place on the GPU.
     Decoded,
+    /// A derivation, under its class's slots: no store, no origin.
+    Derived,
 }
 
 /// Where work ahead is kept: its lane and its turn there, and the class
@@ -343,6 +350,9 @@ pub(super) struct Downstream {
     /// the presence index's generation when the levels asked it.
     scale: u32,
     pressure: Pressure,
+    /// Whether the optional classes were shed when the wants were read
+    /// (`Budget::sheds_optional`).
+    shedding: bool,
     /// Tiles whose wants read the pressure (`Budget::tile_wants`), sorted:
     /// the only ones a change of pressure to or from `Normal` reads again.
     /// A vector, not the sorted blocks, and its room given back when it is
@@ -676,7 +686,7 @@ impl Taken {
 /// one range.
 fn of_tile<V>(m: &SortedMap<ByTile, V>, t: TileId) -> impl Iterator<Item = (ResourceId, &V)> {
     let lo = ByTile(ResourceId::Mesh(t));
-    let hi = ByTile(ResourceId::drape(t, LayerId(u16::MAX), u32::MAX));
+    let hi = ByTile(ResourceId::last_of(t));
     m.range(lo..=hi).map(|(k, v)| (k.0, v))
 }
 
@@ -693,11 +703,7 @@ fn sel_entries(
         Some(_) => out.extend(
             rows.range(
                 (t, ResourceId::Mesh(TileId(0)), Role::Exact)
-                    ..=(
-                        t,
-                        ResourceId::drape(TileId(u64::MAX), LayerId(u16::MAX), u32::MAX),
-                        Role::Fallback,
-                    ),
+                    ..=(t, ResourceId::last_of(TileId(u64::MAX)), Role::Fallback),
             )
             .map(|((_, m, r), _)| (*m, *r)),
         ),
@@ -820,6 +826,12 @@ impl Downstream {
     /// Every unit is read again at the next step.
     pub fn everything_again(&mut self) {
         self.again = true;
+    }
+
+    /// Whether the optional classes were shed when the wants were last
+    /// read.
+    pub fn shedding(&self) -> bool {
+        self.shedding
     }
 
     /// Files what its maps spent keeping their order since the last call.
@@ -1231,7 +1243,10 @@ impl Budget {
                 .iter()
                 .map(|r| match r {
                     ResourceId::Mesh(t) => (*t, MESH),
-                    ResourceId::Drape { tile, .. } => (*tile, DRAPES),
+                    // A sea is worn with its tile's drapes.
+                    ResourceId::Drape { tile, .. } | ResourceId::Sea { tile, .. } => {
+                        (*tile, DRAPES)
+                    }
                 })
                 .chain(next.iter().map(|t| (*t, WORN)))
                 .chain(named.iter().filter(|x| x.moved()).map(|x| (x.tile, PLACE)));
@@ -1295,7 +1310,8 @@ impl Budget {
         self.items_pass(tiles, full, floor_in, &mut l);
         let pressure_moved =
             (self.down.pressure == Pressure::Normal) != (self.pressure == Pressure::Normal);
-        self.wants_pass(tiles, full, pressure_moved, &mut l);
+        let shed_moved = self.down.shedding != self.shedding;
+        self.wants_pass(tiles, full, pressure_moved, shed_moved, &mut l);
         self.refresh_pass(full, &mut l);
         #[cfg(debug_assertions)]
         self.check_wants(tiles);
@@ -1303,6 +1319,7 @@ impl Budget {
         self.down.stats(floor_in, self.short_sums, st);
         self.down.scale = self.scale;
         self.down.pressure = self.pressure;
+        self.down.shedding = self.shedding;
         self.down.oracle = oracle;
         self.down.ready = true;
         self.down.again = false;
@@ -1840,11 +1857,11 @@ impl Budget {
         l.wants_dirty.push(m.tile());
         if let Some(o) = old {
             d.sums.item(o, false);
-            l.worn.extend(o.drapes().map(|x| (x.resource, -1)));
+            l.worn.extend(o.drapes().flat_map(worn_by).map(|r| (r, -1)));
         }
         if let Some(n) = &new {
             d.sums.item(n, true);
-            l.worn.extend(n.drapes().map(|x| (x.resource, 1)));
+            l.worn.extend(n.drapes().flat_map(worn_by).map(|r| (r, 1)));
         }
         let held = |i: Option<&Item>| i.is_some_and(|i| i.role != Role::Fallback);
         if held(old) != held(new.as_ref()) {
@@ -1894,13 +1911,15 @@ impl Budget {
 
     /// The wants of the tiles whose need, levels, mesh or mesh's item
     /// changed (every tile's when `all`, those that read the pressure when
-    /// `pressure` moved to or from `Normal`); the resources whose want
+    /// `pressure` moved to or from `Normal`, those with water when the
+    /// optional classes' shedding `shed` moved); the resources whose want
     /// changed, into `l.wants`.
     fn wants_pass(
         &mut self,
         tiles: &SortedMap<TileId, TileNeed>,
         all: bool,
         pressure: bool,
+        shed: bool,
         l: &mut StepLists,
     ) {
         l.wants.clear();
@@ -1926,8 +1945,21 @@ impl Budget {
         if all {
             add(&mut dirty, tiles.keys().copied());
             add(&mut dirty, self.down.wants.keys().map(|r| r.0.tile()));
-        } else if pressure {
-            add(&mut dirty, self.down.pressure_readers.iter().copied());
+        } else {
+            if pressure {
+                add(&mut dirty, self.down.pressure_readers.iter().copied());
+            }
+            if shed {
+                // A tile with water wants its seas, or no longer does.
+                self.walk(tiles.len());
+                add(
+                    &mut dirty,
+                    tiles
+                        .iter()
+                        .filter(|(_, tn)| tn.need.water.is_some())
+                        .map(|(t, _)| *t),
+                );
+            }
         }
         // A tile's level and item are read by its quadtree parent too when
         // that parent is an ancestor of what is drawn: the stand-in it may
@@ -2004,7 +2036,7 @@ impl Budget {
             // the places hold).
             l.old_wants.clear();
             let lo = ByTile(ResourceId::Mesh(t));
-            let hi = ByTile(ResourceId::drape(t, LayerId(u16::MAX), u32::MAX));
+            let hi = ByTile(ResourceId::last_of(t));
             l.old_wants.extend(
                 self.down
                     .wants
@@ -3742,7 +3774,7 @@ impl Budget {
         let mut worn: Vec<ResourceId> = Vec::new();
         for (_, i, _) in expected {
             sums.item(i, true);
-            worn.extend(i.drapes().map(|d| d.resource));
+            worn.extend(i.drapes().flat_map(worn_by));
         }
         let s = &self.down.sums;
         assert_eq!(

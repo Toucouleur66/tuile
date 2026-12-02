@@ -67,7 +67,7 @@ pub use inputs::{Measured, Prediction, Smoothed, TierSample};
 pub use labelled::Labelled;
 pub use need::{
     fuse, ImageryNeed, LayerReach, Membership, Need, NeedDelta, NeedSet, PoseUse, PoseWants,
-    UseKind,
+    UseKind, Water,
 };
 pub use observe::{
     check, BudgetEvent, BudgetMeter, BudgetObserver, BudgetSignals, EyeCoverage, FrameRecord,
@@ -85,8 +85,8 @@ pub use stats::{
 pub use tier::{NoStore, Presence, PresenceOracle, Source, Tier};
 pub use tiers::{ByLevel, DiskTiers};
 pub use types::{
-    Bytes, Class, Failure, Generation, LayerId, Micros, PerClass, Policy, Pressure, ResourceId,
-    Thermal, TileId,
+    Bytes, Class, Draws, Failure, Generation, LayerId, Micros, PerClass, Policy, Pressure,
+    ResourceId, Thermal, TileId,
 };
 pub use value::{served, CERTAIN};
 pub use view::{Protection, ResourceState, ResourceView};
@@ -322,6 +322,9 @@ pub struct Budget {
     orphans: Vec<ResourceId>,
     /// The orphans this step evicts: none of them is delivered in it.
     orphans_now: Vec<ResourceId>,
+    /// Seas that landed after their drape had gone: the next step evicts
+    /// them (`engine::evict_dependents`).
+    dependents: Vec<ResourceId>,
     /// Each drawn or blocking tile's imagery level per layer, as last
     /// chosen (the hysteresis reads it), and those of the tiles held. Its
     /// upkeep is not counted into `work` (on the sorted blocks it put P6.4
@@ -419,6 +422,16 @@ pub struct Budget {
     /// comes down fast ([`engine`]'s `relax`).
     pressure_relaxed: Pressure,
     relax_lifted: bool,
+    /// Whether the last relaxation found a class the scene needs at its
+    /// hard limit, or the step's deliveries blocked
+    /// ([`Budget::sheds_optional`]).
+    relax_at_hard: bool,
+    /// Whether the optional classes are shed this step: read once, at its
+    /// start ([`Budget::sheds_optional`]).
+    shedding: bool,
+    /// Whether a delivery of a class the scene needs waited on the pool's
+    /// optional bytes alone since the shedding was last read.
+    optional_in_way: bool,
     ledger: Ledger,
     in_flight: PerClass<u32>,
     /// Per class, the network loads in flight for a moving pose's
@@ -479,6 +492,7 @@ impl Budget {
             need: Default::default(),
             orphans: Vec::new(),
             orphans_now: Vec::new(),
+            dependents: Vec::new(),
             imagery_prev: Default::default(),
             imagery_stood_in: Default::default(),
             imagery_short: Default::default(),
@@ -515,6 +529,9 @@ impl Budget {
             need_quiet: 0,
             pressure_relaxed: Pressure::Normal,
             relax_lifted: false,
+            relax_at_hard: false,
+            shedding: false,
+            optional_in_way: false,
             ledger: Ledger::default(),
             in_flight: PerClass::splat(0),
             preloads_in_flight: PerClass::splat(0),
@@ -620,6 +637,8 @@ impl Budget {
         let s = &self.smoothed;
         spec::RestoreCosts {
             decoded: base.decoded,
+            // Nothing measures a derivation yet: the specification's.
+            derived: base.derived,
             stored: of(&s.store, of(&s.http_cache, base.stored)),
             http_cache: of(&s.http_cache, base.http_cache),
             remote: of(&s.network, base.remote),
@@ -807,6 +826,24 @@ impl Budget {
         Ok(())
     }
 
+    /// Whether the device struggles, so that the optional classes
+    /// ([`Class::is_optional`]: the procedural sea) are shed: no resource
+    /// of theirs is wanted, drawn or protected, and the sweep takes them
+    /// first. It does under a memory signal (any [`Pressure`] but
+    /// `Normal`), a hot device ([`Thermal::Serious`] and over), a level of
+    /// detail relaxed (the scale over 1.0), at a hard limit of a class the
+    /// scene needs, and when a delivery of such a class waited on the
+    /// optional bytes alone. They come back when it eases. A batch sheds
+    /// nothing: it wants no optional resource.
+    pub fn sheds_optional(&self) -> bool {
+        self.cfg.policy == Policy::Interactive
+            && (self.pressure != Pressure::Normal
+                || self.thermal >= Thermal::Serious
+                || self.scale > 1_000
+                || self.relax_at_hard
+                || self.optional_in_way)
+    }
+
     /// The platform's thermal state; takes effect at the next step.
     pub fn set_thermal(&mut self, t: Thermal) {
         self.thermal = t;
@@ -832,6 +869,17 @@ impl Budget {
     /// waiting for the pool to need their room. Deterministic.
     pub fn release_source(&mut self, tag: u8) -> Released {
         self.release_source_impl(tag)
+    }
+
+    /// Lets go of every copy of `class` outside transit, both copies of
+    /// each resource, whole, whatever wanted or wore it: for a host that
+    /// stops drawing an optional class (the procedural sea), so that none
+    /// waits for the pool to need its room. Its GPU copies are the
+    /// consumer's to drop (announced as `Evict`) at once; the next step
+    /// wears none, and wants none once the need asks for none. A drape let
+    /// go of takes its sea. Deterministic.
+    pub fn release_class(&mut self, class: Class) -> Released {
+        self.release_class_impl(class)
     }
 
     /// Whether the budget tracks any resource of source `tag`: a load in

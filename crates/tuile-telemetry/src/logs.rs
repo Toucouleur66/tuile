@@ -33,6 +33,7 @@ fn tile(r: ResourceId) -> (String, String) {
         ResourceId::Drape { tile, layer, level } => {
             (at(tile), format!("drape/{}/{level}", layer.0))
         }
+        ResourceId::Sea { tile, layer, level } => (at(tile), format!("sea/{}/{level}", layer.0)),
     }
 }
 

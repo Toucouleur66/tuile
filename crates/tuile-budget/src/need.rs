@@ -658,6 +658,20 @@ pub struct Need {
     /// tile only the present view wants. Part of the need, so recorded with
     /// every step and fed back the same by a replay.
     pub uses: Vec<PoseUse>,
+    /// The water the tile's mask shows, when the host draws the procedural
+    /// sea and the tile has some: the seas of its drapes are wanted
+    /// ([`ResourceId::Sea`](crate::ResourceId::Sea)). `None` wants none.
+    pub water: Option<Water>,
+}
+
+/// The water a tile's mask shows ([`Need::water`]). A tile all land has
+/// none: no sea is derived over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Water {
+    /// All water: no shoreline.
+    Open,
+    /// Water and land: a shoreline to resolve.
+    Shore,
 }
 
 /// What kind of pose a use comes from (D4 of the design): the present
@@ -852,6 +866,7 @@ impl Clone for Need {
             imagery: self.imagery.clone(),
             rect: self.rect,
             uses: self.uses.clone(),
+            water: self.water,
         }
     }
 
@@ -865,6 +880,7 @@ impl Clone for Need {
         self.imagery.clone_from(&source.imagery);
         self.rect = source.rect;
         self.uses.clone_from(&source.uses);
+        self.water = source.water;
     }
 }
 
@@ -891,6 +907,7 @@ impl Need {
             && imagery_same
             && self.rect.as_ref().map(rect_bits) == other.rect.as_ref().map(rect_bits)
             && self.uses == other.uses
+            && self.water == other.water
     }
 
     /// A need for a tile at `level`, of mesh class `class`, with neutral
@@ -906,6 +923,7 @@ impl Need {
             imagery: None,
             rect: None,
             uses: Vec::new(),
+            water: None,
         }
     }
 
@@ -937,6 +955,11 @@ impl Need {
     /// Sets the footprint.
     pub fn with_rect(mut self, v: GeoRect) -> Self {
         self.rect = Some(v);
+        self
+    }
+    /// Sets the water the tile's mask shows.
+    pub fn with_water(mut self, v: Water) -> Self {
+        self.water = Some(v);
         self
     }
     /// Adds a pose's use, kept in [`PoseUse`]'s order.

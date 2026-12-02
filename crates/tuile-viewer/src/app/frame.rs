@@ -224,6 +224,7 @@ impl App {
                 preload: &mut preload,
                 overlays: &mut overlays,
                 atmosphere: &mut self.atmosphere,
+                sea: &mut self.sea,
                 wall: super::wall_seconds(),
                 viewport: (w as u32, h as u32),
                 // The viewer's own relief, the one the controller keeps its
@@ -364,6 +365,8 @@ impl App {
         let now = web_time::Instant::now();
         let loading = !active.pump.converged || active.pump.pending_uploads() > 0;
         let send = !self.views.freeze && self.view_sends.due(&views, loading, now);
+        // No sea stated, none derived nor held.
+        active.pump.set_sea_drawn(&active.gpu, self.sea.is_some());
         let uploaded = if send {
             self.view_sends.sent(&views, now);
             active
@@ -392,11 +395,20 @@ impl App {
         // The atmosphere checkbox, over what the host asked.
         atmosphere.enabled &= self.nav.atmosphere_enabled();
         let views = self.view_uniforms();
+        let eye = self.controller.camera.position;
         let Some(active) = self.active.as_mut() else {
             return;
         };
         if let Some(view) = views.first() {
             active.renderer.set_view(&active.gpu.queue, view);
+            // The sea a host stated, from this frame's render origin, the
+            // eye (`view_uniforms`).
+            let sea = self.sea.as_ref().map(|field| tuile_wgpu::SeaFrame {
+                field,
+                origin: eye,
+                eye,
+            });
+            active.renderer.set_sea(&active.gpu.queue, sea.as_ref());
         }
         active
             .renderer

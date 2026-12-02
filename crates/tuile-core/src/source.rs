@@ -974,6 +974,11 @@ fn untagged(r: crate::budget::ResourceId) -> crate::budget::ResourceId {
     match r {
         ResourceId::Mesh(t) => ResourceId::Mesh(t.payload()),
         ResourceId::Drape { tile, layer, level } => ResourceId::drape(tile.payload(), layer, level),
+        ResourceId::Sea { tile, layer, level } => ResourceId::Sea {
+            tile: tile.payload(),
+            layer,
+            level,
+        },
     }
 }
 
@@ -985,6 +990,11 @@ fn tagged(r: crate::budget::ResourceId, tag: u8) -> crate::budget::ResourceId {
         ResourceId::Drape { tile, layer, level } => {
             ResourceId::drape(tile.with_tag(tag), layer, level)
         }
+        ResourceId::Sea { tile, layer, level } => ResourceId::Sea {
+            tile: tile.with_tag(tag),
+            layer,
+            level,
+        },
     }
 }
 

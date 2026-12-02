@@ -400,7 +400,7 @@ impl Budget {
             .inspect(|_| self.walk(1))
             .filter_map(|r| match r {
                 ResourceId::Drape { level, .. } => Some((r, level)),
-                ResourceId::Mesh(_) => None,
+                ResourceId::Mesh(_) | ResourceId::Sea { .. } => None,
             })
     }
 
@@ -424,6 +424,7 @@ impl Budget {
                 need,
                 capped: 0,
                 uv: UvTransform::IDENTITY,
+                sea: self.sea_worn(own),
             });
         }
         let rect = self.tiles.get(&tile).and_then(|i| i.rect());
@@ -463,7 +464,14 @@ impl Budget {
             need,
             capped: 0,
             uv,
+            sea: self.sea_worn(resource),
         })
+    }
+
+    /// Whether `drape`'s sea is worn with it: drawable, and the optional
+    /// classes not shed.
+    pub(super) fn sea_worn(&self, drape: ResourceId) -> bool {
+        !self.shedding && ResourceId::sea_of(drape).is_some_and(|s| self.drawable(s))
     }
 
     /// Whether `tile` has any drawable drape of `layer`, on itself or an

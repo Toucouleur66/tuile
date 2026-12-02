@@ -143,7 +143,11 @@ mod config {
             all <= total && total.minus(all) < Bytes(4),
             "the pool and the overlays share the whole device"
         );
-        assert_eq!(Class::ALL.len(), 4, "no class for stand-ins");
+        assert_eq!(
+            Class::ALL.len(),
+            5,
+            "no class for stand-ins: the scene's four and the optional sea"
+        );
     }
 
     /// Engineering bar: a pool whose floors exceed the whole is refused.

@@ -1201,7 +1201,15 @@ pub async fn render(
                     });
                     timings.observe += ms(t);
                     let t = Instant::now();
-                    gpu.enter(
+                    // The tile's water, when its terrain source states it:
+                    // the sea a frame states is drawn there, derived with
+                    // the neighbours found by the tile's place in the tree.
+                    let water = mesh.water.as_ref().map(|mask| tuile_film_gpu::SeaTileIn {
+                        mask,
+                        coord: terrain_of
+                            .map(|(level, x, y)| (u32::from(level), u64::from(x), u64::from(y))),
+                    });
+                    gpu.enter_with_sea(
                         key,
                         &TileMesh {
                             origin_ecef: mesh.origin_ecef,
@@ -1213,6 +1221,7 @@ pub async fn render(
                             base_color_factor: mesh.base_color_factor,
                         },
                         texture,
+                        water,
                     )?;
                     if let Some(stitching) = stitching.as_mut() {
                         stitching.enter(key, terrain_of.map(|t| u32::from(t.0)), &mesh);
@@ -1290,6 +1299,9 @@ pub async fn render(
                 diff.frame,
                 &look,
             ));
+            // The sea the frame shows where the ground is water, the host's
+            // statement: its anchor the shot's, its time the frame's.
+            gpu.set_sea(overlays.sea(diff.frame));
             let camera = FrameCamera::of(&diff.view, aspect);
             let pair = stereo.as_ref().map(|stereo| stereo.eyes(&camera));
             // The frame's overlays, once for every picture of it: made for

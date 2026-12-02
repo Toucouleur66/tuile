@@ -199,6 +199,7 @@ fn draw_set(frame: u64, fade: Micros) -> DrawSet {
             need: level,
             capped: 0,
             uv: UvTransform::IDENTITY,
+            sea: false,
         });
         items.push(item);
         if fade > Micros::ZERO {
@@ -215,6 +216,7 @@ fn draw_set(frame: u64, fade: Micros) -> DrawSet {
                         resource: ResourceId::drape(tile(i), LayerId(0), l),
                         level: l,
                         uv: UvTransform::IDENTITY,
+                        sea: false,
                     });
                 }
             }

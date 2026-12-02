@@ -93,6 +93,8 @@ fn needing(content: &ResourceContent) -> Vec<Keep> {
             .filter(|l| l.is_visible() && wants(&l.texture))
             .map(|l| Keep::Imagery(Arc::clone(&l.texture)))
             .collect(),
+        // Derived on the GPU: no texture crosses.
+        ResourceContent::Sea(_) => Vec::new(),
     }
 }
 
@@ -307,7 +309,7 @@ mod tests {
     fn texture(content: &ResourceContent) -> &DecodedTexture {
         match content {
             ResourceContent::Drape(d) => &d.tiles[0].texture,
-            ResourceContent::Mesh(_) => unreachable!(),
+            ResourceContent::Mesh(_) | ResourceContent::Sea(_) => unreachable!(),
         }
     }
 

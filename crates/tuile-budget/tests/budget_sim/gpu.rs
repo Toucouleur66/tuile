@@ -98,6 +98,7 @@ fn class(r: ResourceId) -> Class {
         ResourceId::Mesh(t) if super::world::is_city(t) => Class::Tiles3dMesh,
         ResourceId::Mesh(_) => Class::TerrainMesh,
         ResourceId::Drape { .. } => Class::Drape,
+        ResourceId::Sea { .. } => Class::Sea,
     }
 }
 
@@ -192,14 +193,17 @@ impl SimGpu {
                 return Err(format!("{r:?} in the plan but never delivered"));
             };
             let c = cost_for(*r, self.plan);
+            // A sea is derived on the GPU: nothing crosses, nothing falls
+            // back.
+            let sea = matches!(r, ResourceId::Sea { .. });
             // An encode that fell back is held as it crossed.
-            let b = if c.encode_blocks > 0 && self.falls_back(*r, g) {
+            let b = if !sea && c.encode_blocks > 0 && self.falls_back(*r, g) {
                 self.fallbacks += 1;
                 c.transfer
             } else {
                 c.gpu
             };
-            self.frame_bytes = self.frame_bytes.plus(b);
+            self.frame_bytes = self.frame_bytes.plus(if sea { Bytes::ZERO } else { b });
             self.drawable.insert(*r, b);
             let c = class(*r);
             self.bytes[c] = self.bytes[c].plus(b);

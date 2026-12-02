@@ -332,8 +332,8 @@ fn the_starts_signal_splits_local_from_network() {
     let mut m = Metered::interactive();
     m.r.store.0.insert(ResourceId::Mesh(a));
     m.step(&drawn(&[a, b]));
-    assert_eq!(m.s().starts_total[Class::TerrainMesh], [1, 1], "{RED}");
-    assert_eq!(m.s().starts_total[Class::Drape], [0, 0]);
+    assert_eq!(m.s().starts_total[Class::TerrainMesh], [1, 1, 0], "{RED}");
+    assert_eq!(m.s().starts_total[Class::Drape], [0, 0, 0]);
 }
 
 /// I15: `local_waits_total` counts a stored resource left behind a network
@@ -413,7 +413,7 @@ fn the_evictions_signal_names_its_reason() {
     );
     let mut quiet = Metered::interactive();
     quiet.settle(&drawn(&tiles), 30);
-    assert_eq!(quiet.s().evictions_total[Class::TerrainMesh], [0; 4]);
+    assert_eq!(quiet.s().evictions_total[Class::TerrainMesh], [0; 5]);
 }
 
 /// `bytes_by_level{class,state,level}` splits `bytes` by the level of each

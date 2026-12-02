@@ -27,6 +27,10 @@ pub enum Class {
     Drape,
     /// Any other overlay texture.
     Overlay,
+    /// A drape's procedural sea: the textures derived on the GPU from the
+    /// drape and its tile's water mask. Optional: the ground is whole
+    /// without it, so it is the first to go when the device struggles.
+    Sea,
 }
 
 // Decision D3 (spec §10): no class for stand-ins. A wanted tile that is not
@@ -35,11 +39,12 @@ pub enum Class {
 
 impl Class {
     /// Every class, in index order.
-    pub const ALL: [Class; 4] = [
+    pub const ALL: [Class; 5] = [
         Class::TerrainMesh,
         Class::Tiles3dMesh,
         Class::Drape,
         Class::Overlay,
+        Class::Sea,
     ];
 
     /// Whether it lies on the globe — a terrain mesh, a drape, an overlay —
@@ -47,9 +52,19 @@ impl Class {
     /// floor ([`BudgetConfig::pinned_level`](super::BudgetConfig::pinned_level))
     /// and the coarse ground drawn first while ground is lost (P1.1) are the
     /// ground's: a tileset's coarsest tiles are no floor, and a tileset's
-    /// tile not yet drawn holds no ground back.
+    /// tile not yet drawn holds no ground back. Nor is a sea ground: it is
+    /// [optional](Self::is_optional), so it is no floor and no ground waits
+    /// for it.
     pub const fn is_ground(self) -> bool {
-        !matches!(self, Class::Tiles3dMesh)
+        !matches!(self, Class::Tiles3dMesh | Class::Sea)
+    }
+
+    /// Whether the scene is whole without it: a resource of an optional
+    /// class adds to what is drawn and never stands for anything, so its
+    /// absence is no hole. It is the first shed when the device struggles,
+    /// and its bytes never coarsen the level of detail of the others.
+    pub const fn is_optional(self) -> bool {
+        matches!(self, Class::Sea)
     }
 
     /// The class's slot in a [`PerClass`].
@@ -59,6 +74,7 @@ impl Class {
             Class::Tiles3dMesh => 1,
             Class::Drape => 2,
             Class::Overlay => 3,
+            Class::Sea => 4,
         }
     }
 }
@@ -71,12 +87,12 @@ pub(crate) fn sat_u32(n: usize) -> u32 {
 
 /// One value per [`Class`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct PerClass<T>(pub [T; 4]);
+pub struct PerClass<T>(pub [T; 5]);
 
 impl<T: Copy> PerClass<T> {
     /// The same value for every class.
     pub const fn splat(v: T) -> Self {
-        PerClass([v; 4])
+        PerClass([v; 5])
     }
 
     /// Builds each class's value from a function of the class.
@@ -246,10 +262,10 @@ impl Ord for LayerId {
     }
 }
 
-/// What the budget manages: a tile's mesh, or a tile's drape — its imagery
-/// of one layer at one level (D-A4). Requests, the ledger and evictions are
-/// all keyed by it; the derived order is the final tie-break of every
-/// decision.
+/// What the budget manages: a tile's mesh, a tile's drape — its imagery
+/// of one layer at one level (D-A4) — or a drape's sea. Requests, the
+/// ledger and evictions are all keyed by it; the derived order is the final
+/// tie-break of every decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResourceId {
     /// The tile's geometry.
@@ -263,6 +279,18 @@ pub enum ResourceId {
         /// Its imagery level.
         level: u32,
     },
+    /// The procedural sea derived on the GPU from one drape and its tile's
+    /// water mask ([`Class::Sea`]): named by that drape's tile, layer and
+    /// level. Last, so the variants of before keep their order and their
+    /// place in the digest.
+    Sea {
+        /// The tile of the drape it is derived from.
+        tile: TileId,
+        /// The drape's layer.
+        layer: LayerId,
+        /// The drape's imagery level.
+        level: u32,
+    },
 }
 
 impl ResourceId {
@@ -271,19 +299,85 @@ impl ResourceId {
         ResourceId::Drape { tile, layer, level }
     }
 
-    /// The tile this resource belongs to.
-    pub const fn tile(self) -> TileId {
-        match self {
-            ResourceId::Mesh(t) | ResourceId::Drape { tile: t, .. } => t,
+    /// The sea derived from `drape`; `None` for what is not a drape.
+    pub const fn sea_of(drape: ResourceId) -> Option<Self> {
+        match drape {
+            ResourceId::Drape { tile, layer, level } => {
+                Some(ResourceId::Sea { tile, layer, level })
+            }
+            ResourceId::Mesh(_) | ResourceId::Sea { .. } => None,
         }
     }
 
-    /// A drape's layer; `None` for a mesh.
-    pub const fn layer(self) -> Option<LayerId> {
+    /// The drape a sea is derived from; `None` for what is not a sea.
+    pub const fn sea_drape(self) -> Option<Self> {
+        match self {
+            ResourceId::Sea { tile, layer, level } => {
+                Some(ResourceId::Drape { tile, layer, level })
+            }
+            ResourceId::Mesh(_) | ResourceId::Drape { .. } => None,
+        }
+    }
+
+    /// The tile this resource belongs to.
+    pub const fn tile(self) -> TileId {
+        match self {
+            ResourceId::Mesh(t)
+            | ResourceId::Drape { tile: t, .. }
+            | ResourceId::Sea { tile: t, .. } => t,
+        }
+    }
+
+    /// The greatest resource of tile `t`, whatever its kind: every resource
+    /// of `t` lies between [`ResourceId::Mesh`]`(t)` and it. A range over
+    /// one tile's resources, in a map ordered by tile first, ends here, so a
+    /// kind of resource added after the drapes falls in the range without
+    /// touching its readers.
+    pub const fn last_of(t: TileId) -> Self {
+        ResourceId::Sea {
+            tile: t,
+            layer: LayerId(u16::MAX),
+            level: u32::MAX,
+        }
+    }
+
+    /// The layer whose content epoch the resource follows: a drape's own,
+    /// a sea's drape's (new imagery is a new sea); `None` for a mesh.
+    pub const fn epoch_layer(self) -> Option<LayerId> {
         match self {
             ResourceId::Mesh(_) => None,
+            ResourceId::Drape { layer, .. } | ResourceId::Sea { layer, .. } => Some(layer),
+        }
+    }
+
+    /// A drape's layer; `None` for a mesh, and for a sea: a sea is no
+    /// layer's imagery, its drape's layer is in [`Self::sea_drape`].
+    pub const fn layer(self) -> Option<LayerId> {
+        match self {
+            ResourceId::Mesh(_) | ResourceId::Sea { .. } => None,
             ResourceId::Drape { layer, .. } => Some(layer),
         }
+    }
+}
+
+/// What the host draws of the optional layers ([`Class::is_optional`]): a
+/// host that draws none wants none, and is sent none. Nothing by default.
+/// Non-exhaustive: the layers to come take their place here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Draws {
+    /// The procedural sea ([`Class::Sea`]).
+    pub sea: bool,
+}
+
+impl Draws {
+    /// No optional layer.
+    pub const NONE: Draws = Draws { sea: false };
+
+    /// `self`, drawing the sea or not.
+    pub const fn with_sea(mut self, sea: bool) -> Self {
+        self.sea = sea;
+        self
     }
 }
 

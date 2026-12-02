@@ -2604,6 +2604,7 @@ fn class_title(c: Class) -> &'static str {
         Class::Drape => "Imagery",
         Class::Tiles3dMesh => "3D Tiles",
         Class::Overlay => "Overlay",
+        Class::Sea => "Sea",
     }
 }
 
@@ -3495,7 +3496,7 @@ pub mod fixtures {
         s.layers.gpu_bytes[0].0 = 680 * MIB;
         s.layers.drawn[0] = 1800;
         s.layers.in_flight[0] = 5;
-        s.layers.requests[0] = [4, 1];
+        s.layers.requests[0] = [4, 1, 0];
         s.layers.completions[0] = 5;
         s.layer_loads_total[0] = [900, 300, 120, 1180, 0];
         s.decoded_bytes = 1022 * MIB;

@@ -264,6 +264,7 @@ pub async fn drive_until_complete<S: GeometryStream + Unpin>(
                 let bytes = match &content {
                     ResourceContent::Mesh(m) => m.cost_held(class.is_ground()).gpu,
                     ResourceContent::Drape(d) => d.cost().gpu,
+                    ResourceContent::Sea(o) => o.cost().gpu,
                 };
                 match content {
                     ResourceContent::Mesh(m) => {
@@ -272,6 +273,9 @@ pub async fn drive_until_complete<S: GeometryStream + Unpin>(
                     ResourceContent::Drape(d) => {
                         drapes.insert(resource, d);
                     }
+                    // Nothing to keep: the order is all there is, and this
+                    // driver draws no sea.
+                    ResourceContent::Sea(_) => {}
                 }
                 held.insert(resource, gen);
                 stream.send(ClientMessage::Ack {
@@ -339,6 +343,8 @@ fn forget(
         ResourceId::Drape { .. } => {
             drapes.remove(&r);
         }
+        // Nothing of a sea is kept here: it lives on the GPU only.
+        ResourceId::Sea { .. } => {}
     }
 }
 
@@ -441,6 +447,7 @@ mod tests {
                 need: drape.level,
                 capped: 0,
                 uv: crate::budget::UvTransform::IDENTITY,
+                sea: false,
             }]
             .into_iter()
             .collect(),
@@ -579,6 +586,7 @@ mod tests {
                 need: drape.level,
                 capped: 0,
                 uv: UvTransform::IDENTITY,
+                sea: false,
             }]
             .into_iter()
             .collect(),

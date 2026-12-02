@@ -90,7 +90,7 @@ fn quad() -> DecodedTileContent {
 /// over `FADE`.
 fn wears(top: ResourceId, under: &[ResourceId], generation: u64) -> ServerMessage {
     let level = |r: ResourceId| match r {
-        ResourceId::Drape { level, .. } => level,
+        ResourceId::Drape { level, .. } | ResourceId::Sea { level, .. } => level,
         ResourceId::Mesh(_) => 0,
     };
     let item = wearing(exact(tile()), top, level(top), UvTransform::IDENTITY);
@@ -102,6 +102,7 @@ fn wears(top: ResourceId, under: &[ResourceId], generation: u64) -> ServerMessag
             resource: *r,
             level: level(*r),
             uv: UvTransform::IDENTITY,
+            sea: false,
         })
         .collect();
     let mut msg = select(vec![item], generation);

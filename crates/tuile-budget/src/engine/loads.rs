@@ -66,7 +66,7 @@ impl Budget {
                 if e < epoch && class == Class::Drape {
                     self.arena.set_load(s, Load::Idle);
                     match source {
-                        Source::Network => {
+                        Source::Network | Source::Derived => {
                             release(&mut self.in_flight[class], &mut self.underflows)
                         }
                         Source::Local => release(&mut self.local_reads, &mut self.underflows),
@@ -249,7 +249,7 @@ impl Budget {
                 if (unneeded && !batch) || timed_out {
                     self.arena.set_load(s, Load::Idle);
                     match source {
-                        Source::Network => {
+                        Source::Network | Source::Derived => {
                             release(&mut self.in_flight[class], &mut self.underflows)
                         }
                         Source::Local => release(&mut self.local_reads, &mut self.underflows),
@@ -531,22 +531,30 @@ impl Budget {
     ) -> Tried {
         let r = &key.resource;
         let class = self.class_of(*r, w.class);
-        let preload = is_preload(w.urgency, *r);
+        // A sea is no speculation: its quota and its envelope are the
+        // preloads', and it fits or waits when it is delivered.
+        let preload = is_preload(w.urgency, *r) && !class.is_optional();
         // What the GPU and the decoded tier will hold of it.
         let size = self.ahead_size(class);
         if preload && !eff.batch && !self.preload_has_place(eff, key, class, size, run) {
             return Tried::Lane;
         }
-        let source = if key.tier == Tier::Stored {
-            Source::Local
-        } else {
-            Source::Network
+        let source = match key.tier {
+            Tier::Stored => Source::Local,
+            Tier::Derived => Source::Derived,
+            _ => Source::Network,
         };
         let held_back = match source {
             Source::Local => self.local_reads >= eff.local,
             Source::Network => self.origin_holds_back(*r, class, now),
+            // A derivation waits for no origin and no store.
+            Source::Derived => false,
         };
         if held_back {
+            return Tried::Lane;
+        }
+        if source == Source::Derived && self.in_flight[class] >= eff.quota[class] {
+            // Its class's slots taken: it takes none of another's.
             return Tried::Lane;
         }
         if source == Source::Network {
@@ -749,8 +757,9 @@ impl Budget {
         presence: &dyn PresenceOracle,
     ) {
         let r = key.resource;
+        let derived = matches!(r, ResourceId::Sea { .. });
         let cold = self.arena.cold_mut(s);
-        if cold.presence.is_none() && !cold.store_missed {
+        if cold.presence.is_none() && !cold.store_missed && !derived {
             cold.presence = Some(presence.holds(r));
         }
         cold.first_wanted_or(now);
@@ -796,6 +805,8 @@ impl Budget {
                 self.local_reads += 1;
                 st.started_local += 1;
             }
+            // A derivation holds one of its class's slots.
+            Source::Derived => self.in_flight[class] += 1,
         }
     }
 
@@ -813,6 +824,8 @@ impl Budget {
         match source {
             Source::Network => st.thrash += 1,
             Source::Local => st.rereads += 1,
+            // Derived again from what is held: neither a fetch nor a read.
+            Source::Derived => {}
         }
     }
 }

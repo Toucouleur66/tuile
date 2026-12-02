@@ -206,6 +206,52 @@ pub fn chain_blocks(w: u32, h: u32) -> u64 {
     blocks
 }
 
+/// The side of a drape's sea ([`ResourceId::Sea`](crate::ResourceId::Sea))
+/// on a tile whose mask has a shoreline and that wears imagery finer than
+/// itself: finer than the mask, because the imagery that decides the
+/// waterline is.
+pub const SEA_SIDE: u32 = 512;
+/// The side of a sea on a tile with a shoreline whose imagery is no finer
+/// than its own level: the mask's own texels, nothing finer to be had.
+pub const SEA_SIDE_COARSE: u32 = 256;
+/// The side of a sea on a tile that is all water: colour and depth from the
+/// imagery, smooth fields, no shoreline to resolve.
+pub const SEA_SIDE_OPEN: u32 = 64;
+
+/// The side of the sea derived over a tile with `water`, wearing imagery
+/// `imagery_finer_by` levels finer than its own level: with a shoreline,
+/// [`SEA_SIDE`] when the imagery is finer and [`SEA_SIDE_COARSE`] when it
+/// is not; [`SEA_SIDE_OPEN`] where it is all water. The one rule the
+/// budget's estimate and the consumer's derivation both read.
+pub const fn sea_side(water: crate::Water, imagery_finer_by: u32) -> u32 {
+    match water {
+        crate::Water::Open => SEA_SIDE_OPEN,
+        crate::Water::Shore if imagery_finer_by >= 1 => SEA_SIDE,
+        crate::Water::Shore => SEA_SIDE_COARSE,
+    }
+}
+
+/// A drape's sea derived on the GPU, `side × side`, RGBA8, one level: the
+/// texture it keeps, and as much again held while it is derived (the
+/// derivation's baked scratch). Nothing crosses from the CPU, so nothing is
+/// staged or transferred; the derivation's work is counted as the blocks a
+/// texture of its side holds, so the encode lane paces derivations as it
+/// paces encodes. The consumer that derives it acknowledges these bytes.
+pub const fn sea_cost(side: u32) -> Cost {
+    let side = side as u64;
+    let texels = side.saturating_mul(side);
+    let bytes = Bytes(texels.saturating_mul(4));
+    Cost {
+        gpu: bytes,
+        staging: Bytes::ZERO,
+        transfer: Bytes::ZERO,
+        transient: bytes,
+        encode_blocks: side.div_ceil(4).saturating_mul(side.div_ceil(4)),
+        compressed: Bytes::ZERO,
+        compress_blocks: 0,
+    }
+}
+
 /// Whether `actual` is within 5 % of `estimate`.
 pub fn within_drift(estimate: Bytes, actual: Bytes) -> bool {
     let (e, a) = (u128::from(estimate.0), u128::from(actual.0));

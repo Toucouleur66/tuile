@@ -797,6 +797,36 @@ film's decision digest is independent of the GPU's FFT bits. The **pixels** are 
 frame-exact films across adapters, the spectrum is evaluated on the CPU or the film
 accepts per-adapter image digests, the same choice as procedural GPU content (#162 Q7).
 
+### 6.6b The first derived optional class: the procedural sea (implemented)
+
+The sea over the ground's water (lapoule-dev/tuile#419) is the first class built on this
+study, before the generic registry: a fifth built-in class, `Class::Sea`, and a resource
+appended last, `ResourceId::Sea { tile, layer, level }` — one sea per drape of the base
+layer, so the digests of before are unchanged.
+
+- **Restore path `Derived`** (§2.4): the budget orders it as a load (`Source::Derived`,
+  `Tier::Derived`, `RestoreCosts::derived`, 1 ms by default), the runtime answers at once
+  with the order (`ResourceContent::Sea(SeaOrder { water, side })`), and the consumer
+  derives it on the GPU from the drape and the tile's mask, then acknowledges the bytes.
+  One estimator, `cost::sea_cost(cost::sea_side(water, finer_by))`, is read on both sides:
+  estimate and acknowledgement are one number.
+- **Coverage `Additive`, floor `None`** (§2.5): the ground is whole without it — a tile
+  wears the sea of its mask alone — so it is **optional** (`Class::is_optional`): no floor,
+  its own eviction band below the fine (optional 0, fine 1, coarse 2, floor 3), a member
+  of the scene's pool from 0 % to `SEA_CEILING_PERCENT` (20 %) of the ground's figure.
+- **Dependent** (§2.4, `derives_from`): a sea goes with its drape, in the same step (I-S1).
+- **Wanted** by a tile whose need carries `Need.water`, for each base drape it wears or
+  stands in with once the drape and its mesh are drawable (`Urgency::Sea`, anticipation
+  precedence, fits or waits), a candidate's and an ancestor's at their own urgency.
+- **Shed** while the device strains (`Budget::sheds_optional`): no sea wanted, worn or
+  protected, so the sweep takes them first; they come back when it eases. Seas never
+  coarsen the detail (I-S4).
+- **The host's word** (`ClientMessage::Draws`): a host that draws no sea is asked for none;
+  turning it off releases the class (`Budget::release_class`).
+
+What this leaves for the registry (§4): the class is an enum entry and the descriptor is
+code (`is_optional`, the band, the pool's numbers), not data.
+
 ### 6.7 The families side by side
 
 | | Terrain / imagery | 3D Tiles | Clouds | Units | Procedural terrain | Ocean |

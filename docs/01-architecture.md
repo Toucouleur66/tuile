@@ -20,6 +20,7 @@ tuile/
 │   ├── tuile-planetary/       # terrain × imagery as one TileTree + TileLoader
 │   ├── tuile-camera/          # globe camera and input controller → ViewState
 │   ├── tuile-atmosphere/      # sun position, aerial perspective, sky
+│   ├── tuile-sea/             # the procedural sea: its field, waves and shader
 │   ├── tuile-ui/              # on-screen controls (compass, tilt, zoom), no renderer
 │   ├── tuile-overlay/         # geometry a host hands a renderer to draw in the world
 │   │   — sources and transports
@@ -85,9 +86,9 @@ tuile-core       → tuile-budget (re-exported as `budget`), tuile-b3dm, serde, 
                    optional native feature "rt-tokio"
 tuile-terrain    → tuile-core                      (all I/O through TileFetcher)
 tuile-planetary  → tuile-core, tuile-terrain       (generic over TerrainSource × ImageryProvider)
-tuile-camera, tuile-ui, tuile-atmosphere → tuile-core (renderer-agnostic)
+tuile-camera, tuile-ui, tuile-atmosphere, tuile-sea → tuile-core (renderer-agnostic)
 tuile-cesium-ion, tuile-bing → tuile-core (+ terrain, planetary); the core does not know they exist
-tuile-wgpu       → tuile-core, tuile-atmosphere, tuile-overlay, wgpu, texcomp ("gpu"), bytemuck
+tuile-wgpu       → tuile-core, tuile-atmosphere, tuile-sea, tuile-overlay, wgpu, texcomp ("gpu"), bytemuck
 tuile-viewer     → tuile-wgpu, tuile-planetary, tuile-camera, tuile-ui, winit; native fetchers and
                    foyer on native, tuile-web on wasm
 tuile-hydra      → tuile-core, tuile-bake, tuile-pack — a C ABI and nothing else
@@ -172,7 +173,7 @@ pub enum TileContent {
 }
 ```
 
-The server decides and the consumer executes. `Select` carries the draw set — built from acknowledged resources only, so drawable by construction — and the upload plan in priority order; the consumer uploads within its frame's deadline, acknowledges each upload with the bytes it really holds, and releases what `Evict` names after the draw that stops using it. A tile's mesh and each of its imagery drapes are separate resources (`ResourceContent::Mesh` / `Drape`), so imagery changes without resending geometry.
+The server decides and the consumer executes. `Select` carries the draw set — built from acknowledged resources only, so drawable by construction — and the upload plan in priority order; the consumer uploads within its frame's deadline, acknowledges each upload with the bytes it really holds, and releases what `Evict` names after the draw that stops using it. A tile's mesh and each of its imagery drapes are separate resources (`ResourceContent::Mesh` / `Drape`), so imagery changes without resending geometry. A drape's procedural sea is a resource of its own too, derived rather than fetched: `ResourceContent::Sea` carries only the order, the consumer derives the sea on its GPU and acknowledges its bytes, and wears it where the draw set says; a consumer that draws no sea says so (`ClientMessage::Draws`) and is sent none.
 
 Bindings, one protocol:
 

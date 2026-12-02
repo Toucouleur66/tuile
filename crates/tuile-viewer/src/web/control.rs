@@ -133,21 +133,26 @@ impl CreditWire {
     }
 }
 
+/// The budget's classes, one slot each in a [`Glance`]'s per-class numbers.
+const CLASSES: usize = tuile_core::budget::Class::ALL.len();
+/// The reasons an eviction is counted under.
+const EVICTED: usize = tuile_core::budget::observe::labels::Evicted::COUNT;
+
 /// The budget's signals the page shows, as they cross to it: what the
 /// status line and the overlay read of `tuile_core::budget::BudgetSignals`,
 /// which the page publishes as its own.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Glance {
-    pub bytes: [[u64; 2]; 4],
-    pub target_bytes: [u64; 4],
-    pub hard_limit_bytes: [u64; 4],
-    pub in_flight: [u32; 4],
+    pub bytes: [[u64; 2]; CLASSES],
+    pub target_bytes: [u64; CLASSES],
+    pub hard_limit_bytes: [u64; CLASSES],
+    pub in_flight: [u32; CLASSES],
     pub local_reads: u32,
-    pub evictions_total: [[u64; 4]; 4],
-    pub uploads_total: [u64; 4],
+    pub evictions_total: [[u64; EVICTED]; CLASSES],
+    pub uploads_total: [u64; CLASSES],
     pub cancels_total: [u64; 3],
-    pub failures_total: [[u64; 2]; 4],
+    pub failures_total: [[u64; 2]; CLASSES],
     pub drawn_tiles: [u32; 3],
     pub lost_tiles: u32,
     pub bare_items: u32,

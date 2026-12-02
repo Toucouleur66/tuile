@@ -26,6 +26,7 @@ pub fn class(c: Class) -> &'static str {
         Class::Tiles3dMesh => "tiles3d_mesh",
         Class::Drape => "drape",
         Class::Overlay => "overlay",
+        Class::Sea => "sea",
     }
 }
 
@@ -51,6 +52,8 @@ labelled! {
         Admission => "admission",
         /// Dropped by the host between two frames of a film.
         ReleaseBeyond => "release_beyond",
+        /// Gone with the resource it is derived from (a drape's sea).
+        Dependent => "dependent",
     }
 }
 
@@ -60,6 +63,7 @@ impl From<EvictReason> for Evicted {
             EvictReason::Sweep => Evicted::Sweep,
             EvictReason::Pressure => Evicted::Pressure,
             EvictReason::Admission => Evicted::Admission,
+            EvictReason::Dependent => Evicted::Dependent,
         }
     }
 }
@@ -226,7 +230,7 @@ pub const GAP: [&str; 17] = [
     "-8", "-7", "-6", "-5", "-4", "-3", "-2", "-1", "0", "1", "2", "3", "4", "5", "6", "7", "8",
 ];
 /// `invariant`.
-pub const INVARIANT: [&str; 18] = [
+pub const INVARIANT: [&str; 22] = [
     "I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10", "I11", "I12", "I13", "I14", "I15",
-    "I16", "I17", "I18",
+    "I16", "I17", "I18", "IS1", "IS2", "IS3", "IS4",
 ];

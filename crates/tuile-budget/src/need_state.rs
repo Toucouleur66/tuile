@@ -22,7 +22,7 @@
 use std::cmp::Reverse;
 
 use super::imagery::TexelFootprint;
-use super::need::{DeltaOp, ImageryNeed, LayerReach, Membership, Need, NeedDelta, NeedSet};
+use super::need::{DeltaOp, ImageryNeed, LayerReach, Membership, Need, NeedDelta, NeedSet, Water};
 use super::priority::Quantised;
 use super::sorted::{Cursor, SortedMap};
 use super::stats::{KeptMap, Upkeep};
@@ -40,6 +40,8 @@ pub(crate) struct Wanted {
     /// The mesh's class.
     pub class: Class,
     has_parent: bool,
+    /// The water its mask shows.
+    pub water: Option<Water>,
     /// The imagery the tile wants.
     pub imagery: Option<WantedImagery>,
 }
@@ -109,6 +111,7 @@ impl Default for Wanted {
             level: 0,
             class: Class::TerrainMesh,
             has_parent: false,
+            water: None,
             imagery: None,
         }
     }
@@ -126,6 +129,7 @@ impl Wanted {
         self.parent = n.parent.map_or(0, |p| p.0);
         self.has_parent = n.parent.is_some();
         self.class = n.class;
+        self.water = n.water;
         match (&mut self.imagery, &n.imagery) {
             (Some(w), Some(i)) => {
                 w.footprint = i.footprint;

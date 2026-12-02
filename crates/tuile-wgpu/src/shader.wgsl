@@ -127,6 +127,10 @@ struct MaterialUniform {
     // tile's own level, w = its role (0 itself, 1 held, 2 standing in) plus
     // four times the levels the terrain's level denied it.
     levels: vec4f,
+    // Where the sea texture sits in the tile's uv square — `offset.xy`,
+    // `scale.xy`: the uv transform the tile wears its sea's drape through,
+    // the identity for a drape of its own (see `sea_uv`).
+    sea_place: vec4f,
 }
 @group(2) @binding(0) var<uniform> material: MaterialUniform;
 @group(2) @binding(1) var base_tex: texture_2d<f32>;
@@ -315,6 +319,43 @@ fn outlined(colour: vec3f, uv: vec2f, d: vec2f) -> vec3f {
     return colour;
 }
 
+// The sea texture as it is: grey where the tile is land, cyan to blue by
+// depth where it says water, red where that water has no colour of the
+// imagery. The instrument for a mask the wrong way up, or a derivation
+// that saw no imagery.
+const DIAGNOSTIC_SEA: f32 = 7.0;
+
+// The sea where the tile's sea texture says the ground is water: its
+// surface drawn in the imagery's place, by `tuile_sea`'s one
+// implementation, and no more than the imagery where the texture says
+// land. `albedo` is the imagery the sea is over; `eye` the eye and `sun`
+// the direction towards the sun, both in render space; `fp` the footprint
+// a pixel covers, metres. Returns the sea's colour and its share of the
+// pixel — 0 wherever there is no sea to draw.
+// The tile's uv in its sea texture: the texture is the drape's, and a
+// tile wearing an ancestor's drape wears its sea cut the same way.
+fn sea_uv(uv: vec2f) -> vec2f {
+    return uv * material.sea_place.zw + material.sea_place.xy;
+}
+
+fn sea_here(uv: vec2f, world: vec3f, albedo: vec3f, eye: vec3f, sun: vec3f, fp: f32) -> vec4f {
+    let texel = textureSampleLevel(sea_tex, base_samp, sea_uv(uv), 0.0);
+    let depth = sea_depth_of(texel.a);
+    if (sea.anchor.w == 0.0 || depth <= 0.0) { return vec4f(0.0); }
+    let p = sea_enu(world - sea.anchor.xyz);
+    let surface = sea_surface(p, depth, fp);
+    let v = sea_to_enu(normalize(eye - world));
+    let s = sea_to_enu(normalize(sun));
+    let sun_col = sea_sun_colour(s.z);
+    let reflection = sea_reflection(surface, v);
+    let sky_r = sea_flat_sky(reflection.xyz, s, sun_col);
+    // The water colour the imagery has here, when the texture carries one:
+    // display bytes, as the derivation keeps them.
+    let has_local = step(1.0 / 255.0, max(texel.r, max(texel.g, texel.b)));
+    let local = sea_srgb_to_linear(texel.rgb);
+    return sea_compose(p, depth, fp, surface, local, has_local, v, s, sun_col, sky_r, reflection.w, reflection.xyz);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     let first = material.flags.x;
@@ -386,6 +427,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         let c = cap_colour(material.levels.x, capped);
         return vec4f(tile_marks(c, in.uv, role, lambert, uv_d), first);
     }
+    // The footprint of the pixel on the ground, metres: taken here, in
+    // uniform control flow, for the sea below.
+    let fp = max(length(dpdx(in.world)), length(dpdy(in.world)));
+    if (mode == DIAGNOSTIC_SEA) {
+        let texel = textureSampleLevel(sea_tex, base_samp, sea_uv(in.uv), 0.0);
+        // Land, grey; darker where the tile came with no mask at all.
+        if (texel.a <= 0.0) { return vec4f(select(vec3f(0.3), vec3f(0.1), texel.r > 0.5), first); }
+        let uncoloured = 1.0 - step(1.0 / 255.0, max(texel.r, max(texel.g, texel.b)));
+        return vec4f(uncoloured, 0.3 + 0.7 * (1.0 - texel.a), 1.0, 1.0);
+    }
     // Geometry: a flat lit surface, imagery and air removed. Anything visible
     // here IS a mesh. Black here means nothing was drawn at all, which is a
     // traversal or upload fault and never a texture one.
@@ -412,7 +463,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // Unlit: the imagery exactly as sampled, with lighting and air removed. If
     // the black survives this, no amount of sun or atmosphere caused it.
     if (mode == DIAGNOSTIC_UNLIT) {
-        var c = albedo.rgb;
+        // The sea where the mask says water, over the imagery as sampled:
+        // the real picture is drawn this way with the lighting off, the
+        // viewer's default, and the sea replaces the imagery rather than
+        // lighting it. Composed for the display, as the lit paths take it.
+        let water = sea_here(in.uv, in.world, albedo.rgb, view.air.eye.xyz, -view.sun_dir.xyz, fp);
+        var c = mix(albedo.rgb, sea_srgb_to_linear(water.rgb), water.a);
         if (outlines) { c = outlined(c, in.uv, uv_d); }
         return vec4f(c, opacity);
     }
@@ -436,13 +492,25 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             vec3f(0.0),
         );
         let air = air_seen(ground);
+        // The sea as a reflectance the air then lights, over the imagery:
+        // the physical sky's own reflection is a later refinement.
+        let water = sea_here(in.uv, in.world, albedo.rgb, atmosphere.eye.xyz, atmosphere.sun.xyz, fp);
+        // Composed for the display; the air lights linear reflectance.
+        let base = mix(albedo.rgb, sea_srgb_to_linear(water.rgb), water.a);
         var seen = graded(ground_seen_through(
-            albedo.rgb, p, ground, facing, ambient, 1.0, veil_graded(air.veil), air.through,
+            base, p, ground, facing, ambient, 1.0, veil_graded(air.veil), air.through,
         ));
         if (outlines) { seen = outlined(seen, in.uv, uv_d); }
         return vec4f(seen, albedo.a);
     }
-    var seen = aerial_perspective(lit, in.world, in.height, view.air);
+    // The sea as a reflectance in the imagery's place, lit as the ground is
+    // and seen through the air: the film's own composition (its resolve
+    // stage), so that what is seen here is what a film shows. Its colour is
+    // composed for the display; the ground is lit in linear light.
+    let water = sea_here(in.uv, in.world, albedo.rgb, view.air.eye.xyz, -view.sun_dir.xyz, fp);
+    let base = mix(albedo.rgb, sea_srgb_to_linear(water.rgb), water.a);
+    let shown = base * (ambient + (1.0 - ambient) * lambert);
+    var seen = aerial_perspective(shown, in.world, in.height, view.air);
     if (outlines) { seen = outlined(seen, in.uv, uv_d); }
     return vec4f(seen, albedo.a);
 }
