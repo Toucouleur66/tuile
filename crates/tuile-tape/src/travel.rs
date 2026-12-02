@@ -7,13 +7,24 @@
 //! The line is straight in plan — the chord between the two points' feet on
 //! the ellipsoid, each of its points brought back onto the ellipsoid — and
 //! the height goes from the first point's to the second's in proportion to
-//! the ground covered. Heights are over the WGS84 ellipsoid, as every tape
-//! of this crate states them: a tape knows no terrain.
+//! the fraction of the chord covered (not of the ground: the two differ by
+//! less than 1 % up to [`MAX_ANGLE_DEG`], which is why a longer travel is
+//! refused by [`Travel::check`], and why, near the antipodes, where the
+//! chord goes through the Earth's centre, it could not be carried at all).
+//! Heights are over the WGS84 ellipsoid, as every tape of this crate states
+//! them: a tape knows no terrain.
 //!
 //! The camera starts at rest, gathers speed over [`Travel::ease_s`],
 //! travels at a constant speed, and slows to rest over the same time at
 //! the end: its speed follows half a cosine up and down, so that neither
 //! the speed nor the position jumps anywhere along the way.
+//!
+//! The frames are `1 / fps` apart, so that the tape's clock is exact, and a
+//! travelling lasts a whole number of them: its duration is rounded to
+//! `round(seconds × fps)` steps ([`Travel::steps`]), its effective duration
+//! is `steps / fps` ([`Travel::duration_s`]) — the one the easing and the
+//! clock run on — and the last of its `steps + 1` frames is exactly at the
+//! end.
 //!
 //! Where it looks ([`Look`]) is held in the local frame of where it is: a
 //! heading and a pitch over the horizon, ahead along the travel, or a
@@ -28,6 +39,16 @@ use tuile_core::geo::{ecef_to_geodetic, geodetic_to_ecef, Geodetic};
 
 use crate::{Clock, Frame};
 
+/// The longest travel, as the angle at the Earth's centre between the two
+/// feet, degrees (about 1 100 km): the camera is carried along the chord, so
+/// its ground speed is `cos²(angle / 2)` of its cruise at the ends against
+/// the middle, 0.992 at this angle, and the chord's middle is the Earth's
+/// centre at 180°.
+pub const MAX_ANGLE_DEG: f64 = 10.0;
+
+/// The most frames a travel may have: about nine hours at 30 fps.
+pub const MAX_FRAMES: u32 = 1_000_000;
+
 /// A place: degrees of longitude and latitude, metres over the ellipsoid.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
@@ -37,6 +58,18 @@ pub struct Place {
 }
 
 impl Place {
+    /// `what` names it in the error: finite, a latitude within ±90°.
+    fn check(&self, what: &str) -> Result<(), String> {
+        let finite =
+            self.lon_deg.is_finite() && self.lat_deg.is_finite() && self.height_m.is_finite();
+        if !finite || self.lat_deg.abs() > 90.0 {
+            return Err(format!(
+                "{what}: a latitude is within ±90° and every number finite, not {self:?}"
+            ));
+        }
+        Ok(())
+    }
+
     /// As a command line writes it: `<lon>,<lat>,<height>`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let numbers = numbers(text, 3)?;
@@ -114,7 +147,8 @@ pub struct Travel {
     pub from: Place,
     pub to: Place,
     pub look: Look,
-    /// How long it lasts, seconds of film.
+    /// How long it lasts, seconds of film, rounded to a whole number of
+    /// frames ([`Self::duration_s`]).
     pub seconds: f64,
     /// Frames a second of film.
     pub fps: f64,
@@ -130,9 +164,22 @@ pub struct Travel {
 }
 
 impl Travel {
-    /// How many frames: one on each end, and the seconds between.
+    /// How many frame intervals it lasts: `seconds × fps`, rounded.
+    /// Saturates; [`Self::check`] refuses what is beyond [`MAX_FRAMES`].
+    pub fn steps(&self) -> u32 {
+        (self.seconds * self.fps).round() as u32
+    }
+
+    /// How long it really lasts, seconds: [`Self::steps`] frames of
+    /// `1 / fps`. The easing and the clock run on it.
+    pub fn duration_s(&self) -> f64 {
+        f64::from(self.steps()) / self.fps
+    }
+
+    /// How many frames: one on each end, and the steps between. Saturates
+    /// rather than overflows.
     pub fn frames(&self) -> u32 {
-        (self.seconds * self.fps).round() as u32 + 1
+        self.steps().saturating_add(1)
     }
 
     /// The instants of the frames, if it is lit by its hour.
@@ -166,21 +213,66 @@ impl Travel {
         if !(self.fovy_deg > 0.0 && self.fovy_deg < 180.0) {
             return Err(format!("not a field of view: {}°", self.fovy_deg));
         }
+        // Frames are 1/fps apart (the clock's); the duration is rounded to
+        // a whole number of them, at least one.
+        let product = self.seconds * self.fps;
+        if !product.is_finite() || product.round() < 1.0 {
+            return Err(format!(
+                "{} s at {} fps is {product} frames: a travelling lasts at least one frame",
+                self.seconds, self.fps
+            ));
+        }
+        if product.round() >= f64::from(MAX_FRAMES) {
+            return Err(format!(
+                "{product} frames is too many: at most {MAX_FRAMES} frames"
+            ));
+        }
+        for (name, place) in [("from", self.from), ("to", self.to)] {
+            place.check(name)?;
+        }
+        match self.look {
+            Look::Ahead { pitch_deg } | Look::Heading { pitch_deg, .. } => {
+                if !(pitch_deg.is_finite() && pitch_deg.abs() <= 90.0) {
+                    return Err(format!("a pitch is within ±90°, not {pitch_deg}°"));
+                }
+                if let Look::Heading { heading_deg, .. } = self.look {
+                    if !heading_deg.is_finite() {
+                        return Err(format!("not a heading: {heading_deg}"));
+                    }
+                }
+            }
+            Look::At(place) => place.check("look at")?,
+        }
+        let angle = self.angle_deg();
+        if angle > MAX_ANGLE_DEG {
+            return Err(format!(
+                "the two places are {angle:.2}° apart at the Earth's centre: a travelling \
+                 is carried along the chord, whose ground speed is uneven and which goes \
+                 through the centre at 180°, so it is at most {MAX_ANGLE_DEG}°"
+            ));
+        }
         Ok(())
     }
 
+    /// The angle at the Earth's centre between the two feet, degrees.
+    fn angle_deg(&self) -> f64 {
+        let foot = |p: Place| Place { height_m: 0.0, ..p }.ecef();
+        foot(self.from).angle_between(foot(self.to)).to_degrees()
+    }
+
     /// Every frame's camera, the first at [`Self::from`], the last at
-    /// [`Self::to`].
-    pub fn cameras(&self) -> Vec<Frame> {
-        let frames = self.frames();
-        (0..frames)
+    /// [`Self::to`]; what [`Self::check`] refuses is refused here.
+    pub fn cameras(&self) -> Result<Vec<Frame>, String> {
+        self.check()?;
+        Ok((0..self.frames())
             .map(|n| self.camera(f64::from(n) / self.fps))
-            .collect()
+            .collect())
     }
 
     /// The camera `t` seconds into the film.
     pub fn camera(&self, t: f64) -> Frame {
-        let along = eased(t.clamp(0.0, self.seconds), self.seconds, self.ease_s);
+        let total = self.duration_s();
+        let along = eased(t.clamp(0.0, total), total, self.ease_s);
         let eye = self.at(along);
         let zenith = up_at(eye);
         let ahead = horizontal(self.to.ecef() - self.from.ecef(), zenith);
@@ -201,7 +293,7 @@ impl Travel {
         }
     }
 
-    /// The point a fraction `along` of the way, 0 to 1.
+    /// The point a fraction `along` of the chord, 0 to 1.
     fn at(&self, along: f64) -> DVec3 {
         let foot = |p: Place| Place { height_m: 0.0, ..p }.ecef();
         let chord = foot(self.from).lerp(foot(self.to), along);
@@ -216,7 +308,16 @@ impl Travel {
 /// The fraction of the way covered `t` seconds into a travel of `total`
 /// seconds that gathers speed and comes to rest over `ease` seconds each:
 /// the speed rises as half a cosine, holds, and falls as half a cosine.
+///
+/// Guarded as [`Travel::check`] is, by clamping: `t` within `0..=total`,
+/// `ease` within `0..=total / 2` (above it the two halves would not meet),
+/// and a `total` that is not positive is a travel that has arrived (1).
 pub fn eased(t: f64, total: f64, ease: f64) -> f64 {
+    if total.is_nan() || total <= 0.0 {
+        return 1.0;
+    }
+    let t = t.clamp(0.0, total);
+    let ease = ease.min(total / 2.0);
     if ease <= 0.0 {
         return t / total;
     }
@@ -247,11 +348,19 @@ fn up_at(p: DVec3) -> DVec3 {
 }
 
 /// `v` laid on the horizon of `zenith`, unit; north when it has no
-/// horizontal part.
+/// horizontal part: when it is under a millionth of `v`'s own length, it is
+/// the rounding of a vertical `v`, which would otherwise decide a heading.
 fn horizontal(v: DVec3, zenith: DVec3) -> DVec3 {
     let flat = v - zenith * v.dot(zenith);
+    if flat.length() <= FLAT * v.length() {
+        return north(zenith);
+    }
     flat.try_normalize().unwrap_or_else(|| north(zenith))
 }
+
+/// The share of a vector's length below which what is left of it on the
+/// horizon is rounding, not a direction.
+const FLAT: f64 = 1e-6;
 
 /// North on the horizon of `zenith`.
 fn north(zenith: DVec3) -> DVec3 {
@@ -324,7 +433,7 @@ mod tests {
     #[test]
     fn a_travelling_goes_from_one_place_to_the_other() {
         let t = travel(Look::Ahead { pitch_deg: -10.0 });
-        let cameras = t.cameras();
+        let cameras = t.cameras().expect("cameras");
         assert_eq!(cameras.len(), 601);
         for (camera, place) in [(cameras[0], t.from), (cameras[600], t.to)] {
             let g = place_of(camera.position);
@@ -418,7 +527,216 @@ mod tests {
     fn straight_down_the_picture_s_up_is_ahead() {
         let camera = travel(Look::Ahead { pitch_deg: -90.0 }).camera(10.0);
         let up = DVec3::from_array(camera.up);
+        let eye = DVec3::from_array(camera.position);
+        let ahead = horizontal(t_ahead_vector(), up_at(eye));
         assert!(up.is_finite() && (up.length() - 1.0).abs() < 1e-9, "{up}");
+        assert!(up.dot(ahead) > 1.0 - 1e-9, "up {up} is not ahead {ahead}");
+    }
+
+    fn t_ahead_vector() -> DVec3 {
+        let t = travel(Look::Ahead { pitch_deg: -90.0 });
+        t.to.ecef() - t.from.ecef()
+    }
+
+    /// A vertical travel has no heading of its own: it looks north, whatever
+    /// the rounding left of its horizontal part, and looking straight down
+    /// the picture's up is north.
+    #[test]
+    fn a_vertical_travel_looks_north() {
+        let g = Geodetic {
+            lon: 1.0_f64.to_radians(),
+            lat: 45.0_f64.to_radians(),
+            height: 0.0,
+        };
+        let zenith = up_at(geodetic_to_ecef(g));
+        let north_here = DVec3::new(
+            -g.lat.sin() * g.lon.cos(),
+            -g.lat.sin() * g.lon.sin(),
+            g.lat.cos(),
+        );
+        // Rounding noise a billionth of a metre on a 100 m vertical.
+        let noisy = zenith * 100.0 + DVec3::new(1e-9, -1e-9, 1e-9);
+        assert!(horizontal(noisy, zenith).dot(north_here) > 1.0 - 1e-9);
+        assert!(horizontal(DVec3::ZERO, zenith).dot(north_here) > 1.0 - 1e-9);
+        for pitch_deg in [0.0, -90.0] {
+            let t = Travel {
+                from: Place {
+                    lon_deg: 1.0,
+                    lat_deg: 45.0,
+                    height_m: 100.0,
+                },
+                to: Place {
+                    lon_deg: 1.0,
+                    lat_deg: 45.0,
+                    height_m: 900.0,
+                },
+                ..travel(Look::Ahead { pitch_deg })
+            };
+            let camera = t.camera(10.0);
+            let want = if pitch_deg == 0.0 {
+                camera.direction
+            } else {
+                camera.up
+            };
+            assert!(
+                DVec3::from_array(want).dot(north_here) > 1.0 - 1e-9,
+                "{pitch_deg}"
+            );
+        }
+    }
+
+    /// Past [`MAX_ANGLE_DEG`] a travel is refused with its reason, antipodes
+    /// included; below it the ground speed is even to within 1 %.
+    #[test]
+    fn a_travel_too_long_for_its_chord_is_refused() {
+        let at = |lon_deg: f64| Travel {
+            from: Place {
+                lon_deg: 0.0,
+                lat_deg: 0.0,
+                height_m: 0.0,
+            },
+            to: Place {
+                lon_deg,
+                lat_deg: 0.0,
+                height_m: 0.0,
+            },
+            ease_s: 0.0,
+            ..travel(Look::Ahead { pitch_deg: -30.0 })
+        };
+        assert!(at(9.0).check().is_ok());
+        let error = at(11.0).check().expect_err("too long");
+        assert!(error.contains("apart"), "{error}");
+        assert!(at(180.0).check().is_err());
+        assert!(at(180.0).cameras().is_err());
+        // The ground covered between frames, at the longest allowed.
+        let t = at(9.0);
+        let feet: Vec<DVec3> = t
+            .cameras()
+            .expect("cameras")
+            .iter()
+            .map(|c| DVec3::from_array(c.position).normalize())
+            .collect();
+        let steps: Vec<f64> = feet.windows(2).map(|w| w[0].angle_between(w[1])).collect();
+        let (min, max) = steps
+            .iter()
+            .fold((f64::MAX, 0.0_f64), |(lo, hi), s| (lo.min(*s), hi.max(*s)));
+        assert!(max / min < 1.01, "ground speed varies {}", max / min);
+    }
+
+    /// The duration is rounded to a whole number of frames: 7.76 s at 30 fps
+    /// is 233 steps, 234 frames, the last exactly at the end and the camera at
+    /// rest at both ends; one frame's worth at least, and not more than
+    /// [`MAX_FRAMES`]; `cameras` refuses what `check` refuses.
+    #[test]
+    fn the_duration_is_rounded_to_whole_frames_and_the_last_is_at_the_end() {
+        let t = travel(Look::Ahead { pitch_deg: 0.0 });
+        let near = |a: [f64; 3], b: Place| {
+            let g = place_of(a);
+            (g.lon.to_degrees() - b.lon_deg).abs() < 1e-9
+                && (g.lat.to_degrees() - b.lat_deg).abs() < 1e-9
+                && (g.height - b.height_m).abs() < 1e-6
+        };
+        let step = |c: &[Frame], n: usize| {
+            DVec3::from_array(c[n + 1].position).distance(DVec3::from_array(c[n].position))
+        };
+        for (seconds, frames) in [(7.76, 234), (20.01, 601)] {
+            let ride = Travel {
+                seconds,
+                ease_s: seconds * 0.2,
+                ..t
+            };
+            let cameras = ride.cameras().expect("accepted");
+            assert_eq!(cameras.len(), frames, "{seconds} s");
+            assert_eq!(ride.duration_s(), f64::from(ride.steps()) / 30.0);
+            assert!(near(cameras[0].position, t.from), "{seconds} s: first");
+            assert!(
+                near(cameras[frames - 1].position, t.to),
+                "{seconds} s: last"
+            );
+            // At rest at both ends: the first and the last steps are tiny
+            // against the one in the middle.
+            let middle = step(&cameras, frames / 2);
+            assert!(step(&cameras, 0) < 5e-3 * middle, "{seconds} s: start");
+            assert!(
+                step(&cameras, frames - 2) < 5e-3 * middle,
+                "{seconds} s: end"
+            );
+        }
+        for wrong in [
+            Travel {
+                seconds: 0.01,
+                ease_s: 0.0,
+                ..t
+            },
+            Travel { seconds: 1e12, ..t },
+            Travel {
+                seconds: f64::MAX,
+                fps: f64::MAX,
+                ..t
+            },
+        ] {
+            assert!(wrong.check().is_err(), "{wrong:?}");
+            assert!(wrong.cameras().is_err(), "{wrong:?}");
+        }
+        assert_eq!(
+            Travel {
+                seconds: f64::MAX,
+                fps: f64::MAX,
+                ..t
+            }
+            .frames(),
+            u32::MAX
+        );
+    }
+
+    /// An ease past half the travel is clamped to half, so the halves meet;
+    /// a travel of no seconds has arrived; `t` outside the travel is held.
+    #[test]
+    fn eased_is_guarded_in_itself() {
+        for n in 0..=100 {
+            let t = f64::from(n) / 10.0;
+            assert!(
+                (eased(t, 10.0, 8.0) - eased(t, 10.0, 5.0)).abs() < 1e-12,
+                "{t}"
+            );
+        }
+        assert!((eased(5.0, 10.0, 8.0) - 0.5).abs() < 1e-12);
+        assert_eq!(eased(0.0, 0.0, 0.0), 1.0);
+        assert_eq!(eased(1.0, 0.0, 2.0), 1.0);
+        assert_eq!(eased(-3.0, 10.0, 2.0), 0.0);
+        assert_eq!(eased(30.0, 10.0, 2.0), 1.0);
+        assert!(eased(2.0, 10.0, f64::NAN).is_finite());
+    }
+
+    /// Latitudes and pitches beyond the poles and the vertical are refused.
+    #[test]
+    fn places_and_pitches_out_of_range_are_refused() {
+        let t = travel(Look::Ahead { pitch_deg: 0.0 });
+        let high = Place {
+            lat_deg: 91.0,
+            ..t.to
+        };
+        for wrong in [
+            Travel { to: high, ..t },
+            Travel { from: high, ..t },
+            Travel {
+                look: Look::Ahead { pitch_deg: 91.0 },
+                ..t
+            },
+            Travel {
+                look: Look::Heading {
+                    heading_deg: 0.0,
+                    pitch_deg: -91.0,
+                },
+                ..t
+            },
+            Travel {
+                look: Look::At(high),
+                ..t
+            },
+        ] {
+            assert!(wrong.check().is_err(), "{wrong:?}");
+        }
     }
 
     /// Lit by its hour, a frame is a thirtieth of a second after the one

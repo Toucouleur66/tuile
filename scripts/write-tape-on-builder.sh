@@ -27,7 +27,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-case "${1:-}" in -h|--help|"") sed -n '5,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+case "${1:-}" in -h|--help|"") sed -n '5,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 if [ "$#" -lt 2 ]; then
     echo "usage: $0 <out.mcap> <subcommand> [arguments after the path]" >&2
     exit 2
@@ -46,7 +46,7 @@ trap 'rm -rf "$WORK"' EXIT
 {
     printf 'mkdir -p %q && ' "$(dirname "$IN_TREE")"
     printf 'cargo run --release -p tuile-tape --bin tuile-tape -- %q %q' "$SUBCOMMAND" "$IN_TREE"
-    printf ' %q' "$@"
+    [ "$#" -gt 0 ] && printf ' %q' "$@"
     printf '\n'
 } > "${WORK}/commands"
 

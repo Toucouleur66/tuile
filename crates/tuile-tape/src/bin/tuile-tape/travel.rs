@@ -38,7 +38,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(clock) = travel.clock() {
         tape.set_clock(clock)?;
     }
-    for camera in travel.cameras() {
+    for camera in travel.cameras()? {
         tape.push(camera);
     }
     let written = tape.finish()?;
@@ -51,6 +51,12 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
 /// The tape's path and the travelling the words state.
 fn parse(args: &[String]) -> Result<(String, Travel), String> {
+    if args.len() > 9 {
+        return Err(format!(
+            "{} arguments after the subcommand, at most 9: {USAGE}",
+            args.len()
+        ));
+    }
     let word = |n: usize| args.get(n).map(String::as_str);
     let needed = |n: usize| word(n).ok_or_else(|| USAGE.to_owned());
     let number = |n: usize, what: &str| -> Result<Option<f64>, String> {
@@ -112,6 +118,7 @@ mod tests {
             "t.mcap 1,45,300 1.01,45,200 20 30 sideways:3",
             "t.mcap 1,45,300 1.01,45,200 20 30 ahead:0 15",
             "t.mcap 1,45,300 1.01,45,200 20 30 ahead:0 2 60 yesterday",
+            "t.mcap 1,45,300 1.01,45,200 20 30 ahead:0 2 60 2026-06-21T10:00:00Z extra",
         ] {
             assert!(parse(&words(wrong)).is_err(), "{wrong}");
         }
