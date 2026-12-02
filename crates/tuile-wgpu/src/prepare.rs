@@ -271,12 +271,15 @@ impl Levels {
 }
 
 /// One drape a tile is dressed with ([`PreparedTile::dress_fading_in`]):
-/// the drape, the uv transform it is worn through, and — for a drape fading
-/// in over the ones before it — when it went on top, in the host's time.
+/// the drape, the uv transform it is worn through, whether its sea is worn
+/// with it (the budget's [`DrapeChoice::sea`](tuile_core::budget::DrapeChoice::sea)),
+/// and — for a drape fading in over the ones before it — when it went on
+/// top, in the host's time.
 pub(crate) struct Worn<'a> {
     pub resource: ResourceId,
     pub drape: &'a PreparedDrape,
     pub uv: UvTransform,
+    pub sea: bool,
     pub fading_since: Option<Micros>,
 }
 
@@ -524,23 +527,26 @@ impl PreparedTile {
     /// the layers of each, placed in this tile's uv square, in stacking
     /// order, and tells it `levels`. Nothing is uploaded — the drapes'
     /// textures are bound — and a tile already dressed so is left as it
-    /// is, its levels rewritten in place when they moved.
+    /// is, its levels rewritten in place when they moved. The sea a drape
+    /// has derived is worn with it.
     pub fn dress(
         &mut self,
         gpu: &GpuContext,
         drapes: &[(ResourceId, &PreparedDrape, UvTransform)],
         levels: Levels,
     ) {
-        self.dress_in(gpu, drapes, levels);
+        self.dress_in(gpu, drapes, levels, true);
         gpu.flush_uploads();
     }
 
-    /// [`Self::dress`], its writes left in the frame's uploads.
+    /// [`Self::dress`], its writes left in the frame's uploads, the drapes'
+    /// seas worn or not.
     pub(crate) fn dress_in(
         &mut self,
         gpu: &GpuContext,
         drapes: &[(ResourceId, &PreparedDrape, UvTransform)],
         levels: Levels,
+        seas: bool,
     ) {
         let worn: Vec<Worn<'_>> = drapes
             .iter()
@@ -548,6 +554,7 @@ impl PreparedTile {
                 resource: *r,
                 drape: d,
                 uv: *uv,
+                sea: seas,
                 fading_since: None,
             })
             .collect();
@@ -575,12 +582,13 @@ impl PreparedTile {
                     && self.dressed_in[i] == w.drape.serial
                     && self.fading_key[i] == w.fading_since
             });
-        // The sea worn is the lowest layer's drape's, once derived: the base
-        // imagery is the picture of the water. A sea derived since the last
-        // dressing is a new dressing.
+        // The sea worn is the lowest layer's drape's, when it is worn with
+        // it and derived: the base imagery is the picture of the water. A
+        // sea derived since the last dressing is a new dressing.
         let worn: Option<(Arc<SeaDerived>, UvTransform)> = self.sea.as_ref().and_then(|_| {
             drapes
                 .iter()
+                .filter(|w| w.sea)
                 .filter_map(|w| w.drape.sea().map(|s| (w.drape.layer, s, w.uv)))
                 .min_by_key(|(layer, _, _)| *layer)
                 .map(|(_, s, uv)| (s, uv))
@@ -715,7 +723,7 @@ impl PreparedTile {
         if self.dressing.is_empty() {
             return;
         }
-        self.dress_in(gpu, &[], Levels::default());
+        self.dress_in(gpu, &[], Levels::default(), false);
         self.dressing.clear();
         self.dressed_in.clear();
         self.fading_key.clear();
@@ -992,6 +1000,9 @@ pub struct PreparedDrape {
     /// Which of the four neighbours, west, east, north, south, were not
     /// there to lend their mask when the sea was derived: a bit a side.
     sea_lacking: std::cell::Cell<u8>,
+    /// The side the sea was last derived at, texels: what deriving it again
+    /// for a neighbour it lacked keeps, so its bytes do not move.
+    sea_side: std::cell::Cell<u32>,
 }
 
 /// The four neighbours of a terrain tile that lend their masks to the
@@ -1058,7 +1069,6 @@ impl PreparedDrape {
         neighbours: [Option<(&PreparedTile, tuile_sea::SeaNeighbour)>; 4],
     ) -> isize {
         let lacking = sea_lacking_of(&neighbours);
-        let lent = sea_neighbours_views(gpu, &neighbours);
         if let Some(before) = self.sea.borrow().as_ref() {
             // Derived already: again only for a neighbour lacked then.
             if self.sea_lacking.get() & !lacking == 0 {
@@ -1068,13 +1078,29 @@ impl PreparedDrape {
                 return 0;
             }
         }
+        let sharpest = self.layers.iter().map(|l| l.coord.level).max();
+        let side = tile.sea.as_ref().map_or(0, |mask| {
+            tuile_core::budget::cost::sea_side(mask.water, imagery_finer_by(sharpest, tile.cell))
+        });
+        self.derive_sea_at(gpu, tile, neighbours, side)
+    }
+
+    /// Derives this drape's sea over `tile` at `side` texels — the side
+    /// the budget counted it at ([`tuile_core::protocol::SeaOrder`]) —
+    /// with the masks of the `neighbours` found lent past its edges,
+    /// replacing any derived before. Returns the change in the bytes
+    /// charged.
+    pub fn derive_sea_at(
+        &self,
+        gpu: &GpuContext,
+        tile: &PreparedTile,
+        neighbours: [Option<(&PreparedTile, tuile_sea::SeaNeighbour)>; 4],
+        side: u32,
+    ) -> isize {
+        let lacking = sea_lacking_of(&neighbours);
+        let lent = sea_neighbours_views(gpu, &neighbours);
         let derived = match (tile.sea.as_ref(), gpu.sea_derive.as_ref()) {
             (Some(mask), Some(derive)) => {
-                let sharpest = self.layers.iter().map(|l| l.coord.level).max();
-                let side = tuile_core::budget::cost::sea_side(
-                    mask.water,
-                    imagery_finer_by(sharpest, tile.cell),
-                );
                 let worn: Vec<(Placement, &Arc<GpuImagery>, ImageryCoord, u32)> = self
                     .layers
                     .iter()
@@ -1108,6 +1134,7 @@ impl PreparedDrape {
             .flatten()
             .map_or(0, |d| d.bytes) as isize;
         self.sea_lacking.set(lacking);
+        self.sea_side.set(side);
         after - before
     }
 
@@ -1120,9 +1147,9 @@ impl PreparedDrape {
         bytes
     }
 
-    /// Whether [`Self::derive_sea`] has yet to run.
-    pub(crate) fn sea_pending(&self) -> bool {
-        self.sea.borrow().is_none()
+    /// The side the sea was derived at, when one was derived.
+    pub fn sea_side(&self) -> Option<u32> {
+        self.sea().map(|_| self.sea_side.get())
     }
 
     /// The neighbours, a bit a side as [`sea_neighbours`] counts them,
@@ -1222,6 +1249,7 @@ pub(crate) fn prepare_drape_in(gpu: &GpuContext, drape: &DrapeContent) -> Prepar
         serial: next_drape_serial(),
         sea: std::cell::RefCell::new(None),
         sea_lacking: std::cell::Cell::new(0),
+        sea_side: std::cell::Cell::new(0),
     }
 }
 

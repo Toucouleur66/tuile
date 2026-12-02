@@ -24,8 +24,8 @@ use glam::DVec3;
 use std::collections::{BTreeMap, HashMap};
 use std::task::{Context, Poll};
 use tuile_core::budget::{
-    Bytes, Class, DrawSet, EncodeBucket, EyeCoverage, FrameDeadline, FrameRecord, Generation,
-    LayerId, Micros, PerClass, ResourceId, Role, UploadPlan,
+    Bytes, Class, DrawSet, Draws, EncodeBucket, EyeCoverage, FrameDeadline, FrameRecord,
+    Generation, LayerId, Micros, PerClass, ResourceId, Role, UploadPlan,
 };
 use tuile_core::protocol::{
     Ancestry, ClientMessage, GeometryStream, Priming, ResourceContent, ServerMessage,
@@ -193,15 +193,18 @@ pub struct ContentPump {
     pub stats: TraversalStats,
     /// Sum of GPU bytes of prepared meshes (drapes not included).
     pub gpu_bytes: usize,
-    /// The bytes of the seas derived for the drapes held
-    /// ([`PreparedDrape::sea_bytes`]): outside any resource, so the budget
-    /// knows of them by a reservation ([`Self::reserve_seas`]).
-    sea_bytes: usize,
     /// What the host reserves of the drapes besides, and the reservation
     /// last sent: `None` until the host asks for the seas to be reserved.
     sea_reserve: Option<(u64, u64)>,
-    /// Whether a sea is drawn: none is derived otherwise.
+    /// Whether the host draws a sea ([`Self::set_sea_drawn`]): none is
+    /// worn otherwise, and the budget orders none.
     sea_drawn: bool,
+    /// Whether the server is yet to be told [`Self::sea_drawn`].
+    draws_unsent: bool,
+    /// The drapes replaced in place whose sea the budget holds, with the
+    /// side it was derived at: derived again over the new drape, at the
+    /// same bytes, by the next resolves ([`Self::refresh_seas`]).
+    sea_refresh: Vec<(ResourceId, u32)>,
     /// True once the server side hung up.
     pub closed: bool,
     /// The floor, as last reported by the server. `None` until it has said
@@ -279,9 +282,15 @@ pub struct ContentPump {
 /// changes: a fifth of a second at sixty frames a second.
 pub const STITCH_SLIDE_FRAMES: u32 = 12;
 
-/// The seas' reservation moves by steps of this many bytes: one sea more or
-/// less is not a message, nor a new limit for the budget to settle at.
-const SEA_RESERVE_STEP: u64 = 8 << 20;
+/// The seas a frame derives on the budget's order, at most: each is a
+/// compute pass over the drape's imagery and four masks, a fraction of a
+/// millisecond; those over wait in the queue for the next frames.
+pub const SEA_DERIVES_PER_FRAME: usize = 4;
+
+/// The seas a frame derives again on its own, at most: a drape replaced in
+/// place, or a neighbour come that a held sea lacked. Same bytes, no
+/// message.
+pub const SEA_REFRESHES_PER_FRAME: usize = 2;
 
 /// How many levels the sharpest draped imagery may sit above a tile before
 /// the tile counts as smeared in [`Resolution::smeared_drawn`]. Two levels is
@@ -312,9 +321,10 @@ impl ContentPump {
             ancestry: HashMap::new(),
             stats: TraversalStats::default(),
             gpu_bytes: 0,
-            sea_bytes: 0,
             sea_reserve: None,
-            sea_drawn: true,
+            sea_drawn: false,
+            draws_unsent: false,
+            sea_refresh: Vec::new(),
             closed: false,
             priming: None,
             errors: Vec::new(),
@@ -605,18 +615,19 @@ impl ContentPump {
         self.sliding.len()
     }
 
-    /// Whether the host draws a sea; `true` until told otherwise. While it
-    /// draws none, no drape's sea is derived, and those held are let go of:
-    /// the tiles wearing one are undressed, and dressed again without it by
-    /// the next [`Self::resolve`]. Called before it, never between it and
-    /// the draw.
+    /// Whether the host draws a sea; `false` until told otherwise. The
+    /// server is told at the next [`Self::pump`]
+    /// ([`ClientMessage::Draws`]): the budget orders the seas of the drapes
+    /// a watery tile wears while it does, and lets every one go when it
+    /// stops. Meanwhile none is worn: the tiles wearing one are undressed,
+    /// and dressed again without it by the next [`Self::resolve`]. Called
+    /// before it, never between it and the draw.
     pub fn set_sea_drawn(&mut self, gpu: &GpuContext, drawn: bool) {
         if std::mem::replace(&mut self.sea_drawn, drawn) == drawn {
             return;
         }
+        self.draws_unsent = true;
         if !drawn {
-            let freed: usize = self.drapes.values().map(PreparedDrape::forget_sea).sum();
-            self.sea_resized(-(freed as isize));
             for tile in self.prepared.values_mut() {
                 if tile.sea_texture().is_some() {
                     tile.undress_in(gpu);
@@ -637,9 +648,9 @@ impl ContentPump {
         self.sea_reserve = Some((besides.0, u64::MAX));
     }
 
-    /// The bytes of the seas derived for the drapes held.
+    /// The bytes of the seas held: those the budget ordered, acknowledged.
     pub fn sea_bytes(&self) -> usize {
-        self.sea_bytes
+        self.held_bytes[Class::Sea] as usize
     }
 
     /// Tells the server what the seas hold, in steps of
@@ -648,10 +659,9 @@ impl ContentPump {
         let Some((besides, sent)) = self.sea_reserve else {
             return;
         };
-        let seas = (self.sea_bytes as u64).next_multiple_of(SEA_RESERVE_STEP);
-        // More than the class may hold would be refused, and the stale
-        // reservation kept.
-        let bytes = (besides + seas).min(self.hard_limit[Class::Drape].0);
+        // The seas are the budget's own resources now: the host's bytes
+        // alone are reserved.
+        let bytes = besides.min(self.hard_limit[Class::Drape].0);
         if bytes == sent {
             return;
         }
@@ -663,10 +673,55 @@ impl ContentPump {
         });
     }
 
-    /// The seas derived grew or shrank by `delta` bytes.
-    fn sea_resized(&mut self, delta: isize) {
-        self.gpu_bytes = self.gpu_bytes.saturating_add_signed(delta);
-        self.sea_bytes = self.sea_bytes.saturating_add_signed(delta);
+    /// Derives again, a few a frame, the seas held that asked to be: those
+    /// of the drapes replaced in place, at the side the budget holds them
+    /// at; then those derived without a neighbour that has since come,
+    /// whose mask now lends past their edge. The same bytes: a refresh of
+    /// what the budget holds, no message.
+    fn refresh_seas(&mut self, gpu: &GpuContext) {
+        let mut left = SEA_REFRESHES_PER_FRAME;
+        let mut waiting = Vec::new();
+        for (r, side) in std::mem::take(&mut self.sea_refresh) {
+            let held = ResourceId::sea_of(r).is_some_and(|s| self.held.contains_key(&s));
+            let Some(drape) = self.drapes.get(&r).filter(|_| held) else {
+                continue;
+            };
+            match self.prepared.get(&r.tile()).filter(|_| left > 0) {
+                Some(owner) => {
+                    let n = crate::prepare::sea_neighbours(r.tile(), |id| self.prepared.get(&id));
+                    drape.derive_sea_at(gpu, owner, n, side);
+                    left -= 1;
+                }
+                None => waiting.push((r, side)),
+            }
+        }
+        self.sea_refresh = waiting;
+        if left == 0 {
+            return;
+        }
+        let mut lacking: Vec<ResourceId> = self
+            .held
+            .iter()
+            .filter(|(_, h)| h.class == Class::Sea)
+            .filter_map(|(r, _)| r.sea_drape())
+            .filter(|d| self.drapes.get(d).is_some_and(|x| x.sea_lacking() != 0))
+            .collect();
+        lacking.sort_unstable();
+        for d in lacking {
+            if left == 0 {
+                break;
+            }
+            let (Some(drape), Some(owner)) = (self.drapes.get(&d), self.prepared.get(&d.tile()))
+            else {
+                continue;
+            };
+            let n = crate::prepare::sea_neighbours(d.tile(), |id| self.prepared.get(&id));
+            let come = drape.sea_lacking() & !crate::prepare::sea_lacking_of(&n);
+            if let (true, Some(side)) = (come != 0, drape.sea_side()) {
+                drape.derive_sea_at(gpu, owner, n, side);
+                left -= 1;
+            }
+        }
     }
 
     /// A tile's surface grew or shrank where it is — stitched to its
@@ -749,6 +804,10 @@ impl ContentPump {
         gpu: &GpuContext,
         deadline: FrameDeadline,
     ) -> usize {
+        if std::mem::take(&mut self.draws_unsent) {
+            // Best effort: a closed stream just means the session is over.
+            let _ = stream.send(ClientMessage::Draws(Draws::NONE.with_sea(self.sea_drawn)));
+        }
         self.drain(stream);
         // A batch a pump left without a resolve after it is submitted now:
         // a host that pumps several times a frame does not hold every
@@ -814,7 +873,12 @@ impl ContentPump {
         gpu: &GpuContext,
         deadline: FrameDeadline,
     ) -> usize {
-        let order = self.upload_order();
+        // The seas ordered are derived apart, a few a frame: nothing crosses
+        // for them, the byte lane does not pace them.
+        let (seas, order): (Vec<ResourceId>, Vec<ResourceId>) = self
+            .upload_order()
+            .into_iter()
+            .partition(|r| matches!(r, ResourceId::Sea { .. }));
         // What an upload moves, not what it is charged: a drape is charged
         // its share of the imagery it names, and uploads every tile of it.
         let estimate = |r: ResourceId| match self.queue.get(&r).map(|q| &q.content) {
@@ -883,6 +947,16 @@ impl ContentPump {
                 uploaded.push((r, Bytes(staging)));
                 moved += staging;
                 self.totals.upload_bytes += staging;
+            }
+        }
+        // Then the seas, in the plan's order: each derived over its drape
+        // and the drape's tile, the masks of their neighbours lent.
+        for r in seas.into_iter().take(SEA_DERIVES_PER_FRAME) {
+            let Some(q) = self.queue.remove(&r) else {
+                continue;
+            };
+            if self.upload_one(stream, gpu, r, q).is_some() {
+                uploaded.push((r, Bytes::ZERO));
             }
         }
         let wall = began.elapsed();
@@ -1072,15 +1146,41 @@ impl ContentPump {
                     Box::new(move |pump: &mut Self| {
                         // Every mesh wearing the drape it replaces is dressed
                         // again at its next draw.
-                        if let Some(old) = pump.drapes.insert(r, prepared) {
-                            pump.sea_resized(-(old.sea_bytes() as isize));
+                        // Replaced in place: the sea the budget holds of it
+                        // is derived again over the new one, at the same
+                        // side, so its bytes do not move.
+                        if let Some(side) =
+                            pump.drapes.insert(r, prepared).and_then(|o| o.sea_side())
+                        {
+                            pump.sea_refresh.push((r, side));
                         }
                     }),
                 )
             }
-            // Never queued (`apply`): this consumer derives its seas over
-            // the drapes it prepares, and draws none the budget orders.
-            ResourceContent::Sea(_) => return None,
+            ResourceContent::Sea(order) => {
+                // The drape it is derived from and its tile, whose mask cuts
+                // it: without either, nothing to derive from, and the budget
+                // is told so.
+                let drape = r.sea_drape().and_then(|d| self.drapes.get(&d));
+                let owner = self.prepared.get(&r.tile());
+                let estimate = tuile_sea::derived_bytes(order.side) as u64;
+                let over = limit != Bytes::MAX
+                    && self.held_bytes[q.class].saturating_sub(replaced) + estimate > limit.0;
+                let (Some(drape), Some(owner), false) = (drape, owner, over) else {
+                    let _ = stream.send(ClientMessage::Discarded {
+                        resource: r,
+                        gen: q.gen,
+                    });
+                    self.totals.ack_messages += 1;
+                    return None;
+                };
+                let neighbours =
+                    crate::prepare::sea_neighbours(r.tile(), |id| self.prepared.get(&id));
+                drape.derive_sea_at(gpu, owner, neighbours, order.side);
+                // What it holds: the derived texture, none on a device that
+                // cannot derive.
+                (drape.sea_bytes() as u64, Box::new(|_: &mut Self| {}))
+            }
         };
         let after = self.held_bytes[q.class].saturating_sub(replaced) + bytes;
         if limit != Bytes::MAX && after > limit.0 {
@@ -1204,12 +1304,6 @@ impl ContentPump {
                 ancestry,
                 content,
             } => {
-                // This consumer never says it draws the sea
-                // (`ClientMessage::Draws`), so it is sent no order to derive
-                // one; one sent all the same is left alone.
-                if matches!(content, ResourceContent::Sea(_)) {
-                    return;
-                }
                 self.ancestry.insert(resource.tile(), ancestry);
                 if let Some(was) = self.queue.insert(
                     resource,
@@ -1263,15 +1357,21 @@ impl ContentPump {
                             }
                         }
                         ResourceId::Drape { .. } => {
-                            if let Some(drape) = self.drapes.remove(r) {
-                                self.sea_resized(-(drape.sea_bytes() as isize));
+                            if self.drapes.remove(r).is_some() {
                                 gone = true;
                                 drapes_gone.push(*r);
                             }
                         }
-                        // No sea is delivered as a resource of its own yet:
-                        // a drape's sea goes with its drape, above.
-                        ResourceId::Sea { .. } => {}
+                        // The drape lets go of its sea; the tiles wearing it
+                        // wear the sea of their mask alone, dressed again.
+                        ResourceId::Sea { .. } => {
+                            let drape = r.sea_drape();
+                            if let Some(d) = drape.and_then(|d| self.drapes.get(&d)) {
+                                d.forget_sea();
+                                gone = true;
+                            }
+                            drapes_gone.extend(drape);
+                        }
                     }
                     // A copy still queued goes too: uploaded after its own
                     // eviction it would be held for ever, the server no
@@ -1335,28 +1435,8 @@ impl ContentPump {
         };
         let mut fade_seen: Vec<(TileId, LayerId, ResourceId)> = Vec::new();
         let mut fading = 0;
-        // Every drape about to be worn derives its sea first, over the tile
-        // it is of — which may be an ancestor of the wearer, standing in —
-        // while that tile is here to lend its mask; a drape whose tile is
-        // not is worn without a sea until it is.
-        for item in &self.draw.items {
-            for choice in &item.drapes {
-                let Some(drape) = self.drapes.get(&choice.resource) else {
-                    continue;
-                };
-                let owner_id = choice.resource.tile();
-                let Some(owner) = self.prepared.get(&owner_id) else {
-                    continue;
-                };
-                let grown = if self.sea_drawn {
-                    sea_derived(gpu, drape, owner_id, owner, &self.prepared)
-                } else {
-                    0
-                };
-                self.gpu_bytes = self.gpu_bytes.saturating_add_signed(grown);
-                self.sea_bytes = self.sea_bytes.saturating_add_signed(grown);
-            }
-        }
+        // The seas held derived again where they asked to be: a few a frame.
+        self.refresh_seas(gpu);
         for item in &self.draw.items {
             let tile = item.mesh.tile();
             if self.hidden_sources & (1 << (tile.tag() & 15)) != 0 {
@@ -1377,12 +1457,14 @@ impl ContentPump {
             let mut wear: Vec<Worn<'_>> = Vec::with_capacity(item.drapes.len());
             for choice in &item.drapes {
                 let mut bottom = true;
+                // A sea is worn where the budget says it is drawable, and
+                // only while the host draws one.
                 let stack = self
                     .draw
                     .under(item.mesh, choice.layer)
-                    .map(|u| (u.resource, u.uv))
-                    .chain(std::iter::once((choice.resource, choice.uv)));
-                for (resource, uv) in stack {
+                    .map(|u| (u.resource, u.uv, u.sea))
+                    .chain(std::iter::once((choice.resource, choice.uv, choice.sea)));
+                for (resource, uv, sea) in stack {
                     let Some(drape) = self.drapes.get(&resource) else {
                         continue;
                     };
@@ -1398,6 +1480,7 @@ impl ContentPump {
                         resource,
                         drape,
                         uv,
+                        sea: sea && self.sea_drawn,
                         fading_since,
                     });
                 }
@@ -1519,13 +1602,6 @@ impl ContentPump {
                         own.into_values()
                             .map(|(r, d)| (r, d, tuile_core::budget::UvTransform::IDENTITY))
                             .collect();
-                    if let Some(mesh) = self.prepared.get(&tile) {
-                        for (_, drape, _) in wear.iter().filter(|_| self.sea_drawn) {
-                            let grown = sea_derived(gpu, drape, tile, mesh, &self.prepared);
-                            self.gpu_bytes = self.gpu_bytes.saturating_add_signed(grown);
-                            self.sea_bytes = self.sea_bytes.saturating_add_signed(grown);
-                        }
-                    }
                     // The backdrop asks nothing: it wears what it holds.
                     let worn = wear.iter().map(|(_, d, _)| d.level).min().unwrap_or(0);
                     let levels = Levels {
@@ -1536,7 +1612,8 @@ impl ContentPump {
                         capped: 0,
                     };
                     if let Some(mesh) = self.prepared.get_mut(&tile) {
-                        mesh.dress_in(gpu, &wear, levels);
+                        // The budget wears no sea on it: its mask's alone.
+                        mesh.dress_in(gpu, &wear, levels, false);
                     }
                     dressed.insert(tile);
                 }
@@ -1997,29 +2074,6 @@ impl Resolution {
         }
         line
     }
-}
-
-/// Derives `drape`'s sea over `owner`, the tile it is of, with the masks of
-/// the neighbours among `prepared` — the first time, and again when one it
-/// lacked has arrived — and returns the change in bytes.
-/// Nothing for a tile that is not of the terrain quadtree's water, or a
-/// sea already derived with every neighbour it could have.
-fn sea_derived(
-    gpu: &GpuContext,
-    drape: &PreparedDrape,
-    owner_id: TileId,
-    owner: &PreparedTile,
-    prepared: &HashMap<TileId, PreparedTile>,
-) -> isize {
-    if !drape.sea_pending() && drape.sea_lacking() == 0 {
-        return 0;
-    }
-    let neighbours = crate::prepare::sea_neighbours(owner_id, |id| prepared.get(&id));
-    let lacking = crate::prepare::sea_lacking_of(&neighbours);
-    if !drape.sea_pending() && drape.sea_lacking() & !lacking == 0 {
-        return 0;
-    }
-    drape.derive_sea(gpu, owner, neighbours)
 }
 
 #[cfg(test)]
