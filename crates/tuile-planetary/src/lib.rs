@@ -12,7 +12,7 @@ mod switch;
 
 pub use provenance::{digest, Provenance, TerrainOrigin};
 pub use reach::{DeferredImagery, DeferredTerrain, Memory, Patience};
-pub use sources::{Credit, Held, Sources, TilesetSource};
+pub use sources::{credit_line, Credit, Held, Sources, TilesetSource};
 pub use switch::SwitchableImagery;
 
 use async_trait::async_trait;
