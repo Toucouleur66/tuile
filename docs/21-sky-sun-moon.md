@@ -98,12 +98,30 @@ the Moon from the frame's own eye.
   it is stated as one.
 - **Towns.** With night lights, NASA's Black Marble lights towns as the
   ground's own light falls. It is a layer of the tile store like any
-  source's (`asset-1000000201`, geographic, level 3: sixteen by eight tiles
-  of 320, about 8 km a texel), declared with its licence and credit. The
-  bake writes the tiles any camera of the tape can see through the store's
-  writer; the pack names the layer (`night_layer`); the render reads the
-  tiles back through the store's reader and puts them together into one
-  texture, dark where the store holds none. The film's interactive viewer
+  source's (`asset-1000000201`, geographic grid, tiles of 320), declared
+  with its licence and credit. At level `L` of the store's grid a texel is
+  the source's own at its level `L` (0.5625° / 2^L), so a tile is the
+  source's texels cut out, never resampled; the source serves levels 0 to
+  7 (its `500m` tile matrix set), level 7 about 490 m a texel.
+  - The whole Earth's coarse picture is level 3 (sixteen by eight tiles,
+    about 8 km a texel), over the tiles any camera of the tape can see.
+  - Over the film's ground, a **window** at a finer level: the finest a
+    camera of the film resolves (its pixel's ground straight below against
+    a level's texel), whose window over all the ground the cameras can see
+    fits the spec's budget (`NightSpec::texels`, `--night-texels`, 16 Mi
+    texels by default). From 3 km that is level 7, from 300 km level 5;
+    a film from far enough that no pixel resolves finer than level 3 has no
+    window and reads what it always read.
+
+  The bake and the render work the plan out by the same function
+  (`tuile_bake::open::night_plan`) from the film's cameras: the bake writes
+  its tiles through the store's writer, the pack names the layer
+  (`night_layer`), the render reads them back through the store's reader
+  into one texture, the coarse picture with the window under it. A coarse
+  tile the store does not hold is dark (no camera sees it); a window tile
+  it does not hold is the coarse picture's there, never a hole. The shader
+  blends the window into the coarse picture over the coarse picture's last
+  texel inside the window's edge: no seam. The film's interactive viewer
   does not draw them yet: that needs an emissive layer in its drape.
 
 ## Ground imagery

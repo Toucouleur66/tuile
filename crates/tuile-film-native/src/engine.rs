@@ -417,6 +417,7 @@ fn canonical(rendering: &Rendering) -> String {
     let mut rendering = rendering.clone();
     rendering.order.frames = None;
     rendering.order.ahead = crate::ReadAhead::default();
+    rendering.order.night_plan = None;
     let mut text = format!("{rendering:?}")
         .replacen(", night_plan: None", "", 1)
         .replacen(
@@ -515,6 +516,9 @@ impl Engine {
         }
         let packs = bake.packs();
         let film = film_prefix(&packs, &rendering);
+        // The night lights' plan of the whole tape, for every part alike:
+        // what the packs name, not a picture's setting.
+        rendering.order.night_plan = bake.night_plan().map(Arc::new);
         Ok(Self {
             tiles: {
                 let layers = bake.store_layers();

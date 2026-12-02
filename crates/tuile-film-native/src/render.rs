@@ -102,6 +102,11 @@ pub struct Order {
     /// ([`tuile_bake::tape::TapeBake::night`]), which the render reads the
     /// same tiles by.
     pub night: tuile_bake::open::NightSpec,
+    /// The night lights' plan of the whole film, from its tape
+    /// ([`tuile_bake::tape::TapeBake::night_plan`]), when the caller has
+    /// it: a part of a film reads the same tiles at the same level as every
+    /// other part. `None`: worked out from every camera of the film's packs.
+    pub night_plan: Option<std::sync::Arc<tuile_bake::open::NightPlan>>,
 }
 
 /// What a frame draws: the pack's selection, and after it the tileset's
@@ -170,6 +175,7 @@ impl Default for Order {
             ahead: ReadAhead::default(),
             tileset: None,
             night: Default::default(),
+            night_plan: None,
         }
     }
 }
@@ -326,16 +332,27 @@ pub async fn night_lights_of(
     )?)
 }
 
-/// The night lights' plan of `film`: worked out from every camera its packs
-/// hold, at the picture's height they were baked for, as the bake worked it
-/// out from its tape ([`tuile_bake::open::night_plan`]).
-fn night_plan_of(
-    film: &Film,
-    spec: &tuile_bake::open::NightSpec,
-) -> Result<tuile_bake::open::NightPlan, Error> {
+/// The night lights' plan a render of `film` reads by: the whole film's,
+/// when `order` carries it — whatever part of the film is rendered — else
+/// worked out from every camera of the film's packs, at the picture's
+/// height they were baked for ([`night_plan_over`]).
+fn night_plan_of(film: &Film, order: &Order) -> Result<tuile_bake::open::NightPlan, Error> {
     let mut views = std::collections::BTreeMap::new();
-    for file in &film.packs {
-        views.extend(Pack::open_table(&file.head)?.views());
+    if order.night_plan.is_none() {
+        for file in &film.packs {
+            views.extend(Pack::open_table(&file.head)?.views());
+        }
+    }
+    Ok(night_plan_over(order, &views))
+}
+
+/// [`night_plan_of`] over the cameras `views`, by frame.
+fn night_plan_over(
+    order: &Order,
+    views: &std::collections::BTreeMap<u32, tuile_pack::BakedView>,
+) -> tuile_bake::open::NightPlan {
+    if let Some(plan) = &order.night_plan {
+        return tuile_bake::open::NightPlan::clone(plan);
     }
     let height = views.values().next().map_or(1.0, |v| v.viewport_px[1]);
     let poses: Vec<tuile_tape::Frame> = views
@@ -347,7 +364,7 @@ fn night_plan_of(
             fovy: v.fovy_rad,
         })
         .collect();
-    Ok(tuile_bake::open::night_plan(&poses, height, spec))
+    tuile_bake::open::night_plan(&poses, height, &order.night)
 }
 
 fn layer_field(corners: &[Blended; 4], strength: f32) -> LayerField {
@@ -587,7 +604,7 @@ pub async fn render(
         None => None,
     };
     if let (Some(layer), Some(_)) = (night_layer, look.atmosphere) {
-        let plan = night_plan_of(film, &order.night)?;
+        let plan = night_plan_of(film, order)?;
         let atlas = night_lights_of(&sources.store.tiles, &layer, &plan)
             .await?
             .atlas();
@@ -1576,6 +1593,99 @@ pub async fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A film coming down from 600 km to 2 km, its cameras by frame.
+    fn descent() -> BTreeMap<u32, tuile_pack::BakedView> {
+        (1..=60u32)
+            .map(|n| {
+                let height = 600_000.0 * (2_000.0f64 / 600_000.0).powf(f64::from(n - 1) / 59.0);
+                let at = tuile_core::geo::geodetic_to_ecef(tuile_core::geo::Geodetic {
+                    lon: (2.0 + 0.02 * f64::from(n)).to_radians(),
+                    lat: 45f64.to_radians(),
+                    height,
+                });
+                let view = tuile_pack::BakedView {
+                    position: at.to_array(),
+                    direction: (-at.normalize()).to_array(),
+                    up: [0.0, 0.0, 1.0],
+                    viewport_px: [1920.0, 1080.0],
+                    fovy_rad: 1.0,
+                };
+                (n, view)
+            })
+            .collect()
+    }
+
+    fn poses(views: &BTreeMap<u32, tuile_pack::BakedView>) -> Vec<tuile_tape::Frame> {
+        views
+            .values()
+            .map(|v| tuile_tape::Frame {
+                position: v.position,
+                direction: v.direction,
+                up: v.up,
+                fovy: v.fovy_rad,
+            })
+            .collect()
+    }
+
+    /// Night tiles whose texels say where they are, as a store would give
+    /// them, put together for `plan` into the texture a render binds.
+    fn atlas_of(plan: &tuile_bake::open::NightPlan) -> tuile_bake::open::NightAtlas {
+        let side = tuile_bake::open::NIGHT_SIDE;
+        tuile_bake::open::NightLights::from_tiles(plan, |level, x, y| {
+            let texels: Vec<u8> = (0..side * side)
+                .map(|n| (((x * side + n % side) / 3) ^ ((y * side + n / side) / 5) ^ level) as u8)
+                .collect();
+            let mut png = Vec::new();
+            image::ImageEncoder::write_image(
+                image::codecs::png::PngEncoder::new(&mut png),
+                &texels,
+                side,
+                side,
+                image::ExtendedColorType::L8,
+            )
+            .ok()?;
+            Some(png)
+        })
+        .expect("put together")
+        .atlas()
+    }
+
+    #[test]
+    fn every_part_of_a_film_reads_the_night_lights_at_the_films_one_level() {
+        let film = descent();
+        let spec = tuile_bake::open::NightSpec::default();
+        let whole = tuile_bake::open::night_plan(&poses(&film), 1080.0, &spec);
+        let level = whole.window.expect("a window").level;
+        // The hazard: planned from its own cameras, the high part of the
+        // film would read a coarser level than the low part.
+        let alone = |range: std::ops::RangeInclusive<u32>| {
+            let part: BTreeMap<_, _> = film.range(range).map(|(n, v)| (*n, *v)).collect();
+            night_plan_over(&Order::default(), &part)
+                .window
+                .map(|w| w.level)
+        };
+        assert_ne!(alone(1..=10), alone(51..=60));
+        // Given the film's plan, every contiguous part of it reads the same
+        // tiles at the same level, into the same texture: a ground point
+        // two parts share is sampled to the same value on both sides of the
+        // cut.
+        let order = Order {
+            night_plan: Some(std::sync::Arc::new(whole.clone())),
+            ..Order::default()
+        };
+        let atlas = atlas_of(&whole);
+        for first in (1..=60).step_by(7) {
+            for last in (first..=60).step_by(11) {
+                let part: BTreeMap<_, _> =
+                    film.range(first..=last).map(|(n, v)| (*n, *v)).collect();
+                let plan = night_plan_over(&order, &part);
+                assert_eq!(plan, whole, "frames {first}–{last}");
+                assert_eq!(plan.window.map(|w| w.level), Some(level));
+                assert!(atlas_of(&plan) == atlas, "frames {first}–{last}");
+            }
+        }
+    }
 
     #[test]
     fn a_hosts_light_wins_then_the_clock_then_the_look() {

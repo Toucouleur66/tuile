@@ -41,6 +41,10 @@ tuile-launch-job film --tape limb.mcap --spatial --name limb-300km-spatial -- \
   --stereo side-by-side --stereo-convergence 440000
 ```
 
+`--night-lights` reads the night lights at the finest level the film's
+cameras resolve within `--night-texels` (16 Mi texels by default; see
+`docs/21-sky-sun-moon.md`): a lower budget, a coarser level.
+
 A tileset over the globe is one more input of the film, not of its packs:
 
 ```bash

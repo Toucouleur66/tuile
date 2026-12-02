@@ -164,6 +164,15 @@ impl TapeBake {
         }
     }
 
+    /// The night lights' plan of the whole tape, when the bake writes them:
+    /// one for every part of the film, whichever frames a part bakes or
+    /// renders, so that no two parts read them at different levels.
+    pub fn night_plan(&self) -> Option<crate::open::NightPlan> {
+        self.night_lights
+            .as_ref()
+            .map(|_| crate::open::night_plan(&self.poses, self.viewport.1, &self.night))
+    }
+
     /// The store's layer of the night lights, when the bake writes them.
     pub fn night_layer(&self) -> Option<String> {
         self.night_lights
@@ -234,6 +243,7 @@ impl TapeBake {
                 return Err("night lights are named by a pack of references only".into());
             }
             let plan = crate::open::night_plan(&self.poses, self.viewport.1, &self.night);
+            debug_assert_eq!(self.night_plan().as_ref(), Some(&plan));
             let source = crate::open::BlackMarble::from_source(night, self.cache_dir.clone());
             let kept = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
