@@ -1043,6 +1043,9 @@ impl Held {
                 self.drapes.insert(resource, (self.arrivals, drape));
                 bytes
             }
+            // A bake draws no sea, and never says it does: the order is
+            // acknowledged at its estimate and kept nowhere.
+            ResourceContent::Sea(order) => order.cost().gpu.0,
         }
     }
 

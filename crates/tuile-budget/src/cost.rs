@@ -218,6 +218,19 @@ pub const SEA_SIDE_COARSE: u32 = 256;
 /// imagery, smooth fields, no shoreline to resolve.
 pub const SEA_SIDE_OPEN: u32 = 64;
 
+/// The side of the sea derived over a tile with `water`, wearing imagery
+/// `imagery_finer_by` levels finer than its own level: with a shoreline,
+/// [`SEA_SIDE`] when the imagery is finer and [`SEA_SIDE_COARSE`] when it
+/// is not; [`SEA_SIDE_OPEN`] where it is all water. The one rule the
+/// budget's estimate and the consumer's derivation both read.
+pub const fn sea_side(water: crate::Water, imagery_finer_by: u32) -> u32 {
+    match water {
+        crate::Water::Open => SEA_SIDE_OPEN,
+        crate::Water::Shore if imagery_finer_by >= 1 => SEA_SIDE,
+        crate::Water::Shore => SEA_SIDE_COARSE,
+    }
+}
+
 /// A drape's sea derived on the GPU, `side × side`, RGBA8, one level: the
 /// texture it keeps, and as much again held while it is derived (the
 /// derivation's baked scratch). Nothing crosses from the CPU, so nothing is

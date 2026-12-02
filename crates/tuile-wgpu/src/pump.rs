@@ -820,6 +820,7 @@ impl ContentPump {
         let estimate = |r: ResourceId| match self.queue.get(&r).map(|q| &q.content) {
             Some(ResourceContent::Mesh(m)) => m.cost().staging,
             Some(ResourceContent::Drape(d)) => d.cost().staging,
+            Some(ResourceContent::Sea(o)) => o.cost().staging,
             None => Bytes::ZERO,
         };
         let taken: Vec<ResourceId> = deadline
@@ -870,6 +871,7 @@ impl ContentPump {
             let staging = match &q.content {
                 ResourceContent::Mesh(m) => m.cost().staging.0,
                 ResourceContent::Drape(d) => d.cost().staging.0,
+                ResourceContent::Sea(o) => o.cost().staging.0,
             };
             // Whatever was built for it and not used goes with it.
             let content = q.content.clone();
@@ -1076,6 +1078,9 @@ impl ContentPump {
                     }),
                 )
             }
+            // Never queued (`apply`): this consumer derives its seas over
+            // the drapes it prepares, and draws none the budget orders.
+            ResourceContent::Sea(_) => return None,
         };
         let after = self.held_bytes[q.class].saturating_sub(replaced) + bytes;
         if limit != Bytes::MAX && after > limit.0 {
@@ -1199,6 +1204,12 @@ impl ContentPump {
                 ancestry,
                 content,
             } => {
+                // This consumer never says it draws the sea
+                // (`ClientMessage::Draws`), so it is sent no order to derive
+                // one; one sent all the same is left alone.
+                if matches!(content, ResourceContent::Sea(_)) {
+                    return;
+                }
                 self.ancestry.insert(resource.tile(), ancestry);
                 if let Some(was) = self.queue.insert(
                     resource,

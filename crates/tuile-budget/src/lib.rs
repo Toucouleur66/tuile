@@ -85,8 +85,8 @@ pub use stats::{
 pub use tier::{NoStore, Presence, PresenceOracle, Source, Tier};
 pub use tiers::{ByLevel, DiskTiers};
 pub use types::{
-    Bytes, Class, Failure, Generation, LayerId, Micros, PerClass, Policy, Pressure, ResourceId,
-    Thermal, TileId,
+    Bytes, Class, Draws, Failure, Generation, LayerId, Micros, PerClass, Policy, Pressure,
+    ResourceId, Thermal, TileId,
 };
 pub use value::{served, CERTAIN};
 pub use view::{Protection, ResourceState, ResourceView};

@@ -360,6 +360,27 @@ impl ResourceId {
     }
 }
 
+/// What the host draws of the optional layers ([`Class::is_optional`]): a
+/// host that draws none wants none, and is sent none. Nothing by default.
+/// Non-exhaustive: the layers to come take their place here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Draws {
+    /// The procedural sea ([`Class::Sea`]).
+    pub sea: bool,
+}
+
+impl Draws {
+    /// No optional layer.
+    pub const NONE: Draws = Draws { sea: false };
+
+    /// `self`, drawing the sea or not.
+    pub const fn with_sea(mut self, sea: bool) -> Self {
+        self.sea = sea;
+        self
+    }
+}
+
 /// How the budget behaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Policy {

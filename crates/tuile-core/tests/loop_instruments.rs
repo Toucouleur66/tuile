@@ -168,6 +168,7 @@ fn every_arrival_is_waited_on_once_and_siblings_share_a_pass() {
                 let bytes = match &content {
                     ResourceContent::Mesh(m) => m.cost().gpu.0,
                     ResourceContent::Drape(d) => d.cost().gpu.0,
+                    ResourceContent::Sea(o) => o.cost().gpu.0,
                 };
                 stream
                     .send(ClientMessage::Ack {

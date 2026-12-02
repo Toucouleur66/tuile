@@ -83,6 +83,9 @@ pub enum BudgetEvent {
     /// (`tuile_camera::predict::PredictConfig::digest`), as the consumer
     /// sent it with them.
     Predictor(u64),
+    /// What the host draws of the optional layers changed
+    /// ([`crate::Draws`]).
+    Draws(crate::Draws),
 }
 
 /// One decision step, as the host saw it.

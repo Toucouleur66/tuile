@@ -479,15 +479,12 @@ impl SeaDeriveParams {
     /// imagery `imagery_finer_by` levels finer than itself: with a shoreline,
     /// [`DERIVED_SIDE`] when the imagery is finer and [`DERIVED_SIDE_COARSE`]
     /// when it is not; [`DERIVED_SIDE_OPEN`] where it is all water; none
-    /// where it is all land.
+    /// where it is all land. The budget's rule
+    /// ([`tuile_core::budget::cost::sea_side`]), so its estimate is what is
+    /// derived.
     pub fn side_for(mask: &tuile_core::ground::WaterMask, imagery_finer_by: u32) -> Option<u32> {
-        use tuile_core::ground::WaterMask;
-        match mask {
-            WaterMask::Uniform(c) if *c == WaterMask::LAND => None,
-            WaterMask::Uniform(_) => Some(DERIVED_SIDE_OPEN),
-            WaterMask::Grid { .. } if imagery_finer_by >= 1 => Some(DERIVED_SIDE),
-            WaterMask::Grid { .. } => Some(DERIVED_SIDE_COARSE),
-        }
+        mask.water()
+            .map(|w| tuile_core::budget::cost::sea_side(w, imagery_finer_by))
     }
 }
 
@@ -552,6 +549,28 @@ mod tests {
         }
         #[cfg(feature = "wgpu")]
         assert_eq!(gpu::SEA_TEXTURE_FORMAT.block_copy_size(None), Some(4));
+    }
+
+    /// The side derived for a mask is the budget's for the water it shows.
+    #[test]
+    fn the_side_for_a_mask_is_the_budgets() {
+        use tuile_core::budget::{cost::sea_side, Water};
+        use tuile_core::ground::WaterMask;
+        let grid = WaterMask::grid(16, [vec![0u8; 128], vec![255u8; 128]].concat()).unwrap();
+        for finer in [0, 1, 3] {
+            assert_eq!(
+                SeaDeriveParams::side_for(&grid, finer),
+                Some(sea_side(Water::Shore, finer))
+            );
+            assert_eq!(
+                SeaDeriveParams::side_for(&WaterMask::Uniform(WaterMask::WATER), finer),
+                Some(sea_side(Water::Open, finer))
+            );
+            assert_eq!(
+                SeaDeriveParams::side_for(&WaterMask::Uniform(WaterMask::LAND), finer),
+                None
+            );
+        }
     }
 
     #[test]

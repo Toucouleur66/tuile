@@ -458,6 +458,29 @@ mod wants {
             .is_none());
     }
 
+    /// **A new epoch of a drape's layer refreshes its sea**: new imagery is
+    /// a new sea, derived again once the drape is, and an epoch of another
+    /// layer leaves it alone.
+    #[test]
+    fn a_layer_epoch_refreshes_its_seas() {
+        let tile = t(3, 1, 1);
+        let need = watery(&[tile], Some(Water::Shore));
+        let sea = ResourceId::sea_of(dl(tile, 0, 3)).unwrap();
+        let mut r = Rig::interactive();
+        run(&mut r, &need, 20);
+        r.b.new_epoch(Class::Drape, Some(tuile_budget::LayerId(1)));
+        assert!(
+            seas_started(&run(&mut r, &need, 20)).is_empty(),
+            "another layer's epoch"
+        );
+        r.b.new_epoch(Class::Drape, Some(tuile_budget::LayerId(0)));
+        assert_eq!(
+            seas_started(&run(&mut r, &need, 30)),
+            [sea],
+            "derived again"
+        );
+    }
+
     /// **Seas never raise the level of detail's scale**: with the sea's
     /// class held to the room of one sea (and its derivation's scratch),
     /// two watery tiles fill it and the second waits; the scale stays at

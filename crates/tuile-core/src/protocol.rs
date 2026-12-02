@@ -134,6 +134,12 @@ pub enum ClientMessage {
         class: crate::budget::Class,
         bytes: u64,
     },
+    /// What the consumer draws of the optional layers from the next step
+    /// on ([`crate::budget::Draws`]): the procedural sea or not. Nothing by
+    /// default: a consumer that draws no sea is asked for none. Turning a
+    /// layer off lets every resource of it go at once, announced with
+    /// [`ServerMessage::Evict`].
+    Draws(crate::budget::Draws),
 }
 
 /// One view ahead ([`ClientMessage::Ahead`]): where the camera is expected,
@@ -273,6 +279,28 @@ pub enum ResourceContent {
     /// A tile's imagery of one layer at one level, its own resource: a tile's
     /// imagery changes without resending its mesh.
     Drape(Arc<DrapeContent>),
+    /// A drape's sea, to derive: nothing travels but the order, the
+    /// consumer deriving it on the GPU from the drape and its tile's mask.
+    Sea(SeaOrder),
+}
+
+/// The order to derive a drape's sea ([`ResourceContent::Sea`]): the water
+/// its tile's mask shows, and the side the budget counted it at
+/// ([`crate::budget::cost::sea_side`]) — what the consumer derives, so the
+/// bytes it acknowledges are the estimate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeaOrder {
+    /// The water under it.
+    pub water: crate::budget::Water,
+    /// The side of the texture to derive, texels.
+    pub side: u32,
+}
+
+impl SeaOrder {
+    /// What the derived sea costs: the budget's estimate for its side.
+    pub fn cost(&self) -> crate::budget::cost::Cost {
+        crate::budget::cost::sea_cost(self.side)
+    }
 }
 
 /// Geometry server → consumer.

@@ -25,15 +25,15 @@ use std::sync::Arc;
 
 use glam::{DVec2, DVec3, Mat4};
 use tuile_core::budget::{
-    Bytes, Class, DrapeChoice, DrawItem, DrawSet, Generation, LayerId, PerClass, Pressure,
-    ResourceId, Role, SwapGroup, Thermal, Underlay, UploadPlan, UvTransform,
+    Bytes, Class, DrapeChoice, DrawItem, DrawSet, Draws, Generation, LayerId, PerClass, Pressure,
+    ResourceId, Role, SwapGroup, Thermal, Underlay, UploadPlan, UvTransform, Water,
 };
 use tuile_core::content::{
     DecodedMesh, DecodedTexture, DecodedTileContent, DrapeContent, MaterialDesc,
 };
 use tuile_core::ground::WaterMask;
 use tuile_core::protocol::{
-    AheadView, Ancestry, ClientMessage, Priming, Reach, ResourceContent, ServerMessage,
+    AheadView, Ancestry, ClientMessage, Priming, Reach, ResourceContent, SeaOrder, ServerMessage,
 };
 use tuile_core::raster::{ImageryCoord, ImageryLayer};
 use tuile_core::source::TileId;
@@ -165,6 +165,10 @@ pub fn encode_client(message: &ClientMessage) -> Vec<u8> {
             w.resource(resource);
             w.u64(gen.0);
             w.u64(*bytes);
+        }
+        ClientMessage::Draws(draws) => {
+            w.u8(12);
+            w.u8(u8::from(draws.sea));
         }
     }
     w.0
@@ -344,6 +348,7 @@ pub fn decode_client(bytes: &[u8]) -> Result<ClientMessage, WireError> {
             gen: Generation(r.u64()?),
             bytes: r.u64()?,
         },
+        12 => ClientMessage::Draws(Draws::NONE.with_sea(r.flag()?)),
         tag => {
             return Err(WireError::Tag {
                 what: "a client message",
@@ -429,6 +434,14 @@ pub fn encode_server(message: &ServerMessage) -> Vec<u8> {
                 ResourceContent::Drape(drape) => {
                     w.u8(1);
                     w.drape(drape);
+                }
+                ResourceContent::Sea(order) => {
+                    w.u8(2);
+                    w.u8(match order.water {
+                        Water::Open => 0,
+                        Water::Shore => 1,
+                    });
+                    w.u32(order.side);
                 }
             }
         }
@@ -550,6 +563,19 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
             let content = match r.u8()? {
                 0 => ResourceContent::Mesh(Arc::new(r.decoded()?)),
                 1 => ResourceContent::Drape(Arc::new(r.drape()?)),
+                2 => ResourceContent::Sea(SeaOrder {
+                    water: match r.u8()? {
+                        0 => Water::Open,
+                        1 => Water::Shore,
+                        tag => {
+                            return Err(WireError::Tag {
+                                what: "a water",
+                                tag,
+                            })
+                        }
+                    },
+                    side: r.u32()?,
+                }),
                 tag => {
                     return Err(WireError::Tag {
                         what: "a resource content",
@@ -1623,6 +1649,37 @@ mod tests {
         }
     }
 
+    /// An order to derive a sea crosses whole (content tag 2): the water
+    /// under it and its side, with its resource and class.
+    #[test]
+    fn a_sea_order_crosses_whole() {
+        let sea = ResourceId::sea_of(ResourceId::drape(TileId(42), LayerId(0), 12)).unwrap();
+        for water in [Water::Open, Water::Shore] {
+            let order = SeaOrder { water, side: 512 };
+            let back = round_trip(&ServerMessage::Content {
+                resource: sea,
+                gen: Generation(4),
+                class: Class::Sea,
+                ancestry: Ancestry {
+                    level: 7,
+                    parent: None,
+                    covers: false,
+                },
+                content: ResourceContent::Sea(order),
+            });
+            let ServerMessage::Content {
+                resource,
+                class,
+                content: ResourceContent::Sea(o),
+                ..
+            } = back
+            else {
+                panic!("not a sea's order: {back:?}");
+            };
+            assert_eq!((resource, class, o), (sea, Class::Sea, order));
+        }
+    }
+
     /// A sea crosses as itself (resource tag 2), never as its drape.
     #[test]
     fn a_sea_crosses_apart_from_its_drape() {
@@ -1959,6 +2016,9 @@ mod tests {
                 gen: Generation(7),
                 bytes: 87_408,
             },
+            // The sea drawn, then not (client tag 12).
+            ClientMessage::Draws(Draws::NONE.with_sea(true)),
+            ClientMessage::Draws(Draws::NONE),
         ];
         messages.extend(
             [

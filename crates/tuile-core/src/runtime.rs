@@ -32,14 +32,14 @@
 
 use crate::budget::{
     Budget, BudgetConfig, BudgetEvent, BudgetMeter, BudgetObserver, Bytes, Class, ConfigError,
-    Decisions, Failure, FrameInput, Generation, ImageryNeed, Membership, Micros, Need, NeedDelta,
-    NeedSet, Presence, PresenceOracle, ResourceId, StepRecord, TexelFootprint,
+    Decisions, Draws, Failure, FrameInput, Generation, ImageryNeed, Membership, Micros, Need,
+    NeedDelta, NeedSet, Presence, PresenceOracle, ResourceId, StepRecord, TexelFootprint, Water,
 };
 use crate::content::{DecodedTileContent, DrapeContent};
 use crate::cover::{Cover, Covered};
 use crate::fetch::TileFetcher;
 use crate::protocol::{
-    in_process_pair, Ancestry, ClientMessage, InProcessStream, Priming, ResourceContent,
+    in_process_pair, Ancestry, ClientMessage, InProcessStream, Priming, ResourceContent, SeaOrder,
     ServerEndpoint, ServerMessage,
 };
 use crate::source::{Composite, LoadError, Loaded, TileId, TileLoader, TileTree};
@@ -1118,6 +1118,13 @@ struct State {
     /// after its decoded copy is released keeps its need, and an entry is a
     /// few bytes.
     steepest: HashMap<TileId, f64>,
+    /// The water each terrain tile whose mesh has landed shows, from its
+    /// mask; none for a tile all land. Kept as the slopes are, and read
+    /// into the need only while the consumer draws the sea.
+    water: HashMap<TileId, Water>,
+    /// What the consumer draws of the optional layers
+    /// ([`ClientMessage::Draws`]): nothing until it says.
+    draws: Draws,
     /// What the host handed the budget since the last step, for its record.
     events: Vec<BudgetEvent>,
     /// The loader's epoch the drapes were last refreshed for.
@@ -1221,6 +1228,8 @@ impl State {
             decisions: Decisions::default(),
             decoded: BTreeMap::new(),
             steepest: HashMap::new(),
+            water: HashMap::new(),
+            draws: Draws::NONE,
             events: Vec::new(),
             epoch: 0,
             views: Vec::new(),
@@ -1346,6 +1355,27 @@ impl State {
                     Err(e) => tracing::warn!(?class, bytes, "reservation refused: {e}"),
                 }
             }
+            ClientMessage::Draws(draws) => {
+                let sea_off = self.draws.sea && !draws.sea;
+                self.draws = draws;
+                self.events.push(BudgetEvent::Draws(draws));
+                tracing::info!(sea = draws.sea, "the consumer's optional layers");
+                if sea_off {
+                    // Every sea goes at once: the next need asks for none.
+                    let released = self.budget.release_class(Class::Sea);
+                    for r in &released.decoded {
+                        self.decoded.remove(r);
+                    }
+                    if !released.gpu.is_empty() {
+                        crate::metrics::metrics()
+                            .tiles_evicted
+                            .add(released.gpu.len() as u64);
+                        let _ = tx.unbounded_send(ServerMessage::Evict {
+                            resources: released.gpu,
+                        });
+                    }
+                }
+            }
             ClientMessage::Specify { query, overridden } => {
                 let spec = crate::budget::Specification::from_query(&query)
                     .and_then(|s| self.budget.specify(s.clone()).map(|()| s));
@@ -1413,6 +1443,10 @@ impl State {
                             if let Some(cos) = steepest_ground(&c) {
                                 self.steepest.insert(tile, cos);
                             }
+                            match c.water.as_ref().and_then(|m| m.water()) {
+                                Some(w) => self.water.insert(tile, w),
+                                None => self.water.remove(&tile),
+                            };
                         }
                         // The ground's consumer keeps a copy of its mesh to
                         // stitch it; a 3D Tiles mesh is never stitched.
@@ -1528,6 +1562,7 @@ impl State {
     fn need_of(
         host: &Host<'_>,
         steepest: &HashMap<TileId, f64>,
+        water: Option<&HashMap<TileId, Water>>,
         views: &[ViewState],
         by_depth: bool,
         tau: f64,
@@ -1617,6 +1652,9 @@ impl State {
                 });
             }
         }
+        if let Some(w) = water.and_then(|m| m.get(&tile)) {
+            need = need.with_water(*w);
+        }
         need
     }
 
@@ -1665,10 +1703,12 @@ impl State {
             }
         }
         let by_depth = !self.config.uniform_detail;
+        // The water under the tiles, only while the consumer draws the sea.
+        let water = self.draws.sea.then_some(&self.water);
         let list = |set: &BTreeSet<TileId>, views: &[ViewState]| -> Vec<(TileId, Need)> {
             set.iter()
                 .map(|t| {
-                    let need = Self::need_of(host, &self.steepest, views, by_depth, tau, *t);
+                    let need = Self::need_of(host, &self.steepest, water, views, by_depth, tau, *t);
                     (*t, need)
                 })
                 .collect()
@@ -1700,7 +1740,7 @@ impl State {
             |t| {
                 tree.properties(t)
                     .has_content
-                    .then(|| Self::need_of(host, &self.steepest, &seen, by_depth, tau, t))
+                    .then(|| Self::need_of(host, &self.steepest, water, &seen, by_depth, tau, t))
             },
         );
         self.score_predictions(&drawn, &set.candidates);
@@ -1831,6 +1871,30 @@ impl State {
         }
     }
 
+    /// Answers at once a load the budget derives (a drape's sea): its
+    /// content is the order to derive it — the water under its tile, the
+    /// side the budget's rule gives it — and its cost the budget's
+    /// estimate, which the consumer that derives it acknowledges. Nothing
+    /// is fetched.
+    /// `tile_level` is the level of the sea's tile in its tree.
+    fn derive(&mut self, tile_level: u32, r: ResourceId, gen: Generation) {
+        let ResourceId::Sea { tile, level, .. } = r else {
+            tracing::error!(?r, "only a sea is derived");
+            return;
+        };
+        let water = self.water.get(&tile).copied().unwrap_or(Water::Open);
+        let finer_by = level.saturating_sub(tile_level);
+        let order = SeaOrder {
+            water,
+            side: crate::budget::cost::sea_side(water, finer_by),
+        };
+        let cost = order.cost();
+        crate::det!("derive", resource = format!("{r:?}"));
+        self.decoded.insert(r, (gen, ResourceContent::Sea(order)));
+        self.budget.on_loaded(r, gen, cost);
+        self.events.push(BudgetEvent::Loaded(r, gen, cost));
+    }
+
     /// Starts one load the budget decided on.
     fn start(
         &mut self,
@@ -1852,8 +1916,8 @@ impl State {
                         .load_drape(tile, layer, level)
                         .await
                         .map(Fetched::Drape),
-                    // A sea is derived by the consumer, never loaded: no
-                    // loader has one to give.
+                    // A sea is derived (`derive`): it never starts here, and
+                    // no loader has one to give.
                     ResourceId::Sea { .. } => Err(LoadError::Failed(
                         "a sea is derived, never loaded".to_owned(),
                     )),
@@ -2398,6 +2462,7 @@ impl State {
                 self.decoded.remove(r);
             }
             self.steepest.retain(|t, _| t.tag() != tag);
+            self.water.retain(|t, _| t.tag() != tag);
             if !released.gpu.is_empty() {
                 crate::metrics::metrics()
                     .tiles_evicted
@@ -2481,6 +2546,10 @@ impl State {
             self.decoded.remove(r);
         }
         for s in &d.start {
+            if s.source == crate::budget::Source::Derived {
+                self.derive(tree.level(s.resource.tile()), s.resource, s.gen);
+                continue;
+            }
             let local = s.source == crate::budget::Source::Local;
             self.start(host, s.resource, s.gen, local, loads);
         }
@@ -2780,6 +2849,7 @@ mod tests {
                         let bytes = match &content {
                             ResourceContent::Mesh(m) => m.cost().gpu.0,
                             ResourceContent::Drape(d) => d.cost().gpu.0,
+                            ResourceContent::Sea(o) => o.cost().gpu.0,
                         };
                         self.contents.push(resource);
                         self.queued.insert(resource, (gen, bytes));
@@ -3975,6 +4045,103 @@ mod tests {
         }
     }
 
+    /// **The water under a tile is read from its mask, and a sea is answered
+    /// at once**: open water for a mask of water, a shore for a grid, none
+    /// for land (an entry dropped when a mesh of land replaces it); a sea's
+    /// order is the water under its tile and the side the budget's rule
+    /// gives, its cost the estimate; the consumer's draws are recorded.
+    #[test]
+    fn a_tiles_water_is_kept_and_its_sea_derived_at_once() {
+        use crate::budget::cost::{sea_cost, SEA_SIDE, SEA_SIDE_COARSE};
+        use crate::ground::WaterMask;
+        let content = |water: WaterMask| DecodedTileContent {
+            meshes: Vec::new(),
+            textures: Vec::new(),
+            imagery: Vec::new(),
+            shed: Vec::new(),
+            apart: None,
+            water: Some(water),
+            withheld_drape: None,
+            copyright: None,
+            local_origin_ecef: glam::DVec3::ZERO,
+            transform_local: glam::Mat4::IDENTITY,
+        };
+        let budget = roomy();
+        let meter: SharedMeter = Arc::new(Mutex::new(BudgetMeter::new(&budget)));
+        let mut state = State::new(
+            Config::default(),
+            Budget::new(budget).expect("budget"),
+            meter,
+        );
+        let (tx, _rx) = futures_channel::mpsc::unbounded();
+        let shore =
+            WaterMask::grid(16, [vec![0u8; 128], vec![255u8; 128]].concat()).expect("a grid");
+        let land = TileId(6);
+        let loads = [
+            (TileId(3), WaterMask::Uniform(WaterMask::WATER)),
+            (TileId(5), shore),
+            (land, WaterMask::Uniform(WaterMask::WATER)),
+            (land, WaterMask::Uniform(WaterMask::LAND)),
+        ];
+        for (gen, (tile, mask)) in (1u64..).zip(loads) {
+            let r = ResourceId::Mesh(tile);
+            let (handle, _) = AbortHandle::new_pair();
+            state.in_flight.insert(
+                r,
+                Flight {
+                    gen: Generation(gen),
+                    handle,
+                    ground: true,
+                    started: Micros::ZERO,
+                    local: false,
+                },
+            );
+            state.on_load_done(
+                (
+                    r,
+                    Generation(gen),
+                    Ok(Fetched::Mesh(Loaded::Content(content(mask)))),
+                ),
+                &tx,
+            );
+        }
+        assert_eq!(state.water.get(&TileId(3)), Some(&Water::Open));
+        assert_eq!(state.water.get(&TileId(5)), Some(&Water::Shore));
+        assert!(!state.water.contains_key(&land), "land has no water");
+        // A shore's sea over imagery one level finer than its tile, and one
+        // over imagery at its tile's own level.
+        for (level, side) in [(3, SEA_SIDE), (2, SEA_SIDE_COARSE)] {
+            let sea = ResourceId::Sea {
+                tile: TileId(5),
+                layer: crate::budget::LayerId(0),
+                level,
+            };
+            state.derive(2, sea, Generation(9));
+            let Some((Generation(9), ResourceContent::Sea(order))) = state.decoded.get(&sea) else {
+                panic!("no order for {sea:?}");
+            };
+            assert_eq!(
+                *order,
+                SeaOrder {
+                    water: Water::Shore,
+                    side
+                }
+            );
+            assert!(state.events.contains(&BudgetEvent::Loaded(
+                sea,
+                Generation(9),
+                sea_cost(side)
+            )));
+        }
+        assert!(state.on_client(ClientMessage::Draws(Draws::NONE.with_sea(true)), &tx));
+        assert!(state.draws.sea);
+        assert!(state.on_client(ClientMessage::Draws(Draws::NONE), &tx));
+        assert!(!state.draws.sea);
+        assert!(state
+            .events
+            .contains(&BudgetEvent::Draws(Draws::NONE.with_sea(true))));
+    }
+
     /// **A 3D Tiles mesh's slopes are not measured, nor a copy charged**:
     /// slopes ease the ground's imagery need, and a tileset's mesh carries
     /// its own photographs; the copy is what a consumer keeps to stitch the
@@ -4412,7 +4579,7 @@ mod tests {
         let roots = tree.roots();
         let root = |tag: u8| *roots.iter().find(|r| r.tag() == tag).expect("a root");
         let excess = |tag: u8| {
-            State::need_of(&host, &HashMap::new(), &views, true, 16.0, root(tag)).sse_excess
+            State::need_of(&host, &HashMap::new(), None, &views, true, 16.0, root(tag)).sse_excess
         };
         assert!(
             (excess(one) - excess(four) - 2.0).abs() < 1e-4,
@@ -4461,7 +4628,7 @@ mod tests {
         };
         let views = [BandTree::view(0.0)];
         let excess = |t: u64| {
-            State::need_of(&host, &HashMap::new(), &views, true, 16.0, TileId(t)).sse_excess
+            State::need_of(&host, &HashMap::new(), None, &views, true, 16.0, TileId(t)).sse_excess
         };
         assert_eq!(
             excess(0).to_bits(),

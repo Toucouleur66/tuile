@@ -284,6 +284,7 @@ async fn settle<S: GeometryStream + Unpin>(
                 let bytes = match &content {
                     ResourceContent::Mesh(m) => m.cost().gpu,
                     ResourceContent::Drape(d) => d.cost().gpu,
+                    ResourceContent::Sea(o) => o.cost().gpu,
                 };
                 match content {
                     ResourceContent::Mesh(mesh) => {
@@ -293,6 +294,8 @@ async fn settle<S: GeometryStream + Unpin>(
                     ResourceContent::Drape(drape) => {
                         held.drapes.insert(resource, drape);
                     }
+                    // The probe draws no sea and never says it does.
+                    ResourceContent::Sea(_) => {}
                 }
                 stream.send(ClientMessage::Ack {
                     resource,
