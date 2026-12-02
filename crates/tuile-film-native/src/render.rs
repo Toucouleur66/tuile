@@ -36,7 +36,9 @@ use crate::ahead::{factor_of, Lookahead, ReadAhead, Workers};
 use crate::observe::{Ahead, FrameOut, ImageryIn, Observer, Origin, TileIn, Timings};
 use crate::sink::Sink;
 use crate::source::{Film, Sources};
+use crate::tileset::{Covering, CoveringFrame, TilesetOrder};
 use crate::Error;
+use tuile_core::source::TileId;
 
 /// The tone correction of a render.
 #[derive(Debug, Clone, Default)]
@@ -93,6 +95,22 @@ pub struct Order {
     /// How far ahead of the frame being drawn its next frames' tiles are
     /// made from the store ([`crate::ahead`]).
     pub ahead: ReadAhead,
+    /// A 3D Tiles tileset drawn over the globe, fetched while rendering
+    /// ([`crate::tileset`]); `None`, the packs' ground alone.
+    pub tileset: Option<TilesetOrder>,
+}
+
+/// What a frame draws: the pack's selection, and after it the tileset's
+/// tiles when there is one.
+fn with_covering(
+    selection: &[TileKey],
+    covered: Option<&(Vec<TileId>, CoveringFrame)>,
+) -> Vec<TileKey> {
+    let mut keys = selection.to_vec();
+    if let Some((_, frame)) = covered {
+        keys.extend(&frame.keys);
+    }
+    keys
 }
 
 /// The light of `frame` under `clock`: the sun of its instant from the
@@ -146,6 +164,7 @@ impl Default for Order {
             stereo: None,
             clock: None,
             ahead: ReadAhead::default(),
+            tileset: None,
         }
     }
 }
@@ -538,6 +557,15 @@ pub async fn render(
     gpu.probe_holes(order.holes);
     gpu.smoothing_probe(order.smooth_strength, order.wire);
     let mut stitching = order.stitch.then(Stitching::default);
+    // The tileset over the globe, its root fetched before the first frame;
+    // its credits laid along the bottom of every picture.
+    let mut covering = match &order.tileset {
+        Some(tileset) => Some(Covering::open(tileset).await?),
+        None => None,
+    };
+    let mut band = covering
+        .as_ref()
+        .map(|_| crate::credits::CreditBand::new(picture_width, picture_height));
     let padded = (width * 4).div_ceil(256) * 256;
     // The picture's RGBA crosses back from the GPU only for what reads it:
     // a sink of I420 alone, under observers that do not look at it, never
@@ -1302,7 +1330,23 @@ pub async fn render(
             // The sea the frame shows where the ground is water, the host's
             // statement: its anchor the shot's, its time the frame's.
             gpu.set_sea(overlays.sea(diff.frame));
+            // The tileset's tiles for this frame, settled and entered before
+            // anything of it is drawn; the near plane brought down to them.
+            let covered = match covering.as_mut() {
+                Some(covering) => {
+                    let selected = covering.settle(&diff.view, (width, height)).await?;
+                    let eye = DVec3::from_array(diff.view.position);
+                    let frame = covering.enter(&mut gpu, &selected, eye)?;
+                    Some((selected, frame))
+                }
+                None => None,
+            };
+            let drawn_keys = with_covering(&diff.selection, covered.as_ref());
             let camera = FrameCamera::of(&diff.view, aspect);
+            let camera = match covered.as_ref().and_then(|(_, f)| f.clearance) {
+                Some(clearance) => camera.nearer_for(clearance),
+                None => camera,
+            };
             let pair = stereo.as_ref().map(|stereo| stereo.eyes(&camera));
             // The frame's overlays, once for every picture of it: made for
             // the frame's own camera, drawn into each eye through its own.
@@ -1311,17 +1355,17 @@ pub async fn render(
                 view: diff.view,
                 camera,
                 eyes: pair,
-                shadow_texel: gpu.shadow_texel_for(&camera, &diff.selection)?,
+                shadow_texel: gpu.shadow_texel_for(&camera, &drawn_keys)?,
             };
             overlays.frame(diff.frame, &seen, &mut shapes);
             // For two eyes: each eye apart, the pair, the left eye's camera.
             let mut apart = None;
-            let (rgba, i420, linear) = match (&stereo, &pair) {
+            let (mut rgba, mut i420, linear) = match (&stereo, &pair) {
                 (None, _) | (_, None) => {
                     shoot(
                         &mut gpu,
                         &Shot::mono(camera),
-                        &diff.selection,
+                        &drawn_keys,
                         &shapes,
                         &back,
                         &mut timings,
@@ -1338,7 +1382,7 @@ pub async fn render(
                             shoot(
                                 &mut gpu,
                                 &Shot::eye(camera, pair, eye),
-                                &diff.selection,
+                                &drawn_keys,
                                 &shapes,
                                 &back,
                                 &mut timings,
@@ -1393,6 +1437,12 @@ pub async fn render(
                 resident.remove(&key);
             }
 
+            // And the tileset's, once the frame that no longer draws them
+            // is drawn.
+            if let (Some(covering), Some((selected, _))) = (covering.as_mut(), covered.as_ref()) {
+                covering.let_go(&mut gpu, selected);
+            }
+
             timings.leave += ms(t);
             reading.end(diff.frame);
             done.ahead.add(&ahead);
@@ -1430,6 +1480,10 @@ pub async fn render(
                     .map(|(uniform, model)| crate::observe::SkyOut { uniform, model }),
             });
             timings.observe += ms(t);
+            // The tileset's credits, along the bottom of what the sink takes.
+            if let (Some(band), Some((_, frame))) = (band.as_mut(), covered.as_ref()) {
+                band.burn(&frame.credits, &mut rgba, &mut i420);
+            }
             let t = Instant::now();
             match &apart {
                 None => sink.picture(index, diff.frame, &rgba, &i420)?,

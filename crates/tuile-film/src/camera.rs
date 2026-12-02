@@ -284,7 +284,10 @@ mod tests {
         };
         let at = |p: DVec3| clearance(p, [mesh(DVec3::ZERO)]).expect("one");
         assert!((at(DVec3::new(2.0, 2.0, 3.0)) - 3.0).abs() < 1e-9, "face");
-        assert!((at(DVec3::new(-3.0, -4.0, 0.0)) - 5.0).abs() < 1e-9, "corner");
+        assert!(
+            (at(DVec3::new(-3.0, -4.0, 0.0)) - 5.0).abs() < 1e-9,
+            "corner"
+        );
         assert!((at(DVec3::new(5.0, -2.0, 0.0)) - 2.0).abs() < 1e-9, "edge");
         let far = mesh(DVec3::new(1000.0, 0.0, 0.0));
         let both = clearance(DVec3::new(2.0, 2.0, 3.0), [far, mesh(DVec3::ZERO)]);

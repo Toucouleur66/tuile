@@ -188,6 +188,17 @@ struct Args {
     /// MiB of what was made ahead and not taken yet, at most (default 512).
     #[arg(long)]
     read_ahead_mib: Option<u64>,
+    /// A 3D Tiles tileset drawn over the globe, where it replaces the
+    /// ground: `ion:<asset>` (resolved with TUILE_ION_TOKEN) or the URL of
+    /// its root. Fetched while rendering, held in memory for the frames
+    /// that draw it, written nowhere; its credits along the bottom of
+    /// every picture.
+    #[arg(long)]
+    tileset: Option<String>,
+    /// The screen-space error the tileset is traversed at, in pixels
+    /// (default 16, the error 3D Tiles authors choose for).
+    #[arg(long, requires = "tileset")]
+    tileset_sse: Option<f64>,
     /// For two eyes, packed into one picture: `side-by-side` or `top-bottom`.
     #[arg(long, value_parser = ["side-by-side", "top-bottom"])]
     stereo: Option<String>,
@@ -361,6 +372,8 @@ fn rendering(args: &Args, tape_clock: Option<tuile_tape::Clock>) -> Result<Rende
         penumbra_scale: args.penumbra_scale,
         read_ahead_frames: args.read_ahead_frames,
         read_ahead_bytes: args.read_ahead_mib.map(|mib| mib << 20),
+        tileset: args.tileset.clone(),
+        tileset_sse: args.tileset_sse,
         stereo: args.stereo.as_deref().map(|packing| StereoSpec {
             packing: if packing == "top-bottom" {
                 StereoPacking::TopBottom
@@ -686,5 +699,31 @@ mod tests {
         }
         let args = parsed("tuile-film-produce t.mcap --sky-light 1,2").expect("parse");
         assert!(rendering(&args, None).is_err());
+        // An error for no tileset.
+        assert!(parsed("tuile-film-produce t.mcap --tileset-sse 8").is_err());
+    }
+
+    /// A tileset over the globe is an input of the render: the order
+    /// carries it, at the error asked for.
+    #[test]
+    fn a_tileset_is_drawn_over_the_globe_as_asked() {
+        let args =
+            parsed("tuile-film-produce t.mcap --tileset ion:7 --tileset-sse 8").expect("parse");
+        let tileset = rendering(&args, None)
+            .expect("rendering")
+            .order
+            .tileset
+            .expect("a tileset");
+        assert_eq!(
+            tileset.from,
+            tuile_film_native::tileset::TilesetFrom::Ion(7)
+        );
+        assert_eq!(tileset.sse, 8.0);
+        let none = parsed("tuile-film-produce t.mcap").expect("parse");
+        assert!(rendering(&none, None)
+            .expect("rendering")
+            .order
+            .tileset
+            .is_none());
     }
 }

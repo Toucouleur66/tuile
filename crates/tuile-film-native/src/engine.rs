@@ -104,6 +104,15 @@ pub struct RenderSpec {
     /// ([`crate::ReadAhead::bytes`]); `None`, [`crate::ReadAhead::BYTES`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read_ahead_bytes: Option<u64>,
+    /// A 3D Tiles tileset drawn over the globe, fetched while rendering
+    /// ([`crate::tileset`]): `ion:<asset>` or the URL of its root. Absent:
+    /// the packs' ground alone, the film named as it always was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tileset: Option<String>,
+    /// The screen-space error the tileset is traversed at, in pixels;
+    /// absent, [`crate::tileset::TILESET_ERROR_PX`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tileset_sse: Option<f64>,
 }
 
 /// A film for two eyes, as a caller writes it: see [`tuile_film::Stereo`].
@@ -209,6 +218,8 @@ impl Default for RenderSpec {
             penumbra_scale: None,
             read_ahead_frames: None,
             read_ahead_bytes: None,
+            tileset: None,
+            tileset_sse: None,
         }
     }
 }
@@ -257,6 +268,7 @@ impl RenderSpec {
             bytes: self.read_ahead_bytes.unwrap_or(crate::ReadAhead::BYTES),
             ..crate::ReadAhead::default()
         };
+        order.tileset = self.tileset_order()?;
         if let Some(scale) = self.sun_scale {
             order.look.sun_scale = scale;
         }
@@ -331,6 +343,28 @@ impl RenderSpec {
     }
 }
 
+impl RenderSpec {
+    /// The tileset it asks for, at the error it names; an error named for
+    /// no tileset, or one that is not a number of pixels, is refused.
+    fn tileset_order(&self) -> Result<Option<crate::tileset::TilesetOrder>, Error> {
+        use crate::tileset::{TilesetFrom, TilesetOrder};
+        let Some(from) = self.tileset.as_deref() else {
+            return match self.tileset_sse {
+                Some(_) => Err("a tileset's error is given, and no tileset".into()),
+                None => Ok(None),
+            };
+        };
+        let mut order = TilesetOrder::of(TilesetFrom::parse(from)?);
+        if let Some(sse) = self.tileset_sse {
+            if !(sse.is_finite() && sse > 0.0) {
+                return Err(format!("a tileset's error is pixels above zero, not {sse}").into());
+            }
+            order.sse = sse;
+        }
+        Ok(Some(order))
+    }
+}
+
 /// The prefix of a film's keys: `films/<its packs' name>/<look>`, the look
 /// naming everything a rendered picture depends on beside its pack — and
 /// not which frames are rendered, so that every part of a film agrees.
@@ -349,7 +383,7 @@ pub fn film_prefix(packs: &str, rendering: &Rendering) -> String {
 #[cfg(test)]
 const FROZEN_DEFAULT_LOOK: &str = "ff9e7af3dbfa95e5";
 
-const LATER_FIELDS: [&str; 10] = [
+const LATER_FIELDS: [&str; 11] = [
     ", clock: None",
     ", sun_scale: 1.0",
     ", moon_scale: 1.0",
@@ -362,6 +396,8 @@ const LATER_FIELDS: [&str; 10] = [
     ", veil_bound: 6.0",
     ", march_steps: [12, 24]",
     ", highlight_knee: 0.5",
+    // A tileset over the globe: none, the films there were.
+    ", tileset: None",
 ];
 
 /// The text a rendering is named by: everything but which frames are
@@ -643,6 +679,45 @@ mod tests {
         assert!(none.is_err());
     }
 
+    /// A tileset is asked for by an asset or a URL, at an error of its
+    /// own; its error without it, or no error at all, is refused. A URL's
+    /// query is not named into anything printed.
+    #[test]
+    fn a_spec_asks_for_a_tileset_by_asset_or_url() {
+        use crate::tileset::{TilesetFrom, TILESET_ERROR_PX};
+        let spec: RenderSpec =
+            serde_json::from_str(r#"{"tileset": "ion:42", "tileset_sse": 8}"#).expect("a spec");
+        let tileset = spec
+            .rendering()
+            .expect("rendering")
+            .order
+            .tileset
+            .expect("a tileset");
+        assert_eq!(tileset.from, TilesetFrom::Ion(42));
+        assert_eq!(tileset.sse, 8.0);
+        let url: RenderSpec =
+            serde_json::from_str(r#"{"tileset": "https://tiles.example/root.json?key=SECRET"}"#)
+                .expect("a spec");
+        let order = url.rendering().expect("rendering").order;
+        assert_eq!(
+            order.tileset.as_ref().map(|t| t.sse),
+            Some(TILESET_ERROR_PX)
+        );
+        assert!(!format!("{order:?}").contains("SECRET"));
+        for wrong in [
+            r#"{"tileset_sse": 8}"#,
+            r#"{"tileset": "ion:x"}"#,
+            r#"{"tileset": "ftp://tiles.example/root.json"}"#,
+            r#"{"tileset": "ion:42", "tileset_sse": 0}"#,
+        ] {
+            let spec: RenderSpec = serde_json::from_str(wrong).expect("parsed");
+            assert!(spec.rendering().is_err(), "{wrong}");
+        }
+        // None asked, none written.
+        let none = serde_json::to_string(&RenderSpec::default()).expect("json");
+        assert!(!none.contains("tileset"), "{none}");
+    }
+
     #[test]
     fn a_film_is_kept_under_its_packs_and_its_look_and_not_under_its_frames() {
         let film = film_prefix("packs/abc.references", &rendering());
@@ -702,6 +777,11 @@ mod tests {
             |r| r.order.look.veil_bound = 3.0,
             |r| r.order.look.march_steps = [16, 24],
             |r| r.order.look.highlight_knee = 0.6,
+            |r| {
+                r.order.tileset = Some(crate::tileset::TilesetOrder::of(
+                    crate::tileset::TilesetFrom::Ion(1),
+                ))
+            },
             |r| r.order.look.reflectance = 5.0,
             |r| r.order.look.atmosphere = Some(tuile_film::AtmosphereParams::default()),
             |r| {
