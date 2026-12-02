@@ -147,7 +147,7 @@ impl SeaTile {
                 &[],
                 [None; 4],
             );
-            let bytes = (side as usize) * (side as usize) * 4;
+            let bytes = tuile_sea::derived_bytes(side);
             charged = bytes;
             Some(Arc::new(SeaDerived {
                 texture,
@@ -1100,7 +1100,7 @@ impl PreparedDrape {
                     &passes,
                     lent,
                 );
-                let bytes = (side as usize) * (side as usize) * 4;
+                let bytes = tuile_sea::derived_bytes(side);
                 Some(Arc::new(SeaDerived {
                     texture,
                     view,

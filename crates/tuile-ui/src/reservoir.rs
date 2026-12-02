@@ -260,7 +260,7 @@ pub fn terrain_tiles(report: &HeldReport) -> HashMap<(u32, u64, u64), &Reservoir
                 let (l, x, y) = id.terrain_coord();
                 Some(((l, x, y), t))
             }
-            ResourceId::Drape { .. } => None,
+            ResourceId::Drape { .. } | ResourceId::Sea { .. } => None,
         })
         .collect()
 }

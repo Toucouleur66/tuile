@@ -398,6 +398,12 @@ impl Fnv {
                 self.u64(u64::from(layer.0));
                 self.u64(u64::from(level));
             }
+            ResourceId::Sea { tile, layer, level } => {
+                self.u64(2);
+                self.u64(tile.0);
+                self.u64(u64::from(layer.0));
+                self.u64(u64::from(level));
+            }
         }
     }
     fn finish(&self) -> u64 {

@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 use super::detmath;
 
-use tuile_budget::cost::{chain_blocks, drape_cost, Cost, TextureFormat};
+use tuile_budget::cost::{chain_blocks, drape_cost, sea_cost, Cost, TextureFormat, SEA_SIDE};
 use tuile_budget::{
     Bytes, Class, GeoRect, ImageryNeed, Need, NeedSet, ResourceId, TexelFootprint, TileId,
 };
@@ -403,6 +403,7 @@ pub fn cost_for(r: ResourceId, plan: SimPlan) -> Cost {
                 SimPlan::Gpu => rgba8.compressible(blocks.gpu, chain_blocks(side, side)),
             }
         }
+        ResourceId::Sea { .. } => sea_cost(SEA_SIDE),
     }
 }
 

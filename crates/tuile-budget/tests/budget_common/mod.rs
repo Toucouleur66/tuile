@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tuile_budget::cost::{drape_cost, Cost, TextureFormat};
+use tuile_budget::cost::{drape_cost, sea_cost, Cost, TextureFormat, SEA_SIDE};
 use tuile_budget::{
     Budget, BudgetConfig, Bytes, Class, Decisions, FrameInput, GeoRect, ImageryNeed, LayerId,
     LayerReach, Micros, Need, NeedDelta, NeedSet, Presence, PresenceOracle, ResourceId,
@@ -29,6 +29,7 @@ pub fn est(r: ResourceId) -> Cost {
     match r {
         ResourceId::Mesh(_) => Cost::flat(MESH),
         ResourceId::Drape { .. } => drape_cost(256, 256, TextureFormat::Rgba8),
+        ResourceId::Sea { .. } => sea_cost(SEA_SIDE),
     }
 }
 

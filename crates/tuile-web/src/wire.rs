@@ -708,6 +708,12 @@ impl Writer {
                 self.u32(u32::from(layer.0));
                 self.u32(*level);
             }
+            ResourceId::Sea { tile, layer, level } => {
+                self.u8(2);
+                self.u64(tile.0);
+                self.u32(u32::from(layer.0));
+                self.u32(*level);
+            }
         }
     }
     fn resources(&mut self, rs: &[ResourceId]) {
@@ -1084,6 +1090,11 @@ impl<'a> Reader<'a> {
         match self.u8()? {
             0 => Ok(ResourceId::Mesh(TileId(self.u64()?))),
             1 => Ok(ResourceId::Drape {
+                tile: TileId(self.u64()?),
+                layer: self.layer_id()?,
+                level: self.u32()?,
+            }),
+            2 => Ok(ResourceId::Sea {
                 tile: TileId(self.u64()?),
                 layer: self.layer_id()?,
                 level: self.u32()?,
@@ -1606,6 +1617,24 @@ mod tests {
         }
     }
 
+    /// A sea crosses as itself (resource tag 2), never as its drape.
+    #[test]
+    fn a_sea_crosses_apart_from_its_drape() {
+        let drape = ResourceId::drape(TileId(42), LayerId(3).substitute(), 11);
+        let sea = ResourceId::sea_of(drape).expect("a drape's sea");
+        let ServerMessage::Evict { resources } = round_trip(&ServerMessage::Evict {
+            resources: vec![drape, sea],
+        }) else {
+            panic!("not an eviction");
+        };
+        assert_eq!(resources, [drape, sea]);
+        let bytes = encode_server(&ServerMessage::Evict {
+            resources: vec![sea],
+        });
+        // The message's tag, the count, then the resource's tag.
+        assert_eq!(bytes[1 + 4], 2, "a sea's tag");
+    }
+
     /// The draw set crosses as the budget decided it — roles, worn drapes
     /// and their uv transforms bit for bit, what each item serves — with the
     /// upload plan, the ancestry, the hard limits and the frame's signals.
@@ -1727,6 +1756,11 @@ mod tests {
         let resources = vec![
             ResourceId::Mesh(TileId(1)),
             ResourceId::drape(TileId(u64::MAX), LayerId(u16::MAX), u32::MAX),
+            ResourceId::Sea {
+                tile: TileId(u64::MAX),
+                layer: LayerId(u16::MAX),
+                level: u32::MAX,
+            },
         ];
         assert!(matches!(
             round_trip(&ServerMessage::Evict { resources: resources.clone() }),

@@ -94,6 +94,8 @@ pub fn wire_bytes(r: ResourceId, gpu: u64) -> u64 {
     match r {
         ResourceId::Mesh(_) => gpu / 4,
         ResourceId::Drape { .. } => gpu / 16,
+        // Derived on the GPU: nothing travels.
+        ResourceId::Sea { .. } => 0,
     }
 }
 
@@ -224,6 +226,7 @@ impl SimNet {
                 let server = match s.resource {
                     ResourceId::Mesh(_) => self.profile.meshes,
                     ResourceId::Drape { .. } => self.profile.imagery,
+                    ResourceId::Sea { .. } => panic!("{:?} fetched: a sea is derived", s.resource),
                 };
                 if self.out(now) {
                     (Some(now.plus(Micros::from_millis(1))), Outcome::Fail)

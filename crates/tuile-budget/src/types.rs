@@ -262,10 +262,10 @@ impl Ord for LayerId {
     }
 }
 
-/// What the budget manages: a tile's mesh, or a tile's drape — its imagery
-/// of one layer at one level (D-A4). Requests, the ledger and evictions are
-/// all keyed by it; the derived order is the final tie-break of every
-/// decision.
+/// What the budget manages: a tile's mesh, a tile's drape — its imagery
+/// of one layer at one level (D-A4) — or a drape's sea. Requests, the
+/// ledger and evictions are all keyed by it; the derived order is the final
+/// tie-break of every decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResourceId {
     /// The tile's geometry.
@@ -279,6 +279,18 @@ pub enum ResourceId {
         /// Its imagery level.
         level: u32,
     },
+    /// The procedural sea derived on the GPU from one drape and its tile's
+    /// water mask ([`Class::Sea`]): named by that drape's tile, layer and
+    /// level. Last, so the variants of before keep their order and their
+    /// place in the digest.
+    Sea {
+        /// The tile of the drape it is derived from.
+        tile: TileId,
+        /// The drape's layer.
+        layer: LayerId,
+        /// The drape's imagery level.
+        level: u32,
+    },
 }
 
 impl ResourceId {
@@ -287,10 +299,32 @@ impl ResourceId {
         ResourceId::Drape { tile, layer, level }
     }
 
+    /// The sea derived from `drape`; `None` for what is not a drape.
+    pub const fn sea_of(drape: ResourceId) -> Option<Self> {
+        match drape {
+            ResourceId::Drape { tile, layer, level } => {
+                Some(ResourceId::Sea { tile, layer, level })
+            }
+            ResourceId::Mesh(_) | ResourceId::Sea { .. } => None,
+        }
+    }
+
+    /// The drape a sea is derived from; `None` for what is not a sea.
+    pub const fn sea_drape(self) -> Option<Self> {
+        match self {
+            ResourceId::Sea { tile, layer, level } => {
+                Some(ResourceId::Drape { tile, layer, level })
+            }
+            ResourceId::Mesh(_) | ResourceId::Drape { .. } => None,
+        }
+    }
+
     /// The tile this resource belongs to.
     pub const fn tile(self) -> TileId {
         match self {
-            ResourceId::Mesh(t) | ResourceId::Drape { tile: t, .. } => t,
+            ResourceId::Mesh(t)
+            | ResourceId::Drape { tile: t, .. }
+            | ResourceId::Sea { tile: t, .. } => t,
         }
     }
 
@@ -300,17 +334,18 @@ impl ResourceId {
     /// kind of resource added after the drapes falls in the range without
     /// touching its readers.
     pub const fn last_of(t: TileId) -> Self {
-        ResourceId::Drape {
+        ResourceId::Sea {
             tile: t,
             layer: LayerId(u16::MAX),
             level: u32::MAX,
         }
     }
 
-    /// A drape's layer; `None` for a mesh.
+    /// A drape's layer; `None` for a mesh, and for a sea: a sea is no
+    /// layer's imagery, its drape's layer is in [`Self::sea_drape`].
     pub const fn layer(self) -> Option<LayerId> {
         match self {
-            ResourceId::Mesh(_) => None,
+            ResourceId::Mesh(_) | ResourceId::Sea { .. } => None,
             ResourceId::Drape { layer, .. } => Some(layer),
         }
     }

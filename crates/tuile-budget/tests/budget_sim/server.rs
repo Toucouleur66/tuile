@@ -1574,6 +1574,7 @@ fn class_of(r: ResourceId) -> Class {
         ResourceId::Mesh(t) if super::world::is_city(t) => Class::Tiles3dMesh,
         ResourceId::Mesh(_) => Class::TerrainMesh,
         ResourceId::Drape { .. } => Class::Drape,
+        ResourceId::Sea { .. } => Class::Sea,
     }
 }
 

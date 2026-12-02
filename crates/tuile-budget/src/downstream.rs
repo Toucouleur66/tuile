@@ -1227,7 +1227,10 @@ impl Budget {
                 .iter()
                 .map(|r| match r {
                     ResourceId::Mesh(t) => (*t, MESH),
-                    ResourceId::Drape { tile, .. } => (*tile, DRAPES),
+                    // A sea is worn with its tile's drapes.
+                    ResourceId::Drape { tile, .. } | ResourceId::Sea { tile, .. } => {
+                        (*tile, DRAPES)
+                    }
                 })
                 .chain(next.iter().map(|t| (*t, WORN)))
                 .chain(named.iter().filter(|x| x.moved()).map(|x| (x.tile, PLACE)));

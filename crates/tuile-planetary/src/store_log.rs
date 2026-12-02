@@ -240,6 +240,8 @@ impl StoreLog {
                             })
                     })
                 }
+                // No store holds a sea: no change of one moves its answer.
+                ResourceId::Sea { .. } => false,
             };
             if hit {
                 touched.push(r);

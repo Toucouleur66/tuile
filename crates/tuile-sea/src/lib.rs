@@ -339,14 +339,25 @@ pub const WGSL: &str = include_str!("sea.wgsl");
 
 /// The side of the texture derived for a tile whose mask has a shoreline
 /// and wears imagery finer than itself: finer than the mask, because the
-/// imagery that decides the waterline is.
-pub const DERIVED_SIDE: u32 = 512;
+/// imagery that decides the waterline is. The budget's
+/// ([`tuile_core::budget::cost::SEA_SIDE`]), so what it estimates is what is
+/// derived.
+pub const DERIVED_SIDE: u32 = tuile_core::budget::cost::SEA_SIDE;
 /// The side for a tile with a shoreline whose imagery is no finer than its
-/// own level: the mask's own texels, nothing finer to be had.
-pub const DERIVED_SIDE_COARSE: u32 = 256;
+/// own level: the mask's own texels, nothing finer to be had
+/// ([`tuile_core::budget::cost::SEA_SIDE_COARSE`]).
+pub const DERIVED_SIDE_COARSE: u32 = tuile_core::budget::cost::SEA_SIDE_COARSE;
 /// The side of the texture derived for a tile that is all water: colour and
-/// depth from the imagery, smooth fields, no shoreline to resolve.
-pub const DERIVED_SIDE_OPEN: u32 = 64;
+/// depth from the imagery, smooth fields, no shoreline to resolve
+/// ([`tuile_core::budget::cost::SEA_SIDE_OPEN`]).
+pub const DERIVED_SIDE_OPEN: u32 = tuile_core::budget::cost::SEA_SIDE_OPEN;
+
+/// The GPU bytes a texture derived at `side` holds: the budget's estimate
+/// ([`tuile_core::budget::cost::sea_cost`]), which the consumer that
+/// derives it acknowledges.
+pub fn derived_bytes(side: u32) -> usize {
+    usize::try_from(tuile_core::budget::cost::sea_cost(side).gpu.0).unwrap_or(usize::MAX)
+}
 /// In the derivation's bind group: the parameters, the sampler, the
 /// imagery's placement table, the tile's mask, the texture written, the
 /// baked texture read, then the imagery slots from [`DERIVE_IMAGERY_BINDING_0`].
@@ -521,6 +532,27 @@ pub fn derive_wgsl(group: u32, slots: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **What is derived is what the budget estimates**: the three sides
+    /// are the budget's, and a texture of each holds the estimate's bytes,
+    /// one RGBA8 level, as many again for the baked scratch.
+    #[test]
+    fn the_derived_sizes_are_the_budgets_estimate() {
+        use tuile_core::budget::cost::{sea_cost, SEA_SIDE, SEA_SIDE_COARSE, SEA_SIDE_OPEN};
+        assert_eq!(
+            [DERIVED_SIDE, DERIVED_SIDE_COARSE, DERIVED_SIDE_OPEN],
+            [SEA_SIDE, SEA_SIDE_COARSE, SEA_SIDE_OPEN]
+        );
+        for side in [DERIVED_SIDE, DERIVED_SIDE_COARSE, DERIVED_SIDE_OPEN] {
+            let texels = (side as usize) * (side as usize);
+            assert_eq!(derived_bytes(side), texels * 4);
+            let cost = sea_cost(side);
+            assert_eq!(cost.gpu.0, derived_bytes(side) as u64);
+            assert_eq!(cost.transient, cost.gpu, "the baked scratch");
+        }
+        #[cfg(feature = "wgpu")]
+        assert_eq!(gpu::SEA_TEXTURE_FORMAT.block_copy_size(None), Some(4));
+    }
 
     #[test]
     fn the_derivation_shader_names_every_slot_and_both_passes() {

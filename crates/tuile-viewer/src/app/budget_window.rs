@@ -824,6 +824,13 @@ fn resource_name(r: tuile_core::budget::ResourceId) -> String {
         } => {
             format!("{} drape L{} z{level}", tile(t), layer.0)
         }
+        ResourceId::Sea {
+            tile: t,
+            layer,
+            level,
+        } => {
+            format!("{} sea L{} z{level}", tile(t), layer.0)
+        }
     }
 }
 

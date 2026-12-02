@@ -1852,6 +1852,11 @@ impl State {
                         .load_drape(tile, layer, level)
                         .await
                         .map(Fetched::Drape),
+                    // A sea is derived by the consumer, never loaded: no
+                    // loader has one to give.
+                    ResourceId::Sea { .. } => Err(LoadError::Failed(
+                        "a sea is derived, never loaded".to_owned(),
+                    )),
                 };
                 (r, gen, result)
             }),
@@ -2461,6 +2466,7 @@ impl State {
             let class = match r {
                 ResourceId::Mesh(t) => tree.mesh_class(*t),
                 ResourceId::Drape { .. } => Class::Drape,
+                ResourceId::Sea { .. } => Class::Sea,
             };
             tx.unbounded_send(ServerMessage::Content {
                 resource: *r,

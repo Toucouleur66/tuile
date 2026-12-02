@@ -1057,6 +1057,8 @@ impl Held {
             ResourceId::Drape { .. } => {
                 self.drapes.remove(&resource);
             }
+            // A bake holds no sea of its own: it is derived where it is drawn.
+            ResourceId::Sea { .. } => {}
         }
     }
 

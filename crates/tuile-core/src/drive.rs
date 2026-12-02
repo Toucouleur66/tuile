@@ -339,6 +339,8 @@ fn forget(
         ResourceId::Drape { .. } => {
             drapes.remove(&r);
         }
+        // Nothing of a sea is kept here: it lives on the GPU only.
+        ResourceId::Sea { .. } => {}
     }
 }
 

@@ -732,14 +732,18 @@ impl Budget {
         match r {
             ResourceId::Mesh(_) => mesh_class,
             ResourceId::Drape { .. } => Class::Drape,
+            ResourceId::Sea { .. } => Class::Sea,
         }
     }
 
     /// The content epoch `r` must be of: its class's, plus its layer's for
-    /// a drape (D-A4: a layer refreshes on its own).
+    /// a drape (D-A4: a layer refreshes on its own) and for a sea, its
+    /// drape's layer: new imagery is a new sea.
     fn epoch(&self, r: ResourceId, class: Class) -> u64 {
         self.epochs[class]
-            + r.layer()
+            + r.sea_drape()
+                .unwrap_or(r)
+                .layer()
                 .map_or(0, |l| self.layer_epochs.get(&l).copied().unwrap_or(0))
     }
 

@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 
 use tuile_budget::{LayerId, ResourceId, TileId};
 
-/// A few resources of `t`, of every kind and at the ends of their ranges.
+/// A few resources of `t`, of every kind — mesh, drapes, seas — and at the
+/// ends of their ranges.
 fn resources_of(t: TileId) -> Vec<ResourceId> {
     let mut out = vec![ResourceId::Mesh(t)];
     for layer in [
@@ -22,7 +23,9 @@ fn resources_of(t: TileId) -> Vec<ResourceId> {
         LayerId(0x7FFF).substitute(),
     ] {
         for level in [0, 7, u32::MAX] {
-            out.push(ResourceId::drape(t, layer, level));
+            let drape = ResourceId::drape(t, layer, level);
+            out.push(drape);
+            out.extend(ResourceId::sea_of(drape));
         }
     }
     out
@@ -199,5 +202,94 @@ mod derived {
         assert!(
             Band::Floor < Band::Coarse && Band::Coarse < Band::Fine && Band::Fine < Band::Optional
         );
+    }
+}
+
+mod sea {
+    use tuile_budget::cost::{sea_cost, SEA_SIDE, SEA_SIDE_COARSE, SEA_SIDE_OPEN};
+    use tuile_budget::{Bytes, Decisions, LayerId, ResourceId, TileId};
+
+    /// **A drape's sea is named by its drape**: the one goes to the other
+    /// and back; nothing else has a sea, or is derived from a drape.
+    #[test]
+    fn a_sea_and_its_drape_name_each_other() {
+        let t = TileId(42);
+        let drape = ResourceId::drape(t, LayerId(1).substitute(), 13);
+        let sea = ResourceId::sea_of(drape).unwrap();
+        assert_eq!(
+            sea,
+            ResourceId::Sea {
+                tile: t,
+                layer: LayerId(1).substitute(),
+                level: 13
+            }
+        );
+        assert_eq!(sea.sea_drape(), Some(drape));
+        assert_eq!(sea.tile(), t);
+        assert_eq!(sea.layer(), None, "a sea is no layer's imagery");
+        assert_eq!(ResourceId::sea_of(ResourceId::Mesh(t)), None);
+        assert_eq!(ResourceId::sea_of(sea), None);
+        assert_eq!(drape.sea_drape(), None);
+        assert_eq!(ResourceId::Mesh(t).sea_drape(), None);
+    }
+
+    /// **The sea is the last kind of resource**: after every mesh and every
+    /// drape of every tile, so the order of those of before, the final
+    /// tie-break of every decision, is unchanged.
+    #[test]
+    fn a_sea_sorts_after_every_mesh_and_drape() {
+        let least = ResourceId::Sea {
+            tile: TileId(0),
+            layer: LayerId(0),
+            level: 0,
+        };
+        let top_drape = ResourceId::drape(TileId(u64::MAX), LayerId(u16::MAX), u32::MAX);
+        assert!(ResourceId::Mesh(TileId(u64::MAX)) < least);
+        assert!(top_drape < least);
+        assert_eq!(
+            ResourceId::last_of(TileId(5)),
+            ResourceId::Sea {
+                tile: TileId(5),
+                layer: LayerId(u16::MAX),
+                level: u32::MAX
+            }
+        );
+    }
+
+    /// The digest tells a sea from its drape: a decision about the one is
+    /// not one about the other.
+    #[test]
+    fn the_digest_tells_a_sea_from_its_drape() {
+        let drape = ResourceId::drape(TileId(9), LayerId(0), 4);
+        let of = |r: ResourceId| {
+            let mut d = Decisions::default();
+            d.evict.push(r);
+            d.digest()
+        };
+        assert_ne!(of(drape), of(ResourceId::sea_of(drape).unwrap()));
+        assert_eq!(of(drape), of(drape));
+    }
+
+    /// **A sea costs its texture and as much again while it is derived**:
+    /// RGBA8, one level, nothing staged or crossing, the blocks of its side
+    /// for the encode lane.
+    #[test]
+    fn a_sea_costs_its_side_squared() {
+        assert_eq!((SEA_SIDE, SEA_SIDE_COARSE, SEA_SIDE_OPEN), (512, 256, 64));
+        for (side, bytes, blocks) in [
+            (SEA_SIDE, 1_048_576, 16_384),
+            (SEA_SIDE_COARSE, 262_144, 4_096),
+            (SEA_SIDE_OPEN, 16_384, 256),
+        ] {
+            let c = sea_cost(side);
+            assert_eq!(c.gpu, Bytes(bytes), "{side}");
+            assert_eq!(c.transient, Bytes(bytes), "{side}: the baked scratch");
+            assert_eq!(c.staging, Bytes::ZERO);
+            assert_eq!(c.transfer, Bytes::ZERO);
+            assert_eq!(c.encode_blocks, blocks);
+            assert_eq!(c.compresses_to(), None);
+            assert!(!c.is_identity());
+            assert!(!c.is_fallback(Bytes(bytes)), "{side}: exactly the estimate");
+        }
     }
 }

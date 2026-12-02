@@ -305,7 +305,7 @@ async fn settle<S: GeometryStream + Unpin>(
                     .iter()
                     .filter_map(|r| match r {
                         ResourceId::Mesh(t) => Some(*t),
-                        ResourceId::Drape { .. } => None,
+                        ResourceId::Drape { .. } | ResourceId::Sea { .. } => None,
                     })
                     .collect();
                 for r in &resources {
@@ -317,6 +317,8 @@ async fn settle<S: GeometryStream + Unpin>(
                         ResourceId::Drape { .. } => {
                             held.drapes.remove(r);
                         }
+                        // The probe is sent no sea: it draws none.
+                        ResourceId::Sea { .. } => {}
                     }
                 }
                 ledger.on_evict(&tiles, cost);

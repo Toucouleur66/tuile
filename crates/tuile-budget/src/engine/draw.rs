@@ -400,7 +400,7 @@ impl Budget {
             .inspect(|_| self.walk(1))
             .filter_map(|r| match r {
                 ResourceId::Drape { level, .. } => Some((r, level)),
-                ResourceId::Mesh(_) => None,
+                ResourceId::Mesh(_) | ResourceId::Sea { .. } => None,
             })
     }
 

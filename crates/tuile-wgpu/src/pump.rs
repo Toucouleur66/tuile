@@ -1258,6 +1258,9 @@ impl ContentPump {
                                 drapes_gone.push(*r);
                             }
                         }
+                        // No sea is delivered as a resource of its own yet:
+                        // a drape's sea goes with its drape, above.
+                        ResourceId::Sea { .. } => {}
                     }
                     // A copy still queued goes too: uploaded after its own
                     // eviction it would be held for ever, the server no

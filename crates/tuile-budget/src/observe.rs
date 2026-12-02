@@ -2238,6 +2238,7 @@ impl BudgetObserver for BudgetMeter {
             let c = match r {
                 ResourceId::Mesh(_) => Class::TerrainMesh,
                 ResourceId::Drape { .. } => Class::Drape,
+                ResourceId::Sea { .. } => Class::Sea,
             };
             s.uploads_total[c] += 1;
             s.upload_bytes_total[c] += b.0;
@@ -2249,6 +2250,8 @@ impl BudgetObserver for BudgetMeter {
                 ResourceId::Drape { tile, .. } => {
                     drapes.insert(*tile);
                 }
+                // A sea's upload swaps no mesh and no drape.
+                ResourceId::Sea { .. } => {}
             }
         }
         s.swaps_total[SwapKind::MeshDrape.index()] += meshes.intersection(&drapes).count() as u64;
