@@ -52,6 +52,10 @@ pub const METER_NODES: u32 = 12;
 /// How many slices every share is added up in before the slots read the
 /// totals: a reduction in two steps, every slot then reading this many.
 pub const LIGHT_TOTALS: u32 = 64;
+
+/// The rows of the meter's totals: its light seen, its logs weighted by the
+/// sun's beam on ground, and by the sky's shares (`light_meter_total`).
+const METER_TOTAL_ROWS: u32 = 3;
 /// How many directions a facing's sky is summed over:
 /// [`crate::LutAtmosphere::sky_irradiance`]'s.
 pub const LIGHT_DIRECTIONS: u32 = 1024;
@@ -168,6 +172,7 @@ fn constants() -> String {
          const PARTIAL_ROWS: u32 = {PARTIAL_ROWS}u;\n\
          const METER_NODES: u32 = {METER_NODES}u;\n\
          const LIGHT_TOTALS: u32 = {LIGHT_TOTALS}u;\n\
+         const METER_TOTAL_ROWS: u32 = {METER_TOTAL_ROWS}u;\n\
          const METER_RAYS: u32 = {METER_RAYS}u;\n\
          const NIGHT_TINT: vec3f = {};\n\
          const NIGHT_WHITE: vec3f = {};\n\
@@ -653,7 +658,7 @@ impl FrameLightPass {
         let meter_totals = texture(
             "frame light meter totals",
             LIGHT_TOTALS,
-            2,
+            METER_TOTAL_ROWS,
             U::TEXTURE_BINDING | made,
         );
         let meter_totals_view = view_of(&meter_totals);
@@ -777,7 +782,7 @@ impl FrameLightPass {
                 ]
                 .concat(),
                 &[(27, &meter_totals_view)],
-                (LIGHT_TOTALS, 2),
+                (LIGHT_TOTALS, METER_TOTAL_ROWS),
             ),
             builder.stage(
                 "frame light slots",
@@ -1047,7 +1052,7 @@ fn light_sky_totals_main(@builtin(global_invocation_id) id: vec3u) {
 
 @compute @workgroup_size(64)
 fn light_meter_totals_main(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x >= LIGHT_TOTALS || id.y >= 2u) { return; }
+    if (id.x >= LIGHT_TOTALS || id.y >= METER_TOTAL_ROWS) { return; }
     textureStore(meter_totals_out, id.xy, light_meter_total(id.x, id.y));
 }
 
