@@ -109,7 +109,9 @@ the Moon from the frame's own eye.
     camera of the film resolves (its pixel's ground straight below against
     a level's texel), whose window over all the ground the cameras can see
     fits the spec's budget (`NightSpec::texels`, `--night-texels`, 16 Mi
-    texels by default). From 3 km that is level 7, from 300 km level 5;
+    texels by default). The window holds only the ground a camera sees
+    where a texel of its level spans a pixel or more: a 4K camera 100 km
+    up reads level 7, 400 km up level 6 (level 7 there takes about 19 Mi);
     a film from far enough that no pixel resolves finer than level 3 has no
     window and reads what it always read.
 
