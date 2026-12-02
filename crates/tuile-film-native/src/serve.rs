@@ -36,7 +36,12 @@
 //!   fetch_tiles   the extracts fetched, or the pins read (pins, parts, bytes)
 //!   card_wait     the segment's turn for the card
 //!   render        every frame: its steps' milliseconds summed on the span
-//!                 (read_ms, draw_ms, readback_ms, sink_ms…)
+//!                 (advance_ms, read_ms, overlays_ms, draw_ms, readback_ms,
+//!                 sink_ms…); the card's own time on its passes (gpu_ms, and
+//!                 an event a kind of pass: pass, gpu_ms, count); the
+//!                 encoder's time on its own thread and what it was
+//!                 (encode_ms, encoder)
+//!     store_ahead   a pack's store tiles asked for before its frames (tiles)
 //!     encode        the encoder's own thread, when the sink has one
 //!   upload        the segment and its receipt put in the store (bytes)
 //! compress      run, render_id, chunks, delivery
@@ -78,6 +83,7 @@ use crate::observe::Timings;
 use crate::progress::{Drawn, Progress, Step, Taken};
 use crate::render::render;
 use crate::setup::{film_sink_with_keys, placed_sun};
+use crate::sink::Sink;
 use crate::source::{Film, Sources};
 use crate::Error;
 
@@ -234,13 +240,42 @@ pub struct SegmentDone {
 /// How often the pack is looked for.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 
-/// A render's steps summed over its frames, in milliseconds, on its span.
-fn record_steps(span: &tracing::Span, done: &crate::render::Done) {
+/// A segment's `render` span, its fields recorded once the render is done
+/// ([`record_steps`]).
+fn render_span() -> tracing::Span {
+    tracing::info_span!(
+        "render",
+        frames = Empty,
+        setup_ms = Empty,
+        advance_ms = Empty,
+        read_ms = Empty,
+        build_ms = Empty,
+        stitch_ms = Empty,
+        overlays_ms = Empty,
+        draw_ms = Empty,
+        readback_ms = Empty,
+        leave_ms = Empty,
+        observe_ms = Empty,
+        sink_ms = Empty,
+        tiles_from_store = Empty,
+        tiles_from_pack = Empty,
+        gpu_ms = Empty,
+        encode_ms = Empty,
+        encoder = Empty,
+    )
+}
+
+/// A render's steps summed over its frames, in milliseconds, on its span;
+/// the card's time on its passes; and `spent`, the encoder's seconds on its
+/// own thread by what it was ([`crate::sink::Sink::spent`]).
+fn record_steps(span: &tracing::Span, done: &crate::render::Done, spent: &[(String, f64)]) {
     let mut all = done.opening;
     all.add(&done.timings);
     let ms = |s: f64| s.round() as u64;
     span.record("frames", done.frames);
     span.record("setup_ms", ms(done.setup_seconds * 1000.0));
+    span.record("advance_ms", ms(all.advance));
+    span.record("overlays_ms", ms(all.overlays));
     span.record(
         "read_ms",
         ms(all.read_terrain + all.read_imagery + all.read_pack),
@@ -257,11 +292,26 @@ fn record_steps(span: &tracing::Span, done: &crate::render::Done) {
     span.record("sink_ms", ms(all.sink));
     span.record("tiles_from_store", done.tiles_from_store);
     span.record("tiles_from_pack", done.tiles_from_pack);
+    if !done.gpu.is_empty() {
+        let seconds: f64 = done.gpu.values().map(|p| p.seconds).sum();
+        span.record("gpu_ms", ms(seconds * 1000.0));
+    }
+    if !spent.is_empty() {
+        let seconds: f64 = spent.iter().map(|s| s.1).sum();
+        span.record("encode_ms", ms(seconds * 1000.0));
+        let encoder = spent
+            .iter()
+            .map(|s| s.0.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        span.record("encoder", encoder.as_str());
+    }
 }
 
 /// A render's phases, the costliest first, in seconds.
 fn phases(t: &Timings) -> String {
     let mut all = [
+        ("advance", t.advance),
         ("read terrain", t.read_terrain),
         ("read imagery", t.read_imagery),
         ("read pack", t.read_pack),
@@ -270,6 +320,7 @@ fn phases(t: &Timings) -> String {
         ("upload", t.upload),
         ("enter", t.enter),
         ("stitch", t.stitch),
+        ("overlays", t.overlays),
         ("draw", t.draw),
         ("readback", t.readback),
         ("leave", t.leave),
@@ -677,24 +728,11 @@ impl<F: OverlayFactory> Service<F> {
         // A frame's steps summed over the segment, in milliseconds: the
         // encoder's own thread is a span of its own inside this one
         // (`encode`), `sink_ms` the render's wait for its room.
-        let render_span = tracing::info_span!(
-            "render",
-            frames = Empty,
-            setup_ms = Empty,
-            read_ms = Empty,
-            build_ms = Empty,
-            stitch_ms = Empty,
-            draw_ms = Empty,
-            readback_ms = Empty,
-            leave_ms = Empty,
-            observe_ms = Empty,
-            sink_ms = Empty,
-            tiles_from_store = Empty,
-            tiles_from_pack = Empty,
-        );
+        let render_span = render_span();
         let on_its_thread = render_span.clone();
         let told = progress.clone();
-        let done = tokio::task::spawn_blocking(move || -> Result<crate::render::Done, Error> {
+        type Rendered = (crate::render::Done, Vec<(String, f64)>);
+        let (done, spent) = tokio::task::spawn_blocking(move || -> Result<Rendered, Error> {
             let _entered = on_its_thread.enter();
             let mut sink = Taken {
                 sink: film_sink_with_keys(
@@ -714,14 +752,16 @@ impl<F: OverlayFactory> Service<F> {
                 &mut sink,
                 &mut Drawn(told),
             ))?;
+            // The encoder's own thread, beside the render's.
+            let spent = sink.spent();
             drop(sink);
-            Ok(done)
+            Ok((done, spent))
         })
         .await
         .map_err(|e| e.to_string())??;
         let render_seconds = rendered.elapsed().as_secs_f64();
         drop(_card);
-        record_steps(&render_span, &done);
+        record_steps(&render_span, &done, &spent);
         let render = RenderTimes {
             setup_seconds: done.setup_seconds,
             opening: done.opening,
@@ -2081,30 +2121,20 @@ mod tests {
 
     /// A render's steps, summed over its frames, are fields of its span in
     /// milliseconds: what a trace shows of the frames without a span each.
+    /// So are the card's time on its passes and the encoder's on its own
+    /// thread, and what the encoder was.
     #[test]
     fn a_renders_steps_are_summed_on_its_span() {
         let spans = Spans::default();
         let _default = tracing::subscriber::set_default(spans.subscriber());
-        let span = tracing::info_span!(
-            "render",
-            frames = Empty,
-            setup_ms = Empty,
-            read_ms = Empty,
-            build_ms = Empty,
-            stitch_ms = Empty,
-            draw_ms = Empty,
-            readback_ms = Empty,
-            leave_ms = Empty,
-            observe_ms = Empty,
-            sink_ms = Empty,
-            tiles_from_store = Empty,
-            tiles_from_pack = Empty,
-        );
+        let span = render_span();
         let opening = Timings {
             read_terrain: 100.0,
             readback: 40.0,
             sink: 2.0,
             draw: 5.0,
+            advance: 3.0,
+            overlays: 4.0,
             ..Timings::default()
         };
         let timings = Timings {
@@ -2113,17 +2143,26 @@ mod tests {
             sink: 18.0,
             draw: 95.0,
             mesh: 7.0,
+            advance: 27.0,
+            overlays: 116.0,
             ..Timings::default()
         };
+        let pass = |seconds, count| tuile_film_gpu::PassTime { seconds, count };
         let done = crate::render::Done {
             frames: 30,
             setup_seconds: 1.25,
             opening,
             timings,
             tiles_from_store: 12,
+            gpu: [
+                ("visibility".to_string(), pass(0.25, 30)),
+                ("resolve".to_string(), pass(0.5, 30)),
+            ]
+            .into(),
             ..Default::default()
         };
-        record_steps(&span, &done);
+        let spent = [("encoding AV1, on its own thread".to_string(), 2.5)];
+        record_steps(&span, &done, &spent);
         let field = |name: &str| spans.field("render", name);
         assert_eq!(field("frames").as_deref(), Some("30"));
         assert_eq!(field("setup_ms").as_deref(), Some("1250"));
@@ -2133,6 +2172,33 @@ mod tests {
         assert_eq!(field("readback_ms").as_deref(), Some("1000"));
         assert_eq!(field("sink_ms").as_deref(), Some("20"));
         assert_eq!(field("tiles_from_store").as_deref(), Some("12"));
+        assert_eq!(field("advance_ms").as_deref(), Some("30"));
+        assert_eq!(field("overlays_ms").as_deref(), Some("120"));
+        assert_eq!(field("gpu_ms").as_deref(), Some("750"));
+        assert_eq!(field("encode_ms").as_deref(), Some("2500"));
+        assert_eq!(
+            field("encoder").as_deref(),
+            Some("\"encoding AV1, on its own thread\"")
+        );
+    }
+
+    /// A render that knows nothing of the card's clock nor of an encoder's
+    /// thread leaves those fields unsaid, never at zero.
+    #[test]
+    fn a_render_without_the_cards_clock_or_an_encoders_thread_leaves_them_unsaid() {
+        let spans = Spans::default();
+        let _default = tracing::subscriber::set_default(spans.subscriber());
+        let span = render_span();
+        let done = crate::render::Done {
+            frames: 2,
+            ..Default::default()
+        };
+        record_steps(&span, &done, &[]);
+        let field = |name: &str| spans.field("render", name);
+        assert_eq!(field("frames").as_deref(), Some("2"));
+        for unsaid in ["gpu_ms", "encode_ms", "encoder"] {
+            assert_eq!(field(unsaid), None, "{unsaid}");
+        }
     }
 
     /// The encoder's own thread works in an `encode` span inside the span

@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use glam::DVec3;
+use tracing::Instrument;
 use tuile_film::drape::{on_screen_px, spared, sphere};
 use tuile_film::from_store::{compose, imagery_texture, is_baked, terrain_mesh};
 use tuile_film::smoothing::Smooth;
@@ -27,7 +28,7 @@ use tuile_film::{
     OverlayCamera, OverlayMesh, Overlays, Pack, Stereo, TileKey,
 };
 use tuile_film_gpu::{
-    DrapeLayer, FilmGpu, LayerCorner, LayerField, LayerGrade, Settings, Shot, TileMesh,
+    DrapeLayer, FilmGpu, LayerCorner, LayerField, LayerGrade, PassTime, Settings, Shot, TileMesh,
 };
 use tuile_radiometry::{linear_of, through, Affine, Blended, FilmGrade, Local, MatrixField, SAME};
 use tuile_repository::TileRepository;
@@ -235,6 +236,10 @@ pub struct Done {
     pub drapes_regrown: u64,
     /// The meshes and imagery tiles the frames took, made ahead or not.
     pub ahead: Ahead,
+    /// The card's own clock on each kind of pass, over every frame, by the
+    /// pass's name ([`FilmGpu::pass_times`]); empty where the adapter
+    /// writes no timestamps.
+    pub gpu: BTreeMap<String, PassTime>,
 }
 
 /// Tiles of one store layer a batch reads: each under the key its frame
@@ -502,7 +507,7 @@ async fn shoot(
         gpu.encode_i420(&mut encoder)?;
         encoder.copy_buffer_to_buffer(gpu.i420_planes(), 0, planes, 0, planes.size());
     }
-    gpu.queue().submit([encoder.finish()]);
+    gpu.submit(encoder);
     if let Some(texel) = gpu.shadow_texel() {
         let (fine, coarse) = shadow_texel.unwrap_or((texel, texel));
         *shadow_texel = Some((fine.min(texel), coarse.max(texel)));
@@ -616,13 +621,24 @@ pub async fn render(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, None).await?;
     let info = adapter.get_info();
+    // Timestamps where the adapter writes them: every pass is then timed by
+    // the card's own clock ([`FilmGpu::pass_times`]).
+    let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
     tracing::info!(
         adapter = %info.name,
-        "adapter: {} ({:?}, driver {} {})",
-        info.name, info.backend, info.driver, info.driver_info
+        backend = ?info.backend,
+        driver = %info.driver,
+        timestamps = !timestamps.is_empty(),
+        "adapter: {} ({:?}, driver {} {}), timestamps {}",
+        info.name,
+        info.backend,
+        info.driver,
+        info.driver_info,
+        if timestamps.is_empty() { "none" } else { "on" }
     );
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
+            required_features: timestamps,
             required_limits: adapter.limits(),
             ..Default::default()
         })
@@ -755,6 +771,9 @@ pub async fn render(
             let ahead = Instant::now();
             let (terrain, imagery) = tuile_film::referred(&pack, a, b)?;
             let (count, store) = (terrain.len() + imagery.len(), &sources.store.tiles);
+            // A step of its own, inside the render's span: its time is the
+            // span's, the tiles it asked for a field of it.
+            let asking = tracing::info_span!("store_ahead", first = a, last = b, tiles = count);
             // What the film names and the store does not hold: all of it is
             // said before a frame is drawn, not the first of it when a frame
             // comes to need it. A substitute's tiles are its own layer's.
@@ -770,11 +789,15 @@ pub async fn render(
                 // Their zones' manifests first, all in one exchange with
                 // the store: several hundred of them, a kilobyte each, are
                 // not worth a round trip apiece.
-                store.open_zones(layer, wanted.iter().copied()).await?;
+                store
+                    .open_zones(layer, wanted.iter().copied())
+                    .instrument(asking.clone())
+                    .await?;
                 for some in wanted.chunks(AT_ONCE) {
                     let found = futures_util::future::join_all(
                         some.iter().map(|at| store.tile(layer, at.0, at.1, at.2)),
                     )
+                    .instrument(asking.clone())
                     .await;
                     for (at, tile) in some.iter().zip(found) {
                         if tile?.is_none() {
@@ -789,10 +812,12 @@ pub async fn render(
                     tiles: absent,
                 }));
             }
+            drop(asking);
             tracing::info!(
                 first = a,
                 last = b,
                 tiles = count,
+                seconds = ahead.elapsed().as_secs_f64(),
                 "ahead of frames {a}–{b}: {count} tiles of the store asked for in {:.1} s",
                 ahead.elapsed().as_secs_f64()
             );
@@ -902,12 +927,16 @@ pub async fn render(
         );
         let mut walking = (every == 1).then(|| Cursor::new(&pack, a, b)).transpose()?;
         for frame in wanted {
+            let t = Instant::now();
             let diff = match walking.as_mut() {
                 Some(cursor) => cursor.advance(&pack),
                 None => Cursor::new(&pack, frame, frame)?.advance(&pack),
             }
             .ok_or("the pack ended before its last frame")??;
-            let mut timings = Timings::default();
+            let mut timings = Timings {
+                advance: ms(t),
+                ..Timings::default()
+            };
             let mut ahead = Ahead::default();
             let mut entered = 0usize;
             reading.begin(diff.frame);
@@ -1448,6 +1477,7 @@ pub async fn render(
                 }
             }
             timings.stitch += ms(t);
+            let t = Instant::now();
             // The frame's light, before anything of the frame is drawn or
             // fitted — the sun's map included — and the same for both eyes:
             // the host's when it places it, else the order's.
@@ -1488,6 +1518,7 @@ pub async fn render(
                 shadow_texel: gpu.shadow_texel_for(&camera, &drawn_keys)?,
             };
             overlays.frame(diff.frame, &seen, &mut shapes);
+            timings.overlays += ms(t);
             // For two eyes: each eye apart, the pair, the left eye's camera.
             let mut apart = None;
             let (mut rgba, mut i420, linear) = match (&stereo, &pair) {
@@ -1654,6 +1685,23 @@ pub async fn render(
     let t = Instant::now();
     sink.close()?;
     done.timings.sink += ms(t);
+    // What the card's clock said of every frame, the last ones waited for:
+    // an event each kind of pass, in the span the render runs in. A film is
+    // never refused for its measure.
+    match gpu.pass_times() {
+        Ok(times) => done.gpu = times,
+        Err(e) => tracing::warn!("card: the passes' times did not come back: {e}"),
+    }
+    for (pass, time) in &done.gpu {
+        tracing::info!(
+            pass = %pass,
+            gpu_ms = time.seconds * 1000.0,
+            count = time.count,
+            "card: {pass} {:.1} ms over {} passes",
+            time.seconds * 1000.0,
+            time.count
+        );
+    }
     done.frames = index;
     done.seconds = began.elapsed().as_secs_f64();
     Ok(done)
