@@ -814,8 +814,8 @@ async fn main() -> Result<(), Error> {
     }
     println!(
         "smoothing ({:?}, strength {}): {} of {} tiles came with normals of their own; {} \
-         triangles -> {}; a vertex at most {:.2} m from the source's surface, {:.3} m on \
-         average over the vertices added; {:.2} ms a tile",
+         triangles -> {}; a new vertex lifted at most {:.2} m off the ground its edge \
+         means, {:.3} m on average; {:.2} ms a tile",
         order.smooth,
         order.smooth_strength,
         done.with_normals,

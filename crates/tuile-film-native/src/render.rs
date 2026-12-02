@@ -188,8 +188,8 @@ pub struct Done {
     /// rendered.
     pub hole_pixels: u64,
     /// PROTOTYPE (terrain smoothing): tiles that came with normals of their
-    /// own, triangles before and after, the furthest a vertex was put from
-    /// the source's surface (metres) and the sum of the tiles' means.
+    /// own, triangles before and after, the most a new vertex was lifted off
+    /// the ground its edge means (metres) and the sum of the tiles' means.
     pub with_normals: u64,
     pub triangles: (u64, u64),
     pub smooth_furthest: f32,
