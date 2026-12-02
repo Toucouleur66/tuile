@@ -77,22 +77,24 @@ fn view() -> BakedView {
 /// (0: the ground, facing up), its centre, its colour, what it is.
 struct Square {
     origin: [f64; 3],
+    /// Half its side, in metres.
+    half: f32,
     tilt: f32,
     colour: [u8; 4],
     surface: Surface,
 }
 
-/// A square 400 m a side about its origin, its plane turned `tilt` radians
-/// about Z from the ground's (x = 0, facing +X), with no normals: its
-/// facets are what a lit material is shaded by.
-fn mesh(tilt: f32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+/// A square `2 × half` a side about its origin, its plane turned `tilt`
+/// radians about Z from the ground's (x = 0, facing +X), with no normals:
+/// its facets are what a lit material is shaded by.
+fn mesh(half: f32, tilt: f32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let (sin, cos) = tilt.sin_cos();
     let corner = |y: f32, z: f32| [-y * sin, y * cos, z];
     let p: Vec<f32> = [
-        corner(-200.0, -200.0),
-        corner(200.0, -200.0),
-        corner(200.0, 200.0),
-        corner(-200.0, 200.0),
+        corner(-half, -half),
+        corner(half, -half),
+        corner(half, half),
+        corner(-half, half),
     ]
     .concat();
     let uv = [0.0f32, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
@@ -115,7 +117,7 @@ fn render(squares: &[Square]) -> Option<Vec<u8>> {
     );
     let mut keys = Vec::new();
     for (at, square) in squares.iter().enumerate() {
-        let (p, uv, i) = mesh(square.tilt);
+        let (p, uv, i) = mesh(square.half, square.tilt);
         let texture = film.create_albedo(4, 4);
         film.write_rgba(&texture, &square.colour.repeat(16));
         let key = TileKey {
@@ -183,19 +185,22 @@ fn bluer_than_red(p: [u8; 3]) -> bool {
     p[2] > p[0]
 }
 
-/// The covering surface lies 2 m *under* the ground, the way a survey of
-/// the place and a terrain model disagree by a metre or two: by depth the
-/// ground would win. It covers the eastern half of the view only.
+/// The ground fills the view; the covering surface lies 2 m *under* it,
+/// the way a survey of the place and a terrain model disagree by a metre or
+/// two, so that by depth the ground would win. It covers 100 m to 500 m
+/// east only, the right of the picture.
 fn ground_and_cover_beneath() -> [Square; 2] {
     [
         Square {
             origin: [A, 0.0, 0.0],
+            half: 1500.0,
             tilt: 0.0,
             colour: RED,
             surface: Surface::Ground,
         },
         Square {
             origin: [A - 2.0, 300.0, 0.0],
+            half: 200.0,
             tilt: 0.0,
             colour: BLUE,
             surface: Surface::Covering { unlit: true },
@@ -214,7 +219,10 @@ fn a_covering_surface_replaces_the_ground_where_it_is_drawn() {
     let covered = pixel(&rgba, WIDTH * 3 / 4, HEIGHT / 2);
     let bare = pixel(&rgba, WIDTH / 8, HEIGHT / 2);
     assert!(bluer_than_red(covered), "covered {covered:?}");
-    assert!(!bluer_than_red(bare), "the ground where nothing covers it: {bare:?}");
+    assert!(
+        !bluer_than_red(bare),
+        "the ground where nothing covers it: {bare:?}"
+    );
 }
 
 /// The same two squares, both ground: the nearer one is drawn, as always.
@@ -238,6 +246,7 @@ fn an_unlit_surface_is_lit_by_the_vertical_not_by_its_facets() {
     let one = |tilt: f32, surface: Surface| {
         render(&[Square {
             origin: [A, 0.0, 0.0],
+            half: 200.0,
             tilt,
             colour: grey,
             surface,
