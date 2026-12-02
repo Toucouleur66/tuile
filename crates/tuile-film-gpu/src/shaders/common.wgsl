@@ -45,6 +45,9 @@ struct Frame {
     // offset: a point two tiles share is the same bits from both
     // (`tuile_core::stitch::placed`).
     fine: vec4f,
+    // xyz: the Earth's centre from the eye: what the local vertical of an
+    // unlit surface is taken from.
+    earth: vec4f,
 }
 
 // One resident tile, as this frame places it.
@@ -54,7 +57,9 @@ struct TileFrame {
     // after it.
     offset: vec3f,
     // bit 0: has normals; bit 1: has UVs; bit 2: has a texture; bit 3: has
-    // a sea texture (`tuile_sea`), drawn where a frame states a sea.
+    // a sea texture (`tuile_sea`), drawn where a frame states a sea; bit 4:
+    // covers the ground where it is drawn; bit 5: unlit, its colour carries
+    // its light (`KHR_materials_unlit`).
     flags: u32,
     factor: vec4f,
 }
@@ -63,6 +68,8 @@ const HAS_NORMALS: u32 = 1u;
 const HAS_UVS: u32 = 2u;
 const HAS_TEXTURE: u32 = 4u;
 const HAS_SEA: u32 = 8u;
+const COVERS: u32 = 16u;
+const UNLIT: u32 = 32u;
 
 // `(1 − e^(−d)) / d`: the mean, along a path that climbs `d` scale heights,
 // of air thinning as e^(−height), against the air where the path starts.
