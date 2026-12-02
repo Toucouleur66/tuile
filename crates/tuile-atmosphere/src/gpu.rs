@@ -145,7 +145,9 @@ pub struct AtmosphereUniform {
     /// darkening's coefficient, w that law's mean over the disc.
     pub sun_disc: [f32; 4],
     /// x: the sun's distance from the eye, y: the Moon's — metres, 0 for
-    /// none — what orders the discs near to far; zw: nothing.
+    /// none — what orders the discs near to far; z: the share of the air's
+    /// grade the veil over the ground takes ([`SkyLook::air_veil`]); w:
+    /// nothing.
     pub bodies: [f32; 4],
 }
 
@@ -311,7 +313,7 @@ impl AtmosphereUniform {
             bodies: [
                 crate::moon::ASTRONOMICAL_UNIT as f32,
                 moon_distance as f32,
-                0.0,
+                look.air_veil.clamp(0.0, 1.0),
                 0.0,
             ],
         }

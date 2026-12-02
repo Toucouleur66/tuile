@@ -498,7 +498,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         // Composed for the display; the air lights linear reflectance.
         let base = mix(albedo.rgb, sea_srgb_to_linear(water.rgb), water.a);
         var seen = graded(ground_seen_through(
-            base, p, ground, facing, ambient, 1.0, air_graded(air.veil), air.through,
+            base, p, ground, facing, ambient, 1.0, veil_graded(air.veil), air.through,
         ));
         if (outlines) { seen = outlined(seen, in.uv, uv_d); }
         return vec4f(seen, albedo.a);

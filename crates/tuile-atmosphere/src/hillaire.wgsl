@@ -111,7 +111,8 @@ struct Atmosphere {
     // — all from the CPU, in f64.
     sun_disc: vec4f,
     // x: the sun's distance from the eye, y: the Moon's, metres (0: none):
-    // what orders the discs near to far; zw: nothing.
+    // what orders the discs near to far; z: the share of the air's grade
+    // the veil over the ground takes (`SkyLook::air_veil`); w: nothing.
     bodies: vec4f,
 }
 
