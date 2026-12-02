@@ -46,14 +46,16 @@ A tileset over the globe is one more input of the film, not of its packs:
 ```bash
 # a 3D Tiles tileset drawn over the ground: an asset of the ground's
 # service, or the URL of a tileset.json
-tuile-launch-job film --tape travelling.mcap --name square-travelling -- \
+tuile-launch-job film --tape travelling.mcap --name tileset-travelling -- \
   --tileset ion:<asset> --atmosphere --fps 30
 ```
 
 The render opens the tileset itself and, for each frame, settles its
 selection for the frame's camera, fetches what is missing, draws it and lets
 it go. Nothing of the tileset is written anywhere: not in a pack, not in the
-tile store, not on a disk — some tilesets' terms forbid keeping their tiles.
+tile store, not on a disk — a provider's terms may forbid storing or
+pre-fetching its tiles. An asset of the ground's service is resolved with
+`TUILE_ION_TOKEN`, as the terrain is.
 Where the tileset draws, it replaces the ground, which stays beneath as the
 fallback; its content is lit as the viewer lights it (an unlit material by
 the local vertical), and the credits its tiles name are written along the
