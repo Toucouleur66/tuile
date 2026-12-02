@@ -390,6 +390,13 @@ impl Budget {
                     d,
                     st,
                 );
+                // An ancestor's sea is marked a member of its swap while it
+                // is on the GPU; gone with a drape the swap does not keep,
+                // it is a member no more (`swap_chain`). The marks were set
+                // before the evictions and are read again only when the
+                // want moves.
+                self.arena.mark(s, Mark::Swap, false);
+                self.arena.mark(s, Mark::Chain, false);
             }
         }
         self.dependents = seas;
