@@ -27,6 +27,10 @@ pub enum Class {
     Drape,
     /// Any other overlay texture.
     Overlay,
+    /// A drape's procedural sea: the textures derived on the GPU from the
+    /// drape and its tile's water mask. Optional: the ground is whole
+    /// without it, so it is the first to go when the device struggles.
+    Sea,
 }
 
 // Decision D3 (spec §10): no class for stand-ins. A wanted tile that is not
@@ -35,11 +39,12 @@ pub enum Class {
 
 impl Class {
     /// Every class, in index order.
-    pub const ALL: [Class; 4] = [
+    pub const ALL: [Class; 5] = [
         Class::TerrainMesh,
         Class::Tiles3dMesh,
         Class::Drape,
         Class::Overlay,
+        Class::Sea,
     ];
 
     /// Whether it lies on the globe — a terrain mesh, a drape, an overlay —
@@ -47,9 +52,19 @@ impl Class {
     /// floor ([`BudgetConfig::pinned_level`](super::BudgetConfig::pinned_level))
     /// and the coarse ground drawn first while ground is lost (P1.1) are the
     /// ground's: a tileset's coarsest tiles are no floor, and a tileset's
-    /// tile not yet drawn holds no ground back.
+    /// tile not yet drawn holds no ground back. Nor is a sea ground: it is
+    /// [optional](Self::is_optional), so it is no floor and no ground waits
+    /// for it.
     pub const fn is_ground(self) -> bool {
-        !matches!(self, Class::Tiles3dMesh)
+        !matches!(self, Class::Tiles3dMesh | Class::Sea)
+    }
+
+    /// Whether the scene is whole without it: a resource of an optional
+    /// class adds to what is drawn and never stands for anything, so its
+    /// absence is no hole. It is the first shed when the device struggles,
+    /// and its bytes never coarsen the level of detail of the others.
+    pub const fn is_optional(self) -> bool {
+        matches!(self, Class::Sea)
     }
 
     /// The class's slot in a [`PerClass`].
@@ -59,6 +74,7 @@ impl Class {
             Class::Tiles3dMesh => 1,
             Class::Drape => 2,
             Class::Overlay => 3,
+            Class::Sea => 4,
         }
     }
 }
@@ -71,12 +87,12 @@ pub(crate) fn sat_u32(n: usize) -> u32 {
 
 /// One value per [`Class`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct PerClass<T>(pub [T; 4]);
+pub struct PerClass<T>(pub [T; 5]);
 
 impl<T: Copy> PerClass<T> {
     /// The same value for every class.
     pub const fn splat(v: T) -> Self {
-        PerClass([v; 4])
+        PerClass([v; 5])
     }
 
     /// Builds each class's value from a function of the class.

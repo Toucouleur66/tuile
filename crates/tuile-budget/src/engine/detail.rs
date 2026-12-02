@@ -68,21 +68,22 @@ impl Budget {
             self.relax_lifted = true;
         }
         self.pressure_relaxed = self.pressure;
-        let mut over = strained
-            || Class::ALL
-                .iter()
-                .any(|&c| protected[c] > eff.target[c].plus(eff.overflow[c]));
+        // An optional class's bytes never coarsen the others' detail: the
+        // scale reads the classes the scene needs, and an optional one that
+        // does not fit gives way instead.
+        let needed = || Class::ALL.iter().copied().filter(|c| !c.is_optional());
+        let mut over =
+            strained || needed().any(|c| protected[c] > eff.target[c].plus(eff.overflow[c]));
         if let Some(p) = eff.pool {
             // The pool's members relax on the pool's protected bytes too.
-            let pooled = Class::ALL
-                .iter()
-                .filter(|c| p.members[**c])
-                .fold(Bytes::ZERO, |a, c| a.plus(protected[*c]));
+            let pooled = needed()
+                .filter(|c| p.members[*c])
+                .fold(Bytes::ZERO, |a, c| a.plus(protected[c]));
             // And each member on its own share, as before.
             over |= pooled > p.target.plus(p.overflow);
         }
         let at_hard = blocked
-            || Class::ALL.iter().any(|&c| {
+            || needed().any(|c| {
                 eff.hard[c] != Bytes::MAX && self.ledger.gpu[c] >= eff.hard[c].minus(eff.reserve[c])
             });
         // The scale is kept in millionths of a thousandth, so no step's
@@ -114,14 +115,12 @@ impl Budget {
             // class between its watermarks relaxed for ever (Laurent's stall,
             // 2026-11-23: drapes at 97–99 % of target, imagery under need,
             // nothing loading).
-            let mut calm = Class::ALL
-                .iter()
-                .all(|&c| protected[c] <= eff.line(c) && self.ledger.gpu[c] <= eff.target[c]);
+            let mut calm = needed()
+                .all(|c| protected[c] <= eff.line(c) && self.ledger.gpu[c] <= eff.target[c]);
             if let Some(p) = eff.pool {
-                let pooled = Class::ALL
-                    .iter()
-                    .filter(|c| p.members[**c])
-                    .fold(Bytes::ZERO, |a, c| a.plus(protected[*c]));
+                let pooled = needed()
+                    .filter(|c| p.members[*c])
+                    .fold(Bytes::ZERO, |a, c| a.plus(protected[c]));
                 calm &= pooled <= p.target.minus(eff.pool_env(&p));
             }
             if calm {

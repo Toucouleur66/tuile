@@ -113,7 +113,7 @@ impl Profile {
     pub fn desktop() -> Self {
         let mut b = BudgetConfig::interactive(Bytes::gib(2));
         // Today's desktop viewer runs 64 fetches; the same, split by class.
-        b.max_in_flight = tuile_budget::PerClass([32, 16, 32, 4]);
+        b.max_in_flight = tuile_budget::PerClass([32, 16, 32, 4, 4]);
         // And reads its local store as widely: at the default 8, a warm
         // start reads at most 8 resources a step and converges later than a
         // cold one on a good network (P1.3).
@@ -141,7 +141,7 @@ impl Profile {
     /// still phone measured 4.15–4.32 s, the screen's edges being finer).
     pub fn handheld() -> Self {
         let mut b = BudgetConfig::interactive(Bytes::mib(512));
-        b.max_in_flight = tuile_budget::PerClass([8, 4, 8, 2]);
+        b.max_in_flight = tuile_budget::PerClass([8, 4, 8, 2, 2]);
         b.upload_bytes_per_frame = Bytes::mib(4);
         b.delivery_credit = Bytes::mib(16);
         b.imagery_over_terrain_cap = 2;

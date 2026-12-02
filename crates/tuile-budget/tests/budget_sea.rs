@@ -68,3 +68,70 @@ fn last_of_the_last_tile_is_the_greatest_resource() {
         }
     }
 }
+
+mod class {
+    use tuile_budget::config::SEA_CEILING_PERCENT;
+    use tuile_budget::{Budget, BudgetConfig, Bytes, Class, PerClass};
+
+    /// **The sea is a class of its own, last**: index 4, after the four of
+    /// before, whose indices (hashed by the digest) are unchanged. It is
+    /// not ground, and it is the one optional class.
+    #[test]
+    fn the_sea_is_the_fifth_class_optional_and_not_ground() {
+        assert_eq!(Class::ALL.len(), 5);
+        for (i, c) in Class::ALL.iter().enumerate() {
+            assert_eq!(c.index(), i, "{c:?} out of its slot");
+        }
+        assert_eq!(
+            Class::ALL.map(Class::index),
+            [0, 1, 2, 3, 4],
+            "the four classes of before keep their indices"
+        );
+        assert_eq!(Class::Sea.index(), 4);
+        assert!(!Class::Sea.is_ground());
+        let optional: Vec<Class> = Class::ALL.into_iter().filter(|c| c.is_optional()).collect();
+        assert_eq!(optional, [Class::Sea]);
+        let mut p = PerClass::splat(0u32);
+        p[Class::Sea] = 7;
+        assert_eq!(p.0[4], 7);
+        assert_eq!(p.iter().last(), Some((Class::Sea, 7)));
+    }
+
+    /// **A viewer's sea shares the scene's pool, from nothing to a fifth of
+    /// the ground**: no floor, a ceiling of [`SEA_CEILING_PERCENT`] of the
+    /// ground's figure, target and overflow by the same 70 % / 15 % as the
+    /// other classes, four loads in flight. The other classes' numbers are
+    /// those of before.
+    #[test]
+    fn an_interactive_sea_is_a_pool_member_with_no_floor() {
+        for total in [Bytes::mib(512), Bytes::gib(2), Bytes::gib(8)] {
+            let c = BudgetConfig::interactive(total);
+            let ground = total.scaled(82, 100);
+            let hard = ground.scaled(SEA_CEILING_PERCENT, 100);
+            assert_eq!(SEA_CEILING_PERCENT, 20);
+            assert!(c.pool.holds(Class::Sea));
+            assert_eq!(c.pool.floor_percent[Class::Sea], 0);
+            assert_eq!(c.hard_limit[Class::Sea], hard);
+            assert_eq!(c.target[Class::Sea], hard.scaled(70, 100));
+            assert_eq!(c.overflow[Class::Sea], hard.scaled(15, 100));
+            assert_eq!(c.max_in_flight[Class::Sea], 4);
+            assert_eq!(c.reserved[Class::Sea], Bytes::ZERO);
+            assert_eq!(c.hard_limit[Class::TerrainMesh], ground.scaled(60, 100));
+            assert_eq!(c.hard_limit[Class::Drape], ground.scaled(75, 100));
+            assert_eq!(c.max_in_flight.0[..4], [16, 16, 16, 4]);
+            assert!(Budget::new(c).is_ok());
+        }
+    }
+
+    /// A batch's sea is unbounded like every class of a batch, eight loads
+    /// in flight.
+    #[test]
+    fn a_batch_sea_is_unbounded() {
+        let c = BudgetConfig::batch();
+        assert_eq!(c.target[Class::Sea], Bytes::MAX);
+        assert_eq!(c.hard_limit[Class::Sea], Bytes::MAX);
+        assert_eq!(c.max_in_flight[Class::Sea], 8);
+        assert!(!c.pool.holds(Class::Sea));
+        assert!(Budget::new(c).is_ok());
+    }
+}

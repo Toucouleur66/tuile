@@ -2604,6 +2604,7 @@ fn class_title(c: Class) -> &'static str {
         Class::Drape => "Imagery",
         Class::Tiles3dMesh => "3D Tiles",
         Class::Overlay => "Overlay",
+        Class::Sea => "Sea",
     }
 }
 

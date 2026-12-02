@@ -418,6 +418,7 @@ pub fn encode_server(message: &ServerMessage) -> Vec<u8> {
                 Class::Tiles3dMesh => 1,
                 Class::Drape => 2,
                 Class::Overlay => 3,
+                Class::Sea => 4,
             });
             w.ancestry(ancestry);
             match content {
@@ -509,6 +510,7 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
                 Bytes(r.u64()?),
                 Bytes(r.u64()?),
                 Bytes(r.u64()?),
+                Bytes(r.u64()?),
             ]);
             ServerMessage::Select {
                 draw: DrawSet { items, under, fade },
@@ -536,6 +538,7 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
                 1 => Class::Tiles3dMesh,
                 2 => Class::Drape,
                 3 => Class::Overlay,
+                4 => Class::Sea,
                 tag => {
                     return Err(WireError::Tag {
                         what: "a class",
@@ -1581,6 +1584,28 @@ mod tests {
         }
     }
 
+    /// Every class crosses as itself, the sea's tag (4) with the others'.
+    #[test]
+    fn every_class_crosses() {
+        for c in Class::ALL {
+            let back = round_trip(&ServerMessage::Content {
+                resource: ResourceId::drape(TileId(42), LayerId(0), 3),
+                gen: Generation(1),
+                class: c,
+                ancestry: Ancestry {
+                    level: 3,
+                    parent: None,
+                    covers: false,
+                },
+                content: ResourceContent::Drape(Arc::new(drape_content())),
+            });
+            let ServerMessage::Content { class, .. } = back else {
+                panic!("not a content: {back:?}");
+            };
+            assert_eq!(class, c);
+        }
+    }
+
     /// The draw set crosses as the budget decided it — roles, worn drapes
     /// and their uv transforms bit for bit, what each item serves — with the
     /// upload plan, the ancestry, the hard limits and the frame's signals.
@@ -1650,7 +1675,7 @@ mod tests {
                 members: vec![drape, ResourceId::Mesh(TileId(5))],
             }],
         };
-        let hard_limit = PerClass([Bytes(1), Bytes(2), Bytes(3), Bytes::MAX]);
+        let hard_limit = PerClass([Bytes(1), Bytes(2), Bytes(3), Bytes::MAX, Bytes(5)]);
         let message = ServerMessage::Select {
             draw: draw.clone(),
             plan: plan.clone(),

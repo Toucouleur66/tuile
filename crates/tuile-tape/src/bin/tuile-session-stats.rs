@@ -23,7 +23,7 @@
 use serde_json::Value;
 
 /// The budget's classes, in the order its per-class signals are written.
-const CLASSES: [&str; 4] = ["terrain mesh", "3D Tiles mesh", "drape", "overlay"];
+const CLASSES: [&str; 5] = ["terrain mesh", "3D Tiles mesh", "drape", "overlay", "sea"];
 
 /// The upper bounds of the wait histograms' buckets, milliseconds
 /// (`tuile_budget::timings::LE`).

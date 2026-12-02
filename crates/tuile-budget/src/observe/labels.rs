@@ -26,6 +26,7 @@ pub fn class(c: Class) -> &'static str {
         Class::Tiles3dMesh => "tiles3d_mesh",
         Class::Drape => "drape",
         Class::Overlay => "overlay",
+        Class::Sea => "sea",
     }
 }
 
