@@ -33,6 +33,13 @@ impl Budget {
     /// the arena keeps of them (`Spare`), those nothing wants from the
     /// eviction index and from the few the need has just left, which no
     /// index files yet.
+    ///
+    /// A copy that holds no decoded bytes stays: a derivation's order (a
+    /// drape's sea, `Source::Derived`) is one, and releasing it gives the
+    /// tier nothing back — the order waiting for its room on the GPU was
+    /// only ordered again, a new generation each time, and the sea never
+    /// derived. It goes when the budget withdraws it: its drape evicted,
+    /// an epoch, the floor value, the host's release.
     pub(super) fn release_decoded(
         &mut self,
         target: Bytes,
@@ -133,8 +140,17 @@ impl Budget {
                 (None, None) => return false,
             };
             st.work = st.work.saturating_add(1);
+            if self.frees_nothing(s) {
+                continue;
+            }
             self.release_one(s, d, st);
         }
+    }
+
+    /// Whether `s`'s decoded copy holds no bytes: releasing it frees
+    /// nothing ([`Budget::release_decoded`]).
+    fn frees_nothing(&self, s: Slot) -> bool {
+        self.arena.cpu_bytes(s) == Bytes::ZERO
     }
 
     /// Releases, down to `target`, the decoded copies nothing wants among
@@ -163,6 +179,7 @@ impl Budget {
                 || a.has_gpu(s) != gpu
                 || a.marked(s, Mark::Wanted)
                 || (gpu && self.kept(s))
+                || self.frees_nothing(s)
             {
                 continue;
             }
@@ -193,7 +210,7 @@ impl Budget {
                 continue;
             };
             // A crossfade's: gone with the protected, or held.
-            if self.arena.has_gpu(s) && self.kept(s) {
+            if (self.arena.has_gpu(s) && self.kept(s)) || self.frees_nothing(s) {
                 continue;
             }
             self.release_one(s, d, st);
