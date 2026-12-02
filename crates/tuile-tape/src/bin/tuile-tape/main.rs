@@ -8,6 +8,7 @@
 //! tuile-tape merge    <out.mcap> <in.mcap> <in.mcap>...
 //! tuile-tape orbit    [path] [frames] [lon] [lat] [radius-m] [altitude-m]
 //! tuile-tape pyrenees [path] [minutes] [fps] [altitude_m] [offset_deg] [tilt_deg]
+//! tuile-tape travel   <path> <from> <to> <seconds> <fps> <look> [ease-s] [fovy-deg] [start-utc]
 //! tuile-tape zoom     [path] [frames-each-way]
 //! ```
 //!
@@ -21,6 +22,7 @@ mod border;
 mod merge;
 mod orbit;
 mod pyrenees;
+mod travel;
 mod zoom;
 
 const USAGE: &str = "\
@@ -34,6 +36,9 @@ usage: tuile-tape <subcommand> [arguments]
            a circle around a point on the ground
   pyrenees [path] [minutes] [fps] [altitude_m] [offset_deg] [tilt_deg]
            a closed loop around the Pyrenees
+  travel   <path> <from lon,lat,height> <to lon,lat,height> <seconds> <fps> <look>
+           [ease-seconds] [fovy-deg] [start-utc]
+           a straight travelling from one place to another, at rest at both ends
   zoom     [path] [frames-each-way]
            a dive from geostationary orbit to the ground, and back";
 
@@ -50,6 +55,7 @@ fn main() -> ExitCode {
         "merge" => merge::run(rest),
         "orbit" => orbit::run(rest).report(),
         "pyrenees" => pyrenees::run(rest).report(),
+        "travel" => travel::run(rest).report(),
         "zoom" => zoom::run(rest).report(),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
