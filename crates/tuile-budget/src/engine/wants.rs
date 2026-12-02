@@ -194,11 +194,84 @@ impl Budget {
                 );
             }
         }
+        self.sea_wants(t, tn, item, mesh_drawable, out);
         // Per resource the most urgent, then the best scored; of equals,
         // the first put.
         out.sort_unstable_by_key(|(r, seq, w)| (*r, w.urgency, Reverse(w.q), *seq));
         out.dedup_by_key(|e| e.0);
         reads_pressure
+    }
+
+    /// The seas tile `t` puts in the wants, after its drapes' wants in
+    /// `out`: with water under it, the sea of each drape of its base layer
+    /// (the lowest layer and its substitute; never an overlay's) it wears
+    /// or puts, once that drape and its mesh are drawable — the mask the
+    /// sea is derived from comes with the mesh. A sea of a drape drawn or
+    /// stood in with is wanted at [`Urgency::Sea`], one of a candidate's or
+    /// an ancestor's own drape at that drape's urgency: a preload. None
+    /// while the optional classes are shed, and none under Batch, which
+    /// draws no sea yet.
+    fn sea_wants(
+        &self,
+        t: TileId,
+        tn: &TileNeed,
+        item: Option<&Item>,
+        mesh_drawable: bool,
+        out: &mut Vec<(ResourceId, u32, Want)>,
+    ) {
+        if tn.need.water.is_none()
+            || self.shedding
+            || self.cfg.policy == Policy::Batch
+            || !mesh_drawable
+        {
+            return;
+        }
+        let Some(base) = tn
+            .need
+            .imagery
+            .as_ref()
+            .and_then(|i| layers(i).iter().map(|r| r.layer.base()).min())
+        else {
+            return;
+        };
+        let of_base = |r: ResourceId| matches!(r, ResourceId::Drape { tile, layer, .. } if tile == t && layer.base() == base);
+        let mut seas: SmallVec<[(ResourceId, Urgency); 4]> = SmallVec::new();
+        if let Some(i) = item {
+            seas.extend(
+                i.drapes()
+                    .map(|c| c.resource)
+                    .filter(|r| of_base(*r))
+                    .map(|r| (r, Urgency::Sea)),
+            );
+        }
+        seas.extend(out.iter().filter(|(r, ..)| of_base(*r)).map(|(r, _, w)| {
+            let u = if w.urgency >= Urgency::Candidate {
+                w.urgency
+            } else {
+                Urgency::Sea
+            };
+            (*r, u)
+        }));
+        self.walk(seas.len());
+        for (drape, urgency) in seas {
+            let Some(sea) = ResourceId::sea_of(drape) else {
+                continue;
+            };
+            if !self.drawable(drape) {
+                continue;
+            }
+            let seq = u32::try_from(out.len()).unwrap_or(u32::MAX);
+            out.push((
+                sea,
+                seq,
+                Want {
+                    urgency,
+                    q: tn.q,
+                    class: Class::Sea,
+                    level: tn.need.level,
+                },
+            ));
+        }
     }
 
     /// [`crate::value::deficit_due`] for tile `t`'s layer `layer`.
@@ -321,6 +394,8 @@ impl Budget {
         match e {
             Some(s) if a.gpu(s).is_some_and(|g| g.epoch == epoch) => Tier::Gpu,
             Some(s) if a.fresh_cpu(s, epoch).is_some() => Tier::Decoded,
+            // A sea comes from no store: it is derived, the index unasked.
+            _ if matches!(r, ResourceId::Sea { .. }) => Tier::Derived,
             // A wrong hint is believed once; otherwise the index is asked
             // afresh, since a store fills as the session runs.
             Some(s) if a.cold(s).store_missed => Tier::Remote,
@@ -411,6 +486,8 @@ impl Budget {
         };
         let read = if job == Job::Deliver {
             Read::Decoded
+        } else if key.tier == Tier::Derived {
+            Read::Derived
         } else if key.tier == Tier::Stored {
             Read::Stored
         } else if e.is_some_and(|s| self.arena.cold(s).store_missed) {

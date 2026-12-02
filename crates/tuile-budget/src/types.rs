@@ -341,6 +341,15 @@ impl ResourceId {
         }
     }
 
+    /// The layer whose content epoch the resource follows: a drape's own,
+    /// a sea's drape's (new imagery is a new sea); `None` for a mesh.
+    pub const fn epoch_layer(self) -> Option<LayerId> {
+        match self {
+            ResourceId::Mesh(_) => None,
+            ResourceId::Drape { layer, .. } | ResourceId::Sea { layer, .. } => Some(layer),
+        }
+    }
+
     /// A drape's layer; `None` for a mesh, and for a sea: a sea is no
     /// layer's imagery, its drape's layer is in [`Self::sea_drape`].
     pub const fn layer(self) -> Option<LayerId> {

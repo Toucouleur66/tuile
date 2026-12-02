@@ -2227,7 +2227,7 @@ impl Arena {
 
     /// The content key the GPU copy of `s` is counted under.
     fn epoch_key(&self, s: Slot, epoch: u64) -> (Class, Option<LayerId>, u64) {
-        (self.class(s), self.id(s).layer(), epoch)
+        (self.class(s), self.id(s).epoch_layer(), epoch)
     }
 
     /// A GPU copy of epoch `epoch` came (`+1`) or went (`-1`).

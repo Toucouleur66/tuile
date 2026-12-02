@@ -52,6 +52,8 @@ impl Budget {
             Tier::Gpu
         } else if a.fresh_cpu(s, epoch).is_some() {
             Tier::Decoded
+        } else if matches!(r, ResourceId::Sea { .. }) {
+            Tier::Derived
         } else if cold.presence == Some(Presence::Stored) && !cold.store_missed {
             Tier::Stored
         } else {

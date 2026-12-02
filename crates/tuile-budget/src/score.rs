@@ -104,7 +104,7 @@ impl WantReason {
         use crate::priority::Urgency;
         match u {
             Urgency::Floor => WantReason::Floor,
-            Urgency::Hole | Urgency::Blocker | Urgency::Drape => WantReason::Present,
+            Urgency::Hole | Urgency::Blocker | Urgency::Drape | Urgency::Sea => WantReason::Present,
             Urgency::Ancestor => WantReason::Ancestor,
             Urgency::Refresh => WantReason::Refresh,
             Urgency::Candidate => match kind {

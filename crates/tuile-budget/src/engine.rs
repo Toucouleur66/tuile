@@ -125,12 +125,15 @@ impl Eff {
 }
 
 /// Whether work of `urgency` on `r` is a preload (`regulator`): a pose's
-/// candidate, a refresh, an ancestor's own drapes (E4) — never what the
-/// view draws, the chain of meshes it falls back on, or a drape a drawn
-/// tile wears.
+/// candidate, a refresh, an ancestor's own drapes (E4), a sea — never what
+/// the view draws, the chain of meshes it falls back on, or a drape a
+/// drawn tile wears. A sea fits or waits as a preload does: optional work
+/// takes no other work's room.
 pub(super) fn is_preload(urgency: Urgency, r: ResourceId) -> bool {
-    matches!(urgency, Urgency::Candidate | Urgency::Refresh)
-        || (urgency == Urgency::Ancestor && matches!(r, ResourceId::Drape { .. }))
+    matches!(
+        urgency,
+        Urgency::Sea | Urgency::Candidate | Urgency::Refresh
+    ) || (urgency == Urgency::Ancestor && matches!(r, ResourceId::Drape { .. }))
 }
 
 /// What the loads a step starts share.
@@ -741,9 +744,7 @@ impl Budget {
     /// drape's layer: new imagery is a new sea.
     fn epoch(&self, r: ResourceId, class: Class) -> u64 {
         self.epochs[class]
-            + r.sea_drape()
-                .unwrap_or(r)
-                .layer()
+            + r.epoch_layer()
                 .map_or(0, |l| self.layer_epochs.get(&l).copied().unwrap_or(0))
     }
 
@@ -1079,6 +1080,8 @@ impl Budget {
 
         let arrivals = self.events.len();
         self.apply_events(now, &mut st);
+        // What the device's strain sheds, read once for the step.
+        self.shedding = self.sheds_optional();
         self.evict_orphans(d);
         let mut need = std::mem::take(&mut self.need);
         self.read_need(&mut need, &input, &mut st);

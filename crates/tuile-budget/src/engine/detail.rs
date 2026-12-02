@@ -31,6 +31,7 @@ impl Budget {
         let (blocked, strained) = flags;
         if eff.batch {
             self.scale = 1_000;
+            self.relax_at_hard = false;
             return;
         }
         let dt = self
@@ -86,6 +87,7 @@ impl Budget {
             || needed().any(|c| {
                 eff.hard[c] != Bytes::MAX && self.ledger.gpu[c] >= eff.hard[c].minus(eff.reserve[c])
             });
+        self.relax_at_hard = at_hard;
         // The scale is kept in millionths of a thousandth, so no step's
         // rounding is lost: a rate is the same at 30 and at 120 fps.
         let r = self.cfg.relax;

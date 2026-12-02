@@ -67,7 +67,7 @@ pub use inputs::{Measured, Prediction, Smoothed, TierSample};
 pub use labelled::Labelled;
 pub use need::{
     fuse, ImageryNeed, LayerReach, Membership, Need, NeedDelta, NeedSet, PoseUse, PoseWants,
-    UseKind,
+    UseKind, Water,
 };
 pub use observe::{
     check, BudgetEvent, BudgetMeter, BudgetObserver, BudgetSignals, EyeCoverage, FrameRecord,
@@ -419,6 +419,13 @@ pub struct Budget {
     /// comes down fast ([`engine`]'s `relax`).
     pressure_relaxed: Pressure,
     relax_lifted: bool,
+    /// Whether the last relaxation found a class the scene needs at its
+    /// hard limit, or the step's deliveries blocked
+    /// ([`Budget::sheds_optional`]).
+    relax_at_hard: bool,
+    /// Whether the optional classes are shed this step: read once, at its
+    /// start ([`Budget::sheds_optional`]).
+    shedding: bool,
     ledger: Ledger,
     in_flight: PerClass<u32>,
     /// Per class, the network loads in flight for a moving pose's
@@ -515,6 +522,8 @@ impl Budget {
             need_quiet: 0,
             pressure_relaxed: Pressure::Normal,
             relax_lifted: false,
+            relax_at_hard: false,
+            shedding: false,
             ledger: Ledger::default(),
             in_flight: PerClass::splat(0),
             preloads_in_flight: PerClass::splat(0),
@@ -807,6 +816,22 @@ impl Budget {
         self.cfg.reserved[class] = bytes;
         self.scale_hold = ScaleHold::Free;
         Ok(())
+    }
+
+    /// Whether the device struggles, so that the optional classes
+    /// ([`Class::is_optional`]: the procedural sea) are shed: no resource
+    /// of theirs is wanted, drawn or protected, and the sweep takes them
+    /// first. It does under a memory signal (any [`Pressure`] but
+    /// `Normal`), a hot device ([`Thermal::Serious`] and over), a level of
+    /// detail relaxed (the scale over 1.0) and at a hard limit of a class
+    /// the scene needs. They come back when it eases. A batch sheds
+    /// nothing: it wants no optional resource.
+    pub fn sheds_optional(&self) -> bool {
+        self.cfg.policy == Policy::Interactive
+            && (self.pressure != Pressure::Normal
+                || self.thermal >= Thermal::Serious
+                || self.scale > 1_000
+                || self.relax_at_hard)
     }
 
     /// The platform's thermal state; takes effect at the next step.

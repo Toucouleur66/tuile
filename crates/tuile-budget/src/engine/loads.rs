@@ -531,16 +531,18 @@ impl Budget {
     ) -> Tried {
         let r = &key.resource;
         let class = self.class_of(*r, w.class);
-        let preload = is_preload(w.urgency, *r);
+        // A sea is no speculation: its quota and its envelope are the
+        // preloads', and it fits or waits when it is delivered.
+        let preload = is_preload(w.urgency, *r) && !class.is_optional();
         // What the GPU and the decoded tier will hold of it.
         let size = self.ahead_size(class);
         if preload && !eff.batch && !self.preload_has_place(eff, key, class, size, run) {
             return Tried::Lane;
         }
-        let source = if key.tier == Tier::Stored {
-            Source::Local
-        } else {
-            Source::Network
+        let source = match key.tier {
+            Tier::Stored => Source::Local,
+            Tier::Derived => Source::Derived,
+            _ => Source::Network,
         };
         let held_back = match source {
             Source::Local => self.local_reads >= eff.local,
@@ -549,6 +551,10 @@ impl Budget {
             Source::Derived => false,
         };
         if held_back {
+            return Tried::Lane;
+        }
+        if source == Source::Derived && self.in_flight[class] >= eff.quota[class] {
+            // Its class's slots taken: it takes none of another's.
             return Tried::Lane;
         }
         if source == Source::Network {
@@ -751,8 +757,9 @@ impl Budget {
         presence: &dyn PresenceOracle,
     ) {
         let r = key.resource;
+        let derived = matches!(r, ResourceId::Sea { .. });
         let cold = self.arena.cold_mut(s);
-        if cold.presence.is_none() && !cold.store_missed {
+        if cold.presence.is_none() && !cold.store_missed && !derived {
             cold.presence = Some(presence.holds(r));
         }
         cold.first_wanted_or(now);

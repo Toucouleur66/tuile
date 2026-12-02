@@ -309,6 +309,8 @@ pub(super) enum Read {
     Missed,
     /// The decoded tier: a delivery, waiting for a place on the GPU.
     Decoded,
+    /// A derivation, under its class's slots: no store, no origin.
+    Derived,
 }
 
 /// Where work ahead is kept: its lane and its turn there, and the class
@@ -343,6 +345,9 @@ pub(super) struct Downstream {
     /// the presence index's generation when the levels asked it.
     scale: u32,
     pressure: Pressure,
+    /// Whether the optional classes were shed when the wants were read
+    /// (`Budget::sheds_optional`).
+    shedding: bool,
     /// Tiles whose wants read the pressure (`Budget::tile_wants`), sorted:
     /// the only ones a change of pressure to or from `Normal` reads again.
     /// A vector, not the sorted blocks, and its room given back when it is
@@ -1294,7 +1299,8 @@ impl Budget {
         self.items_pass(tiles, full, floor_in, &mut l);
         let pressure_moved =
             (self.down.pressure == Pressure::Normal) != (self.pressure == Pressure::Normal);
-        self.wants_pass(tiles, full, pressure_moved, &mut l);
+        let shed_moved = self.down.shedding != self.shedding;
+        self.wants_pass(tiles, full, pressure_moved, shed_moved, &mut l);
         self.refresh_pass(full, &mut l);
         #[cfg(debug_assertions)]
         self.check_wants(tiles);
@@ -1302,6 +1308,7 @@ impl Budget {
         self.down.stats(floor_in, self.short_sums, st);
         self.down.scale = self.scale;
         self.down.pressure = self.pressure;
+        self.down.shedding = self.shedding;
         self.down.oracle = oracle;
         self.down.ready = true;
         self.down.again = false;
@@ -1893,13 +1900,15 @@ impl Budget {
 
     /// The wants of the tiles whose need, levels, mesh or mesh's item
     /// changed (every tile's when `all`, those that read the pressure when
-    /// `pressure` moved to or from `Normal`); the resources whose want
+    /// `pressure` moved to or from `Normal`, those with water when the
+    /// optional classes' shedding `shed` moved); the resources whose want
     /// changed, into `l.wants`.
     fn wants_pass(
         &mut self,
         tiles: &SortedMap<TileId, TileNeed>,
         all: bool,
         pressure: bool,
+        shed: bool,
         l: &mut StepLists,
     ) {
         l.wants.clear();
@@ -1925,8 +1934,21 @@ impl Budget {
         if all {
             add(&mut dirty, tiles.keys().copied());
             add(&mut dirty, self.down.wants.keys().map(|r| r.0.tile()));
-        } else if pressure {
-            add(&mut dirty, self.down.pressure_readers.iter().copied());
+        } else {
+            if pressure {
+                add(&mut dirty, self.down.pressure_readers.iter().copied());
+            }
+            if shed {
+                // A tile with water wants its seas, or no longer does.
+                self.walk(tiles.len());
+                add(
+                    &mut dirty,
+                    tiles
+                        .iter()
+                        .filter(|(_, tn)| tn.need.water.is_some())
+                        .map(|(t, _)| *t),
+                );
+            }
         }
         // A tile's level and item are read by its quadtree parent too when
         // that parent is an ancestor of what is drawn: the stand-in it may

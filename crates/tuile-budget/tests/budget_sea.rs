@@ -7,6 +7,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod budget_common;
+
 use std::collections::BTreeSet;
 
 use tuile_budget::{LayerId, ResourceId, TileId};
@@ -291,5 +293,190 @@ mod sea {
             assert!(!c.is_identity());
             assert!(!c.is_fallback(Bytes(bytes)), "{side}: exactly the estimate");
         }
+    }
+}
+
+/// The seas a session wants: a drawn tile with water wants the sea of each
+/// drape of its base layer it wears, once that drape is drawable; nothing
+/// else, and nothing while the device struggles.
+mod wants {
+    use super::budget_common::*;
+    use tuile_budget::cost::{sea_cost, SEA_SIDE};
+    use tuile_budget::{
+        Class, Decisions, NeedSet, Pressure, ResourceId, Source, Thermal, TileId, Urgency, Water,
+    };
+
+    /// `tiles` drawn, wearing the base layer and the overlay 1 at imagery
+    /// level 3, each with `water`.
+    fn watery(tiles: &[TileId], water: Option<Water>) -> NeedSet {
+        let mut need = drawn_layered(tiles, 3, &[0, 1]);
+        for (_, n) in &mut need.drawn {
+            n.water = water;
+        }
+        need
+    }
+
+    /// The seas `ds` start.
+    fn seas_started(ds: &[Decisions]) -> Vec<ResourceId> {
+        ds.iter()
+            .flat_map(|d| d.start.iter())
+            .filter(|s| matches!(s.resource, ResourceId::Sea { .. }))
+            .map(|s| s.resource)
+            .collect()
+    }
+
+    /// Steps and completes everything asked, `n` steps; returns them.
+    fn run(r: &mut Rig, need: &NeedSet, n: usize) -> Vec<Decisions> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let d = r.step(need);
+            r.complete(&d);
+            out.push(d);
+        }
+        out
+    }
+
+    /// **A drawn tile with water wants its base drape's sea, once that
+    /// drape is drawable**: derived (no store, no network), of the sea's
+    /// class, never an overlay's sea, and held at exactly its estimate.
+    #[test]
+    fn a_drawn_watery_tile_wants_its_base_drapes_sea() {
+        let tile = t(3, 1, 1);
+        let need = watery(&[tile], Some(Water::Shore));
+        let mut r = Rig::interactive();
+        let first = r.step(&need);
+        assert!(
+            seas_started(std::slice::from_ref(&first)).is_empty(),
+            "no sea before its drape is drawable"
+        );
+        r.complete(&first);
+        let ds = run(&mut r, &need, 20);
+        let sea = ResourceId::sea_of(dl(tile, 0, 3)).unwrap();
+        assert_eq!(seas_started(&ds), [sea], "the base drape's sea, once");
+        let start = ds
+            .iter()
+            .flat_map(|d| d.start.iter())
+            .find(|s| s.resource == sea)
+            .unwrap();
+        assert_eq!((start.class, start.source), (Class::Sea, Source::Derived));
+        let v = r.b.resource(sea).unwrap();
+        assert_eq!(v.gpu, sea_cost(SEA_SIDE).gpu, "held at its estimate");
+        assert_eq!(r.b.want_urgency(sea), Some(Urgency::Sea));
+        assert_eq!(r.b.ledger().gpu[Class::Sea], sea_cost(SEA_SIDE).gpu);
+        assert!(r
+            .b
+            .resource(ResourceId::sea_of(dl(tile, 1, 3)).unwrap())
+            .is_none());
+    }
+
+    /// **No water, no sea**: the same view without water wants none, and
+    /// decides as a view of before, digest for digest.
+    #[test]
+    fn a_need_without_water_wants_no_sea() {
+        let tiles = [t(3, 1, 1), t(3, 2, 1)];
+        let dry = watery(&tiles, None);
+        let mut a = Rig::interactive();
+        let mut b = Rig::interactive();
+        let plain = drawn_layered(&tiles, 3, &[0, 1]);
+        for _ in 0..20 {
+            let (da, db) = (a.step(&dry), b.step(&plain));
+            assert_eq!(da.digest(), db.digest());
+            assert!(seas_started(std::slice::from_ref(&da)).is_empty());
+            a.complete(&da);
+            b.complete(&db);
+        }
+    }
+
+    /// **The device's strain sheds the seas**: a memory warning, a hot
+    /// device, a relaxed level of detail each make the budget want none;
+    /// when it eases they are wanted again.
+    #[test]
+    fn a_strained_device_wants_no_sea_and_wants_them_again_when_it_eases() {
+        let tile = t(3, 1, 1);
+        let need = watery(&[tile], Some(Water::Open));
+        let sea = ResourceId::sea_of(dl(tile, 0, 3)).unwrap();
+        let wanted = |r: &Rig| r.b.want_urgency(sea).is_some();
+        let mut r = Rig::interactive();
+        run(&mut r, &need, 20);
+        assert!(wanted(&r) && !r.b.sheds_optional());
+        r.b.set_thermal(Thermal::Serious);
+        assert!(r.b.sheds_optional());
+        run(&mut r, &need, 2);
+        assert!(!wanted(&r), "a hot device wants no sea");
+        r.b.set_thermal(Thermal::Nominal);
+        run(&mut r, &need, 2);
+        assert!(wanted(&r), "a cool one wants it again");
+        r.b.set_pressure(Pressure::Warning);
+        run(&mut r, &need, 2);
+        assert!(!wanted(&r), "a memory warning sheds it");
+        r.b.set_pressure(Pressure::Normal);
+        run(&mut r, &need, 2);
+        assert!(wanted(&r));
+    }
+
+    /// A sea evicted while it is shed is derived again when the device
+    /// eases: the want comes back, and so does the load.
+    #[test]
+    fn a_shed_sea_is_derived_again() {
+        let tile = t(3, 1, 1);
+        let need = watery(&[tile], Some(Water::Open));
+        let sea = ResourceId::sea_of(dl(tile, 0, 3)).unwrap();
+        let mut r = Rig::interactive();
+        run(&mut r, &need, 2);
+        r.b.set_thermal(Thermal::Critical);
+        let shed = run(&mut r, &need, 20);
+        assert!(seas_started(&shed).is_empty(), "nothing derived while shed");
+        r.b.set_thermal(Thermal::Nominal);
+        let back = run(&mut r, &need, 20);
+        assert_eq!(seas_started(&back), [sea]);
+    }
+
+    /// **A candidate's sea is a preload**: a tile a pose ahead lists, with
+    /// water, wants the sea of its base drape once that drape and its mesh
+    /// are drawable, at the candidate's urgency, not the present need's.
+    #[test]
+    fn a_candidates_sea_is_wanted_at_its_urgency() {
+        let shown = t(3, 1, 1);
+        let ahead = t(3, 2, 1);
+        let mut need = watery(&[shown], None);
+        let mut cand = layered(ahead, 3, &[0, 1]);
+        cand.water = Some(Water::Open);
+        need.candidates.push((ahead, posed(cand)));
+        let mut r = Rig::interactive();
+        run(&mut r, &need, 30);
+        assert!(r.b.residency().drawable(ahead), "the candidate preloaded");
+        // The level its drape is preloaded at: the one it needs once drawn.
+        let level = (0..23)
+            .find(|l| r.b.want_urgency(dl(ahead, 0, *l)).is_some())
+            .unwrap();
+        let sea = ResourceId::sea_of(dl(ahead, 0, level)).unwrap();
+        assert_eq!(r.b.want_urgency(sea), Some(Urgency::Candidate));
+        assert!(r.b.resource(sea).is_some(), "its sea derived ahead");
+        assert!(r
+            .b
+            .resource(ResourceId::sea_of(dl(shown, 0, 3)).unwrap())
+            .is_none());
+    }
+
+    /// **Seas never raise the level of detail's scale**: with the sea's
+    /// class held to the room of one sea (and its derivation's scratch),
+    /// two watery tiles fill it and the second waits; the scale stays at
+    /// 1.0 and the class never crosses its limit.
+    #[test]
+    fn seas_at_their_limit_never_raise_the_scale() {
+        let one = sea_cost(SEA_SIDE).gpu;
+        let mut c = Rig::interactive_config();
+        // One sea and its derivation's scratch: no room for a second's.
+        let limit = one.scaled(5, 2);
+        c.hard_limit[Class::Sea] = limit;
+        c.target[Class::Sea] = c.hard_limit[Class::Sea];
+        c.overflow[Class::Sea] = tuile_budget::Bytes::ZERO;
+        let mut r = Rig::new(c);
+        let need = watery(&[t(3, 1, 1), t(3, 2, 1)], Some(Water::Open));
+        for d in run(&mut r, &need, 40) {
+            assert_eq!(d.sse_scale_milli, 1_000, "a sea moved the scale");
+            assert!(d.stats.gpu[Class::Sea] <= limit);
+        }
+        assert!(r.b.ledger().gpu[Class::Sea] >= one, "one sea held");
     }
 }
