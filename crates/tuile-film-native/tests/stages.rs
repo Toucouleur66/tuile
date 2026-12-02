@@ -76,33 +76,35 @@ async fn a_time_lapse_is_baked_rendered_and_joined_lit_by_its_instants() {
     let store = Arc::new(
         ObjectRunStore::local(&dir.path().join("store"), Tuning::default()).expect("store"),
     );
-    // A night mosaic whose every texel says where it is: written by the
-    // bake into the store, read back by the render.
+    // Night tiles whose every texel says where it is, never dark: written
+    // by the bake into the store, read back by the render.
     let (across, down) = tuile_bake::open::night_grid();
     let side = tuile_bake::open::NIGHT_SIDE;
-    let (width, height) = (across * side, down * side);
-    let mosaic = tuile_bake::open::NightLights {
-        width,
-        height,
-        luma: (0..width * height)
-            .map(|n| (((n % width) / 7 + (n / width) / 3) % 255 + 1) as u8)
-            .collect(),
+    let width = across * side;
+    let texel = |level: u32, column: u32, row: u32| -> u8 {
+        ((column / 7 + row / 3 + level * 40) % 255 + 1) as u8
     };
+    let given: tuile_bake::open::GivenNight = Arc::new(move |level, x, y| {
+        (0..side * side)
+            .map(|n| texel(level, x * side + n % side, y * side + n / side))
+            .collect()
+    });
     let poses = TapeBake::poses_of(&tape).expect("poses");
-    let footprint = tuile_bake::open::night_footprint(&poses);
+    let viewport = (64.0, 36.0);
+    let plan = tuile_bake::open::night_plan(&poses, viewport.1, &Default::default());
+    let footprint = plan.coarse.clone();
     let bake = TapeBake {
         token: String::new(),
         cache_dir: None,
         poses,
-        viewport: (64.0, 36.0),
+        viewport,
         sse: None,
         terrain: None,
         imagery: None,
         content: tuile_pack::Content::References,
         ground: Ground::Empty,
-        night_lights: Some(tuile_bake::open::NightLightsSource::Given(Arc::new(
-            mosaic.clone(),
-        ))),
+        night_lights: Some(tuile_bake::open::NightLightsSource::Given(given)),
+        night: Default::default(),
     };
     // The tile store on a disk: the bake writes it, the render reads it.
     // This file's one test, so the environment is its own.
@@ -149,19 +151,34 @@ async fn a_time_lapse_is_baked_rendered_and_joined_lit_by_its_instants() {
     let sources = tuile_film_native::Sources::open(store.clone(), tiles, &dir.path().join("read"))
         .await
         .expect("sources");
-    let read = tuile_film_native::render::night_lights_of(&sources.store.tiles, &layer)
+    let read = tuile_film_native::render::night_lights_of(&sources.store.tiles, &layer, &plan)
         .await
         .expect("the night lights, from the store");
     assert!(!footprint.is_empty() && footprint.len() < (across * down) as usize);
     for y in 0..down {
         for x in 0..across {
-            let at = ((y * side + side / 2) * width + x * side + side / 2) as usize;
+            let (column, row) = (x * side + side / 2, y * side + side / 2);
             let expected = if footprint.contains(&(x, y)) {
-                mosaic.luma[at]
+                texel(tuile_bake::open::NIGHT_LEVEL, column, row)
             } else {
                 0
             };
-            assert_eq!(read.luma[at], expected, "tile {x},{y}");
+            let at = (row * width + column) as usize;
+            assert_eq!(read.coarse.luma[at], expected, "tile {x},{y}");
         }
     }
+    // The window, when the film's cameras resolve finer: its own texels,
+    // every tile of it written and read back.
+    if let (Some(window), Some((_, fine))) = (plan.window, &read.window) {
+        for (n, (x, y)) in window.tiles().enumerate() {
+            let (i, j) = (n as u32 % window.across, n as u32 / window.across);
+            let at = ((j * side + side / 2) * fine.width + i * side + side / 2) as usize;
+            assert_eq!(
+                fine.luma[at],
+                texel(window.level, x * side + side / 2, y * side + side / 2),
+                "window tile {x},{y}"
+            );
+        }
+    }
+    assert_eq!(plan.window.is_some(), read.window.is_some());
 }

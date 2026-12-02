@@ -113,6 +113,11 @@ pub struct RenderSpec {
     /// absent, [`crate::tileset::TILESET_ERROR_PX`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tileset_sse: Option<f64>,
+    /// The most texels the night lights' window over the film's ground may
+    /// hold (`tuile_bake::open::NightSpec::texels`), the bake's and the
+    /// render's alike. Absent: the spec's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub night_texels: Option<u64>,
 }
 
 /// A film for two eyes, as a caller writes it: see [`tuile_film::Stereo`].
@@ -220,6 +225,7 @@ impl Default for RenderSpec {
             read_ahead_bytes: None,
             tileset: None,
             tileset_sse: None,
+            night_texels: None,
         }
     }
 }
@@ -269,6 +275,9 @@ impl RenderSpec {
             ..crate::ReadAhead::default()
         };
         order.tileset = self.tileset_order()?;
+        if let Some(texels) = self.night_texels {
+            order.night.texels = texels;
+        }
         if let Some(scale) = self.sun_scale {
             order.look.sun_scale = scale;
         }
@@ -402,16 +411,24 @@ const LATER_FIELDS: [&str; 11] = [
 
 /// The text a rendering is named by: everything but which frames are
 /// rendered and how far ahead the store is read — neither changes a
-/// picture — the later fields at their defaults left out.
+/// picture — the later fields at their defaults left out, the night
+/// lights' spec among them.
 fn canonical(rendering: &Rendering) -> String {
     let mut rendering = rendering.clone();
     rendering.order.frames = None;
     rendering.order.ahead = crate::ReadAhead::default();
-    let mut text = format!("{rendering:?}").replacen(
-        &format!(", ahead: {:?}", crate::ReadAhead::default()),
-        "",
-        1,
-    );
+    let mut text = format!("{rendering:?}")
+        .replacen(", night_plan: None", "", 1)
+        .replacen(
+            &format!(", ahead: {:?}", crate::ReadAhead::default()),
+            "",
+            1,
+        )
+        .replacen(
+            &format!(", night: {:?}", tuile_bake::open::NightSpec::default()),
+            "",
+            1,
+        );
     for field in LATER_FIELDS {
         text = text.replacen(field, "", 1);
     }
@@ -757,6 +774,28 @@ mod tests {
             film_prefix("packs/abc.references", &asked),
             film_prefix("packs/abc.references", &stock)
         );
+        // The night lights' budget: the default names what it always
+        // named; another is another picture, another film.
+        let night = |texels| {
+            RenderSpec {
+                night_texels: texels,
+                ..RenderSpec::default()
+            }
+            .rendering()
+            .expect("rendering")
+        };
+        let default_texels = tuile_bake::open::NightSpec::default().texels;
+        let unset = film_prefix("packs/abc.references", &night(None));
+        assert_eq!(unset, film_prefix("packs/abc.references", &stock));
+        assert_eq!(
+            film_prefix("packs/abc.references", &night(Some(default_texels))),
+            unset
+        );
+        assert_ne!(
+            film_prefix("packs/abc.references", &night(Some(1 << 20))),
+            unset
+        );
+        assert_eq!(night(Some(1 << 20)).order.night.texels, 1 << 20);
 
         // Anything of the picture is another film; another bake too.
         let mut others = vec![film_prefix("packs/abd.references", &rendering())];

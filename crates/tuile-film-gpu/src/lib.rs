@@ -401,8 +401,9 @@ pub struct FilmGpu {
     /// What the frame's light under the physical atmosphere was worked out
     /// from.
     light_key: Option<atmosphere::LightKey>,
-    /// Whether night lights were given ([`Self::set_night_lights`]).
-    night_lights: bool,
+    /// Where the night lights given are in their texture
+    /// ([`Self::set_night_lights`]): the uniform's window and atlas.
+    night_lights: Option<[[f32; 4]; 2]>,
     /// The picture's light for an instrument ([`Self::write_linear`]),
     /// made the first time one asks: a film no instrument measures never
     /// pays for it.
@@ -1545,7 +1546,7 @@ impl FilmGpu {
             frame_light,
             light_pending: false,
             light_key: None,
-            night_lights: false,
+            night_lights: None,
             linear: None,
             linear_bgl,
             device,
@@ -1864,12 +1865,21 @@ impl FilmGpu {
     /// frame is drawn, and of `light` only the sun's direction, the
     /// compensation and the air are heard.
     /// The night lights a physical atmosphere lights towns with at night:
-    /// `luma`, `width` by `height`, a geographic grid from the antimeridian
-    /// eastwards and from the north pole southwards, one byte a texel.
-    pub fn set_night_lights(&mut self, width: u32, height: u32, luma: &[u8]) {
+    /// `luma`, `size` texels, one byte each — the whole Earth on a
+    /// geographic grid from the antimeridian eastwards and from the north
+    /// pole southwards at the top left, a share `atlas` of the texture, and
+    /// under it the fine `window` (west, north, and the spans, radians)
+    /// ([`tuile_atmosphere::gpu::AtmosphereUniform::night_window`]).
+    pub fn set_night_lights(
+        &mut self,
+        size: (u32, u32),
+        luma: &[u8],
+        window: [f32; 4],
+        atlas: [f32; 4],
+    ) {
         self.atmosphere
-            .set_night_lights(&self.device, &self.queue, width, height, luma);
-        self.night_lights = true;
+            .set_night_lights(&self.device, &self.queue, size.0, size.1, luma);
+        self.night_lights = Some([window, atlas]);
         // The next frame's light is worked out again, with the lights on.
         self.light_key = None;
     }
@@ -3352,7 +3362,11 @@ impl FilmGpu {
         self.atmosphere.frame_uniform = inputs
             .uniform(&params, frame.eye, stars, &atmosphere::sky_look(&base))
             .with_planets(&tuile_atmosphere::planets::lights_at(instant));
-        self.atmosphere.frame_uniform.earth[3] = f32::from(u8::from(self.night_lights));
+        self.atmosphere.frame_uniform.earth[3] = f32::from(u8::from(self.night_lights.is_some()));
+        if let Some([window, atlas]) = self.night_lights {
+            self.atmosphere.frame_uniform.night_window = window;
+            self.atmosphere.frame_uniform.night_atlas = atlas;
+        }
         // Written now for the light and the sky-view, placed from each eye
         // when drawn.
         self.queue.write_buffer(

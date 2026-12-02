@@ -98,6 +98,10 @@ pub struct Order {
     /// A 3D Tiles tileset drawn over the globe, fetched while rendering
     /// ([`crate::tileset`]); `None`, the packs' ground alone.
     pub tileset: Option<TilesetOrder>,
+    /// What the night lights may cost: the bake's own
+    /// ([`tuile_bake::tape::TapeBake::night`]), which the render reads the
+    /// same tiles by.
+    pub night: tuile_bake::open::NightSpec,
 }
 
 /// What a frame draws: the pack's selection, and after it the tileset's
@@ -165,6 +169,7 @@ impl Default for Order {
             clock: None,
             ahead: ReadAhead::default(),
             tileset: None,
+            night: Default::default(),
         }
     }
 }
@@ -287,31 +292,62 @@ struct Held {
 /// A tile's corners as the composition is handed them, each taken at
 /// `strength`: every number of a corner is one that blends, so a part of
 /// it is that part of each.
-/// The night lights of the store's layer `layer`, put together whole from
-/// the tiles it holds at [`tuile_bake::open::NIGHT_LEVEL`]: a tile it does
-/// not hold is one no camera of the film could see, and stays dark.
+/// The night lights of the store's layer `layer` that `plan` names, put
+/// together from the tiles it holds: a coarse tile it does not hold is one
+/// no camera of the film could see, and stays dark; a window tile it does
+/// not hold is the coarse picture's there
+/// ([`tuile_bake::open::NightLights::from_tiles`]).
 pub async fn night_lights_of(
     store: &tuile_repository::ArchivedTiles,
     layer: &str,
+    plan: &tuile_bake::open::NightPlan,
 ) -> Result<tuile_bake::open::NightLights, Error> {
-    let level = tuile_bake::open::NIGHT_LEVEL as u8;
+    let coarse = tuile_bake::open::NIGHT_LEVEL;
     let (across, down) = tuile_bake::open::night_grid();
-    let all: Vec<(u8, u32, u32)> = (0..down)
-        .flat_map(|y| (0..across).map(move |x| (level, x, y)))
+    let mut all: Vec<(u8, u32, u32)> = (0..down)
+        .flat_map(|y| (0..across).map(move |x| (coarse as u8, x, y)))
         .collect();
+    if let Some(w) = &plan.window {
+        all.extend(w.tiles().map(|(x, y)| (w.level as u8, x, y)));
+    }
     store.open_zones(layer, all.iter().copied()).await?;
     let mut held = HashMap::new();
-    for (_, x, y) in all {
+    for (level, x, y) in all {
         if let Some(tile) = store.tile(layer, level, x, y).await? {
-            held.insert((x, y), tile.bytes);
+            held.insert((u32::from(level), x, y), tile.bytes);
         }
     }
-    if held.is_empty() {
-        return Err(format!("the night layer {layer} holds no tile at level {level}").into());
+    if !held.keys().any(|&(level, _, _)| level == coarse) {
+        return Err(format!("the night layer {layer} holds no tile at level {coarse}").into());
     }
-    Ok(tuile_bake::open::NightLights::from_tiles(|x, y| {
-        held.remove(&(x, y))
-    })?)
+    Ok(tuile_bake::open::NightLights::from_tiles(
+        plan,
+        |level, x, y| held.remove(&(level, x, y)),
+    )?)
+}
+
+/// The night lights' plan of `film`: worked out from every camera its packs
+/// hold, at the picture's height they were baked for, as the bake worked it
+/// out from its tape ([`tuile_bake::open::night_plan`]).
+fn night_plan_of(
+    film: &Film,
+    spec: &tuile_bake::open::NightSpec,
+) -> Result<tuile_bake::open::NightPlan, Error> {
+    let mut views = std::collections::BTreeMap::new();
+    for file in &film.packs {
+        views.extend(Pack::open_table(&file.head)?.views());
+    }
+    let height = views.values().next().map_or(1.0, |v| v.viewport_px[1]);
+    let poses: Vec<tuile_tape::Frame> = views
+        .values()
+        .map(|v| tuile_tape::Frame {
+            position: v.position,
+            direction: v.direction,
+            up: v.up,
+            fovy: v.fovy_rad,
+        })
+        .collect();
+    Ok(tuile_bake::open::night_plan(&poses, height, spec))
 }
 
 fn layer_field(corners: &[Blended; 4], strength: f32) -> LayerField {
@@ -551,8 +587,16 @@ pub async fn render(
         None => None,
     };
     if let (Some(layer), Some(_)) = (night_layer, look.atmosphere) {
-        let lights = night_lights_of(&sources.store.tiles, &layer).await?;
-        gpu.set_night_lights(lights.width, lights.height, &lights.luma);
+        let plan = night_plan_of(film, &order.night)?;
+        let atlas = night_lights_of(&sources.store.tiles, &layer, &plan)
+            .await?
+            .atlas();
+        gpu.set_night_lights(
+            (atlas.width, atlas.height),
+            &atlas.luma,
+            atlas.window,
+            atlas.shares,
+        );
     }
     gpu.probe_holes(order.holes);
     gpu.smoothing_probe(order.smooth_strength, order.wire);

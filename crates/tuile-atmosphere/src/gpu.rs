@@ -149,6 +149,14 @@ pub struct AtmosphereUniform {
     /// grade the veil over the ground takes ([`SkyLook::air_veil`]); w:
     /// nothing.
     pub bodies: [f32; 4],
+    /// The night lights' fine window, in radians: x its west edge's
+    /// longitude, y its north edge's latitude, z and w the longitudes and
+    /// latitudes it spans — z nought for none.
+    pub night_window: [f32; 4],
+    /// Where the night lights are in their texture: x and y the share of
+    /// its width and height the whole Earth's coarse picture takes, at its
+    /// top left; z and w the window's, under it.
+    pub night_atlas: [f32; 4],
 }
 
 /// The sun's linear limb darkening, `1 − u (1 − μ)`: grey, `u = 0.6`.
@@ -316,6 +324,8 @@ impl AtmosphereUniform {
                 look.air_veil.clamp(0.0, 1.0),
                 0.0,
             ],
+            night_window: [0.0; 4],
+            night_atlas: [1.0, 1.0, 0.0, 0.0],
         }
     }
 
@@ -1079,9 +1089,11 @@ fn night_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Textur
 }
 
 impl AtmosphereGpu {
-    /// The night lights: `luma`, `width` by `height`, row 0 the north pole,
-    /// column 0 the antimeridian, one byte a texel — the city light of the
-    /// whole Earth on a geographic grid.
+    /// The night lights: `luma`, `width` by `height`, one byte a texel —
+    /// the city light of the whole Earth on a geographic grid, row 0 the
+    /// north pole, column 0 the antimeridian, and under it the window of a
+    /// finer level, where [`AtmosphereUniform::night_window`] and
+    /// [`AtmosphereUniform::night_atlas`] say.
     pub fn set_night_lights(
         &mut self,
         device: &wgpu::Device,

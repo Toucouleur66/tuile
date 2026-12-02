@@ -139,136 +139,517 @@ impl<F: TileFetcher + 'static> ImageryProvider for Gibs<F> {
     }
 }
 
-/// The Earth at night: NASA's *Black Marble* (VIIRS Day/Night Band, 2016
-/// composite), from GIBS on its geographic grid at level 3 — ten by five
-/// tiles of 512, 5 120 by 2 560 texels, about 8 km a texel. **Public
-/// domain** (NASA Earth Observatory); credit "Imagery: NASA Earth
-/// Observatory, Black Marble 2016, served by NASA EOSDIS GIBS".
-#[derive(Clone, PartialEq)]
-pub struct NightLights {
-    pub width: u32,
-    pub height: u32,
-    /// One luminance a texel, row 0 at the north pole, column 0 at the
-    /// antimeridian.
-    pub luma: Vec<u8>,
-}
-
-impl NightLights {
-    /// The mosaic put together from its tiles in the store, at
-    /// [`NIGHT_LEVEL`]: `tile(x, y)` gives a tile's bytes, `None` where the
-    /// store holds none — a tile no camera of the film could see, left dark.
-    pub fn from_tiles(mut tile: impl FnMut(u32, u32) -> Option<Vec<u8>>) -> Result<Self, String> {
-        let (across, down) = night_grid();
-        let (width, height) = (across * NIGHT_SIDE, down * NIGHT_SIDE);
-        let mut luma = vec![0u8; (width * height) as usize];
-        for y in 0..down {
-            for x in 0..across {
-                let Some(png) = tile(x, y) else { continue };
-                let grey = image::load_from_memory(&png)
-                    .map_err(|e| format!("night tile {NIGHT_LEVEL}/{x}/{y}: {e}"))?
-                    .to_luma8();
-                if grey.dimensions() != (NIGHT_SIDE, NIGHT_SIDE) {
-                    return Err(format!(
-                        "night tile {NIGHT_LEVEL}/{x}/{y} is {:?}, not {NIGHT_SIDE} square",
-                        grey.dimensions()
-                    ));
-                }
-                for (row, line) in grey.rows().enumerate() {
-                    let at = ((y * NIGHT_SIDE + row as u32) * width + x * NIGHT_SIDE) as usize;
-                    for (col, p) in line.enumerate() {
-                        luma[at + col] = p.0[0];
-                    }
-                }
-            }
-        }
-        Ok(Self {
-            width,
-            height,
-            luma,
-        })
-    }
-
-    /// The tile `(x, y)` of [`NIGHT_LEVEL`], cut out of the mosaic: a grey
-    /// PNG, as the store keeps it.
-    fn tile_png(&self, x: u32, y: u32) -> Result<Vec<u8>, String> {
-        let (across, down) = night_grid();
-        if (self.width, self.height) != (across * NIGHT_SIDE, down * NIGHT_SIDE) {
-            return Err(format!(
-                "a night mosaic of {}x{}, not {}x{}",
-                self.width,
-                self.height,
-                across * NIGHT_SIDE,
-                down * NIGHT_SIDE
-            ));
-        }
-        let mut cut = Vec::with_capacity((NIGHT_SIDE * NIGHT_SIDE) as usize);
-        for row in 0..NIGHT_SIDE {
-            let at = ((y * NIGHT_SIDE + row) * self.width + x * NIGHT_SIDE) as usize;
-            cut.extend_from_slice(&self.luma[at..at + NIGHT_SIDE as usize]);
-        }
-        let mut out = Vec::new();
-        image::codecs::png::PngEncoder::new(&mut out)
-            .write_image(&cut, NIGHT_SIDE, NIGHT_SIDE, image::ExtendedColorType::L8)
-            .map_err(|e| e.to_string())?;
-        Ok(out)
-    }
-}
-
-/// The level of the store's geographic grid the night lights are kept at:
-/// sixteen by eight tiles, 22.5° each.
+/// The level of the store's geographic grid the whole Earth's night lights
+/// are kept at, the coarse picture every film reads: sixteen by eight tiles,
+/// 22.5° each, 5 120 by 2 560 texels, about 8 km a texel. The finest level
+/// whose whole Earth fits a texture side every device has
+/// ([`TEXTURE_SIDE`]): level 4 would be 10 240 across.
 pub const NIGHT_LEVEL: u32 = 3;
-/// A night tile's side, in texels: the mosaic is 5 120 by 2 560, about 8 km
-/// a texel, as GIBS gives it.
+/// The finest level the source serves: GIBS's `500m` tile matrix set stops
+/// at its level 7 (160 by 80 tiles of 512), 0.0044° a texel, about 490 m
+/// at the equator.
+pub const NIGHT_FINEST: u32 = 7;
+/// A night tile's side, in texels. At level `L` of the store's geographic
+/// grid a tile is 180° / 2^L across, and at 320 texels its texel is
+/// 0.5625° / 2^L — GIBS's own texel at its level `L`, both grids starting
+/// at 180° W, 90° N: a tile of the store is GIBS's texels, cut out, never
+/// resampled.
 pub const NIGHT_SIDE: u32 = 320;
+/// The side of a GIBS tile, in texels.
+const GIBS_SIDE: u32 = 512;
+/// The side of a 2D texture every device can make: WebGPU's default
+/// `max_texture_dimension_2d`, which no adapter goes below. Structural: the
+/// night lights are one texture.
+pub const TEXTURE_SIDE: u32 = 8192;
 
 /// The tiles across and down at [`NIGHT_LEVEL`].
 pub fn night_grid() -> (u32, u32) {
-    let (across, down) = TilingScheme::geographic().tiles_at(NIGHT_LEVEL);
-    (across as u32, down as u32)
+    night_grid_at(NIGHT_LEVEL)
 }
+
+/// The tiles across and down of the store's geographic grid at `level`.
+pub fn night_grid_at(level: u32) -> (u32, u32) {
+    (2 << level, 1 << level)
+}
+
+/// The angle a tile of `level` spans, in radians, across and down.
+fn tile_angle(level: u32) -> f64 {
+    std::f64::consts::PI / f64::from(1u32 << level)
+}
+
+/// What a film's night lights may cost, as its specification sets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NightSpec {
+    /// The most texels the fine window over the film's ground may hold
+    /// ([`NightWindow`]), beside the whole Earth's coarse picture: a byte
+    /// each on the GPU, and the tiles the bake writes. The finest level
+    /// whose window fits is the one read.
+    pub texels: u64,
+}
+
+impl Default for NightSpec {
+    /// 16 Mi texels: 16 MiB of texture, and enough for the source's finest
+    /// level over all a camera a few kilometres up can see — its horizon,
+    /// and the far relief past it, some 4.6° about it: at mid-latitudes a
+    /// window of about nine million texels at level 7.
+    fn default() -> Self {
+        Self { texels: 16 << 20 }
+    }
+}
+
+/// A rectangle of tiles at one level of the store's geographic grid, from
+/// column `x0` eastwards (across the antimeridian if it must) and from row
+/// `y0` southwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NightWindow {
+    pub level: u32,
+    pub x0: u32,
+    pub y0: u32,
+    pub across: u32,
+    pub down: u32,
+}
+
+impl NightWindow {
+    /// Its tiles, row by row, columns wrapped at the antimeridian.
+    pub fn tiles(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let columns = night_grid_at(self.level).0;
+        (0..self.down).flat_map(move |j| {
+            (0..self.across).map(move |i| ((self.x0 + i) % columns, self.y0 + j))
+        })
+    }
+
+    /// Its size in texels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.across * NIGHT_SIDE, self.down * NIGHT_SIDE)
+    }
+
+    /// Its west edge's longitude, its north edge's latitude, and the
+    /// longitudes and latitudes it spans, in radians.
+    pub fn bounds(&self) -> [f64; 4] {
+        let a = tile_angle(self.level);
+        [
+            -std::f64::consts::PI + f64::from(self.x0) * a,
+            std::f64::consts::FRAC_PI_2 - f64::from(self.y0) * a,
+            f64::from(self.across) * a,
+            f64::from(self.down) * a,
+        ]
+    }
+
+    /// Whether it fits `spec` and one texture beside the coarse picture.
+    fn fits(&self, spec: &NightSpec) -> bool {
+        let (width, height) = self.size();
+        let coarse_height = night_grid().1 * NIGHT_SIDE;
+        width <= TEXTURE_SIDE
+            && height + coarse_height <= TEXTURE_SIDE
+            && u64::from(width) * u64::from(height) <= spec.texels
+    }
+}
+
+/// The night lights a film reads: the coarse picture's tiles any of its
+/// cameras can see, and the window of a finer level over its ground, when a
+/// camera of it resolves finer than the coarse picture and one fits its
+/// [`NightSpec`]. The bake writes these tiles and the render reads them:
+/// both work it out from the film's cameras by [`night_plan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NightPlan {
+    pub coarse: std::collections::BTreeSet<(u32, u32)>,
+    pub window: Option<NightWindow>,
+}
+
+impl NightPlan {
+    /// Every tile it names, `(level, x, y)`: the coarse ones, then the
+    /// window's.
+    pub fn tiles(&self) -> Vec<(u32, u32, u32)> {
+        let mut all: Vec<_> = self
+            .coarse
+            .iter()
+            .map(|&(x, y)| (NIGHT_LEVEL, x, y))
+            .collect();
+        if let Some(w) = &self.window {
+            all.extend(w.tiles().map(|(x, y)| (w.level, x, y)));
+        }
+        all
+    }
+}
+
+/// A camera's ground: where it stands, and the angle at the Earth's centre
+/// out to its horizon with a margin, so that a tile just past it is kept.
+struct Reach {
+    lon: f64,
+    lat: f64,
+    reach: f64,
+    /// The finest level its nearest ground resolves.
+    resolves: u32,
+}
+
+impl Reach {
+    fn of(pose: &tuile_tape::Frame, viewport_height_px: f64) -> Self {
+        let g = tuile_core::geo::ecef_to_geodetic(glam::DVec3::from_array(pose.position));
+        let height = g.height.max(0.0);
+        let reach = libm::acos(WGS84_A / (WGS84_A + height)) + 0.05;
+        // The ground a pixel spans straight below, where the ground is
+        // nearest; the level whose texel is no wider. Under the Earth's
+        // surface, the finest.
+        let pixel = height * pose.fovy / viewport_height_px.max(1.0);
+        let finest_texel =
+            WGS84_A * std::f64::consts::PI / f64::from(NIGHT_SIDE) / pixel.max(f64::MIN_POSITIVE);
+        let resolves = libm::ceil(libm::log2(finest_texel)).clamp(0.0, f64::from(NIGHT_FINEST));
+        Self {
+            lon: g.lon,
+            lat: g.lat,
+            reach,
+            resolves: resolves as u32,
+        }
+    }
+}
+
+/// The night lights the film whose cameras are `poses`, its picture
+/// `viewport_height_px` high, reads under `spec`: see [`NightPlan`]. The
+/// window's level is the finest that a camera resolves and that fits the
+/// spec over the ground every camera can see; none when no camera resolves
+/// finer than the coarse picture — a film from far enough reads what it
+/// always read.
+pub fn night_plan(
+    poses: &[tuile_tape::Frame],
+    viewport_height_px: f64,
+    spec: &NightSpec,
+) -> NightPlan {
+    let reaches: Vec<Reach> = poses
+        .iter()
+        .map(|p| Reach::of(p, viewport_height_px))
+        .collect();
+    let finest = reaches.iter().map(|r| r.resolves).max().unwrap_or(0);
+    let window = (NIGHT_LEVEL + 1..=finest)
+        .rev()
+        .map(|level| window_at(level, &reaches))
+        .find(|w| w.fits(spec));
+    NightPlan {
+        coarse: night_footprint(poses),
+        window,
+    }
+}
+
+/// The smallest window of `level` that holds the ground every one of
+/// `reaches` can see: its rows from the northernmost to the southernmost,
+/// its columns all but the widest run no camera sees.
+fn window_at(level: u32, reaches: &[Reach]) -> NightWindow {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let (columns, rows) = night_grid_at(level);
+    let a = tile_angle(level);
+    let row_of = |lat: f64| (libm::floor((FRAC_PI_2 - lat) / a).max(0.0) as u32).min(rows - 1);
+    let mut seen = vec![false; columns as usize];
+    let (mut north, mut south) = (rows, 0);
+    for r in reaches {
+        north = north.min(row_of(r.lat + r.reach));
+        south = south.max(row_of(r.lat - r.reach));
+        // How far east and west of it its ground reaches: all the way round
+        // when it reaches a pole.
+        let s = libm::sin(r.reach) / libm::cos(r.lat);
+        if r.lat + r.reach >= FRAC_PI_2 || r.lat - r.reach <= -FRAC_PI_2 || s >= 1.0 {
+            seen.fill(true);
+            continue;
+        }
+        let half = libm::asin(s);
+        let west = libm::floor((r.lon - half + PI) / a) as i64;
+        let east = libm::floor((r.lon + half + PI) / a) as i64;
+        if east - west + 1 >= i64::from(columns) {
+            seen.fill(true);
+            continue;
+        }
+        for c in west..=east {
+            seen[c.rem_euclid(i64::from(columns)) as usize] = true;
+        }
+    }
+    // The widest run of columns none sees, round the antimeridian.
+    let (mut gap_start, mut gap) = (0u32, 0u32);
+    let mut run = 0u32;
+    for i in 0..2 * columns {
+        if seen[(i % columns) as usize] {
+            run = 0;
+        } else {
+            run += 1;
+            if run > gap && run <= columns {
+                gap = run;
+                gap_start = i + 1 - run;
+            }
+        }
+    }
+    NightWindow {
+        level,
+        x0: (gap_start + gap) % columns,
+        y0: north.min(south),
+        across: columns - gap,
+        down: south.saturating_sub(north) + 1,
+    }
+}
+
+/// A grey picture, one byte a texel, row 0 at its north edge.
+#[derive(Clone, PartialEq)]
+pub struct Mosaic {
+    pub width: u32,
+    pub height: u32,
+    pub luma: Vec<u8>,
+}
+
+impl std::fmt::Debug for Mosaic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Mosaic({}x{})", self.width, self.height)
+    }
+}
+
+/// The Earth at night: NASA's *Black Marble* (VIIRS Day/Night Band, 2016
+/// composite), from GIBS on its geographic grid — the whole Earth at
+/// [`NIGHT_LEVEL`], and the film's ground at the finer level of its
+/// [`NightPlan`]'s window. **Public domain** (NASA Earth Observatory);
+/// credit "Imagery: NASA Earth Observatory, Black Marble 2016, served by
+/// NASA EOSDIS GIBS".
+#[derive(Debug, Clone, PartialEq)]
+pub struct NightLights {
+    /// The whole Earth: row 0 at the north pole, column 0 at the
+    /// antimeridian.
+    pub coarse: Mosaic,
+    /// The window's texels, row 0 at its north edge, column 0 at its west.
+    pub window: Option<(NightWindow, Mosaic)>,
+}
+
+/// The night lights as one texture: the coarse picture at its top left,
+/// the window under it, and where each is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NightAtlas {
+    pub width: u32,
+    pub height: u32,
+    pub luma: Vec<u8>,
+    /// The window's west edge and north edge, and the longitudes and
+    /// latitudes it spans, in radians; all nought for none.
+    pub window: [f32; 4],
+    /// The share of the texture's width and height the coarse picture
+    /// takes, then the window's.
+    pub shares: [f32; 4],
+}
+
+/// One tile's texels out of its grey PNG, checked for its side.
+fn tile_luma(png: &[u8], at: (u32, u32, u32)) -> Result<Vec<u8>, String> {
+    let (level, x, y) = at;
+    let grey = image::load_from_memory(png)
+        .map_err(|e| format!("night tile {level}/{x}/{y}: {e}"))?
+        .to_luma8();
+    if grey.dimensions() != (NIGHT_SIDE, NIGHT_SIDE) {
+        return Err(format!(
+            "night tile {level}/{x}/{y} is {:?}, not {NIGHT_SIDE} square",
+            grey.dimensions()
+        ));
+    }
+    Ok(grey.into_raw())
+}
+
+/// Copies a tile's texels into `mosaic` at tile column `i`, row `j`.
+fn place(mosaic: &mut Mosaic, i: u32, j: u32, texels: &[u8]) {
+    for (row, line) in texels.chunks(NIGHT_SIDE as usize).enumerate() {
+        let at = ((j * NIGHT_SIDE + row as u32) * mosaic.width + i * NIGHT_SIDE) as usize;
+        mosaic.luma[at..at + NIGHT_SIDE as usize].copy_from_slice(line);
+    }
+}
+
+impl NightLights {
+    /// Put together from the store's tiles of `plan`: `tile(level, x, y)`
+    /// gives a tile's bytes, `None` where the store holds none. A coarse
+    /// tile it does not hold is one no camera of the film could see, left
+    /// dark; a window tile it does not hold is the coarse picture's there,
+    /// never a hole.
+    pub fn from_tiles(
+        plan: &NightPlan,
+        mut tile: impl FnMut(u32, u32, u32) -> Option<Vec<u8>>,
+    ) -> Result<Self, String> {
+        let (across, down) = night_grid();
+        let mut coarse = Mosaic {
+            width: across * NIGHT_SIDE,
+            height: down * NIGHT_SIDE,
+            luma: vec![0; (across * NIGHT_SIDE * down * NIGHT_SIDE) as usize],
+        };
+        for y in 0..down {
+            for x in 0..across {
+                if let Some(png) = tile(NIGHT_LEVEL, x, y) {
+                    place(&mut coarse, x, y, &tile_luma(&png, (NIGHT_LEVEL, x, y))?);
+                }
+            }
+        }
+        let window = match plan.window {
+            None => None,
+            Some(w) => {
+                let (width, height) = w.size();
+                let mut fine = Mosaic {
+                    width,
+                    height,
+                    luma: vec![0; (width * height) as usize],
+                };
+                for (n, (x, y)) in w.tiles().enumerate() {
+                    let (i, j) = (n as u32 % w.across, n as u32 / w.across);
+                    let texels = match tile(w.level, x, y) {
+                        Some(png) => tile_luma(&png, (w.level, x, y))?,
+                        None => coarse.under(w.level, x, y),
+                    };
+                    place(&mut fine, i, j, &texels);
+                }
+                Some((w, fine))
+            }
+        };
+        Ok(Self { coarse, window })
+    }
+
+    /// The tile `(x, y)` of [`NIGHT_LEVEL`], cut out of the coarse picture:
+    /// a grey PNG, as the store keeps it.
+    #[cfg(test)]
+    fn tile_png(&self, x: u32, y: u32) -> Result<Vec<u8>, String> {
+        let mut cut = Vec::with_capacity((NIGHT_SIDE * NIGHT_SIDE) as usize);
+        for row in 0..NIGHT_SIDE {
+            let at = ((y * NIGHT_SIDE + row) * self.coarse.width + x * NIGHT_SIDE) as usize;
+            cut.extend_from_slice(&self.coarse.luma[at..at + NIGHT_SIDE as usize]);
+        }
+        grey_png(&cut)
+    }
+
+    /// The one texture a renderer binds: the coarse picture alone when
+    /// there is no window — the texture the night lights always were — else
+    /// the window under it.
+    pub fn atlas(&self) -> NightAtlas {
+        let Some((w, fine)) = &self.window else {
+            return NightAtlas {
+                width: self.coarse.width,
+                height: self.coarse.height,
+                luma: self.coarse.luma.clone(),
+                window: [0.0; 4],
+                shares: [1.0, 1.0, 0.0, 0.0],
+            };
+        };
+        let width = self.coarse.width.max(fine.width);
+        let height = self.coarse.height + fine.height;
+        let mut luma = vec![0u8; (width * height) as usize];
+        for (row, line) in self
+            .coarse
+            .luma
+            .chunks(self.coarse.width as usize)
+            .chain(fine.luma.chunks(fine.width as usize))
+            .enumerate()
+        {
+            let at = row * width as usize;
+            luma[at..at + line.len()].copy_from_slice(line);
+        }
+        let share = |part: u32, whole: u32| (f64::from(part) / f64::from(whole)) as f32;
+        NightAtlas {
+            width,
+            height,
+            luma,
+            window: w.bounds().map(|v| v as f32),
+            shares: [
+                share(self.coarse.width, width),
+                share(self.coarse.height, height),
+                share(fine.width, width),
+                share(fine.height, height),
+            ],
+        }
+    }
+}
+
+impl Mosaic {
+    /// The tile `(x, y)` of `level`'s texels, as this coarse picture shows
+    /// them there: each texel's centre sampled between its four nearest,
+    /// as a renderer's filtering samples the coarse picture.
+    fn under(&self, level: u32, x: u32, y: u32) -> Vec<u8> {
+        let scale = f64::from(1u32 << (level - NIGHT_LEVEL));
+        let texel = |c: i64, r: i64| -> f64 {
+            let c = c.rem_euclid(i64::from(self.width));
+            let r = r.clamp(0, i64::from(self.height) - 1);
+            f64::from(self.luma[(r * i64::from(self.width) + c) as usize])
+        };
+        let mut out = Vec::with_capacity((NIGHT_SIDE * NIGHT_SIDE) as usize);
+        for row in 0..NIGHT_SIDE {
+            let v = (f64::from(y * NIGHT_SIDE + row) + 0.5) / scale - 0.5;
+            let (r0, fy) = (libm::floor(v), v - libm::floor(v));
+            for col in 0..NIGHT_SIDE {
+                let u = (f64::from(x * NIGHT_SIDE + col) + 0.5) / scale - 0.5;
+                let (c0, fx) = (libm::floor(u), u - libm::floor(u));
+                let (c0, r0) = (c0 as i64, r0 as i64);
+                let top = texel(c0, r0) * (1.0 - fx) + texel(c0 + 1, r0) * fx;
+                let bottom = texel(c0, r0 + 1) * (1.0 - fx) + texel(c0 + 1, r0 + 1) * fx;
+                out.push(libm::round(top * (1.0 - fy) + bottom * fy) as u8);
+            }
+        }
+        out
+    }
+}
+
+/// `texels`, a tile's, as a grey PNG.
+fn grey_png(texels: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(texels, NIGHT_SIDE, NIGHT_SIDE, image::ExtendedColorType::L8)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// A store tile's texels, `(level, x, y)` to [`NIGHT_SIDE`] squared bytes,
+/// row by row from its north edge.
+pub type GivenNight = Arc<dyn Fn(u32, u32, u32) -> Vec<u8> + Send + Sync>;
 
 /// Where a bake takes the night lights from.
 #[derive(Clone)]
 pub enum NightLightsSource {
     /// NASA's GIBS, through the bake's cache.
     Gibs,
-    /// A mosaic in hand: a test's, which reaches no network.
-    Given(Arc<NightLights>),
+    /// Texels in hand: a test's, which reaches no network.
+    Given(GivenNight),
 }
 
 impl std::fmt::Debug for NightLightsSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Gibs => f.write_str("Gibs"),
-            Self::Given(m) => write!(f, "Given({}x{})", m.width, m.height),
+            Self::Given(_) => f.write_str("Given"),
         }
     }
 }
 
-/// The night lights as a source: the store's geographic grid at
-/// [`NIGHT_LEVEL`], each tile cut from the mosaic GIBS gives. The bake asks
-/// it through the tile store, as any source, so that its tiles are written
-/// there by the same writer ([`publish_night_layer`]).
+/// The night lights as a source: the store's geographic grid from
+/// [`NIGHT_LEVEL`] to [`NIGHT_FINEST`], each tile cut from the one to four
+/// GIBS tiles under it. The bake asks it through the tile store, as any
+/// source, so that its tiles are written there by the same writer
+/// ([`publish_night_layer`]).
 pub struct BlackMarble {
-    cache_dir: Option<std::path::PathBuf>,
-    mosaic: tokio::sync::OnceCell<NightLights>,
+    from: NightFrom,
+}
+
+enum NightFrom {
+    Gibs {
+        cache_dir: Option<std::path::PathBuf>,
+        http: tokio::sync::OnceCell<tuile_native_fetchers::NativeHttp>,
+    },
+    Given(GivenNight),
 }
 
 impl BlackMarble {
-    /// Fetched from GIBS, through the cache under `cache_dir`, when first
-    /// asked for a tile.
+    /// Fetched from GIBS, through the cache under `cache_dir`, a GIBS tile
+    /// when a store tile over it is first asked for.
     pub fn from_gibs(cache_dir: Option<std::path::PathBuf>) -> Self {
         Self {
-            cache_dir,
-            mosaic: tokio::sync::OnceCell::new(),
+            from: NightFrom::Gibs {
+                cache_dir,
+                http: tokio::sync::OnceCell::new(),
+            },
         }
     }
 
-    /// Of a mosaic already in hand (a test's).
-    pub fn of(mosaic: NightLights) -> Self {
+    /// Of texels already in hand (a test's).
+    pub fn of(given: GivenNight) -> Self {
         Self {
-            cache_dir: None,
-            mosaic: tokio::sync::OnceCell::new_with(Some(mosaic)),
+            from: NightFrom::Given(given),
+        }
+    }
+
+    /// The source `source` names.
+    pub fn from_source(source: &NightLightsSource, cache_dir: Option<std::path::PathBuf>) -> Self {
+        match source {
+            NightLightsSource::Gibs => Self::from_gibs(cache_dir),
+            NightLightsSource::Given(given) => Self::of(given.clone()),
         }
     }
 }
@@ -279,33 +660,49 @@ impl ImageryProvider for BlackMarble {
         TilingScheme {
             tile_size: NIGHT_SIDE,
             minimum_level: NIGHT_LEVEL,
-            maximum_level: NIGHT_LEVEL,
+            maximum_level: NIGHT_FINEST,
             ..TilingScheme::geographic()
         }
     }
 
     async fn fetch_tile_bytes(&self, coord: ImageryCoord) -> Result<Fetched<Bytes>, RasterError> {
-        let (across, down) = night_grid();
-        if coord.level != NIGHT_LEVEL || coord.x >= u64::from(across) || coord.y >= u64::from(down)
+        let level = coord.level;
+        let (across, down) = night_grid_at(level.min(NIGHT_FINEST));
+        if !(NIGHT_LEVEL..=NIGHT_FINEST).contains(&level)
+            || coord.x >= u64::from(across)
+            || coord.y >= u64::from(down)
         {
             return Err(RasterError::Image(format!(
-                "the night lights are kept at level {NIGHT_LEVEL} only, not {coord:?}"
+                "the night lights are kept at levels {NIGHT_LEVEL} to {NIGHT_FINEST}, not {coord:?}"
             )));
         }
-        let mosaic = self
-            .mosaic
-            .get_or_try_init(|| night_lights(self.cache_dir.clone()))
-            .await
-            .map_err(RasterError::Image)?;
-        let png = mosaic
-            .tile_png(coord.x as u32, coord.y as u32)
-            .map_err(RasterError::Image)?;
-        Ok(Fetched::undated(Bytes::from(png)))
+        let (x, y) = (coord.x as u32, coord.y as u32);
+        let texels = match &self.from {
+            NightFrom::Given(given) => given(level, x, y),
+            NightFrom::Gibs { cache_dir, http } => {
+                let http = http
+                    .get_or_try_init(|| night_http(cache_dir.clone()))
+                    .await
+                    .map_err(RasterError::Image)?;
+                gibs_cut(http, level, x, y)
+                    .await
+                    .map_err(RasterError::Image)?
+            }
+        };
+        if texels.len() != (NIGHT_SIDE * NIGHT_SIDE) as usize {
+            return Err(RasterError::Image(format!(
+                "night tile {level}/{x}/{y}: {} texels, not {NIGHT_SIDE} squared",
+                texels.len()
+            )));
+        }
+        Ok(Fetched::undated(Bytes::from(
+            grey_png(&texels).map_err(RasterError::Image)?,
+        )))
     }
 }
 
-/// The night tiles any of `poses` can see: those within its horizon, and a
-/// margin, of where it stands.
+/// The night tiles of [`NIGHT_LEVEL`] any of `poses` can see: those within
+/// its horizon, and a margin, of where it stands.
 pub fn night_footprint(poses: &[tuile_tape::Frame]) -> std::collections::BTreeSet<(u32, u32)> {
     let scheme = TilingScheme::geographic();
     let (across, down) = night_grid();
@@ -348,30 +745,31 @@ pub fn night_footprint(poses: &[tuile_tape::Frame]) -> std::collections::BTreeSe
     seen
 }
 
-/// Writes the night tiles of `footprint` into the tile store `store`
-/// through `source`, as the store keeps any source's tiles: a tile it holds
-/// already is read, not made again. Returns how many there are.
+/// Writes the night tiles of `plan` into the tile store `store` through
+/// `source`, as the store keeps any source's tiles: a tile it holds already
+/// is read, not made again. Returns how many there are.
 pub async fn publish_night_layer(
     store: Arc<dyn tuile_core::storage::ContentStore>,
     source: BlackMarble,
-    footprint: &std::collections::BTreeSet<(u32, u32)>,
+    plan: &NightPlan,
 ) -> Result<usize, String> {
     let cached = tuile_core::raster::CachedImagery::new(
         source,
         store,
         crate::source_namespace(BLACK_MARBLE),
     );
-    for &(x, y) in footprint {
+    let tiles = plan.tiles();
+    for &(level, x, y) in &tiles {
         cached
             .fetch_tile_bytes(ImageryCoord {
-                level: NIGHT_LEVEL,
+                level,
                 x: u64::from(x),
                 y: u64::from(y),
             })
             .await
-            .map_err(|e| format!("night tile {NIGHT_LEVEL}/{x}/{y}: {e}"))?;
+            .map_err(|e| format!("night tile {level}/{x}/{y}: {e}"))?;
     }
-    Ok(footprint.len())
+    Ok(tiles.len())
 }
 
 /// The night lights' layer in the tile store.
@@ -393,13 +791,19 @@ pub fn black_marble_layer() -> tuile_tile_server::LayerDef {
     }
 }
 
-/// The tiles across and down of the night-lights mosaic, and their side.
-const NIGHT_TILES: (u32, u32) = (10, 5);
-const NIGHT_TILE: u32 = 512;
+/// The address of GIBS's tile `(row, col)` of its `level`: the layer, its
+/// 2016 composite and its `500m` tile matrix set pinned.
+fn gibs_url(level: u32, row: u32, col: u32) -> String {
+    format!(
+        "https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/VIIRS_Black_Marble/default/2016-01-01/500m/{level}/{row}/{col}.png"
+    )
+}
 
-/// The night lights, fetched — through the cache under `cache_dir` — and
-/// put together.
-async fn night_lights(cache_dir: Option<std::path::PathBuf>) -> Result<NightLights, String> {
+/// The client the night lights are fetched with, through the cache under
+/// `cache_dir`.
+async fn night_http(
+    cache_dir: Option<std::path::PathBuf>,
+) -> Result<tuile_native_fetchers::NativeHttp, String> {
     let transport = tuile_native_fetchers::TransportConfig {
         retry: tuile_native_fetchers::RetryConfig::patient(),
         ..match &cache_dir {
@@ -409,39 +813,68 @@ async fn night_lights(cache_dir: Option<std::path::PathBuf>) -> Result<NightLigh
             ),
         }
     };
-    let http = tuile_native_fetchers::NativeHttp::with_transport(transport)
+    tuile_native_fetchers::NativeHttp::with_transport(transport)
         .await
-        .map_err(|e| e.to_string())?;
-    let (across, down) = NIGHT_TILES;
-    let (width, height) = (across * NIGHT_TILE, down * NIGHT_TILE);
-    let mut luma = vec![0u8; (width * height) as usize];
-    for row in 0..down {
-        for col in 0..across {
-            let url = format!(
-                "https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/VIIRS_Black_Marble/default/2016-01-01/500m/3/{row}/{col}.png"
-            );
-            let url: url::Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
-            let bytes = http
-                .fetch_cacheable(&url)
-                .await
-                .map_err(|e| format!("{url}: {e}"))?
-                .value;
-            let tile = image::load_from_memory(&bytes)
-                .map_err(|e| format!("{url}: {e}"))?
-                .to_luma8();
-            for (y, line) in tile.rows().enumerate().take(NIGHT_TILE as usize) {
-                let at = ((row * NIGHT_TILE + y as u32) * width + col * NIGHT_TILE) as usize;
-                for (x, p) in line.enumerate().take(NIGHT_TILE as usize) {
-                    luma[at + x] = p.0[0];
-                }
-            }
+        .map_err(|e| e.to_string())
+}
+
+/// The GIBS tiles, `(row, col)`, a store tile `(x, y)` of the same level
+/// lies over: the texels of both grids are the same, GIBS's tiles 512 and
+/// the store's 320 of them.
+fn gibs_tiles_under(x: u32, y: u32) -> impl Iterator<Item = (u32, u32)> {
+    let span =
+        |t: u32| (t * NIGHT_SIDE / GIBS_SIDE)..=((t * NIGHT_SIDE + NIGHT_SIDE - 1) / GIBS_SIDE);
+    span(y).flat_map(move |row| span(x).map(move |col| (row, col)))
+}
+
+/// The store tile `(x, y)` of `level`, cut out of the GIBS tiles it lies
+/// over, fetched through `http`'s cache.
+async fn gibs_cut(
+    http: &tuile_native_fetchers::NativeHttp,
+    level: u32,
+    x: u32,
+    y: u32,
+) -> Result<Vec<u8>, String> {
+    let mut cut = vec![0u8; (NIGHT_SIDE * NIGHT_SIDE) as usize];
+    let (left, top) = (x * NIGHT_SIDE, y * NIGHT_SIDE);
+    for (row, col) in gibs_tiles_under(x, y) {
+        let url = gibs_url(level, row, col);
+        let parsed: url::Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
+        let bytes = http
+            .fetch_cacheable(&parsed)
+            .await
+            .map_err(|e| format!("{url}: {e}"))?
+            .value;
+        let tile = image::load_from_memory(&bytes)
+            .map_err(|e| format!("{url}: {e}"))?
+            .to_luma8();
+        if tile.dimensions() != (GIBS_SIDE, GIBS_SIDE) {
+            return Err(format!(
+                "{url} is {:?}, not {GIBS_SIDE} square",
+                tile.dimensions()
+            ));
         }
+        copy_overlap(
+            &mut cut,
+            (left, top),
+            tile.as_raw(),
+            (col * GIBS_SIDE, row * GIBS_SIDE),
+        );
     }
-    Ok(NightLights {
-        width,
-        height,
-        luma,
-    })
+    Ok(cut)
+}
+
+/// Copies into `cut`, a store tile whose north-west texel is `at`, the
+/// texels it shares with `gibs`, a GIBS tile whose north-west texel is
+/// `from` — both in the level's whole grid of texels.
+fn copy_overlap(cut: &mut [u8], at: (u32, u32), gibs: &[u8], from: (u32, u32)) {
+    let columns = at.0.max(from.0)..(at.0 + NIGHT_SIDE).min(from.0 + GIBS_SIDE);
+    for t in at.1.max(from.1)..(at.1 + NIGHT_SIDE).min(from.1 + GIBS_SIDE) {
+        let dst = ((t - at.1) * NIGHT_SIDE + columns.start - at.0) as usize;
+        let src = ((t - from.1) * GIBS_SIDE + columns.start - from.0) as usize;
+        let n = columns.len();
+        cut[dst..dst + n].copy_from_slice(&gibs[src..src + n]);
+    }
 }
 
 /// The tile store's layers of the sources `ground` reads, declared with
@@ -589,10 +1022,33 @@ mod tests {
             .map(|n| ((n % width) / 7 + (n / width) / 3) as u8)
             .collect();
         NightLights {
-            width,
-            height,
-            luma,
+            coarse: Mosaic {
+                width,
+                height,
+                luma,
+            },
+            window: None,
         }
+    }
+
+    /// A texel of the whole grid of `level`, saying where it is.
+    fn patterned_texel(level: u32, column: u32, row: u32) -> u8 {
+        (column.wrapping_mul(31) ^ row.wrapping_mul(17) ^ level.wrapping_mul(101)) as u8
+    }
+
+    /// A store tile of [`patterned_texel`]s.
+    fn patterned_tile(level: u32, x: u32, y: u32) -> Vec<u8> {
+        let mut out = Vec::with_capacity((NIGHT_SIDE * NIGHT_SIDE) as usize);
+        for row in 0..NIGHT_SIDE {
+            for col in 0..NIGHT_SIDE {
+                out.push(patterned_texel(
+                    level,
+                    x * NIGHT_SIDE + col,
+                    y * NIGHT_SIDE + row,
+                ));
+            }
+        }
+        out
     }
 
     fn eye(lon: f64, lat: f64, height: f64) -> tuile_tape::Frame {
@@ -609,24 +1065,239 @@ mod tests {
         }
     }
 
+    const HD: f64 = 1080.0;
+
     #[test]
     fn night_tiles_cut_from_the_mosaic_put_it_back_together() {
         let mosaic = patterned_night();
         let (across, down) = night_grid();
         assert_eq!((across, down), (16, 8));
-        let whole = NightLights::from_tiles(|x, y| Some(mosaic.tile_png(x, y).unwrap())).unwrap();
+        let coarse_only = NightPlan {
+            coarse: Default::default(),
+            window: None,
+        };
+        let whole = NightLights::from_tiles(&coarse_only, |level, x, y| {
+            assert_eq!(level, NIGHT_LEVEL);
+            Some(mosaic.tile_png(x, y).unwrap())
+        })
+        .unwrap();
         assert!(whole == mosaic);
-        // A tile the store does not hold stays dark, and only it.
-        let holed = NightLights::from_tiles(|x, y| {
+        // A coarse tile the store does not hold stays dark, and only it.
+        let holed = NightLights::from_tiles(&coarse_only, |_, x, y| {
             (x, y).ne(&(3, 2)).then(|| mosaic.tile_png(x, y).unwrap())
         })
         .unwrap();
-        let at = |x: u32, y: u32| (y * holed.width + x) as usize;
-        assert_eq!(holed.luma[at(3 * NIGHT_SIDE + 5, 2 * NIGHT_SIDE + 5)], 0);
+        let at = |x: u32, y: u32| (y * holed.coarse.width + x) as usize;
         assert_eq!(
-            holed.luma[at(4 * NIGHT_SIDE + 5, 2 * NIGHT_SIDE + 5)],
-            mosaic.luma[at(4 * NIGHT_SIDE + 5, 2 * NIGHT_SIDE + 5)]
+            holed.coarse.luma[at(3 * NIGHT_SIDE + 5, 2 * NIGHT_SIDE + 5)],
+            0
         );
+        assert_eq!(
+            holed.coarse.luma[at(4 * NIGHT_SIDE + 5, 2 * NIGHT_SIDE + 5)],
+            mosaic.coarse.luma[at(4 * NIGHT_SIDE + 5, 2 * NIGHT_SIDE + 5)]
+        );
+    }
+
+    #[test]
+    fn the_grids_of_the_store_and_of_the_source_share_their_texels() {
+        // The finest level the source serves, as its capabilities state it:
+        // 160 by 80 tiles of 512, the whole Earth.
+        assert_eq!(NIGHT_FINEST, 7);
+        let (across, down) = night_grid_at(NIGHT_FINEST);
+        assert_eq!(
+            (across * NIGHT_SIDE, down * NIGHT_SIDE),
+            (160 * 512, 80 * 512)
+        );
+        // Every level from the coarse to the finest: the store's texel is
+        // the source's.
+        for level in NIGHT_LEVEL..=NIGHT_FINEST {
+            let gibs = 10 * (1 << (level - 3)) * GIBS_SIDE;
+            assert_eq!(night_grid_at(level).0 * NIGHT_SIDE, gibs, "level {level}");
+        }
+        // A store tile cut out of the source's tiles under it holds their
+        // texels, where it straddles two of them in each direction too.
+        let level = 7;
+        for (x, y) in [(0, 0), (8, 3), (255, 127), (100, 50)] {
+            let mut cut = vec![0u8; (NIGHT_SIDE * NIGHT_SIDE) as usize];
+            let under: Vec<_> = gibs_tiles_under(x, y).collect();
+            assert!((1..=4).contains(&under.len()), "{under:?}");
+            for (row, col) in under {
+                let gibs: Vec<u8> = (0..GIBS_SIDE * GIBS_SIDE)
+                    .map(|n| {
+                        patterned_texel(
+                            level,
+                            col * GIBS_SIDE + n % GIBS_SIDE,
+                            row * GIBS_SIDE + n / GIBS_SIDE,
+                        )
+                    })
+                    .collect();
+                copy_overlap(
+                    &mut cut,
+                    (x * NIGHT_SIDE, y * NIGHT_SIDE),
+                    &gibs,
+                    (col * GIBS_SIDE, row * GIBS_SIDE),
+                );
+            }
+            assert!(cut == patterned_tile(level, x, y), "tile {x},{y}");
+        }
+        assert_eq!(
+            gibs_url(7, 21, 102),
+            "https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/VIIRS_Black_Marble/default/2016-01-01/500m/7/21/102.png"
+        );
+    }
+
+    #[test]
+    fn a_film_reads_the_finest_level_its_cameras_resolve_within_its_budget() {
+        let spec = NightSpec::default();
+        // From far away, no camera resolves finer than the coarse picture:
+        // no window, the film reads what it always read.
+        let far = night_plan(&[eye(2.35, 48.86, 36_000_000.0)], HD, &spec);
+        assert_eq!(far.window, None);
+        assert_eq!(
+            far.coarse,
+            night_footprint(&[eye(2.35, 48.86, 36_000_000.0)])
+        );
+        // A few kilometres up: the source's finest level, over all its
+        // horizon, within the budget.
+        let low_eye = eye(2.35, 48.86, 3_000.0);
+        let low = night_plan(&[low_eye], HD, &spec);
+        let window = low.window.expect("a window");
+        assert_eq!(window.level, NIGHT_FINEST);
+        let (w, h) = window.size();
+        assert!(u64::from(w) * u64::from(h) <= spec.texels, "{window:?}");
+        // It holds the camera's tile, and its horizon: 196 km away, past
+        // 1.4° of latitude.
+        let [west, north, span_lon, span_lat] = window.bounds();
+        let (lon, lat) = (2.35f64.to_radians(), 48.86f64.to_radians());
+        let horizon = libm::acos(WGS84_A / (WGS84_A + 3_000.0));
+        assert!(
+            north - horizon > lat && north - span_lat + horizon < lat,
+            "{window:?}"
+        );
+        assert!(
+            west < lon - horizon && west + span_lon > lon + horizon,
+            "{window:?}"
+        );
+        // A tighter budget: a coarser level over the same ground.
+        let tight = NightSpec {
+            texels: u64::from(w) * u64::from(h) - 1,
+        };
+        let coarser = night_plan(&[low_eye], HD, &tight).window.expect("a window");
+        assert_eq!(coarser.level, NIGHT_FINEST - 1);
+        // None that fits: no window, the coarse picture alone.
+        let none = night_plan(&[low_eye], HD, &NightSpec { texels: 0 });
+        assert_eq!(none.window, None);
+        // From 300 km: finer than the coarse picture, within the budget.
+        let orbit = night_plan(&[eye(2.35, 48.86, 300_000.0)], HD, &spec)
+            .window
+            .expect("a window");
+        assert!(
+            (NIGHT_LEVEL + 1..NIGHT_FINEST).contains(&orbit.level),
+            "{orbit:?}"
+        );
+        assert!(orbit.fits(&spec));
+        // The same cameras, the same plan: the bake and the render agree.
+        assert_eq!(night_plan(&[low_eye], HD, &spec), low);
+    }
+
+    #[test]
+    fn a_window_across_the_antimeridian_wraps_and_a_path_widens_it() {
+        let spec = NightSpec::default();
+        let w = night_plan(&[eye(179.9, -17.0, 3_000.0)], HD, &spec)
+            .window
+            .expect("a window");
+        let columns = night_grid_at(w.level).0;
+        let xs: std::collections::BTreeSet<u32> = w.tiles().map(|(x, _)| x).collect();
+        assert!(xs.contains(&0) && xs.contains(&(columns - 1)), "{w:?}");
+        assert!(w.across < columns / 4, "{w:?}");
+        // A camera moving east: its window holds both ends.
+        let path: Vec<_> = (0..=10)
+            .map(|i| eye(2.0 + f64::from(i) * 0.5, 45.0, 3_000.0))
+            .collect();
+        let widened = night_plan(&path, HD, &spec).window.expect("a window");
+        let alone = night_plan(&path[..1], HD, &spec).window.expect("a window");
+        assert!(widened.across > alone.across, "{widened:?} {alone:?}");
+        assert_eq!(widened.level, alone.level);
+    }
+
+    #[test]
+    fn a_window_tile_the_store_lacks_is_the_coarse_picture_never_dark() {
+        let low = eye(2.35, 48.86, 3_000.0);
+        let plan = night_plan(&[low], HD, &NightSpec::default());
+        let window = plan.window.expect("a window");
+        // The coarse picture lit everywhere; the window's tiles absent but
+        // one.
+        let kept = window.tiles().next().expect("a tile");
+        let lights = NightLights::from_tiles(&plan, |level, x, y| {
+            if level == NIGHT_LEVEL {
+                Some(grey_png(&[200u8; (NIGHT_SIDE * NIGHT_SIDE) as usize]).unwrap())
+            } else {
+                ((x, y) == kept).then(|| grey_png(&patterned_tile(level, x, y)).unwrap())
+            }
+        })
+        .unwrap();
+        let (_, fine) = lights.window.as_ref().expect("a window");
+        // The tile it holds is its own texels.
+        assert_eq!(
+            fine.luma[..NIGHT_SIDE as usize],
+            patterned_tile(window.level, kept.0, kept.1)[..NIGHT_SIDE as usize]
+        );
+        // Every other is the coarse picture's: lit, never dark.
+        assert!(window.down > 1, "{window:?}");
+        assert!(fine.luma[(NIGHT_SIDE * fine.width) as usize..]
+            .iter()
+            .all(|&v| v == 200));
+    }
+
+    #[test]
+    fn the_night_texture_is_the_coarse_picture_alone_without_a_window() {
+        let mosaic = patterned_night();
+        let atlas = mosaic.atlas();
+        assert_eq!((atlas.width, atlas.height), (5120, 2560));
+        assert!(atlas.luma == mosaic.coarse.luma);
+        assert_eq!(atlas.window, [0.0; 4]);
+        assert_eq!(atlas.shares, [1.0, 1.0, 0.0, 0.0]);
+        // With a window: under the coarse picture, both where they say.
+        let window = NightWindow {
+            level: 7,
+            x0: 130,
+            y0: 30,
+            across: 3,
+            down: 2,
+        };
+        let fine = Mosaic {
+            width: 960,
+            height: 640,
+            luma: (0..960 * 640).map(|n| (n % 251) as u8).collect(),
+        };
+        let lit = NightLights {
+            window: Some((window, fine.clone())),
+            ..mosaic.clone()
+        };
+        let atlas = lit.atlas();
+        assert_eq!((atlas.width, atlas.height), (5120, 2560 + 640));
+        let shares = [1.0, 2560.0 / 3200.0, 960.0 / 5120.0, 640.0 / 3200.0];
+        assert!(
+            atlas
+                .shares
+                .iter()
+                .zip(shares)
+                .all(|(a, b)| (f64::from(*a) - b).abs() < 1e-7),
+            "{:?}",
+            atlas.shares
+        );
+        let row = |r: usize| &atlas.luma[r * 5120..(r + 1) * 5120];
+        assert!(row(0) == &mosaic.coarse.luma[..5120]);
+        assert!(row(2560)[..960] == fine.luma[..960]);
+        assert!(row(3199)[..960] == fine.luma[639 * 960..]);
+        let [west, north, span_lon, span_lat] = window.bounds();
+        let a = std::f64::consts::PI / 128.0;
+        assert_eq!(
+            atlas.window,
+            [west as f32, north as f32, span_lon as f32, span_lat as f32]
+        );
+        assert!((west - (-std::f64::consts::PI + 130.0 * a)).abs() < 1e-12);
+        assert!((north - (std::f64::consts::FRAC_PI_2 - 30.0 * a)).abs() < 1e-12);
     }
 
     #[test]
