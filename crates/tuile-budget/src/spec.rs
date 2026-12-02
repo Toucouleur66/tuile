@@ -96,6 +96,10 @@ pub enum Band {
     Coarse,
     /// The rest.
     Fine,
+    /// A resource of an optional class ([`Class::is_optional`]), whatever
+    /// its level: the scene is whole without it, so it goes before any
+    /// band of the ground.
+    Optional,
 }
 
 /// What a predicate reads of a resource.
@@ -241,6 +245,8 @@ impl Rule {
 pub struct RestoreCosts {
     /// Decoded in memory: an upload.
     pub decoded: Micros,
+    /// Derived on the GPU from what the budget holds: a derivation.
+    pub derived: Micros,
     /// A local store: a read and a decode.
     pub stored: Micros,
     /// The browser's HTTP cache.
@@ -255,6 +261,7 @@ impl RestoreCosts {
         match tier {
             Tier::Gpu => Micros::ZERO,
             Tier::Decoded => self.decoded,
+            Tier::Derived => self.derived,
             Tier::Stored => self.stored,
             Tier::Remote => self.remote,
         }
@@ -438,11 +445,18 @@ pub const MAX_DEPTH: usize = 8;
 /// The heaviest weight, ‰.
 pub const MAX_WEIGHT: u32 = 16_000;
 
-/// The defaults every specification starts from: an upload, a store read,
-/// a browser-cache read and a network fetch of a 256 KiB tile, the order of
-/// the O-B measurements, to be replaced by them.
+/// The default cost of a derivation on the GPU ([`RestoreCosts::derived`]):
+/// a drape's sea derived from its drape and its tile's water mask, about a
+/// millisecond. A first proposal, to be replaced by `sea_bench`'s
+/// measurements.
+pub const DERIVED_RESTORE: Micros = Micros::from_millis(1);
+
+/// The defaults every specification starts from: an upload, a derivation,
+/// a store read, a browser-cache read and a network fetch of a 256 KiB
+/// tile, the order of the O-B measurements, to be replaced by them.
 const RESTORE: RestoreCosts = RestoreCosts {
     decoded: Micros::from_millis(2),
+    derived: DERIVED_RESTORE,
     stored: Micros::from_millis(6),
     http_cache: Micros::from_millis(15),
     remote: Micros::from_millis(150),
@@ -666,7 +680,9 @@ impl Specification {
     /// The band of a resource of `class` at `level`, under the floor
     /// `pinned`.
     pub fn band(&self, class: Class, level: u32, pinned: Option<u32>) -> Band {
-        if class.is_ground() && pinned.is_some_and(|p| level <= p) {
+        if class.is_optional() {
+            Band::Optional
+        } else if class.is_ground() && pinned.is_some_and(|p| level <= p) {
             Band::Floor
         } else if level <= self.params.coarse_through {
             Band::Coarse
@@ -762,8 +778,8 @@ impl Specification {
         let mut q = format!(
             "spec={}&margin={}&min_dwell_ms={}&horizon_ms={}&blend_ms={}\
              &speculation_slots={}&speculation_memory={}&coarse_through={}\
-             &restore_decoded_ms={}&restore_stored_ms={}&restore_http_cache_ms={}\
-             &restore_remote_ms={}&headroom={}&floor_value={}\
+             &restore_decoded_ms={}&restore_derived_ms={}&restore_stored_ms={}\
+             &restore_http_cache_ms={}&restore_remote_ms={}&headroom={}&floor_value={}\
              &release_visits={}&reach_gap={}&finer_gap={}\
              &compress_p={}&compress_decisions={}&compress_still_poses={}&compress_visits={}\
              &compress_flight_tiles={}&level_margin={}&envelope_fall={}",
@@ -776,6 +792,7 @@ impl Specification {
             p.speculation.memory_permille,
             p.coarse_through,
             ms(p.restore.decoded),
+            ms(p.restore.derived),
             ms(p.restore.stored),
             ms(p.restore.http_cache),
             ms(p.restore.remote),
@@ -839,6 +856,7 @@ impl Specification {
                 "speculation_memory" => p.speculation.memory_permille = n16,
                 "coarse_through" => p.coarse_through = n32,
                 "restore_decoded_ms" => p.restore.decoded = millis,
+                "restore_derived_ms" => p.restore.derived = millis,
                 "restore_stored_ms" => p.restore.stored = millis,
                 "restore_http_cache_ms" => p.restore.http_cache = millis,
                 "restore_remote_ms" => p.restore.remote = millis,
@@ -984,6 +1002,9 @@ mod tests {
         assert_eq!(s.band(Class::Drape, 5, Some(2)), Band::Coarse);
         assert_eq!(s.band(Class::Drape, 6, Some(2)), Band::Fine);
         assert!(Band::Floor < Band::Coarse && Band::Coarse < Band::Fine);
+        assert_eq!(s.band(Class::Sea, 2, Some(2)), Band::Optional);
+        assert_eq!(s.band(Class::Sea, 9, Some(2)), Band::Optional);
+        assert!(Band::Fine < Band::Optional);
     }
 
     #[test]

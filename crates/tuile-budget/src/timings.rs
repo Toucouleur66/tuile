@@ -194,7 +194,7 @@ pub struct TimingTotals {
     /// ranking to the start of the load; kind = need, prefetch.
     pub queue: ByClassLevel,
     /// `load_service_ms{class,level,source}`: start to `on_loaded`;
-    /// source = local, network.
+    /// source = local, network (a derivation is not timed).
     pub service: ByClassLevel,
     /// `load_upload_ms{class,level,kind}`: `on_loaded` to `on_drawable`,
     /// by the kind the load started as.
@@ -332,8 +332,16 @@ impl TimingTracker {
             return;
         };
         if let (true, Stage::Loading { started }) = (o.gen == g, o.stage) {
-            let src = usize::from(o.source == Source::Network);
-            totals.service[o.class][usize::from(o.level)][src].record(now.since(started));
+            // A derivation is answered at once: its time is the GPU's, in
+            // its upload's wait, and it has no service to time.
+            let src = match o.source {
+                Source::Local => Some(0),
+                Source::Network => Some(1),
+                Source::Derived => None,
+            };
+            if let Some(src) = src {
+                totals.service[o.class][usize::from(o.level)][src].record(now.since(started));
+            }
             o.stage = Stage::Loaded { at: now };
         }
     }

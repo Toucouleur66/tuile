@@ -66,7 +66,7 @@ impl Budget {
                 if e < epoch && class == Class::Drape {
                     self.arena.set_load(s, Load::Idle);
                     match source {
-                        Source::Network => {
+                        Source::Network | Source::Derived => {
                             release(&mut self.in_flight[class], &mut self.underflows)
                         }
                         Source::Local => release(&mut self.local_reads, &mut self.underflows),
@@ -249,7 +249,7 @@ impl Budget {
                 if (unneeded && !batch) || timed_out {
                     self.arena.set_load(s, Load::Idle);
                     match source {
-                        Source::Network => {
+                        Source::Network | Source::Derived => {
                             release(&mut self.in_flight[class], &mut self.underflows)
                         }
                         Source::Local => release(&mut self.local_reads, &mut self.underflows),
@@ -545,6 +545,8 @@ impl Budget {
         let held_back = match source {
             Source::Local => self.local_reads >= eff.local,
             Source::Network => self.origin_holds_back(*r, class, now),
+            // A derivation waits for no origin and no store.
+            Source::Derived => false,
         };
         if held_back {
             return Tried::Lane;
@@ -796,6 +798,8 @@ impl Budget {
                 self.local_reads += 1;
                 st.started_local += 1;
             }
+            // A derivation holds one of its class's slots.
+            Source::Derived => self.in_flight[class] += 1,
         }
     }
 
@@ -813,6 +817,8 @@ impl Budget {
         match source {
             Source::Network => st.thrash += 1,
             Source::Local => st.rereads += 1,
+            // Derived again from what is held: neither a fetch nor a read.
+            Source::Derived => {}
         }
     }
 }

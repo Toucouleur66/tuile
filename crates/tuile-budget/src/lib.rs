@@ -620,6 +620,8 @@ impl Budget {
         let s = &self.smoothed;
         spec::RestoreCosts {
             decoded: base.decoded,
+            // Nothing measures a derivation yet: the specification's.
+            derived: base.derived,
             stored: of(&s.store, of(&s.http_cache, base.stored)),
             http_cache: of(&s.http_cache, base.http_cache),
             remote: of(&s.network, base.remote),

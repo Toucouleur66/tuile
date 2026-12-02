@@ -241,6 +241,8 @@ impl SimNet {
                     (Some(now.plus(Micros((ms * 1_000.0) as u64))), out)
                 }
             }
+            // A derivation reads nothing: the order is answered at once.
+            Source::Derived => (Some(now), Outcome::Ok),
         };
         self.flights.insert(
             s.resource,

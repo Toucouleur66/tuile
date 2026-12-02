@@ -135,3 +135,69 @@ mod class {
         assert!(Budget::new(c).is_ok());
     }
 }
+
+mod derived {
+    use tuile_budget::spec::DERIVED_RESTORE;
+    use tuile_budget::{Band, Class, Micros, Source, SpecKind, Specification, Tier};
+
+    /// **A derivation is a tier of its own, between a decoded copy and a
+    /// store**: no read, no decode, no upload, a GPU pass. The tiers of
+    /// before keep their order.
+    #[test]
+    fn the_derived_tier_lies_between_decoded_and_stored() {
+        assert!(Tier::Gpu < Tier::Decoded);
+        assert!(Tier::Decoded < Tier::Derived);
+        assert!(Tier::Derived < Tier::Stored);
+        assert!(Tier::Stored < Tier::Remote);
+    }
+
+    /// The derived source is the third, after the two of before, whose
+    /// indices (hashed by the digest) are unchanged.
+    #[test]
+    fn the_derived_source_is_appended() {
+        assert_eq!(
+            Source::ALL,
+            [Source::Local, Source::Network, Source::Derived]
+        );
+        assert_eq!(
+            Source::ALL.map(Source::index),
+            [0, 1, 2],
+            "local and network keep their indices"
+        );
+        assert_eq!(Source::Derived.label(), "derived");
+    }
+
+    /// **Every specification restores a derivation at about a
+    /// millisecond**, a query states it and reads it back, and an override
+    /// of it is read.
+    #[test]
+    fn every_specification_prices_a_derivation() {
+        assert_eq!(DERIVED_RESTORE, Micros::from_millis(1));
+        for kind in SpecKind::ALL {
+            let s = Specification::of_kind(kind);
+            let r = s.params.restore;
+            assert_eq!(r.derived, DERIVED_RESTORE, "{kind:?}");
+            assert_eq!(r.of(Tier::Derived), r.derived);
+            assert!(r.of(Tier::Decoded) > Micros::ZERO);
+            let q = s.to_query();
+            assert!(q.contains("&restore_derived_ms=1&"), "{q}");
+            assert_eq!(Specification::from_query(&q).unwrap(), s, "{kind:?}");
+        }
+        let s = Specification::from_query("spec=interactive&restore_derived_ms=7").unwrap();
+        assert_eq!(s.params.restore.derived, Micros::from_millis(7));
+        assert_eq!(s.params.restore.of(Tier::Derived), Micros::from_millis(7));
+    }
+
+    /// An optional class's band is its own, below the fine, at any level.
+    #[test]
+    fn a_sea_is_in_the_optional_band() {
+        let s = Specification::interactive();
+        for level in [0, 1, 2, 5, 9, 20] {
+            assert_eq!(s.band(Class::Sea, level, Some(2)), Band::Optional);
+        }
+        assert_eq!(s.band(Class::Drape, 1, Some(2)), Band::Floor);
+        assert!(
+            Band::Floor < Band::Coarse && Band::Coarse < Band::Fine && Band::Fine < Band::Optional
+        );
+    }
+}

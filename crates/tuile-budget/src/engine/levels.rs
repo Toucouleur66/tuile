@@ -124,6 +124,8 @@ impl Budget {
                 return match source {
                     Source::Local => Blocked::FetchingStore,
                     Source::Network => Blocked::FetchingNetwork,
+                    // A derivation is GPU work under way, as an upload is.
+                    Source::Derived => Blocked::Uploading,
                 };
             }
             if a.has_transit(s) {

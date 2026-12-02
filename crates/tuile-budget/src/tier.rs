@@ -16,6 +16,10 @@ pub enum Tier {
     Gpu,
     /// Decoded in memory, not on the GPU: upload only.
     Decoded,
+    /// Derived on the GPU from resources the budget holds (a drape's sea,
+    /// from the drape and its tile's water mask): a derivation only, no
+    /// read, no decode, no upload.
+    Derived,
     /// In a local store (tile store, HTTP disk cache): local read and decode.
     Stored,
     /// Nowhere local: network fetch and decode.
@@ -71,5 +75,8 @@ crate::labelled::labelled! {
         Local => "local",
         /// The network, under the class's network quota.
         Network => "network",
+        /// A derivation on the GPU from what the budget holds, under the
+        /// class's quota: no store, no network.
+        Derived => "derived",
     }
 }

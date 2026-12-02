@@ -1263,7 +1263,8 @@ impl BudgetSignals {
                     "load_service_ms_sum",
                 ],
                 "source",
-                Source::labels(),
+                // A derivation's service is not timed (`timings`).
+                [Source::Local.label(), Source::Network.label()],
             ),
             (
                 &t.upload,

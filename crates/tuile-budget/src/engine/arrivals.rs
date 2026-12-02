@@ -66,7 +66,9 @@ impl Budget {
     /// local read.
     fn release_load(&mut self, class: Class, source: Source) {
         match source {
-            Source::Network => release(&mut self.in_flight[class], &mut self.underflows),
+            Source::Network | Source::Derived => {
+                release(&mut self.in_flight[class], &mut self.underflows)
+            }
             Source::Local => release(&mut self.local_reads, &mut self.underflows),
         }
     }
