@@ -24,7 +24,7 @@ use crate::budget::Micros;
 /// The scene's weight (law S1) of a drape of level `new` put over one of
 /// level `old`, on a mesh whose texel footprint ratio is `ratio`: with
 /// `λ = log2(ratio)` and `a` the budget's
-/// [`scene_anchor`](crate::budget::imagery::scene_anchor),
+/// [`scene_anchor`],
 /// `clamp((λ − (a − ½)) / H, 0, 1)` for a finer drape and
 /// `clamp(((a − ½) − λ) / H, 0, 1)` for a coarser, `H` the width of the
 /// level's hysteresis. Continuous in `λ`, so in the camera. The same level,
