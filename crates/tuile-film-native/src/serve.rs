@@ -30,7 +30,14 @@
 //! nothing):
 //!
 //! ```text
-//! segment       out, pack, first, last; frames, bytes once known
+//! service_open  the stores opened, the tile store's blocks set up
+//! segment       out, pack, first, last; frames, bytes once known; the
+//!               instance it ran on (segments_before, uptime_ms); what the
+//!               generation's sources read while it ran (pack_asked_bytes,
+//!               pack_fetched_bytes, archive_asked_bytes,
+//!               archive_fetched_bytes, live_bytes)
+//!   overlays      the host's overlays made from the order
+//!   generation    the generation of caches it renders in (reused, age_ms)
 //!   pack_wait     the pack looked for until it is there
 //!   plan          the film's packs read, the segment's sun placed
 //!   fetch_tiles   the extracts fetched, or the pins read (pins, parts, bytes)
@@ -67,6 +74,7 @@
 //! it always was, once the work is done.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -334,6 +342,62 @@ fn phases(t: &Timings) -> String {
         .join(", ")
 }
 
+/// Whole milliseconds of `d`.
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Bytes a generation's sources have read so far: of the packs and of the
+/// tile store's archives, as the render asked for them and as their caches
+/// fetched them from the bucket; of the store's catalog, manifests and
+/// tables, as the bucket answered.
+///
+/// The counts are the generation's, shared by every segment that renders
+/// in it: what a segment's span says is what the generation read while the
+/// segment ran, its own reads and those of any segment beside it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ReadBytes {
+    pack_asked: u64,
+    pack_fetched: u64,
+    archive_asked: u64,
+    archive_fetched: u64,
+    live: u64,
+}
+
+impl ReadBytes {
+    fn of(sources: &Sources) -> Self {
+        let (pack_asked, pack_fetched) = sources.packs.reads();
+        let (archive_asked, archive_fetched) = sources.archives.reads();
+        Self {
+            pack_asked: pack_asked.bytes,
+            pack_fetched: pack_fetched.bytes,
+            archive_asked: archive_asked.bytes,
+            archive_fetched: archive_fetched.bytes,
+            live: sources.live.so_far().bytes,
+        }
+    }
+
+    /// What was read between `before` and these.
+    fn since(self, before: &Self) -> Self {
+        Self {
+            pack_asked: self.pack_asked.saturating_sub(before.pack_asked),
+            pack_fetched: self.pack_fetched.saturating_sub(before.pack_fetched),
+            archive_asked: self.archive_asked.saturating_sub(before.archive_asked),
+            archive_fetched: self.archive_fetched.saturating_sub(before.archive_fetched),
+            live: self.live.saturating_sub(before.live),
+        }
+    }
+
+    /// On a segment's span.
+    fn record(&self, span: &tracing::Span) {
+        span.record("pack_asked_bytes", self.pack_asked);
+        span.record("pack_fetched_bytes", self.pack_fetched);
+        span.record("archive_asked_bytes", self.archive_asked);
+        span.record("archive_fetched_bytes", self.archive_fetched);
+        span.record("live_bytes", self.live);
+    }
+}
+
 /// What a render service holds for as long as it lives, and `F`, what
 /// makes the host's overlays.
 pub struct Service<F: OverlayFactory = NoOverlays> {
@@ -359,6 +423,11 @@ pub struct Service<F: OverlayFactory = NoOverlays> {
     /// Renders at once on this instance.
     renders: tokio::sync::Semaphore,
     overlays: F,
+    /// When the service began opening ([`service_from_env_with`]), or was
+    /// made: a segment's span says how long after it arrived.
+    started: Instant,
+    /// Segments begun on this instance.
+    begun: AtomicU64,
 }
 
 /// When a generation of caches is let go, and how many renders share the
@@ -453,15 +522,17 @@ impl<F: OverlayFactory> Service<F> {
             kept: tokio::sync::Mutex::new(None),
             renders: tokio::sync::Semaphore::new(limits.renders_at_once.max(1)),
             overlays,
+            started: Instant::now(),
+            begun: AtomicU64::new(0),
         }
     }
 
     /// The generation a segment begins in: the one kept, unless it is
-    /// spent.
-    async fn generation(&self) -> Result<Arc<Generation>, Error> {
+    /// spent; and whether it was the one kept.
+    async fn generation(&self) -> Result<(Arc<Generation>, bool), Error> {
         let mut kept = self.kept.lock().await;
         if let Some(generation) = kept.as_ref().filter(|g| !g.spent(&self.limits)) {
-            return Ok(generation.clone());
+            return Ok((generation.clone(), true));
         }
         std::fs::create_dir_all(&self.cache)?;
         let dir = tempfile::tempdir_in(&self.cache)?;
@@ -472,7 +543,7 @@ impl<F: OverlayFactory> Service<F> {
             opened: Instant::now(),
         });
         *kept = Some(generation.clone());
-        Ok(generation)
+        Ok((generation, false))
     }
 }
 
@@ -599,6 +670,13 @@ impl<F: OverlayFactory> Service<F> {
             last = order.frames.1,
             frames = Empty,
             bytes = Empty,
+            segments_before = Empty,
+            uptime_ms = Empty,
+            pack_asked_bytes = Empty,
+            pack_fetched_bytes = Empty,
+            archive_asked_bytes = Empty,
+            archive_fetched_bytes = Empty,
+            live_bytes = Empty,
         );
         self.segment_in(order, progress).instrument(span).await
     }
@@ -609,11 +687,29 @@ impl<F: OverlayFactory> Service<F> {
         progress: &Progress,
     ) -> Result<SegmentDone, Error> {
         let began = Instant::now();
+        // The instance it runs on: the segments it began before this one —
+        // none for the one its start was for — and how long it had been up.
+        let segment = tracing::Span::current();
+        segment.record(
+            "segments_before",
+            self.begun.fetch_add(1, Ordering::Relaxed),
+        );
+        segment.record("uptime_ms", millis(began.duration_since(self.started)));
         // Before anything is waited for: an order the host cannot draw
         // fails now, not an hour on.
-        let mut overlays = self.overlays_of(order).await?;
+        let mut overlays = self
+            .overlays_of(order)
+            .instrument(tracing::info_span!("overlays"))
+            .await?;
         let within = Duration::from_secs(order.pack_within_seconds.unwrap_or(3600));
-        let generation = self.generation().await?;
+        let opening = tracing::info_span!("generation", reused = Empty, age_ms = Empty);
+        let (generation, reused) = self.generation().instrument(opening.clone()).await?;
+        opening.record("reused", reused);
+        opening.record("age_ms", millis(generation.opened.elapsed()));
+        drop(opening);
+        // What the generation's sources read so far: the segment's are what
+        // it adds.
+        let read_before = ReadBytes::of(&generation.sources);
         // The segment reads the generation's store through a view of its
         // own: the zones its extracts or pins give are its alone, and no
         // segment rendering beside it can forget or replace them. All that
@@ -730,9 +826,15 @@ impl<F: OverlayFactory> Service<F> {
         // (`encode`), `sink_ms` the render's wait for its room.
         let render_span = render_span();
         let on_its_thread = render_span.clone();
+        // The spans and events the render opens on its own thread — a pack's
+        // store tiles asked ahead, the encoder's, the card's passes — go to
+        // the subscriber this segment is traced by, whether the host made it
+        // the process's or its own scope's.
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let told = progress.clone();
         type Rendered = (crate::render::Done, Vec<(String, f64)>);
         let (done, spent) = tokio::task::spawn_blocking(move || -> Result<Rendered, Error> {
+            let _traced = tracing::dispatcher::set_default(&dispatch);
             let _entered = on_its_thread.enter();
             let mut sink = Taken {
                 sink: film_sink_with_keys(
@@ -791,8 +893,11 @@ impl<F: OverlayFactory> Service<F> {
             .await?;
         progress.bytes(bytes);
         upload.record("bytes", bytes);
-        tracing::Span::current().record("frames", frames);
-        tracing::Span::current().record("bytes", bytes);
+        segment.record("frames", frames);
+        segment.record("bytes", bytes);
+        ReadBytes::of(&generation.sources)
+            .since(&read_before)
+            .record(&segment);
         let receipt = SegmentDone {
             out: order.out.clone(),
             frames: u64::from(frames),
@@ -1075,6 +1180,17 @@ pub async fn service_from_env() -> Result<Service, Error> {
 
 /// [`service_from_env`], its segments' overlays made by `overlays`.
 pub async fn service_from_env_with<F: OverlayFactory>(overlays: F) -> Result<Service<F>, Error> {
+    // The instance began with this function: its opening is a span of its
+    // own, and its segments say how long after it they came.
+    let started = Instant::now();
+    let mut service = open_from_env(overlays)
+        .instrument(tracing::info_span!("service_open"))
+        .await?;
+    service.started = started;
+    Ok(service)
+}
+
+async fn open_from_env<F: OverlayFactory>(overlays: F) -> Result<Service<F>, Error> {
     let runs = Arc::new(ObjectRunStore::from_env()?);
     let cache: PathBuf = std::env::var("TUILE_SERVE_CACHE")
         .map(Into::into)
@@ -1350,9 +1466,28 @@ mod tests {
     }
 
     /// Every span the subscriber it makes is told of, in the order they
-    /// opened.
+    /// opened; and every event, with the span it happened in.
     #[derive(Clone, Default)]
-    pub(crate) struct Spans(Arc<std::sync::Mutex<Vec<(tracing::span::Id, Seen)>>>);
+    pub(crate) struct Spans(
+        Arc<std::sync::Mutex<Vec<(tracing::span::Id, Seen)>>>,
+        Arc<std::sync::Mutex<Vec<EventSeen>>>,
+    );
+
+    /// An event: the name of the span it happened in, and its fields.
+    #[derive(Clone, Debug, Default)]
+    pub(crate) struct EventSeen {
+        within: Option<String>,
+        fields: Vec<(String, String)>,
+    }
+
+    impl EventSeen {
+        fn field(&self, name: &str) -> Option<&str> {
+            self.fields
+                .iter()
+                .find(|(at, _)| at == name)
+                .map(|(_, value)| value.as_str())
+        }
+    }
 
     struct Fields<'a>(&'a mut Vec<(String, String)>);
 
@@ -1401,6 +1536,20 @@ mod tests {
             if let Some((_, seen)) = spans.iter_mut().rev().find(|(at, _)| at == id) {
                 values.record(&mut Fields(&mut seen.fields));
             }
+        }
+
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = Vec::new();
+            event.record(&mut Fields(&mut fields));
+            let within = ctx.event_span(event).map(|span| span.name().to_string());
+            self.1
+                .lock()
+                .expect("lock")
+                .push(EventSeen { within, fields });
         }
 
         fn on_enter(&self, id: &tracing::span::Id, _: tracing_subscriber::layer::Context<'_, S>) {
@@ -1476,6 +1625,26 @@ mod tests {
                 .map(|(_, seen)| seen.clone())
         }
 
+        /// Every span named `name`, in the order they opened.
+        pub(crate) fn all(&self, name: &str) -> Vec<Seen> {
+            let spans = self.0.lock().expect("lock");
+            spans
+                .iter()
+                .filter(|(_, seen)| seen.name == name)
+                .map(|(_, seen)| seen.clone())
+                .collect()
+        }
+
+        /// Every event that has a field `field`.
+        pub(crate) fn events_with(&self, field: &str) -> Vec<EventSeen> {
+            let events = self.1.lock().expect("lock");
+            events
+                .iter()
+                .filter(|heard| heard.field(field).is_some())
+                .cloned()
+                .collect()
+        }
+
         /// The parent of the first span named `name`.
         pub(crate) fn parent(&self, name: &str) -> Option<String> {
             self.span(name).and_then(|seen| seen.parent)
@@ -1490,6 +1659,235 @@ mod tests {
                     .find(|(at, _)| at == field)
                     .map(|(_, value)| value.clone())
             })
+        }
+    }
+
+    impl Seen {
+        /// The last value of `field`.
+        fn field(&self, field: &str) -> Option<&str> {
+            self.fields
+                .iter()
+                .rev()
+                .find(|(at, _)| at == field)
+                .map(|(_, value)| value.as_str())
+        }
+    }
+
+    /// A segment's span says the instance it ran on — how many segments it
+    /// began before, how long it had been up — and the generation of caches
+    /// it rendered in is a step of its own, opened or reused, its age said;
+    /// so is the making of the host's overlays.
+    #[tokio::test]
+    async fn a_segments_span_says_its_instance_and_its_generation() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(dir.path().join("catalog.json"), br#"{"layers": []}"#).expect("catalog");
+        let runs = Arc::new(
+            ObjectRunStore::local(dir.path(), tuile_farm::Tuning::default()).expect("store"),
+        );
+        let tiles: Arc<dyn tuile_repository::Objects> = runs.clone();
+        let service = Service::new(runs, tiles, dir.path().join("cache"), Limits::default());
+        let order: SegmentOrder = serde_json::from_value(serde_json::json!({
+            "pack": "packs/never.tuilepack",
+            "frames": [1, 30],
+            "out": "films/a/parts/1-30.mp4",
+            "pack_within_seconds": 0,
+        }))
+        .expect("order");
+        let spans = Spans::default();
+        let _default = tracing::subscriber::set_default(spans.subscriber());
+        // Up a moment before its first segment.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        service.segment(&order).await.expect_err("no pack");
+        service.segment(&order).await.expect_err("no pack");
+
+        let segments = spans.all("segment");
+        assert_eq!(segments.len(), 2, "{:?}", spans.names());
+        assert_eq!(segments[0].field("segments_before"), Some("0"));
+        assert_eq!(segments[1].field("segments_before"), Some("1"));
+        let up = |seen: &Seen| -> u64 {
+            seen.field("uptime_ms")
+                .expect("uptime")
+                .parse()
+                .expect("a number")
+        };
+        assert!(up(&segments[0]) >= 20, "{:?}", segments[0]);
+        assert!(up(&segments[1]) >= up(&segments[0]));
+
+        for step in ["overlays", "generation"] {
+            assert_eq!(spans.parent(step).as_deref(), Some("segment"), "{step}");
+        }
+        let generations = spans.all("generation");
+        assert_eq!(generations.len(), 2);
+        assert_eq!(generations[0].field("reused"), Some("false"));
+        assert_eq!(generations[1].field("reused"), Some("true"));
+        for generation in &generations {
+            assert!(generation.field("age_ms").is_some(), "{generation:?}");
+        }
+        // What the generation read is said once the segment is in the store:
+        // a segment that never rendered says nothing of it.
+        assert_eq!(segments[0].field("pack_asked_bytes"), None);
+    }
+
+    /// One flat tile 1 km a side under a camera 600 m up, in a pack that
+    /// names the tile store's layers but carries its payload: the store is
+    /// asked ahead for nothing, and the frames read the pack.
+    fn write_flat_pack(dir: &Path, frames: u32) -> String {
+        use tuile_core::geo::{enu_frame, geodetic_to_ecef, Geodetic};
+        use tuile_pack::{BakedTile, BakedView, Content, PackWriter, TextureFormat};
+        let at = Geodetic {
+            lon: 0.5f64.to_radians(),
+            lat: 42.8f64.to_radians(),
+            height: 0.0,
+        };
+        let centre = geodetic_to_ecef(at);
+        let enu = enu_frame(at);
+        let mut p = Vec::new();
+        for (x, y) in [
+            (-500.0, -500.0),
+            (500.0, -500.0),
+            (500.0, 500.0),
+            (-500.0, 500.0),
+        ] {
+            let q = enu.x_axis * x + enu.y_axis * y;
+            p.extend([q.x as f32, q.y as f32, q.z as f32]);
+        }
+        let up = enu.z_axis.as_vec3();
+        let n: Vec<f32> = (0..4).flat_map(|_| [up.x, up.y, up.z]).collect();
+        let uv = [0.0f32, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+        let idx = [0u32, 1, 2, 0, 2, 3];
+        let le = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([120, 110, 90, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("png");
+        let tile = BakedTile {
+            id: 1,
+            drape: 0,
+            origin_ecef: centre.to_array(),
+            positions: le(&p),
+            normals: le(&n),
+            uvs: le(&uv),
+            indices: idx.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            vertex_count: 4,
+            index_count: 6,
+            base_color_factor: [1.0; 4],
+            texture: Some(png),
+            texture_format: TextureFormat::Png,
+            refs: None,
+        };
+        let mut writer = PackWriter::new("served", centre.to_array(), dir.join("blob"))
+            .expect("writer")
+            .with_content(Content::Both, "terrain", "imagery");
+        for f in 1..=frames {
+            let eye = centre + enu.z_axis * 600.0 + enu.x_axis * f64::from(f);
+            let view = BakedView {
+                position: eye.to_array(),
+                direction: (-enu.z_axis).to_array(),
+                up: enu.y_axis.to_array(),
+                viewport_px: [64.0, 48.0],
+                fovy_rad: 0.8,
+            };
+            let mut open = writer.begin_frame(f, view);
+            if !open.push_known(1, 0) {
+                open.push(tile.clone());
+            }
+            open.end();
+        }
+        let key = "packs/served/1-3.tuilepack";
+        let path = dir.join(key);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("packs dir");
+        writer.finish_to(&path).expect("finish");
+        key.into()
+    }
+
+    fn has_adapter() -> bool {
+        pollster::block_on(async {
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
+                .request_adapter(&wgpu::RequestAdapterOptions::default())
+                .await
+                .is_ok()
+        })
+    }
+
+    /// A segment rendered on the machine's adapter, through the service: its
+    /// span says what the generation's sources read for it; its render's
+    /// span the frames' places in the pack, the host's overlays, the
+    /// encoder's thread and — where the adapter writes timestamps — the
+    /// card's time, with an event a kind of pass; the pack's store tiles
+    /// asked ahead are a step inside the render. Skipped without an adapter.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rendered_segment_says_its_reads_its_card_and_its_encoder() {
+        if !has_adapter() {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        }
+        const FRAMES: u32 = 3;
+        let dir = tempfile::tempdir().expect("dir");
+        let key = write_flat_pack(dir.path(), FRAMES);
+        std::fs::write(dir.path().join("catalog.json"), br#"{"layers": []}"#).expect("catalog");
+        let runs = Arc::new(
+            ObjectRunStore::local(dir.path(), tuile_farm::Tuning::default()).expect("store"),
+        );
+        let tiles: Arc<dyn tuile_repository::Objects> = runs.clone();
+        let service = Service::new(runs, tiles, dir.path().join("cache"), Limits::default());
+        let order: SegmentOrder = serde_json::from_value(serde_json::json!({
+            "pack": key,
+            "frames": [1, FRAMES],
+            "out": "films/a/seg0.mp4",
+            "rendering": {"codec": "av1", "supersample": 1},
+            "pack_within_seconds": 5,
+        }))
+        .expect("an order");
+        let spans = Spans::default();
+        let _default = tracing::subscriber::set_default(spans.subscriber());
+        let done = service.segment(&order).await.expect("a segment");
+        assert_eq!(done.frames, u64::from(FRAMES));
+
+        let segment = spans.span("segment").expect("a segment span");
+        let bytes = |name: &str| -> u64 {
+            segment
+                .field(name)
+                .unwrap_or_else(|| panic!("{name}: {segment:?}"))
+                .parse()
+                .expect("a number")
+        };
+        // The pack read from the bucket, through a cache that began empty.
+        assert!(bytes("pack_asked_bytes") > 0, "{segment:?}");
+        assert!(bytes("pack_fetched_bytes") > 0, "{segment:?}");
+        // A pack that carries its payload reads no archive of the store.
+        assert_eq!(bytes("archive_asked_bytes"), 0, "{segment:?}");
+        let _ = bytes("archive_fetched_bytes");
+        let _ = bytes("live_bytes");
+
+        let render = spans.span("render").expect("a render span");
+        for step in ["advance_ms", "overlays_ms", "encode_ms"] {
+            assert!(render.field(step).is_some(), "{step}: {render:?}");
+        }
+        let encoder = render.field("encoder").expect("the encoder");
+        assert!(encoder.contains("AV1"), "{encoder}");
+        let ahead = spans.span("store_ahead").expect("the store asked ahead");
+        assert_eq!(ahead.parent.as_deref(), Some("render"));
+        assert_eq!(ahead.field("tiles"), Some("0"));
+        // The encoder's thread, still inside the render.
+        assert_eq!(spans.parent("encode").as_deref(), Some("render"));
+
+        // Whether the card writes timestamps, said with the adapter.
+        let adapter = spans.events_with("timestamps");
+        assert_eq!(adapter.len(), 1, "{adapter:?}");
+        assert_eq!(adapter[0].within.as_deref(), Some("render"));
+        let passes = spans.events_with("pass");
+        if adapter[0].field("timestamps") == Some("true") {
+            let visibility = passes
+                .iter()
+                .find(|p| p.field("pass") == Some("visibility"))
+                .unwrap_or_else(|| panic!("no visibility pass: {passes:?}"));
+            assert_eq!(visibility.within.as_deref(), Some("render"));
+            assert_eq!(visibility.field("count"), Some("3"));
+            assert!(render.field("gpu_ms").is_some(), "{render:?}");
+        } else {
+            eprintln!("the adapter writes no timestamps: the card's passes untimed");
+            assert!(passes.is_empty(), "{passes:?}");
+            assert_eq!(render.field("gpu_ms"), None);
         }
     }
 
@@ -1588,7 +1986,7 @@ mod tests {
         );
         let tiles: Arc<dyn tuile_repository::Objects> = runs.clone();
         let service = Service::new(runs, tiles, dir.path().join("cache"), Limits::default());
-        let generation = service.generation().await.expect("generation");
+        let (generation, _) = service.generation().await.expect("generation");
         let fetched = service
             .read_pinned(&generation.sources, &key)
             .await
@@ -1702,7 +2100,7 @@ mod tests {
             ..Limits::default()
         };
         let service = Service::new(runs, tiles, dir.path().join("cache"), limits);
-        let generation = service.generation().await.expect("generation");
+        let (generation, _) = service.generation().await.expect("generation");
         let said = |tile: Result<Option<tuile_repository::Tile>, _>| match tile {
             Ok(Some(tile)) => String::from_utf8_lossy(&tile.bytes).into_owned(),
             Ok(None) => "absent".to_string(),
@@ -1891,19 +2289,20 @@ mod tests {
             ..Limits::default()
         };
         let service = Service::new(runs, tiles, dir.path().join("cache"), limits);
-        let first = service.generation().await.expect("first");
-        let again = service.generation().await.expect("again");
+        let (first, kept) = service.generation().await.expect("first");
+        assert!(!kept, "the first is opened");
+        let (again, kept) = service.generation().await.expect("again");
         assert!(
-            Arc::ptr_eq(&first, &again),
+            Arc::ptr_eq(&first, &again) && kept,
             "a generation under its budget is kept"
         );
 
         // Past its budget: the next segment begins in another, and the old
         // directory goes with the last segment that holds it.
         std::fs::write(first.dir.path().join("big"), vec![0u8; 2 << 20]).expect("fill");
-        let other = service.generation().await.expect("other");
+        let (other, kept) = service.generation().await.expect("other");
         assert!(
-            !Arc::ptr_eq(&first, &other),
+            !Arc::ptr_eq(&first, &other) && !kept,
             "a generation past its budget is let go"
         );
         let old = first.dir.path().to_path_buf();
