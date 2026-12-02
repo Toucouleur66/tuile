@@ -59,10 +59,17 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
         }
         air += tabled * (1.0 - marched);
     }
-    var sky = max(air * atmosphere.illuminance.xyz + atmosphere.floor.xyz, atmosphere.least_sky.xyz);
-    // Behind the air, unless the planet stands before it.
+    // The night floor is the air's own light: a line of sight takes it as
+    // far as it crosses air (`air_share`) — all of it from in the air,
+    // none from above it along a line that leaves it; all of it along a
+    // line that meets the planet, which crosses the air down to it.
     let r = LUT_RADIUS + max(h, 0.0);
-    if (ground_distance(r, dot(nl, up), max(h, 0.0)) >= 0.0) { return sky; }
+    let grounded = ground_distance(r, dot(nl, up), max(h, 0.0)) >= 0.0;
+    let share = select(air_share(h, dot(nl, up), marched), 1.0, grounded);
+    var sky = max(air * atmosphere.illuminance.xyz + atmosphere.floor.xyz * share,
+        atmosphere.least_sky.xyz * share);
+    // Behind the air, unless the planet stands before it.
+    if (grounded) { return sky; }
     var beyond = vec3f(0.0);
     // The discs, the nearer in front of the farther.
     let sun = disc_seen(n, pixel, body_of(0u));
@@ -76,6 +83,19 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
     beyond += near.radiance + far.radiance * (1.0 - near.cover);
     beyond += stars_seen(n, 0.8 * pixel);
     return sky + beyond * atmosphere.illuminance.xyz;
+}
+
+// How much air a line of sight from `height` at zenith cosine `mu` crosses,
+// 0 to 1: its optical depth against the air straight up from the ground,
+// on the green channel — all of it for any line from in the air (`marched`
+// 0); from above it (`marched` 1), none along a line that misses the air,
+// rising to all of it along one that grazes the limb. Continuous in the
+// eye's height through `marched`'s band and in the line across the limb.
+fn air_share(height: f32, mu: f32, marched: f32) -> f32 {
+    let zenith = -log(max(transmittance(0.0, 1.0).y, 1e-30));
+    let depth = -log(max(transmittance(height, mu).y, 1e-30));
+    let crossed = clamp(depth / max(zenith, 1e-30), 0.0, 1.0);
+    return mix(1.0, crossed, marched);
 }
 
 // A body of the sky as its disc is drawn: towards its centre, its drawn
