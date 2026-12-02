@@ -209,6 +209,17 @@ enum Event {
 const RECENT_CAP: usize = 4_096;
 /// The thrash window.
 const THRASH_WINDOW: Micros = Micros::from_secs(10);
+/// How long an optional resource whose room a class the scene needs took
+/// (`engine`'s `yield_optional`) waits before it is delivered again, in
+/// budget time, the first time; each time it is taken again, twice as long
+/// as the time before, up to [`YIELD_BACKOFF_MAX`]. Given back at once, the
+/// room was filled again the next step and taken again by the next delivery
+/// the scene needed: during a fast move, a sea was derived over and over.
+/// Only the resource taken waits; the other seas are delivered as soon as
+/// they fit.
+pub const YIELD_BACKOFF: Micros = Micros::from_secs(1);
+/// The longest wait of [`YIELD_BACKOFF`].
+pub const YIELD_BACKOFF_MAX: Micros = Micros::from_secs(16);
 /// The most expired evictions a step takes out of `recent`. Whatever P6.4's
 /// bound allows a step that changes nothing (256) less what such a step
 /// walks besides; a burst of 2 800 evictions (the app sent to the
@@ -972,7 +983,7 @@ impl Budget {
                     store_missed: c.store_missed,
                     failures: c.failures,
                     retry_at: c.retry_at,
-                    discards: c.discards,
+                    discards: c.discards.into(),
                     deliver_after: c.deliver_after,
                     urgency: a.urgency(s),
                     priority: a.priority(s).map(|p| p.key(id)),

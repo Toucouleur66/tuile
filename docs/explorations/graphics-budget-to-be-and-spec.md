@@ -66,7 +66,7 @@ coastal scenarios (`budget_sim::coastal`):
 |---|---|---|
 | I-S1 | No sea without its drape | a drape evicted or released takes its sea in the same step (its copy evicted, its delivery withdrawn, its load cancelled); no draw set wears a sea whose drape the step evicts |
 | I-S2 | No sea while the device strains, none where none is drawn | while `Budget::sheds_optional` holds — a memory signal, `Thermal::Serious` or over, the detail relaxed, a needed class at its hard limit or held back by the optional bytes — no sea is wanted, started, worn or protected; no sea is started where no tile of the need has water, and a host that draws no sea (`ClientMessage::Draws`) has none |
-| I-S3 | A sea takes no other's room | a sea's load and delivery fit or wait (its class's own slots, the preload line); room is made for a sea only of other seas, and a class the scene needs takes the room of the unprotected seas before it waits |
+| I-S3 | A sea takes no other's room | a sea's load and delivery fit or wait (its class's own slots, the preload line); room is made for a sea only of other seas, and a class the scene needs takes the room of the unprotected seas before it waits; a sea whose room was taken waits before it is delivered again (`YIELD_BACKOFF`, doubling to `YIELD_BACKOFF_MAX`), the others delivered as soon as they fit |
 | I-S4 | Seas never coarsen the detail | the relaxation reads the classes the scene needs alone; a delivery held back by the pool's optional bytes is no strain, it sheds the optional classes instead |
 
 ## 2. Where it lives

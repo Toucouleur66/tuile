@@ -352,6 +352,24 @@ impl Budget {
         st.evictions[class][counted.index()] += 1;
         st.evictions_by_level[class][crate::stats::level_index(self.arena.level(s))] += 1;
         self.evicted(r, now);
+        if class.is_optional() && counted == EvictReason::Admission {
+            self.yield_backoff(now, s);
+        }
+    }
+
+    /// An optional copy evicted for another's room — a class the scene
+    /// needs, or another of its own class — waits before it is delivered
+    /// again: given back at once, the room is filled again the next step
+    /// and taken again by the next delivery, and during a fast move a sea
+    /// was derived over and over. It alone waits, twice as long each time
+    /// it is taken, up to [`crate::YIELD_BACKOFF_MAX`]; its order stays
+    /// decoded, and the other seas are delivered as soon as they fit.
+    fn yield_backoff(&mut self, now: Micros, s: Slot) {
+        let cold = self.arena.cold_mut(s);
+        let shift = u32::from(cold.yields).min(8);
+        cold.yields = cold.yields.saturating_add(1);
+        let wait = Micros(crate::YIELD_BACKOFF.0 << shift).min(crate::YIELD_BACKOFF_MAX);
+        cold.deliver_after = cold.deliver_after.max(now.plus(wait));
     }
 
     /// The seas of the drapes the step evicted, and those that landed after their drape had gone

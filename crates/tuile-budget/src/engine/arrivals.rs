@@ -300,9 +300,9 @@ impl Budget {
         if self.arena.transit(s).is_some_and(|t| t.gen == g) {
             self.arena.take_transit(s, &mut self.ledger);
             let cold = self.arena.cold_mut(s);
-            cold.discards += 1;
-            cold.deliver_after =
-                now.plus(backoff(self.cfg.failure, cold.discards, Failure::Transient));
+            cold.discards = cold.discards.saturating_add(1);
+            let discards = u32::from(cold.discards);
+            cold.deliver_after = now.plus(backoff(self.cfg.failure, discards, Failure::Transient));
         }
     }
 
