@@ -126,6 +126,21 @@ the Moon from the frame's own eye.
   texel inside the window's edge: no seam. The film's interactive viewer
   does not draw them yet: that needs an emissive layer in its drape.
 
+  How a town is drawn (`tuile_atmosphere::towns`, the shader's
+  `town_light`), both parts continuous, both the look's (`TownLook`):
+  - **Passage.** Towns come on as the ground's own light — its sun, Moon
+    and sky, before the least light's clamp — falls towards the night
+    floor: a smoothstep over the stops between the two, which are
+    pre-exposed alike, so that the passage sits at one place on the globe
+    whatever the exposure. Centred 15 stops over the floor, 6 wide: fully
+    on by the end of civil twilight (about 12 stops), gone before the sun
+    reaches the ground (19 stops). A frame exposed for the day draws no
+    town on its sunlit side.
+  - **Level.** The brightest town is 0.8 of the frame's least light, or a
+    display level of the look's own where that is brighter (`--town-level`,
+    none by default): a smooth maximum, exactly the larger away from where
+    they meet, with no crease where they do.
+
 ## Ground imagery
 
 The day ground is any imagery layer of the store. With an ion token,
