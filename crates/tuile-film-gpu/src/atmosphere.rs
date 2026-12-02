@@ -48,6 +48,7 @@ pub fn sky_look(look: &tuile_film::Look) -> tuile_atmosphere::SkyLook {
         // own grade's.
         air_ev: 0.0,
         air_saturation: 1.0,
+        air_veil: 1.0,
         sun_scale: look.sun_scale,
         moon_scale: look.moon_scale,
         glare: look.glare,
