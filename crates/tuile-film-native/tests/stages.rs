@@ -91,7 +91,7 @@ async fn a_time_lapse_is_baked_rendered_and_joined_lit_by_its_instants() {
     });
     let poses = TapeBake::poses_of(&tape).expect("poses");
     let viewport = (64.0, 36.0);
-    let plan = tuile_bake::open::night_plan(&poses, viewport.1, &Default::default());
+    let plan = tuile_bake::open::night_plan(&poses, viewport, &Default::default());
     let footprint = plan.coarse.clone();
     let bake = TapeBake {
         token: String::new(),

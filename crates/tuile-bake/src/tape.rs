@@ -170,7 +170,7 @@ impl TapeBake {
     pub fn night_plan(&self) -> Option<crate::open::NightPlan> {
         self.night_lights
             .as_ref()
-            .map(|_| crate::open::night_plan(&self.poses, self.viewport.1, &self.night))
+            .map(|_| crate::open::night_plan(&self.poses, self.viewport, &self.night))
     }
 
     /// The store's layer of the night lights, when the bake writes them.
@@ -242,7 +242,7 @@ impl TapeBake {
             if self.content == tuile_pack::Content::Embedded {
                 return Err("night lights are named by a pack of references only".into());
             }
-            let plan = crate::open::night_plan(&self.poses, self.viewport.1, &self.night);
+            let plan = crate::open::night_plan(&self.poses, self.viewport, &self.night);
             debug_assert_eq!(self.night_plan().as_ref(), Some(&plan));
             let source = crate::open::BlackMarble::from_source(night, self.cache_dir.clone());
             let kept = tokio::runtime::Builder::new_current_thread()

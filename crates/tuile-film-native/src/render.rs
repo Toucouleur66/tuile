@@ -354,7 +354,10 @@ fn night_plan_over(
     if let Some(plan) = &order.night_plan {
         return tuile_bake::open::NightPlan::clone(plan);
     }
-    let height = views.values().next().map_or(1.0, |v| v.viewport_px[1]);
+    let viewport = views
+        .values()
+        .next()
+        .map_or((1.0, 1.0), |v| (v.viewport_px[0], v.viewport_px[1]));
     let poses: Vec<tuile_tape::Frame> = views
         .values()
         .map(|v| tuile_tape::Frame {
@@ -364,7 +367,7 @@ fn night_plan_over(
             fovy: v.fovy_rad,
         })
         .collect();
-    tuile_bake::open::night_plan(&poses, height, &order.night)
+    tuile_bake::open::night_plan(&poses, viewport, &order.night)
 }
 
 fn layer_field(corners: &[Blended; 4], strength: f32) -> LayerField {
@@ -1655,17 +1658,16 @@ mod tests {
     fn every_part_of_a_film_reads_the_night_lights_at_the_films_one_level() {
         let film = descent();
         let spec = tuile_bake::open::NightSpec::default();
-        let whole = tuile_bake::open::night_plan(&poses(&film), 1080.0, &spec);
+        let whole = tuile_bake::open::night_plan(&poses(&film), (1920.0, 1080.0), &spec);
         let level = whole.window.expect("a window").level;
-        // The hazard: planned from its own cameras, the high part of the
-        // film would read a coarser level than the low part.
+        // The hazard: planned from its own cameras alone, a part of the
+        // film reads other tiles than the film.
         let alone = |range: std::ops::RangeInclusive<u32>| {
             let part: BTreeMap<_, _> = film.range(range).map(|(n, v)| (*n, *v)).collect();
             night_plan_over(&Order::default(), &part)
-                .window
-                .map(|w| w.level)
         };
-        assert_ne!(alone(1..=10), alone(51..=60));
+        assert_ne!(alone(31..=40), whole);
+        assert_ne!(alone(51..=60), whole);
         // Given the film's plan, every contiguous part of it reads the same
         // tiles at the same level, into the same texture: a ground point
         // two parts share is sampled to the same value on both sides of the

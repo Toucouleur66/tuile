@@ -272,56 +272,156 @@ impl NightPlan {
     }
 }
 
-/// A camera's ground: where it stands, and the angle at the Earth's centre
-/// out to its horizon with a margin, so that a tile just past it is kept.
-struct Reach {
-    lon: f64,
-    lat: f64,
-    reach: f64,
+/// A level's texel on the ground, north to south, in metres.
+fn texel_metres(level: u32) -> f64 {
+    WGS84_A * tile_angle(level) / f64::from(NIGHT_SIDE)
+}
+
+/// How finely the boundary of a camera's ground is sampled: rays along each
+/// edge of its frustum, points around each circle that bounds it. The
+/// window is a rectangle of whole tiles over them; a point between two
+/// samples that falls outside it reads the coarse picture, never a hole.
+const EDGE_RAYS: u32 = 64;
+const CIRCLE_POINTS: u32 = 256;
+
+/// One camera of a film, as the night lights' plan sees it.
+struct Sight {
+    eye: glam::DVec3,
+    forward: glam::DVec3,
+    up: glam::DVec3,
+    right: glam::DVec3,
+    /// The half-angles' tangents, across and down.
+    tan_x: f64,
+    tan_y: f64,
+    /// The angle a pixel spans.
+    pixel: f64,
+    /// The radius of the ground under it: the ellipsoid's there, the ground
+    /// near enough a sphere over what one camera sees.
+    radius: f64,
     /// The finest level its nearest ground resolves.
     resolves: u32,
 }
 
-impl Reach {
-    fn of(pose: &tuile_tape::Frame, viewport_height_px: f64) -> Self {
-        let g = tuile_core::geo::ecef_to_geodetic(glam::DVec3::from_array(pose.position));
-        let height = g.height.max(0.0);
-        let reach = libm::acos(WGS84_A / (WGS84_A + height)) + 0.05;
+impl Sight {
+    fn of(pose: &tuile_tape::Frame, viewport: (f64, f64)) -> Self {
+        let eye = glam::DVec3::from_array(pose.position);
+        let g = tuile_core::geo::ecef_to_geodetic(eye);
+        let ground =
+            tuile_core::geo::geodetic_to_ecef(tuile_core::geo::Geodetic { height: 0.0, ..g });
+        let forward = glam::DVec3::from_array(pose.direction).normalize_or_zero();
+        let right = forward
+            .cross(glam::DVec3::from_array(pose.up))
+            .normalize_or_zero();
+        let up = right.cross(forward);
+        let (width, height) = (viewport.0.max(1.0), viewport.1.max(1.0));
+        let tan_y = libm::tan(pose.fovy / 2.0);
+        let pixel = pose.fovy / height;
         // The ground a pixel spans straight below, where the ground is
         // nearest; the level whose texel is no wider. Under the Earth's
         // surface, the finest.
-        let pixel = height * pose.fovy / viewport_height_px.max(1.0);
-        let finest_texel =
-            WGS84_A * std::f64::consts::PI / f64::from(NIGHT_SIDE) / pixel.max(f64::MIN_POSITIVE);
-        let resolves = libm::ceil(libm::log2(finest_texel)).clamp(0.0, f64::from(NIGHT_FINEST));
+        let below = g.height.max(0.0) * pixel;
+        let finest = texel_metres(0) / below.max(f64::MIN_POSITIVE);
+        let resolves = libm::ceil(libm::log2(finest)).clamp(0.0, f64::from(NIGHT_FINEST));
         Self {
-            lon: g.lon,
-            lat: g.lat,
-            reach,
+            eye,
+            forward,
+            up,
+            right,
+            tan_x: tan_y * width / height,
+            tan_y,
+            pixel,
+            radius: ground.length(),
             resolves: resolves as u32,
         }
+    }
+
+    /// Whether the ground point `p` is seen: above the horizon, within the
+    /// frustum, and no further than `range`.
+    fn sees(&self, p: glam::DVec3, range: f64) -> bool {
+        let w = p - self.eye;
+        let z = w.dot(self.forward);
+        let slack = 1e-9 * self.radius;
+        p.dot(self.eye) >= self.radius * self.radius - slack * self.radius
+            && w.length() <= range * (1.0 + 1e-9)
+            && z > 0.0
+            && w.dot(self.right).abs() <= self.tan_x * z * (1.0 + 1e-9)
+            && w.dot(self.up).abs() <= self.tan_y * z * (1.0 + 1e-9)
+    }
+
+    /// Where the ray from the eye along `dir` meets the ground, if it does.
+    fn hit(&self, dir: glam::DVec3) -> Option<glam::DVec3> {
+        let b = self.eye.dot(dir);
+        let c = self.eye.length_squared() - self.radius * self.radius;
+        let disc = b * b - c;
+        if disc < 0.0 {
+            return None;
+        }
+        let s = -b - disc.sqrt();
+        (s > 0.0).then(|| self.eye + dir * s)
+    }
+
+    /// The points that bound the ground it sees no further than `range`:
+    /// the frustum's edges on the ground, and the parts of the circles at
+    /// that range and at the horizon within the frustum. With the pole it
+    /// sees, if it sees one.
+    fn bounds(&self, range: f64) -> (Vec<glam::DVec3>, [bool; 2]) {
+        let mut points = Vec::new();
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        for k in 0..4 {
+            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+            for i in 0..=EDGE_RAYS {
+                let t = f64::from(i) / f64::from(EDGE_RAYS);
+                let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                let dir =
+                    (self.forward + self.right * (x * self.tan_x) + self.up * (y * self.tan_y))
+                        .normalize();
+                if let Some(p) = self.hit(dir) {
+                    if (p - self.eye).length() <= range {
+                        points.push(p);
+                    }
+                }
+            }
+        }
+        let distance = self.eye.length();
+        let nadir = self.eye / distance;
+        let across = nadir.any_orthonormal_vector();
+        let along = nadir.cross(across);
+        let r = self.radius;
+        let at_range = (r * r + distance * distance - range * range) / (2.0 * r * distance);
+        for cos in [at_range.clamp(-1.0, 1.0), r / distance] {
+            let sin = (1.0 - cos * cos).max(0.0).sqrt();
+            for i in 0..CIRCLE_POINTS {
+                let phi = std::f64::consts::TAU * f64::from(i) / f64::from(CIRCLE_POINTS);
+                let p =
+                    (nadir * cos + (across * libm::cos(phi) + along * libm::sin(phi)) * sin) * r;
+                if self.sees(p, range) {
+                    points.push(p);
+                }
+            }
+        }
+        let pole = |z: f64| self.sees(glam::DVec3::new(0.0, 0.0, z * r), range);
+        (points, [pole(1.0), pole(-1.0)])
     }
 }
 
 /// The night lights the film whose cameras are `poses`, its picture
-/// `viewport_height_px` high, reads under `spec`: see [`NightPlan`]. The
-/// window's level is the finest that a camera resolves and that fits the
-/// spec over the ground every camera can see; none when no camera resolves
-/// finer than the coarse picture — a film from far enough reads what it
-/// always read.
+/// `viewport` pixels, reads under `spec`: see [`NightPlan`]. The window's
+/// level is the finest a camera resolves whose window fits the spec; the
+/// window holds the ground the cameras see where a texel of that level
+/// spans a pixel or more — nearer, the level shows what the picture can
+/// resolve; further, its texels would be finer than the pixels and the
+/// coarse picture is read. None when no camera resolves finer than the
+/// coarse picture: a film from far enough reads what it always read.
 pub fn night_plan(
     poses: &[tuile_tape::Frame],
-    viewport_height_px: f64,
+    viewport: (f64, f64),
     spec: &NightSpec,
 ) -> NightPlan {
-    let reaches: Vec<Reach> = poses
-        .iter()
-        .map(|p| Reach::of(p, viewport_height_px))
-        .collect();
-    let finest = reaches.iter().map(|r| r.resolves).max().unwrap_or(0);
+    let sights: Vec<Sight> = poses.iter().map(|p| Sight::of(p, viewport)).collect();
+    let finest = sights.iter().map(|s| s.resolves).max().unwrap_or(0);
     let window = (NIGHT_LEVEL + 1..=finest)
         .rev()
-        .map(|level| window_at(level, &reaches))
+        .filter_map(|level| window_at(level, &sights))
         .find(|w| w.fits(spec));
     NightPlan {
         coarse: night_footprint(poses),
@@ -329,36 +429,71 @@ pub fn night_plan(
     }
 }
 
-/// The smallest window of `level` that holds the ground every one of
-/// `reaches` can see: its rows from the northernmost to the southernmost,
-/// its columns all but the widest run no camera sees.
-fn window_at(level: u32, reaches: &[Reach]) -> NightWindow {
+/// The smallest window of `level` that holds the ground any of `sights`
+/// sees where a texel of `level` spans a pixel or more: its rows from the
+/// northernmost to the southernmost, its columns all but the widest run
+/// none sees. None if none sees any.
+fn window_at(level: u32, sights: &[Sight]) -> Option<NightWindow> {
     use std::f64::consts::{FRAC_PI_2, PI};
     let (columns, rows) = night_grid_at(level);
     let a = tile_angle(level);
     let row_of = |lat: f64| (libm::floor((FRAC_PI_2 - lat) / a).max(0.0) as u32).min(rows - 1);
+    let column_of = |lon: f64| (libm::floor((lon + PI) / a).max(0.0) as u32).min(columns - 1);
     let mut seen = vec![false; columns as usize];
     let (mut north, mut south) = (rows, 0);
-    for r in reaches {
-        north = north.min(row_of(r.lat + r.reach));
-        south = south.max(row_of(r.lat - r.reach));
-        // How far east and west of it its ground reaches: all the way round
-        // when it reaches a pole.
-        let s = libm::sin(r.reach) / libm::cos(r.lat);
-        if r.lat + r.reach >= FRAC_PI_2 || r.lat - r.reach <= -FRAC_PI_2 || s >= 1.0 {
+    for sight in sights {
+        let range = texel_metres(level) / sight.pixel;
+        let (points, poles) = sight.bounds(range);
+        if points.is_empty() && !poles.contains(&true) {
+            continue;
+        }
+        let places: Vec<(f64, f64)> = points
+            .iter()
+            .map(|&p| {
+                let g = tuile_core::geo::ecef_to_geodetic(p);
+                (g.lon, g.lat)
+            })
+            .collect();
+        for &(_, lat) in &places {
+            north = north.min(row_of(lat));
+            south = south.max(row_of(lat));
+        }
+        if poles[0] {
+            north = 0;
+        }
+        if poles[1] {
+            south = rows - 1;
+        }
+        if poles.contains(&true) {
             seen.fill(true);
             continue;
         }
-        let half = libm::asin(s);
-        let west = libm::floor((r.lon - half + PI) / a) as i64;
-        let east = libm::floor((r.lon + half + PI) / a) as i64;
-        if east - west + 1 >= i64::from(columns) {
-            seen.fill(true);
-            continue;
+        // The arc of longitudes the points span: all but the widest gap
+        // between two of them, round the antimeridian.
+        let mut lons: Vec<f64> = places.iter().map(|&(lon, _)| lon).collect();
+        lons.sort_by(f64::total_cmp);
+        let gap_after = (0..lons.len())
+            .max_by(|&i, &j| {
+                let gap = |k: usize| {
+                    let next = lons[(k + 1) % lons.len()];
+                    (next - lons[k]).rem_euclid(std::f64::consts::TAU)
+                };
+                gap(i).total_cmp(&gap(j))
+            })
+            .unwrap_or(0);
+        let (west, east) = (lons[(gap_after + 1) % lons.len()], lons[gap_after]);
+        let (first, last) = (column_of(west), column_of(east));
+        let mut c = first;
+        loop {
+            seen[c as usize] = true;
+            if c == last {
+                break;
+            }
+            c = (c + 1) % columns;
         }
-        for c in west..=east {
-            seen[c.rem_euclid(i64::from(columns)) as usize] = true;
-        }
+    }
+    if north > south {
+        return None;
     }
     // The widest run of columns none sees, round the antimeridian.
     let (mut gap_start, mut gap) = (0u32, 0u32);
@@ -374,13 +509,13 @@ fn window_at(level: u32, reaches: &[Reach]) -> NightWindow {
             }
         }
     }
-    NightWindow {
+    Some(NightWindow {
         level,
         x0: (gap_start + gap) % columns,
-        y0: north.min(south),
+        y0: north,
         across: columns - gap,
-        down: south.saturating_sub(north) + 1,
-    }
+        down: south - north + 1,
+    })
 }
 
 /// A grey picture, one byte a texel, row 0 at its north edge.
@@ -1051,21 +1186,41 @@ mod tests {
         out
     }
 
+    /// A camera at `height` over `lon`, `lat` (degrees), looking north 25°
+    /// below the horizontal, a field of 1 rad down.
     fn eye(lon: f64, lat: f64, height: f64) -> tuile_tape::Frame {
-        let p = geodetic_to_ecef(Geodetic {
+        looking(lon, lat, height, -25.0)
+    }
+
+    /// The same, its view `pitch` degrees over the horizontal.
+    fn looking(lon: f64, lat: f64, height: f64, pitch: f64) -> tuile_tape::Frame {
+        let at = Geodetic {
             lon: lon.to_radians(),
             lat: lat.to_radians(),
             height,
-        });
+        };
+        let enu = tuile_core::geo::enu_frame(at);
+        let (north, up) = (enu.y_axis, enu.z_axis);
+        let pitch = pitch.to_radians();
+        let direction = north * pitch.cos() + up * pitch.sin();
+        let above = up * pitch.cos() - north * pitch.sin();
         tuile_tape::Frame {
-            position: p.to_array(),
-            direction: [0.0, 0.0, 1.0],
-            up: [1.0, 0.0, 0.0],
+            position: geodetic_to_ecef(at).to_array(),
+            direction: direction.to_array(),
+            up: above.to_array(),
             fovy: 1.0,
         }
     }
 
-    const HD: f64 = 1080.0;
+    /// Whether `window` holds the point `lon`, `lat` (degrees).
+    fn holds(window: &NightWindow, lon: f64, lat: f64) -> bool {
+        let [west, north, span_lon, span_lat] = window.bounds();
+        let (lon, lat) = (lon.to_radians(), lat.to_radians());
+        let east = (lon - west).rem_euclid(std::f64::consts::TAU);
+        east <= span_lon && lat <= north && lat >= north - span_lat
+    }
+
+    const HD: (f64, f64) = (1920.0, 1080.0);
 
     #[test]
     fn night_tiles_cut_from_the_mosaic_put_it_back_together() {
@@ -1157,27 +1312,22 @@ mod tests {
             far.coarse,
             night_footprint(&[eye(2.35, 48.86, 36_000_000.0)])
         );
-        // A few kilometres up: the source's finest level, over all its
-        // horizon, within the budget.
+        // A few kilometres up: the source's finest level, over the ground
+        // it sees, within the budget.
         let low_eye = eye(2.35, 48.86, 3_000.0);
         let low = night_plan(&[low_eye], HD, &spec);
         let window = low.window.expect("a window");
         assert_eq!(window.level, NIGHT_FINEST);
         let (w, h) = window.size();
         assert!(u64::from(w) * u64::from(h) <= spec.texels, "{window:?}");
-        // It holds the camera's tile, and its horizon: 196 km away, past
-        // 1.4° of latitude.
-        let [west, north, span_lon, span_lat] = window.bounds();
-        let (lon, lat) = (2.35f64.to_radians(), 48.86f64.to_radians());
-        let horizon = libm::acos(WGS84_A / (WGS84_A + 3_000.0));
-        assert!(
-            north - horizon > lat && north - span_lat + horizon < lat,
-            "{window:?}"
-        );
-        assert!(
-            west < lon - horizon && west + span_lon > lon + horizon,
-            "{window:?}"
-        );
+        // It holds the ground ahead out to the horizon, 196 km north, and
+        // not the ground behind the camera.
+        assert!(holds(&window, 2.35, 48.86 + 0.5), "{window:?}");
+        assert!(holds(&window, 2.35, 48.86 + 1.5), "{window:?}");
+        assert!(!holds(&window, 2.35, 48.86 - 3.0), "{window:?}");
+        // Looking at the sky, nothing: the coarse picture alone.
+        let sky = night_plan(&[looking(2.35, 48.86, 3_000.0, 30.0)], HD, &spec);
+        assert_eq!(sky.window, None);
         // A tighter budget: a coarser level over the same ground.
         let tight = NightSpec {
             texels: u64::from(w) * u64::from(h) - 1,
@@ -1187,14 +1337,12 @@ mod tests {
         // None that fits: no window, the coarse picture alone.
         let none = night_plan(&[low_eye], HD, &NightSpec { texels: 0 });
         assert_eq!(none.window, None);
-        // From 300 km: finer than the coarse picture, within the budget.
+        // From 300 km: finer than the coarse picture, within the budget, and
+        // only over the ground where its texels span a pixel or more.
         let orbit = night_plan(&[eye(2.35, 48.86, 300_000.0)], HD, &spec)
             .window
             .expect("a window");
-        assert!(
-            (NIGHT_LEVEL + 1..NIGHT_FINEST).contains(&orbit.level),
-            "{orbit:?}"
-        );
+        assert!(orbit.level > NIGHT_LEVEL + 1, "{orbit:?}");
         assert!(orbit.fits(&spec));
         // The same cameras, the same plan: the bake and the render agree.
         assert_eq!(night_plan(&[low_eye], HD, &spec), low);
@@ -1222,7 +1370,7 @@ mod tests {
 
     #[test]
     fn a_window_tile_the_store_lacks_is_the_coarse_picture_never_dark() {
-        let low = eye(2.35, 48.86, 3_000.0);
+        let low = eye(2.35, 48.86, 10_000.0);
         let plan = night_plan(&[low], HD, &NightSpec::default());
         let window = plan.window.expect("a window");
         // The coarse picture lit everywhere; the window's tiles absent but
