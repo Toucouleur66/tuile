@@ -85,7 +85,7 @@ pub const STAR_TABLE_WIDTH: u32 = 256;
 /// 12:00 TT).
 pub const J2000_UNIX: f64 = 946_727_935.816;
 
-const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
+use crate::REC709_LUMA as LUMA;
 
 /// One star of the catalogue.
 #[derive(Debug, Clone, Copy, PartialEq)]

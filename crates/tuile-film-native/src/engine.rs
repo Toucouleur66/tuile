@@ -118,6 +118,27 @@ pub struct RenderSpec {
     /// render's alike. Absent: the spec's default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub night_texels: Option<u64>,
+    /// How the night lights' towns are drawn (`Look::towns`,
+    /// `tuile_atmosphere::TownLook`, one field each): the brightest's
+    /// display level and the rounding where the least light's share meets
+    /// it, that share, the passage's centre and width in stops of the
+    /// ground's own light over the night floor, a town's colour temperature
+    /// (kelvin) and the exponent the night map is decoded by.
+    /// Absent: the look's defaults.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_level: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_level_rounding: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_floor_share: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_passage_centre: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_passage_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_colour_kelvin: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town_lights_exponent: Option<f32>,
 }
 
 /// A film for two eyes, as a caller writes it: see [`tuile_film::Stereo`].
@@ -226,11 +247,30 @@ impl Default for RenderSpec {
             tileset: None,
             tileset_sse: None,
             night_texels: None,
+            town_level: None,
+            town_level_rounding: None,
+            town_floor_share: None,
+            town_passage_centre: None,
+            town_passage_width: None,
+            town_colour_kelvin: None,
+            town_lights_exponent: None,
         }
     }
 }
 
 impl RenderSpec {
+    /// The spec's town fields over `towns`: each one stated replaces the
+    /// look's.
+    fn towns_over(&self, towns: &mut tuile_atmosphere::TownLook) {
+        towns.level = self.town_level.unwrap_or(towns.level);
+        towns.level_rounding = self.town_level_rounding.unwrap_or(towns.level_rounding);
+        towns.floor_share = self.town_floor_share.unwrap_or(towns.floor_share);
+        towns.passage.centre = self.town_passage_centre.unwrap_or(towns.passage.centre);
+        towns.passage.width = self.town_passage_width.unwrap_or(towns.passage.width);
+        towns.colour_kelvin = self.town_colour_kelvin.unwrap_or(towns.colour_kelvin);
+        towns.lights_exponent = self.town_lights_exponent.unwrap_or(towns.lights_exponent);
+    }
+
     /// The rendering it asks for. A colour that is not three values, none
     /// below zero, is refused.
     pub fn rendering(&self) -> Result<Rendering, Error> {
@@ -278,6 +318,7 @@ impl RenderSpec {
         if let Some(texels) = self.night_texels {
             order.night.texels = texels;
         }
+        self.towns_over(&mut order.look.towns);
         if let Some(scale) = self.sun_scale {
             order.look.sun_scale = scale;
         }
@@ -392,7 +433,7 @@ pub fn film_prefix(packs: &str, rendering: &Rendering) -> String {
 #[cfg(test)]
 const FROZEN_DEFAULT_LOOK: &str = "ff9e7af3dbfa95e5";
 
-const LATER_FIELDS: [&str; 11] = [
+const LATER_FIELDS: [&str; 12] = [
     ", clock: None",
     ", sun_scale: 1.0",
     ", moon_scale: 1.0",
@@ -407,6 +448,8 @@ const LATER_FIELDS: [&str; 11] = [
     ", highlight_knee: 0.5",
     // A tileset over the globe: none, the films there were.
     ", tileset: None",
+    // How towns are drawn: today's law at its defaults.
+    ", towns: TownLook { level: 0.0, level_rounding: 1.0, floor_share: 0.8, passage: TownPassage { centre: 15.0, width: 6.0 }, colour_kelvin: 4130.0, lights_exponent: 2.2 }",
 ];
 
 /// The text a rendering is named by: everything but which frames are
@@ -825,6 +868,13 @@ mod tests {
                     crate::tileset::TilesetFrom::Ion(1),
                 ))
             },
+            |r| r.order.look.towns.level = 0.3,
+            |r| r.order.look.towns.floor_share = 0.6,
+            |r| r.order.look.towns.level_rounding = 0.5,
+            |r| r.order.look.towns.passage.centre = 14.0,
+            |r| r.order.look.towns.passage.width = 4.0,
+            |r| r.order.look.towns.colour_kelvin = 3000.0,
+            |r| r.order.look.towns.lights_exponent = 2.0,
             |r| r.order.look.reflectance = 5.0,
             |r| r.order.look.atmosphere = Some(tuile_film::AtmosphereParams::default()),
             |r| {
@@ -865,6 +915,7 @@ mod tests {
             "veil_bound",
             "march_steps",
             "highlight_knee",
+            "towns",
         ] {
             assert!(!text.contains(gone), "{gone} in {text}");
         }
@@ -914,5 +965,40 @@ mod tests {
             film_prefix("packs/abc.references", &tuned),
             film_prefix("packs/abc.references", &today)
         );
+    }
+
+    /// Every town flag reaches the look, each its own field: the test that
+    /// fails when the spec drops one.
+    #[test]
+    fn every_town_flag_reaches_the_look() {
+        let d = tuile_atmosphere::TownLook::default();
+        let moved = |v: f32| v + 0.25;
+        let spec = RenderSpec {
+            town_level: Some(moved(d.level)),
+            town_level_rounding: Some(moved(d.level_rounding)),
+            town_floor_share: Some(moved(d.floor_share)),
+            town_passage_centre: Some(moved(d.passage.centre)),
+            town_passage_width: Some(moved(d.passage.width)),
+            town_colour_kelvin: Some(moved(d.colour_kelvin)),
+            town_lights_exponent: Some(moved(d.lights_exponent)),
+            ..RenderSpec::default()
+        };
+        let towns = spec.rendering().expect("a rendering").order.look.towns;
+        assert_eq!(
+            towns,
+            tuile_atmosphere::TownLook {
+                level: moved(d.level),
+                level_rounding: moved(d.level_rounding),
+                floor_share: moved(d.floor_share),
+                passage: tuile_atmosphere::TownPassage {
+                    centre: moved(d.passage.centre),
+                    width: moved(d.passage.width),
+                },
+                colour_kelvin: moved(d.colour_kelvin),
+                lights_exponent: moved(d.lights_exponent),
+            }
+        );
+        let unset = RenderSpec::default().rendering().expect("a rendering");
+        assert_eq!(unset.order.look.towns, d);
     }
 }

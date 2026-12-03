@@ -19,6 +19,7 @@ pub mod scenes;
 pub mod sky;
 pub mod stars;
 pub mod sun;
+pub mod towns;
 pub mod tuning;
 
 pub use aerial::{AerialAir, AerialPerspective, WGSL};
@@ -35,4 +36,10 @@ pub use moon::{celestial_to_ecef, moon_irradiance, Moon, MoonSeen};
 pub use params::{AtmosphereFrame, AtmosphereParams};
 pub use sky::SkyShell;
 pub use sun::{Sun, SunSeen};
+pub use towns::{TownLook, TownPassage};
 pub use tuning::{AirTuning, LookTuning, TuningError};
+
+/// The luminance of linear sRGB: Rec. 709's weights (ITU-R BT.709-6, the
+/// derivation of the luminance signal), whose primaries sRGB shares
+/// (IEC 61966-2-1). `hillaire.wgsl`'s `REC709_LUMA` is its twin.
+pub const REC709_LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];

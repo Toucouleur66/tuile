@@ -157,6 +157,8 @@ pub struct AtmosphereUniform {
     /// its width and height the whole Earth's coarse picture takes, at its
     /// top left; z and w the window's, under it.
     pub night_atlas: [f32; 4],
+    /// How towns are drawn ([`crate::towns::TownLook::uniform`]).
+    pub towns: crate::towns::TownUniform,
 }
 
 /// The sun's linear limb darkening, `1 − u (1 − μ)`: grey, `u = 0.6`.
@@ -326,6 +328,7 @@ impl AtmosphereUniform {
             ],
             night_window: [0.0; 4],
             night_atlas: [1.0, 1.0, 0.0, 0.0],
+            towns: look.towns.uniform(),
         }
     }
 

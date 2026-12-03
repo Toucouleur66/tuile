@@ -173,6 +173,35 @@ struct Args {
     /// 16 MiB of texture).
     #[arg(long)]
     night_texels: Option<u64>,
+    /// How towns are drawn under --night-lights, each unset flag the look's
+    /// default (`tuile_atmosphere::towns`, `DEFAULT_TOWN_*`). The display
+    /// level the brightest town is raised to where the frame's least light
+    /// would draw it dimmer (by default none: the least light's share
+    /// alone).
+    #[arg(long)]
+    town_level: Option<f32>,
+    /// The width of the rounding where the least light's share meets
+    /// --town-level, as a share of that level.
+    #[arg(long)]
+    town_level_rounding: Option<f32>,
+    /// The brightest town's share of the frame's least light.
+    #[arg(long)]
+    town_floor_share: Option<f32>,
+    /// The centre of the towns' passage, in stops of the ground's own light
+    /// over the night floor: where towns are half on.
+    #[arg(long, allow_hyphen_values = true)]
+    town_passage_centre: Option<f32>,
+    /// The width of the towns' passage, in stops: fully on half of it under
+    /// the centre, gone half of it over.
+    #[arg(long)]
+    town_passage_width: Option<f32>,
+    /// A town's colour temperature, kelvin: a black body's colour against
+    /// the sun's white.
+    #[arg(long)]
+    town_colour_kelvin: Option<f32>,
+    /// The exponent that takes the night map's stored value back to light.
+    #[arg(long)]
+    town_lights_exponent: Option<f32>,
     /// The sun's disc drawn this many times its size (1: as it is).
     #[arg(long)]
     sun_scale: Option<f32>,
@@ -381,6 +410,13 @@ fn rendering(args: &Args, tape_clock: Option<tuile_tape::Clock>) -> Result<Rende
         tileset: args.tileset.clone(),
         tileset_sse: args.tileset_sse,
         night_texels: args.night_texels,
+        town_level: args.town_level,
+        town_level_rounding: args.town_level_rounding,
+        town_floor_share: args.town_floor_share,
+        town_passage_centre: args.town_passage_centre,
+        town_passage_width: args.town_passage_width,
+        town_colour_kelvin: args.town_colour_kelvin,
+        town_lights_exponent: args.town_lights_exponent,
         stereo: args.stereo.as_deref().map(|packing| StereoSpec {
             packing: if packing == "top-bottom" {
                 StereoPacking::TopBottom

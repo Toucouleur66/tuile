@@ -54,5 +54,6 @@ pub fn sky_look(look: &tuile_film::Look) -> tuile_atmosphere::SkyLook {
         glare: look.glare,
         veil_bound: look.veil_bound,
         march_steps: look.march_steps,
+        towns: look.towns,
     }
 }
