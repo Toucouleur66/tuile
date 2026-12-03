@@ -94,6 +94,31 @@ impl SeaYield {
     }
 }
 
+/// Which preloads order a sea ahead of its tile being drawn. A sea of a
+/// drape drawn or stood in with is always wanted ([`Urgency::Sea`]); these
+/// say whether the sea of a drape preloaded for a tile not yet drawn is
+/// wanted too, at that drape's urgency.
+///
+/// [`Urgency::Sea`]: crate::Urgency::Sea
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SeaPreload {
+    /// A candidate's drape (a tile a pose ahead lists). Off by default: in
+    /// the simulation's backward passes over a coast, 128 of 343 sea
+    /// derivations were candidates' and one of them was ever worn — GPU
+    /// work nobody sees.
+    pub candidates: bool,
+    /// An ancestor's drape (the coarser cover a zoom-out falls back on).
+    pub ancestors: bool,
+}
+
+impl SeaPreload {
+    /// No candidate's sea; an ancestor's.
+    pub const DEFAULT: Self = SeaPreload {
+        candidates: false,
+        ancestors: true,
+    };
+}
+
 /// Time-based LOD relaxation (`sse_scale`), in thousandths per second, so it
 /// behaves the same at 30 and at 120 frames per second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -268,6 +293,9 @@ pub struct BudgetConfig {
     /// delivered again. Interactive only: a batch wants no optional
     /// resource.
     pub sea_yield: SeaYield,
+    /// Which preloads order their drape's sea ahead of its tile being
+    /// drawn.
+    pub sea_preload: SeaPreload,
     /// A load that has waited this long gets the full age bonus.
     pub age_full: Micros,
     /// The pooled ledger (D-A3): the ground's terrain and imagery, in a
@@ -382,6 +410,7 @@ impl BudgetConfig {
             },
             origin: OriginBackoff::DEFAULT,
             sea_yield: SeaYield::DEFAULT,
+            sea_preload: SeaPreload::DEFAULT,
             age_full: Micros::from_secs(2),
             pool,
             reserved: PerClass::splat(Bytes::ZERO),
@@ -426,6 +455,7 @@ impl BudgetConfig {
             failure: FailurePolicy::EndSession,
             origin: OriginBackoff::DEFAULT,
             sea_yield: SeaYield::DEFAULT,
+            sea_preload: SeaPreload::DEFAULT,
             age_full: Micros::from_secs(2),
             pool: Pool::NONE,
             reserved: PerClass::splat(Bytes::ZERO),

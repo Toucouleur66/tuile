@@ -55,8 +55,8 @@ pub mod waits;
 
 pub use blocked::{Blocked, BLOCKED, BLOCKED_LABELS, REASONS as BLOCKED_REASONS};
 pub use config::{
-    BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation, SeaShare,
-    SeaYield,
+    BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation, SeaPreload,
+    SeaShare, SeaYield,
 };
 pub use deadline::{swap_unit, EncodeBucket, FrameDeadline};
 pub use decisions::{

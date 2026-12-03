@@ -453,19 +453,46 @@ mod wants {
         assert_eq!(seas_started(&back), [sea]);
     }
 
-    /// **A candidate's sea is a preload**: a tile a pose ahead lists, with
-    /// water, wants the sea of its base drape once that drape and its mesh
-    /// are drawable, at the candidate's urgency, not the present need's.
-    #[test]
-    fn a_candidates_sea_is_wanted_at_its_urgency() {
+    /// A watery view whose camera is headed to a watery tile, a pose
+    /// ahead, the candidates' seas as `preload` says: the tile shown, the
+    /// tile ahead, the rig after 30 steps.
+    fn headed_to_sea(preload: tuile_budget::SeaPreload) -> (TileId, TileId, Rig) {
         let shown = t(3, 1, 1);
         let ahead = t(3, 2, 1);
         let mut need = watery(&[shown], None);
         let mut cand = layered(ahead, 3, &[0, 1]);
         cand.water = Some(Water::Open);
         need.candidates.push((ahead, posed(cand)));
-        let mut r = Rig::interactive();
+        let mut c = Rig::interactive_config();
+        c.sea_preload = preload;
+        let mut r = Rig::new(c);
         run(&mut r, &need, 30);
+        (shown, ahead, r)
+    }
+
+    /// **A candidate's sea is not preloaded by default**: its drape is, and
+    /// its sea waits for the tile to be drawn.
+    #[test]
+    fn a_candidates_sea_is_not_preloaded_by_default() {
+        let (_, ahead, r) = headed_to_sea(tuile_budget::SeaPreload::DEFAULT);
+        assert!(r.b.residency().drawable(ahead), "the candidate preloaded");
+        for level in 0..23 {
+            let sea = ResourceId::sea_of(dl(ahead, 0, level)).unwrap();
+            assert_eq!(r.b.want_urgency(sea), None, "level {level}");
+            assert!(r.b.resource(sea).is_none(), "level {level}");
+        }
+    }
+
+    /// **A candidate's sea is a preload when asked**: a tile a pose ahead
+    /// lists, with water, wants the sea of its base drape once that drape
+    /// and its mesh are drawable, at the candidate's urgency, not the
+    /// present need's.
+    #[test]
+    fn a_candidates_sea_is_wanted_at_its_urgency() {
+        let (shown, ahead, r) = headed_to_sea(tuile_budget::SeaPreload {
+            candidates: true,
+            ..tuile_budget::SeaPreload::DEFAULT
+        });
         assert!(r.b.residency().drawable(ahead), "the candidate preloaded");
         // The level its drape is preloaded at: the one it needs once drawn.
         let level = (0..23)

@@ -110,8 +110,19 @@ fn coastal_pressure_ramp() {
     }
     sim.pressure(Pressure::Normal);
     let back = run(&mut sim, 10.0, &|_| shore());
+    // Derived again: an order kept decoded through the strain is
+    // delivered without being ordered again.
+    let delivered = |d: &Decisions| {
+        d.deliver
+            .iter()
+            .filter(|(r, _)| matches!(r, ResourceId::Sea { .. }))
+            .count()
+    };
     assert!(
-        back.iter().map(seas_started).sum::<usize>() > 0,
+        back.iter()
+            .map(|d| seas_started(d) + delivered(d))
+            .sum::<usize>()
+            > 0,
         "derived again"
     );
     assert!(seas_worn(back.last().unwrap()) > 0, "and worn");
