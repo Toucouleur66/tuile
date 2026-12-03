@@ -1610,6 +1610,26 @@ pub fn template_namespace(template: &str) -> String {
     format!("imagery-template-{}", address_key(template))
 }
 
+/// A template's tiles are found by `{z}`, `{x}` and `{y}`: all three, and
+/// an absolute URL once they are filled in — or the sentence that says
+/// which is missing, `what` naming the template.
+pub fn check_template(what: &str, template: &str) -> Result<(), String> {
+    for name in ["{z}", "{x}", "{y}"] {
+        if !template.contains(name) {
+            return Err(format!(
+                "{what} {template:?} names no {name}: a template names {{z}}, {{x}} and {{y}}"
+            ));
+        }
+    }
+    let probe = template
+        .replace("{z}", "0")
+        .replace("{x}", "0")
+        .replace("{y}", "0");
+    url::Url::parse(probe.trim())
+        .map(|_| ())
+        .map_err(|e| format!("{what} {probe:?} is not a URL: {e}"))
+}
+
 /// The grid a template's tiles are cut on — web-mercator unless
 /// `geographic` — as deep as `max_level` says they go.
 pub fn template_tiling(geographic: bool, max_level: Option<u32>) -> TilingScheme {

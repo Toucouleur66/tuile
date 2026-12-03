@@ -111,22 +111,9 @@ pub(crate) fn absolute_url(what: &str, text: &str) -> Result<url::Url, String> {
     url::Url::parse(text.trim()).map_err(|e| format!("{what} {text:?} is not a URL: {e}"))
 }
 
-/// A template's tiles are found by `{z}`, `{x}` and `{y}`: all three, or the
-/// sentence that says which is missing.
-pub(crate) fn check_template(what: &str, template: &str) -> Result<(), String> {
-    for name in ["{z}", "{x}", "{y}"] {
-        if !template.contains(name) {
-            return Err(format!(
-                "{what} {template:?} names no {name}: a template names {{z}}, {{x}} and {{y}}"
-            ));
-        }
-    }
-    let probe = template
-        .replace("{z}", "0")
-        .replace("{x}", "0")
-        .replace("{y}", "0");
-    absolute_url(what, &probe).map(|_| ())
-}
+// A template's tiles are found by `{z}`, `{x}` and `{y}`: all three, or the
+// sentence that says which is missing.
+pub(crate) use tuile_core::raster::check_template;
 
 #[cfg(test)]
 mod tests {
