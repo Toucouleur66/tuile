@@ -523,6 +523,22 @@ pub(crate) fn landed(elapsed: f32, seconds: f32) -> f32 {
     eased((elapsed / seconds).clamp(0.0, 1.0))
 }
 
+/// The rows a tile's uniform carries for `strips`, its sides pinned as
+/// `plan` has them: `Stitch::packed`'s, padded to [`STITCH_ROWS`]. Strips
+/// with more knots than the rows hold are fitted to them
+/// (`Strips::fitted`): a pinned side gives up knots of its band first, its
+/// edge staying on its pins — the plan is never dropped for its size.
+fn band_rows(
+    strips: &tuile_core::stitch::Strips,
+    plan: &tuile_core::stitch::Stitch,
+) -> Vec<[f32; 4]> {
+    const HEADER: usize = 10;
+    let pinned = std::array::from_fn(|side| !plan.pins[side].is_empty());
+    let mut rows = strips.fitted(STITCH_ROWS - HEADER, pinned).packed(plan);
+    rows.resize(STITCH_ROWS, [0.0; 4]);
+    rows
+}
+
 /// Eased at both ends: a band sets off and arrives without a jerk.
 fn eased(m: f32) -> f32 {
     m * m * (3.0 - 2.0 * m)
@@ -561,15 +577,13 @@ impl PreparedTile {
         now: web_time::Instant,
     ) -> bool {
         use tuile_core::stitch::Strips;
-        // More knots than the uniform holds: the tile keeps its own edges,
-        // and its neighbours theirs on it to rounding.
-        let nothing = tuile_core::stitch::Stitch::default();
-        let plan = if plan.packed().len() > STITCH_ROWS {
+        // More knots than the uniform holds: the band is fitted to its rows
+        // (`band_rows`), never the plan dropped — the mesh is split and
+        // pinned as the plan says whatever its band, so the edge its
+        // neighbours are pinned to is the one drawn.
+        if plan.packed().len() > STITCH_ROWS {
             tuile_core::metrics::metrics().stitch_overflows.inc();
-            &nothing
-        } else {
-            plan
-        };
+        }
         let told = &self.stitching.told;
         if told.sides == plan.sides && told.inserts == plan.inserts && told.pins == plan.pins {
             return false;
@@ -595,20 +609,12 @@ impl PreparedTile {
             ),
             _ => Strips::of(&self.stitching.told),
         };
-        let rows = |strips: &Strips| {
-            let mut rows = strips.packed(plan);
-            (rows.len() <= STITCH_ROWS).then(|| {
-                rows.resize(STITCH_ROWS, [0.0; 4]);
-                rows
-            })
-        };
         let target = Strips::of(plan);
-        let now_rows = rows(&target).expect("a plan that fits");
+        let now_rows = band_rows(&target, plan);
         // Nothing to morph when the band is drawn as the plan has it (a side
-        // newly pinned, or let go, is where it belongs at once), when told
-        // to be there at once, or when what it shows has more knots than the
-        // uniform holds.
-        let was_rows = rows(&shown).filter(|_| driver.is_some() && shown != target);
+        // newly pinned, or let go, is where it belongs at once), or when told
+        // to be there at once.
+        let was_rows = (driver.is_some() && shown != target).then(|| band_rows(&shown, plan));
         gpu.write_buffer(&self.tile_buf, STRIPS_AT, bytemuck::cast_slice(&now_rows));
         gpu.write_buffer(
             &self.tile_buf,

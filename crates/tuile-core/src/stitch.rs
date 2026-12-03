@@ -557,6 +557,56 @@ impl Strips {
         );
         rows
     }
+
+    /// How many knots the strips have, all sides together.
+    pub fn knots(&self) -> usize {
+        self.sides.iter().map(Vec::len).sum()
+    }
+
+    /// These strips with at most `most` knots in all, for a renderer whose
+    /// rows hold no more: never the edge given up, only the band behind it.
+    ///
+    /// A knot of a side `pinned` has it only shapes the band — the side's
+    /// vertices are drawn at their pins and take no correction — so those
+    /// go first; a side not pinned is drawn by its knots, and gives up some
+    /// only when the pinned ones are spent. Within that, the knot dropped
+    /// is the one whose loss moves its side least where it stood (its
+    /// distance from the line between the knots either side of it); each
+    /// side's two ends always stay, and with them the corners. Whatever
+    /// fits is left as it is.
+    pub fn fitted(&self, most: usize, pinned: [bool; 4]) -> Strips {
+        let mut out = self.clone();
+        let floor: usize = out.sides.iter().map(|s| s.len().min(2)).sum();
+        let mut excess = out.knots().saturating_sub(most.max(floor));
+        while excess > 0 {
+            let Some((side, at)) = cheapest_knot(&out.sides, pinned) else {
+                break;
+            };
+            out.sides[side].remove(at);
+            excess -= 1;
+        }
+        out
+    }
+}
+
+/// The knot whose loss moves its side least, a pinned side's before any
+/// other's: its side and its place in it. A side's ends are never offered.
+fn cheapest_knot(sides: &[Vec<Knot>; 4], pinned: [bool; 4]) -> Option<(usize, usize)> {
+    let cost = |side: usize, at: usize| {
+        let knots = &sides[side];
+        let (a, k, b) = (knots[at - 1], knots[at], knots[at + 1]);
+        let t = (k.along - a.along) / (b.along - a.along).max(f32::MIN_POSITIVE);
+        let line = Vec3::from(a.delta).lerp(Vec3::from(b.delta), t);
+        (line - Vec3::from(k.delta)).length()
+    };
+    (0..4)
+        .flat_map(|side| (1..sides[side].len().saturating_sub(1)).map(move |at| (side, at)))
+        .min_by(|&(sa, a), &(sb, b)| {
+            (!pinned[sa], cost(sa, a))
+                .partial_cmp(&(!pinned[sb], cost(sb, b)))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then((sa, a).cmp(&(sb, b)))
+        })
 }
 
 /// Places on the grid are compared at this level.
@@ -1406,6 +1456,67 @@ mod tests {
             ..Stitch::default()
         };
         assert_eq!(Strips::of(&plan).packed(&plan), plan.packed());
+    }
+
+    /// A side of `n` knots along a parabola: no knot on the line between
+    /// its neighbours.
+    fn curved(n: usize, scale: f32) -> Vec<Knot> {
+        (0..n)
+            .map(|i| {
+                let along = i as f32 / (n - 1) as f32;
+                Knot {
+                    along,
+                    delta: [0.0, 0.0, scale * along * (1.0 - along)],
+                }
+            })
+            .collect()
+    }
+
+    /// **Strips with more knots than a renderer's rows are fitted to them,
+    /// the band and never the edge.** A pinned side gives up its knots
+    /// first, every side keeps its two ends, strips that fit are left as
+    /// they are, and the same strips fit the same way.
+    #[test]
+    fn strips_fit_a_renderers_rows_from_their_pinned_sides_first() {
+        let strips = Strips {
+            sides: [
+                curved(129, 8.0),
+                curved(5, 1.0),
+                curved(129, 3.0),
+                Vec::new(),
+            ],
+            corners: [[0.0; 3]; 4],
+        };
+        assert_eq!(strips.fitted(400, [true; 4]), strips);
+        let pinned = [true, false, true, false];
+        let fitted = strips.fitted(200, pinned);
+        assert_eq!(fitted.knots(), 200);
+        assert_eq!(
+            fitted.sides[1], strips.sides[1],
+            "an unpinned side was cut first"
+        );
+        assert!(fitted.sides[3].is_empty());
+        for side in [0, 2] {
+            let (was, now) = (&strips.sides[side], &fitted.sides[side]);
+            assert_eq!(now.first(), was.first());
+            assert_eq!(now.last(), was.last());
+        }
+        assert_eq!(fitted.corners, strips.corners);
+        assert_eq!(strips.fitted(200, pinned), fitted);
+        // With every pinned knot spent, the others go, ends kept.
+        let tight = strips.fitted(7, pinned);
+        assert_eq!(tight.knots(), 7);
+        assert_eq!(tight.sides[0].len() + tight.sides[2].len(), 4);
+        assert_eq!(tight.sides[1].len(), 3);
+        // The band moves no vertex much from where the whole strips put it.
+        for i in 0..=64 {
+            let uv = [0.1, i as f32 / 64.0];
+            let (whole, fit) = (strips.offset(uv, BAND), fitted.offset(uv, BAND));
+            assert!(
+                (whole - fit).length() < 0.05,
+                "{whole} against {fit} at {uv:?}"
+            );
+        }
     }
     use crate::content::MaterialDesc;
     use crate::geo::{geodetic_to_ecef, Geodetic};

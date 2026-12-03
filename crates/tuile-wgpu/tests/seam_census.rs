@@ -1,0 +1,634 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! **A census of the ground a glide over relief does not have.**
+//!
+//! The real chain, end to end, as an interactive host runs it: a relief
+//! served as quantized-mesh terrain ([`HeightfieldSource`]), the globe's own
+//! loader (`tuile_planetary::globe`) with every load withheld a few frames
+//! of its own — tiles land late and out of order, ancestors stand in — the
+//! geometry server's traversal and budget in process, the pump's uploads,
+//! stitches and resolution, and the tile renderer. The camera glides over
+//! the relief towards a summit.
+//!
+//! What is counted is on the picture, never on a list of what was selected:
+//! each frame is drawn in the geometry view over a clear colour no ground
+//! has, and a pixel of that colour under the horizon is ground the picture
+//! does not have. One line is printed a frame as it goes. Then the last
+//! pose is drawn again with no stitching at all, the control: the fixture
+//! has to open seams for the census to see any.
+//!
+//! Small on purpose: [`FRAMES`] frames at [`WIDTH`] × [`HEIGHT`], a few
+//! minutes under a software renderer.
+//!
+//! A machine without a usable adapter skips, with a printed reason.
+
+mod support;
+
+use std::sync::Arc;
+
+use glam::{DVec2, DVec3, Vec3};
+
+use support::{gpu, poll, Server};
+use tuile_core::budget::{BudgetConfig, Bytes, Micros, Role};
+use tuile_core::fetch::Fetched;
+use tuile_core::geo::{geodetic_to_ecef, Geodetic};
+use tuile_core::raster::{ImageryCoord, ImageryProvider, RasterError, TilingScheme};
+use tuile_core::runtime::in_process_with;
+use tuile_core::source::TileId;
+use tuile_core::traversal::{Config, ViewState};
+use tuile_terrain::{
+    GeoRect, HeightfieldSource, Heights, Outside, TerrainSource, TerrainSourceError, TileCoord,
+};
+use tuile_wgpu::{
+    ContentPump, DepthDirection, GpuContext, TargetLayout, TileRenderer, ViewUniform, DEPTH_FORMAT,
+    TEXTURE_FORMAT,
+};
+
+/// The picture counted.
+const WIDTH: u32 = 256;
+const HEIGHT: u32 = 128;
+/// The screen the traversal refines for: a phone's, in pixels.
+const SCREEN: (f64, f64) = (2622.0, 1206.0);
+/// The vertical field of view, degrees.
+const FOVY_DEG: f64 = 45.0;
+/// The geometry view: a flat lit surface; black is nothing drawn.
+const DIAGNOSTIC_GEOMETRY: f32 = 3.0;
+/// The frames of the glide, each drawn and counted; then as many again of
+/// the control, at most.
+const FRAMES: u32 = 48;
+const CONTROL_FRAMES: u32 = 12;
+/// The census's own bound: past it, it fails rather than run on.
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(8 * 60);
+/// The host's rate, frames a second.
+const HZ: u32 = 30;
+/// The most frames a load is withheld: half a second.
+const HOLD: u64 = 15;
+
+/// The highest summit, degrees.
+const SUMMIT: (f64, f64) = (6.865, 45.833);
+/// How far the relief reaches from it, degrees: it fades to the ellipsoid
+/// over the outer half.
+const REACH: f64 = 6.0;
+
+/// An alpine massif: a summit 4.7 km up, ridges a couple of kilometres
+/// apart and half a kilometre high, and smaller ones on them.
+struct Alps;
+
+impl Heights for Alps {
+    fn height(&self, lon: f64, lat: f64) -> f64 {
+        let (dl, dp) = (lon - SUMMIT.0, lat - SUMMIT.1);
+        let fade = |d: f64| {
+            let t = ((REACH - d.abs()) / (REACH / 2.0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let (e, n) = (dl * 77_600.0, dp * 111_150.0);
+        let massif = 3_400.0 * (-(e * e + n * n) / (2.0 * 7_000.0 * 7_000.0)).exp();
+        let ridges = 450.0 * (e / 1_100.0).sin() * (n / 1_500.0).cos()
+            + 160.0 * (e / 260.0 + 1.0).sin() * (n / 330.0).sin();
+        (1_300.0 + massif + ridges) * fade(dl) * fade(dp)
+    }
+
+    fn footprint(&self) -> GeoRect {
+        GeoRect::from_degrees(
+            SUMMIT.0 - REACH,
+            SUMMIT.1 - REACH,
+            SUMMIT.0 + REACH,
+            SUMMIT.1 + REACH,
+        )
+    }
+}
+
+/// The relief as a terrain source serves it.
+struct Relief(HeightfieldSource<Alps>);
+
+#[async_trait::async_trait]
+impl TerrainSource for Relief {
+    async fn fetch_tile(&self, coord: TileCoord) -> Result<Fetched<Vec<u8>>, TerrainSourceError> {
+        self.0.tile(coord).map(Fetched::undated)
+    }
+}
+
+/// A 4 × 4 PNG of one colour, for every imagery tile.
+struct OnePicture;
+
+const PICTURE: [u8; 73] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4, 8, 2, 0,
+    0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73, 68, 65, 84, 120, 156, 99, 168, 104, 202, 131, 35, 6,
+    226, 56, 0, 73, 242, 22, 129, 231, 235, 56, 46, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+#[async_trait::async_trait]
+impl ImageryProvider for OnePicture {
+    fn tiling_scheme(&self) -> TilingScheme {
+        TilingScheme::web_mercator()
+    }
+
+    async fn fetch_tile_bytes(
+        &self,
+        _coord: ImageryCoord,
+    ) -> Result<Fetched<bytes::Bytes>, RasterError> {
+        Ok(Fetched::undated(bytes::Bytes::from_static(&PICTURE)))
+    }
+}
+
+/// The frames a session has drawn, which a withheld load waits on.
+#[derive(Default)]
+struct FrameClock {
+    frame: std::sync::atomic::AtomicU64,
+    waiting: std::sync::Mutex<Vec<std::task::Waker>>,
+}
+
+impl FrameClock {
+    fn tick(&self) {
+        self.frame.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        for w in self.waiting.lock().expect("wakers").drain(..) {
+            w.wake();
+        }
+    }
+
+    fn now(&self) -> u64 {
+        self.frame.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Resolves once the clock has reached frame `until`.
+    async fn until(&self, until: u64) {
+        std::future::poll_fn(|cx| {
+            if self.now() >= until {
+                return std::task::Poll::Ready(());
+            }
+            self.waiting
+                .lock()
+                .expect("wakers")
+                .push(cx.waker().clone());
+            std::task::Poll::Pending
+        })
+        .await;
+    }
+}
+
+/// How many frames resource `key` is withheld: anything from none to
+/// `hold`, by a hash of the key, so that tiles asked for together arrive in
+/// every order.
+fn withheld(key: u64, salt: u64, hold: u64) -> u64 {
+    let mut z = key ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) % (hold + 1)
+}
+
+/// The globe's loader, each mesh and drape withheld for frames of its own.
+struct Late {
+    inner: Arc<dyn tuile_core::source::TileLoader>,
+    clock: Arc<FrameClock>,
+    hold: u64,
+}
+
+#[async_trait::async_trait]
+impl tuile_core::source::TileLoader for Late {
+    async fn load(
+        &self,
+        id: TileId,
+    ) -> Result<tuile_core::source::Loaded, tuile_core::source::LoadError> {
+        let until = self.clock.now() + withheld(id.0, 1, self.hold);
+        self.clock.until(until).await;
+        self.inner.load(id).await
+    }
+
+    fn drapes(&self, id: TileId) -> Option<tuile_core::source::DrapeReach> {
+        self.inner.drapes(id)
+    }
+
+    async fn load_drape(
+        &self,
+        id: TileId,
+        layer: tuile_core::budget::LayerId,
+        level: u32,
+    ) -> Result<tuile_core::content::DrapeContent, tuile_core::source::LoadError> {
+        let key = id.0 ^ (u64::from(level) << 56);
+        let until = self.clock.now() + withheld(key, 2, self.hold);
+        self.clock.until(until).await;
+        self.inner.load_drape(id, layer, level).await
+    }
+
+    fn holds(&self, r: tuile_core::budget::ResourceId) -> tuile_core::budget::Presence {
+        self.inner.holds(r)
+    }
+
+    fn store_events(&self) -> u64 {
+        self.inner.store_events()
+    }
+
+    fn store_changes(
+        &self,
+        since: u64,
+        asked: &[(tuile_core::budget::ResourceId, tuile_core::budget::Presence)],
+        touched: &mut Vec<tuile_core::budget::ResourceId>,
+    ) -> u64 {
+        self.inner.store_changes(since, asked, touched)
+    }
+
+    fn stored(&self, out: &mut tuile_core::budget::DiskTiers) -> bool {
+        self.inner.stored(out)
+    }
+
+    async fn warm_up(&self, through_level: u32) {
+        self.inner.warm_up(through_level).await;
+    }
+
+    fn epoch(&self) -> u64 {
+        self.inner.epoch()
+    }
+}
+
+/// Where the camera is and where it looks.
+#[derive(Clone, Copy, Debug)]
+struct Pose {
+    lon: f64,
+    lat: f64,
+    height: f64,
+    heading: f64,
+    pitch: f64,
+}
+
+/// The glide the phone was filmed on, towards the summit — flown here in
+/// [`FRAMES`] frames, ten times its speed: tiles asked for faster than
+/// they come.
+const FROM: Pose = Pose {
+    lon: 6.86,
+    lat: 46.13,
+    height: 7_500.0,
+    heading: 180.0,
+    pitch: -15.0,
+};
+const TO: Pose = Pose {
+    lon: 6.865,
+    lat: 45.935,
+    height: 5_500.0,
+    heading: 180.0,
+    pitch: -22.0,
+};
+
+fn along(t: f64) -> Pose {
+    let mix = |a: f64, b: f64| a + (b - a) * t;
+    Pose {
+        lon: mix(FROM.lon, TO.lon),
+        lat: mix(FROM.lat, TO.lat),
+        height: mix(FROM.height, TO.height),
+        heading: mix(FROM.heading, TO.heading),
+        pitch: mix(FROM.pitch, TO.pitch),
+    }
+}
+
+/// The eye, the direction it looks, and the camera's up.
+struct Camera {
+    eye: DVec3,
+    forward: DVec3,
+    up: DVec3,
+    right: DVec3,
+    /// The local vertical at the eye.
+    zenith: DVec3,
+    height: f64,
+}
+
+fn camera(pose: Pose) -> Camera {
+    let (lon, lat) = (pose.lon.to_radians(), pose.lat.to_radians());
+    let eye = geodetic_to_ecef(Geodetic {
+        lon,
+        lat,
+        height: pose.height,
+    });
+    let zenith = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let east = DVec3::new(-lon.sin(), lon.cos(), 0.0);
+    let north = zenith.cross(east);
+    let (h, p) = (pose.heading.to_radians(), pose.pitch.to_radians());
+    let level = north * h.cos() + east * h.sin();
+    let forward = (level * p.cos() + zenith * p.sin()).normalize();
+    let right = forward.cross(zenith).normalize();
+    let up = right.cross(forward).normalize();
+    Camera {
+        eye,
+        forward,
+        up,
+        right,
+        zenith,
+        height: pose.height,
+    }
+}
+
+fn view_of(cam: &Camera) -> ViewState {
+    ViewState::perspective(
+        cam.eye,
+        cam.forward,
+        cam.up,
+        DVec2::new(SCREEN.0, SCREEN.1),
+        FOVY_DEG.to_radians(),
+    )
+}
+
+/// A session over the relief: the server and the pump that draws for it.
+struct Session {
+    server: Server,
+    stream: tuile_core::protocol::InProcessStream,
+    pump: ContentPump,
+    clock: Arc<FrameClock>,
+}
+
+fn session() -> Session {
+    let mut source = HeightfieldSource::new(Alps, 16);
+    source.outside = Outside::Ellipsoid;
+    let layer = source.layer();
+    let (tree, loader, _) = tuile_planetary::globe(
+        Relief(source),
+        OnePicture,
+        layer,
+        tuile_planetary::GlobeOptions::default(),
+    );
+    let clock = Arc::new(FrameClock::default());
+    let loader: Arc<dyn tuile_core::source::TileLoader> = Arc::new(Late {
+        inner: loader,
+        clock: Arc::clone(&clock),
+        hold: HOLD,
+    });
+    let (stream, server) = in_process_with(
+        tree,
+        loader,
+        Config::interactive_globe(),
+        BudgetConfig::interactive(Bytes::mib(1024)),
+    )
+    .expect("a valid budget");
+    Session {
+        server: Box::pin(server.run()),
+        stream,
+        pump: ContentPump::new(camera(FROM).eye),
+        clock,
+    }
+}
+
+/// One frame of the host's loop, without its picture.
+fn step(s: &mut Session, gpu: &GpuContext, cam: &Camera, at: Micros) {
+    s.clock.tick();
+    poll(&mut s.server);
+    s.pump.set_time(at);
+    let deadline = s.pump.deadline(60);
+    s.pump
+        .advance(&mut s.stream, gpu, &[view_of(cam)], cam.eye, deadline);
+    poll(&mut s.server);
+}
+
+/// The renderer the census draws with: the viewer's pipelines, one sample a
+/// pixel.
+fn renderer(gpu: &GpuContext) -> TileRenderer {
+    TileRenderer::for_layout(
+        gpu,
+        TargetLayout {
+            colour: TEXTURE_FORMAT,
+            depth: DEPTH_FORMAT,
+            samples: 1,
+            direction: DepthDirection::Forward,
+        },
+    )
+}
+
+/// One frame drawn as the viewer draws it — the tiles that own their ground,
+/// then the ancestors standing in — with nothing behind them, in the
+/// geometry view: `WIDTH × HEIGHT` RGBA8, row by row.
+fn picture(
+    gpu: &GpuContext,
+    renderer: &TileRenderer,
+    pump: &mut ContentPump,
+    cam: &Camera,
+) -> Vec<u8> {
+    let make = |label, format, usage| {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let target = make(
+        "census target",
+        TEXTURE_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let depth = make(
+        "census depth",
+        DEPTH_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+
+    pump.rebase(&gpu.queue, cam.eye);
+    let view_m =
+        glam::camera::rh::view::look_to_mat4(Vec3::ZERO, cam.forward.as_vec3(), cam.up.as_vec3());
+    let proj = glam::camera::rh::proj::directx::perspective(
+        (FOVY_DEG as f32).to_radians(),
+        WIDTH as f32 / HEIGHT as f32,
+        20.0,
+        40_000_000.0,
+    );
+    renderer.set_view(
+        &gpu.queue,
+        &ViewUniform {
+            view_proj: (proj * view_m).to_cols_array(),
+            params: [1.0, DIAGNOSTIC_GEOMETRY, 0.0, 0.0],
+            ..Default::default()
+        },
+    );
+    let (drawn, _) = pump.resolve(gpu);
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("census pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        renderer.render(&mut pass, drawn.exact.into_iter(), false);
+        renderer.render_fallback(&mut pass, drawn.fallback.into_iter());
+    }
+    let row_bytes = WIDTH * 4;
+    let padded = row_bytes.div_ceil(256) * 256;
+    let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("census readback"),
+        size: u64::from(padded * HEIGHT),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &target,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(HEIGHT),
+            },
+        },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let slice = readback.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let mapped = slice.get_mapped_range().expect("map range").to_vec();
+    readback.unmap();
+    mapped
+        .chunks(padded as usize)
+        .flat_map(|row| row[..row_bytes as usize].to_vec())
+        .collect()
+}
+
+/// The direction of pixel `(col, row)`'s ray.
+fn ray(cam: &Camera, col: u32, row: u32) -> DVec3 {
+    let tan = (FOVY_DEG.to_radians() / 2.0).tan();
+    let aspect = f64::from(WIDTH) / f64::from(HEIGHT);
+    let x = ((f64::from(col) + 0.5) / f64::from(WIDTH) * 2.0 - 1.0) * tan * aspect;
+    let y = (1.0 - (f64::from(row) + 0.5) / f64::from(HEIGHT) * 2.0) * tan;
+    (cam.forward + cam.right * x + cam.up * y).normalize()
+}
+
+/// Whether a ray is under the horizon by a margin: it meets the ground
+/// within the reach of the relief's tiles.
+fn under_the_horizon(cam: &Camera, dir: DVec3) -> bool {
+    let radius = 6_371_000.0f64;
+    let dip = (radius / (radius + cam.height)).acos();
+    dir.dot(cam.zenith) < -(dip + 1.0f64.to_radians()).sin()
+}
+
+/// The pixels of `pixels` under the horizon that no ground covers.
+fn open_pixels(pixels: &[u8], cam: &Camera) -> u64 {
+    let mut open = 0;
+    for row in 0..HEIGHT {
+        for col in 0..WIDTH {
+            let i = ((row * WIDTH + col) * 4) as usize;
+            let bare = pixels[i] < 8 && pixels[i + 1] < 8 && pixels[i + 2] < 8;
+            if bare && under_the_horizon(cam, ray(cam, col, row)) {
+                open += 1;
+            }
+        }
+    }
+    open
+}
+
+/// One frame drawn and counted, its line printed: frame, open pixels, the
+/// tiles drawn as themselves and standing in, the bands part-way through a
+/// morph, and the plans fitted to a tile's rows this frame.
+fn frame(
+    gpu: &GpuContext,
+    renderer: &TileRenderer,
+    s: &mut Session,
+    k: u32,
+    cam: &Camera,
+    label: &str,
+    elapsed: &std::cell::Cell<std::time::Duration>,
+) -> u64 {
+    let overflows = || tuile_core::metrics::metrics().stitch_overflows.get();
+    let started = std::time::Instant::now();
+    let before = overflows();
+    step(
+        s,
+        gpu,
+        cam,
+        Micros(u64::from(k) * 1_000_000 / u64::from(HZ)),
+    );
+    let pixels = picture(gpu, renderer, &mut s.pump, cam);
+    let open = open_pixels(&pixels, cam);
+    let pump = &s.pump;
+    let items: Vec<_> = pump
+        .draw_set()
+        .items
+        .iter()
+        .filter(|i| pump.drawn_tiles().contains(&i.mesh.tile()))
+        .collect();
+    let drawn = |role: Role| items.iter().filter(|i| i.role == role).count();
+    let sliding = items
+        .iter()
+        .filter(|i| pump.band_morph(i.mesh.tile()).is_some_and(|m| m < 1.0))
+        .count();
+    println!(
+        "census {label} frame {k:3}: open {open:6} px, exact+held {:4}, stand-ins {:3}, sliding {sliding:3}, overflowed {}",
+        drawn(Role::Exact) + drawn(Role::Held),
+        drawn(Role::Fallback),
+        overflows() - before,
+    );
+    elapsed.set(elapsed.get() + started.elapsed());
+    assert!(
+        elapsed.get() < LIMIT,
+        "the census ran past {LIMIT:?} at frame {k}"
+    );
+    open
+}
+
+/// **The census.** No frame of the glide has an open pixel under the
+/// horizon, tiles landing late and out of order; and the control — the
+/// last pose drawn with no stitching — has some.
+#[test]
+#[ignore = "slow: gpu: a census of a glide over relief, minutes under lavapipe"]
+fn census_of_a_glide_over_relief() {
+    let Some(gpu) = gpu() else { return };
+    let renderer = renderer(&gpu);
+    let mut s = session();
+    let elapsed = std::cell::Cell::new(std::time::Duration::ZERO);
+    let mut open = Vec::new();
+    for k in 0..FRAMES {
+        let cam = camera(along(f64::from(k) / f64::from(FRAMES - 1)));
+        let n = frame(&gpu, &renderer, &mut s, k, &cam, "stitched", &elapsed);
+        if n > 0 {
+            open.push((k, n));
+        }
+    }
+    s.pump.set_stitching(None);
+    let last = camera(TO);
+    let control: u64 = (FRAMES..FRAMES + CONTROL_FRAMES)
+        .map(|k| frame(&gpu, &renderer, &mut s, k, &last, "unstitched", &elapsed))
+        .sum();
+    assert!(control > 0, "the fixture opens no seam unstitched");
+    assert!(
+        open.is_empty(),
+        "frames with ground open (frame, pixels): {open:?}"
+    );
+}
