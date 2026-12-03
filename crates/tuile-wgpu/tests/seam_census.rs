@@ -170,11 +170,24 @@ fn withheld(key: u64, salt: u64, hold: u64) -> u64 {
     (z ^ (z >> 31)) % (hold + 1)
 }
 
-/// The globe's loader, each mesh and drape withheld for frames of its own.
+/// The globe's loader, each mesh and drape withheld for frames of its own,
+/// and one load in `fail` (none at 0) failing the first time it is asked.
 struct Late {
     inner: Arc<dyn tuile_core::source::TileLoader>,
     clock: Arc<FrameClock>,
     hold: u64,
+    fail: u64,
+    failed: std::sync::Mutex<std::collections::HashSet<u64>>,
+}
+
+impl Late {
+    /// Whether the load of `key` fails this time: the first time only, for
+    /// one key in `fail`.
+    fn fails(&self, key: u64) -> bool {
+        self.fail > 0
+            && withheld(key, 3, self.fail - 1) == 0
+            && self.failed.lock().expect("failed").insert(key)
+    }
 }
 
 #[async_trait::async_trait]
@@ -185,6 +198,9 @@ impl tuile_core::source::TileLoader for Late {
     ) -> Result<tuile_core::source::Loaded, tuile_core::source::LoadError> {
         let until = self.clock.now() + withheld(id.0, 1, self.hold);
         self.clock.until(until).await;
+        if self.fails(id.0) {
+            return Err(tuile_core::source::LoadError::Failed("withheld".into()));
+        }
         self.inner.load(id).await
     }
 
@@ -201,6 +217,9 @@ impl tuile_core::source::TileLoader for Late {
         let key = id.0 ^ (u64::from(level) << 56);
         let until = self.clock.now() + withheld(key, 2, self.hold);
         self.clock.until(until).await;
+        if self.fails(key) {
+            return Err(tuile_core::source::LoadError::Failed("withheld".into()));
+        }
         self.inner.load_drape(id, layer, level).await
     }
 
@@ -322,13 +341,24 @@ fn view_of(cam: &Camera) -> ViewState {
 /// A session over the relief: the server and the pump that draws for it.
 struct Session {
     server: Server,
-    stream: tuile_core::runtime::InProcessStream,
+    stream: tuile_core::protocol::InProcessStream,
     pump: ContentPump,
     clock: Arc<FrameClock>,
 }
 
-/// A session whose loads are each withheld up to `hold` frames.
-fn session(hold: u64) -> Session {
+/// How a session's loads come.
+#[derive(Clone, Copy)]
+struct Loads {
+    /// Each withheld up to this many frames.
+    hold: u64,
+    /// One in this many failing the first time (none at 0).
+    fail: u64,
+    /// The GPU budget, MiB: small enough, it evicts and loads again.
+    gpu_mib: u64,
+}
+
+/// A session whose loads come as `loads` says.
+fn session(loads: Loads) -> Session {
     let mut source = HeightfieldSource::new(Alps, 16);
     source.outside = Outside::Ellipsoid;
     let layer = source.layer();
@@ -342,13 +372,15 @@ fn session(hold: u64) -> Session {
     let loader: Arc<dyn tuile_core::source::TileLoader> = Arc::new(Late {
         inner: loader,
         clock: Arc::clone(&clock),
-        hold,
+        hold: loads.hold,
+        fail: loads.fail,
+        failed: Default::default(),
     });
     let (stream, server) = in_process_with(
         tree,
         loader,
         Config::interactive_globe(),
-        BudgetConfig::interactive(Bytes::mib(1024)),
+        BudgetConfig::interactive(Bytes::mib(loads.gpu_mib)),
     )
     .expect("a valid budget");
     let mut pump = ContentPump::new(camera(FROM).eye);
@@ -533,9 +565,9 @@ fn meets(cam: &Camera, dir: DVec3) -> Option<(f64, f64)> {
         let g = ecef_to_geodetic(cam.eye + dir * t);
         g.height - Alps.height(g.lon.to_degrees(), g.lat.to_degrees())
     };
-    let (mut low, mut t) = (0.0, 0.0);
+    let (mut low, mut t) = (0.0f64, 0.0f64);
     while t < 400_000.0 {
-        let next = t + (t * 0.002).max(10.0);
+        let next: f64 = t + (t * 0.002f64).max(10.0);
         if above(next) < 0.0 {
             low = t;
             t = next;
@@ -562,7 +594,6 @@ fn meets(cam: &Camera, dir: DVec3) -> Option<(f64, f64)> {
 /// A tile drawn this frame.
 #[derive(Clone, Copy, Debug)]
 struct Drawn {
-    tile: TileId,
     level: u32,
     role: Role,
     rect: GeoRect,
@@ -630,7 +661,6 @@ fn drawn_now(pump: &ContentPump) -> Vec<Drawn> {
             let tile = i.mesh.tile();
             let (z, x, y) = tile.terrain_coord();
             Drawn {
-                tile,
                 level: z,
                 role: i.role,
                 rect: scheme.tile_rect(TileCoord::new(z, x, y)),
@@ -719,7 +749,7 @@ struct Census {
     overflow_tiles: usize,
 }
 
-fn glide(gpu: &GpuContext, s: &mut Session, every: u32, label: &str) -> Census {
+fn glide(gpu: &GpuContext, s: &mut Session, every: u32, back: bool, label: &str) -> Census {
     let frames = (SECONDS * f64::from(HZ)) as u32;
     let mut census = Census {
         frames: Vec::new(),
@@ -729,7 +759,7 @@ fn glide(gpu: &GpuContext, s: &mut Session, every: u32, label: &str) -> Census {
     let overflows_before = tuile_core::metrics::metrics().stitch_overflows.get();
     for k in 0..=frames {
         let t = f64::from(k) / f64::from(frames);
-        let cam = camera(along(t));
+        let cam = camera(along(if back { 1.0 - t } else { t }));
         step(
             s,
             gpu,
@@ -788,43 +818,92 @@ fn glide(gpu: &GpuContext, s: &mut Session, every: u32, label: &str) -> Census {
     census
 }
 
-/// **The census.** Prints, per picture of the glide, how many pixels under
-/// the horizon are open, and by kind: first visit, again over held tiles,
-/// and again with no stitching at all (the control: the fixture opens the
-/// seams a stitch has to close).
+/// **The census.** Every picture of the glide, under every way tiles can
+/// come — as they load, held, late and out of order, failing once, evicted
+/// and loaded again on the way back — has no open pixel under the horizon;
+/// and the control, the same glide with no stitching at all, has some (the
+/// fixture opens the seams a stitch has to close). Prints, per picture, how
+/// many pixels are open and by kind.
 #[test]
 #[ignore = "slow: gpu: a census of a glide over relief, minutes under lavapipe"]
 fn census_of_a_glide_over_relief() {
     let Some(gpu) = gpu() else { return };
-    // One picture in six: five a second of the glide.
-    let every = 6;
+    // One picture in `TUILE_CENSUS_EVERY` frames (two by default).
+    let every = std::env::var("TUILE_CENSUS_EVERY")
+        .ok()
+        .and_then(|e| e.parse().ok())
+        .unwrap_or(2);
     let total = |c: &Census| c.frames.iter().map(|f| f.1).sum::<u64>();
-    let mut s = session(0);
-    let first = glide(&gpu, &mut s, every, "first visit, loads as they come");
-    let again = glide(&gpu, &mut s, every, "again, tiles held");
+    let at_once = Loads {
+        hold: 0,
+        fail: 0,
+        gpu_mib: 1024,
+    };
+    let mut s = session(at_once);
+    let first = glide(
+        &gpu,
+        &mut s,
+        every,
+        false,
+        "first visit, loads as they come",
+    );
+    let again = glide(&gpu, &mut s, every, false, "again, tiles held");
     s.pump.set_stitching(None);
-    let bare = glide(&gpu, &mut s, every, "again, unstitched (control)");
+    let bare = glide(&gpu, &mut s, every, false, "again, unstitched (control)");
     // Every load withheld up to half a second, each its own: tiles asked
     // for together land in every order, ancestors standing in meanwhile.
-    let mut late = session(u64::from(HZ) / 2);
-    let delayed = glide(
+    let mut late = session(Loads {
+        hold: u64::from(HZ) / 2,
+        ..at_once
+    });
+    let delayed = glide(&gpu, &mut late, every, false, "loads withheld 0-15 frames");
+    // One load in five failing the first time, late as well.
+    let mut failing = session(Loads {
+        hold: u64::from(HZ) / 2,
+        fail: 5,
+        ..at_once
+    });
+    let failed = glide(
         &gpu,
-        &mut late,
+        &mut failing,
         every,
-        "first visit, loads withheld 0-15 frames",
+        false,
+        "one load in five failing once",
     );
+    // A budget that cannot hold the way there: evicted on the way, loaded
+    // again on the way back.
+    let mut small = session(Loads {
+        hold: u64::from(HZ) / 4,
+        fail: 0,
+        gpu_mib: 48,
+    });
+    let there = glide(&gpu, &mut small, every, false, "small budget, there");
+    let back = glide(&gpu, &mut small, every, true, "small budget, back");
     let summary = [
         ("first visit", &first),
         ("again", &again),
-        ("unstitched", &bare),
         ("withheld", &delayed),
+        ("failing", &failed),
+        ("small budget there", &there),
+        ("small budget back", &back),
     ];
-    for (name, c) in summary {
+    let mut open = Vec::new();
+    for (name, c) in summary.iter().chain([("unstitched", &bare)].iter()) {
         println!(
             "== total {name}: {} px; most tiles overflowing in one picture: {}",
             total(c),
             c.overflow_tiles
         );
     }
+    for (name, c) in summary {
+        if total(c) > 0 {
+            open.push(format!(
+                "{name}: {} px over {} pictures",
+                total(c),
+                c.frames.iter().filter(|f| f.1 > 0).count()
+            ));
+        }
+    }
     assert!(total(&bare) > 0, "the fixture opens no seam unstitched");
+    assert!(open.is_empty(), "ground open under the horizon: {open:#?}");
 }
