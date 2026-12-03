@@ -66,7 +66,8 @@ pub struct CommonArgs {
     /// Extra arguments for Blender itself, before `-P`.
     #[arg(long, default_value = "", allow_hyphen_values = true)]
     pub blender_args: String,
-    /// Extra environment for the job, `K=V`, repeatable.
+    /// Extra environment for the execution, `K=V`, repeatable: an override
+    /// of this execution only, on every verb (the job's definition is not changed).
     #[arg(long = "env", value_name = "K=V")]
     pub env: Vec<String>,
     /// Structured determinism traces in the job's archive.

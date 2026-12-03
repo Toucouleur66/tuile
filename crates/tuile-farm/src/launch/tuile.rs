@@ -756,6 +756,18 @@ pub fn film_args(tape_key: &str, flags: &[String], receipt: &str) -> Vec<String>
     args
 }
 
+/// The film's execution on its job: one task unless `--tasks` says more, and
+/// the `--env K=V` pairs it was given, which reach the execution's own
+/// environment (the job's definition is not changed). A malformed pair is
+/// refused before anything is uploaded.
+pub fn film_launch(job: &str, common: &CommonArgs) -> Result<Launch> {
+    Ok(Launch {
+        job: job.to_string(),
+        env: common.extra_env()?,
+        tasks: common.tasks.unwrap_or(1),
+    })
+}
+
 /// Launches a film, follows it, brings it home: the run's tape, manifest and
 /// receipt under `renders/<run>/`, as every launch keeps its own.
 pub async fn film(farm: &Farm, args: &FilmArgs, common: &CommonArgs, videos: &Path) -> Result<()> {
@@ -768,11 +780,7 @@ pub async fn film(farm: &Farm, args: &FilmArgs, common: &CommonArgs, videos: &Pa
     let tape_key = format!("{prefix}/traj.mcap");
     let receipt = format!("{prefix}/receipt.json");
     let job = film_job(args.spatial);
-    let launch = Launch {
-        job: job.clone(),
-        env: Vec::new(),
-        tasks: common.tasks.unwrap_or(1),
-    };
+    let launch = film_launch(&job, common)?;
     let execution = match &common.attach {
         Some(name) if name.contains('/') => name.clone(),
         Some(name) => format!("{}/executions/{name}", farm.jobs.job_path(&job)),
@@ -785,7 +793,7 @@ pub async fn film(farm: &Farm, args: &FilmArgs, common: &CommonArgs, videos: &Pa
                     &run,
                     &git,
                     "film",
-                    &[],
+                    &launch.env,
                     serde_json::json!({"job": job, "args": produce}),
                 ),
             )
@@ -793,7 +801,13 @@ pub async fn film(farm: &Farm, args: &FilmArgs, common: &CommonArgs, videos: &Pa
             println!("job:     {job}, run {run}");
             match farm
                 .jobs
-                .run_with_args(&job, &[], Some(&produce), launch.tasks, common.dry_run)
+                .run_with_args(
+                    &job,
+                    &launch.env,
+                    Some(&produce),
+                    launch.tasks,
+                    common.dry_run,
+                )
                 .await?
             {
                 Some(name) => name,
@@ -849,5 +863,40 @@ mod film_tests {
         );
         assert_eq!(film_job(false), "tuile-film-oneoff");
         assert_eq!(film_job(true), "tuile-film-oneoff-spatial");
+    }
+
+    #[derive(clap::Parser)]
+    struct Probe {
+        #[command(flatten)]
+        common: CommonArgs,
+    }
+
+    fn common(args: &[&str]) -> CommonArgs {
+        use clap::Parser;
+        Probe::parse_from(std::iter::once("probe").chain(args.iter().copied())).common
+    }
+
+    #[test]
+    fn a_film_s_execution_carries_the_env_it_was_given() {
+        let launch = film_launch(
+            "tuile-film-oneoff",
+            &common(&[
+                "--env",
+                "RUST_LOG=debug",
+                "--env",
+                "TUILE_LOOK_EXPOSURE_EV=1.5",
+            ]),
+        )
+        .expect("launch");
+        assert_eq!(launch.job, "tuile-film-oneoff");
+        assert_eq!(
+            launch.env,
+            [
+                ("RUST_LOG".to_string(), "debug".to_string()),
+                ("TUILE_LOOK_EXPOSURE_EV".to_string(), "1.5".to_string())
+            ]
+        );
+        assert_eq!(launch.tasks, 1);
+        assert!(film_launch("tuile-film-oneoff", &common(&["--env", "broken"])).is_err());
     }
 }
