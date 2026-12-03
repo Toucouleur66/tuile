@@ -42,8 +42,8 @@ pub use prepare::{
     PreparedTile, Vertex, STITCH_ROWS,
 };
 pub use pump::{
-    ContentPump, Drawn, FrameUploads, Morphing, PumpTotals, Resolution, LANDING_MORPH_SECONDS,
-    UPLOAD_SHARE_PERMILLE,
+    ContentPump, Drawn, FrameUploads, Morphing, PumpTotals, Resolution, SeaPacing,
+    LANDING_MORPH_SECONDS, UPLOAD_SHARE_PERMILLE,
 };
 pub use readback::{MappedFrame, Readback, ReadbackRing};
 pub use renderer::{sky_wgsl, LineVertex, SeaFrame, SkyLightRead, TileRenderer, ViewUniform};

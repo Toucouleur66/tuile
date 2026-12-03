@@ -54,7 +54,10 @@ pub mod view;
 pub mod waits;
 
 pub use blocked::{Blocked, BLOCKED, BLOCKED_LABELS, REASONS as BLOCKED_REASONS};
-pub use config::{BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation};
+pub use config::{
+    BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation, SeaPreload,
+    SeaShare, SeaYield,
+};
 pub use deadline::{swap_unit, EncodeBucket, FrameDeadline};
 pub use decisions::{
     Decisions, DrapeChoice, Drapes, DrawItem, DrawSet, Role, Serves, Start, SwapGroup, Underlay,
@@ -972,7 +975,7 @@ impl Budget {
                     store_missed: c.store_missed,
                     failures: c.failures,
                     retry_at: c.retry_at,
-                    discards: c.discards,
+                    discards: c.discards.into(),
                     deliver_after: c.deliver_after,
                     urgency: a.urgency(s),
                     priority: a.priority(s).map(|p| p.key(id)),

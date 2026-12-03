@@ -34,6 +34,10 @@ pub enum ConfigError {
     /// the ceiling.
     #[error("origin backoff is incoherent")]
     OriginBackoff,
+    /// A zero first wait of the sea's yield, a first wait above its
+    /// ceiling, or more doublings than a 64-bit wait holds.
+    #[error("sea yield backoff is incoherent")]
+    SeaYield,
     /// Batch never retries: a film never ships a hole.
     #[error("a batch budget must end the session on failure")]
     BatchMustEndOnFailure,

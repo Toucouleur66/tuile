@@ -208,9 +208,10 @@ impl Budget {
     /// or puts, once that drape and its mesh are drawable — the mask the
     /// sea is derived from comes with the mesh. A sea of a drape drawn or
     /// stood in with is wanted at [`Urgency::Sea`], one of a candidate's or
-    /// an ancestor's own drape at that drape's urgency: a preload. None
-    /// while the optional classes are shed, and none under Batch, which
-    /// draws no sea yet.
+    /// an ancestor's own drape at that drape's urgency — a preload — when
+    /// the config's [`crate::SeaPreload`] asks for it. None while the
+    /// optional classes are shed, and none under Batch, which draws no sea
+    /// yet.
     fn sea_wants(
         &self,
         t: TileId,
@@ -253,7 +254,16 @@ impl Budget {
             (*r, u)
         }));
         self.walk(seas.len());
+        let preload = self.cfg.sea_preload;
         for (drape, urgency) in seas {
+            let ahead = match urgency {
+                Urgency::Candidate => preload.candidates,
+                Urgency::Ancestor => preload.ancestors,
+                _ => true,
+            };
+            if !ahead {
+                continue;
+            }
             let Some(sea) = ResourceId::sea_of(drape) else {
                 continue;
             };

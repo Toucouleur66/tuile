@@ -116,8 +116,10 @@ impl Budget {
             if let Some(c) = a.cpu(s) {
                 l.decoded = l.decoded.plus(c.cost.transfer);
             }
+            // A derivation holds one of its class's slots, as a network
+            // load does (`release_load`).
             if let Load::Loading {
-                source: Source::Network,
+                source: Source::Network | Source::Derived,
                 ..
             } = a.load(s)
             {

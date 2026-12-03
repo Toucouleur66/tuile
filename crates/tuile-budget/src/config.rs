@@ -54,6 +54,71 @@ impl OriginBackoff {
     }
 }
 
+/// How long an optional resource ([`Class::is_optional`]: the procedural
+/// sea) waits before it is delivered again once another's room took it —
+/// a class the scene needs, or another of its own class. Given back at
+/// once, the room was filled again the next step and taken again by the
+/// next delivery: during a fast move, a sea was derived over and over.
+/// Only the resource taken waits; the others are delivered as soon as they
+/// fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SeaYield {
+    /// The wait, in budget time, the first time its room is taken.
+    pub first: Micros,
+    /// The ceiling of the doubling.
+    pub max: Micros,
+    /// The most times the wait doubles from `first`, whatever `max`: each
+    /// time the room is taken again, twice as long as the time before.
+    pub max_doublings: u32,
+}
+
+impl SeaYield {
+    /// 1 s the first time, doubling to 16 s; eight doublings at most.
+    pub const DEFAULT: Self = SeaYield {
+        first: Micros::from_secs(1),
+        max: Micros::from_secs(16),
+        max_doublings: 8,
+    };
+
+    /// Whether the numbers can run: a first wait, no more than the
+    /// ceiling, and fewer doublings than a 64-bit wait holds.
+    pub fn is_valid(&self) -> bool {
+        self.first > Micros::ZERO && self.first <= self.max && self.max_doublings < u64::BITS
+    }
+
+    /// The wait after the room was taken `yields` times before: `first`,
+    /// doubled once per earlier time up to `max_doublings`, held to `max`.
+    pub fn wait(&self, yields: u32) -> Micros {
+        let doublings = yields.min(self.max_doublings);
+        Micros(self.first.0.saturating_mul(1 << doublings)).min(self.max)
+    }
+}
+
+/// Which preloads order a sea ahead of its tile being drawn. A sea of a
+/// drape drawn or stood in with is always wanted ([`Urgency::Sea`]); these
+/// say whether the sea of a drape preloaded for a tile not yet drawn is
+/// wanted too, at that drape's urgency.
+///
+/// [`Urgency::Sea`]: crate::Urgency::Sea
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SeaPreload {
+    /// A candidate's drape (a tile a pose ahead lists). Off by default: in
+    /// the simulation's backward passes over a coast, 128 of 343 sea
+    /// derivations were candidates' and one of them was ever worn — GPU
+    /// work nobody sees.
+    pub candidates: bool,
+    /// An ancestor's drape (the coarser cover a zoom-out falls back on).
+    pub ancestors: bool,
+}
+
+impl SeaPreload {
+    /// No candidate's sea; an ancestor's.
+    pub const DEFAULT: Self = SeaPreload {
+        candidates: false,
+        ancestors: true,
+    };
+}
+
 /// Time-based LOD relaxation (`sse_scale`), in thousandths per second, so it
 /// behaves the same at 30 and at 120 frames per second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -120,11 +185,23 @@ impl Pool {
     }
 }
 
-/// The ceiling of the procedural sea's bytes ([`Class::Sea`]) in a viewer,
-/// percent of the ground's figure (82 % of the device): its hard limit, its
-/// target and overflow following by the rule of every other class. A first
-/// proposal, to tune from simulated curves.
-pub const SEA_CEILING_PERCENT: u64 = 20;
+/// The procedural sea's share of a viewer's pool ([`Class::Sea`]), which
+/// [`BudgetConfig::interactive_with_sea`] sizes it from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SeaShare {
+    /// The ceiling of the sea's bytes, percent of the ground's figure (82 %
+    /// of the device): its hard limit, its target and overflow following by
+    /// the rule of every other class.
+    pub ceiling_percent: u8,
+}
+
+impl SeaShare {
+    /// A fifth of the ground's figure. A first proposal, to tune from
+    /// simulated curves.
+    pub const DEFAULT: Self = SeaShare {
+        ceiling_percent: 20,
+    };
+}
 
 /// The imagery crossfade's default duration ([`BudgetConfig::imagery_fade`]).
 pub const IMAGERY_FADE: Micros = Micros::from_millis(250);
@@ -212,6 +289,13 @@ pub struct BudgetConfig {
     /// When an origin is down, and how it is probed until it answers.
     /// Interactive only: a batch ends on its first failure.
     pub origin: OriginBackoff,
+    /// How long a sea whose room another's took waits before it is
+    /// delivered again. Interactive only: a batch wants no optional
+    /// resource.
+    pub sea_yield: SeaYield,
+    /// Which preloads order their drape's sea ahead of its tile being
+    /// drawn.
+    pub sea_preload: SeaPreload,
     /// A load that has waited this long gets the full age bonus.
     pub age_full: Micros,
     /// The pooled ledger (D-A3): the ground's terrain and imagery, in a
@@ -254,11 +338,16 @@ impl BudgetConfig {
     /// the 82 %), imagery between 40 % and 75 %, 3D Tiles from nothing to
     /// what the ground's floors leave (35 %): the ground's floors hold only
     /// when it is contested. The procedural sea shares the pool from
-    /// nothing to [`SEA_CEILING_PERCENT`] of the ground's figure: an
+    /// nothing to [`SeaShare::DEFAULT`]'s ceiling of the ground's figure: an
     /// optional class holds no floor. Overlays keep 3 % of their own. Every
     /// other number is a first proposal (decision D5), tuned per profile
     /// from simulated curves.
     pub fn interactive(gpu: Bytes) -> Self {
+        Self::interactive_with_sea(gpu, SeaShare::DEFAULT)
+    }
+
+    /// [`Self::interactive`], the sea's ceiling as `sea` says.
+    pub fn interactive_with_sea(gpu: Bytes, sea: SeaShare) -> Self {
         let share = |pct: u64| gpu.scaled(pct, 100);
         // What the targets are measured on: the ground's pool of before.
         let ground = share(82);
@@ -283,7 +372,7 @@ impl BudgetConfig {
             ground.scaled(35, 100),
             ground.scaled(75, 100),
             share(3),
-            ground.scaled(SEA_CEILING_PERCENT, 100),
+            ground.scaled(u64::from(sea.ceiling_percent), 100),
         ]);
         BudgetConfig {
             policy: Policy::Interactive,
@@ -320,6 +409,8 @@ impl BudgetConfig {
                 max: Micros::from_secs(30),
             },
             origin: OriginBackoff::DEFAULT,
+            sea_yield: SeaYield::DEFAULT,
+            sea_preload: SeaPreload::DEFAULT,
             age_full: Micros::from_secs(2),
             pool,
             reserved: PerClass::splat(Bytes::ZERO),
@@ -363,6 +454,8 @@ impl BudgetConfig {
             imagery_tile_px: 256,
             failure: FailurePolicy::EndSession,
             origin: OriginBackoff::DEFAULT,
+            sea_yield: SeaYield::DEFAULT,
+            sea_preload: SeaPreload::DEFAULT,
             age_full: Micros::from_secs(2),
             pool: Pool::NONE,
             reserved: PerClass::splat(Bytes::ZERO),
@@ -416,6 +509,9 @@ impl BudgetConfig {
         }
         if !self.origin.is_valid() {
             return Err(ConfigError::OriginBackoff);
+        }
+        if !self.sea_yield.is_valid() {
+            return Err(ConfigError::SeaYield);
         }
         if self.policy == Policy::Batch && self.failure != FailurePolicy::EndSession {
             return Err(ConfigError::BatchMustEndOnFailure);

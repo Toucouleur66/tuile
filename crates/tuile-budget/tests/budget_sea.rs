@@ -75,8 +75,7 @@ fn last_of_the_last_tile_is_the_greatest_resource() {
 }
 
 mod class {
-    use tuile_budget::config::SEA_CEILING_PERCENT;
-    use tuile_budget::{Budget, BudgetConfig, Bytes, Class, PerClass};
+    use tuile_budget::{Budget, BudgetConfig, Bytes, Class, PerClass, SeaShare};
 
     /// **The sea is a class of its own, last**: index 4, after the four of
     /// before, whose indices (hashed by the digest) are unchanged. It is
@@ -103,7 +102,7 @@ mod class {
     }
 
     /// **A viewer's sea shares the scene's pool, from nothing to a fifth of
-    /// the ground**: no floor, a ceiling of [`SEA_CEILING_PERCENT`] of the
+    /// the ground**: no floor, a ceiling of [`SeaShare::DEFAULT`]'s percent of the
     /// ground's figure, target and overflow by the same 70 % / 15 % as the
     /// other classes, four loads in flight. The other classes' numbers are
     /// those of before.
@@ -112,8 +111,8 @@ mod class {
         for total in [Bytes::mib(512), Bytes::gib(2), Bytes::gib(8)] {
             let c = BudgetConfig::interactive(total);
             let ground = total.scaled(82, 100);
-            let hard = ground.scaled(SEA_CEILING_PERCENT, 100);
-            assert_eq!(SEA_CEILING_PERCENT, 20);
+            let hard = ground.scaled(20, 100);
+            assert_eq!(SeaShare::DEFAULT.ceiling_percent, 20);
             assert!(c.pool.holds(Class::Sea));
             assert_eq!(c.pool.floor_percent[Class::Sea], 0);
             assert_eq!(c.hard_limit[Class::Sea], hard);
@@ -126,6 +125,29 @@ mod class {
             assert_eq!(c.max_in_flight.0[..4], [16, 16, 16, 4]);
             assert!(Budget::new(c).is_ok());
         }
+    }
+
+    /// **The sea's ceiling is the host's to set**: another share sizes the
+    /// sea alone, every other class as by default.
+    #[test]
+    fn another_sea_share_sizes_the_sea_alone() {
+        let total = Bytes::gib(2);
+        let by_default = BudgetConfig::interactive(total);
+        assert_eq!(
+            BudgetConfig::interactive_with_sea(total, SeaShare::DEFAULT),
+            by_default
+        );
+        let c = BudgetConfig::interactive_with_sea(total, SeaShare { ceiling_percent: 5 });
+        let hard = total.scaled(82, 100).scaled(5, 100);
+        assert_eq!(c.hard_limit[Class::Sea], hard);
+        assert_eq!(c.target[Class::Sea], hard.scaled(70, 100));
+        assert_eq!(c.overflow[Class::Sea], hard.scaled(15, 100));
+        for k in Class::ALL.into_iter().filter(|k| *k != Class::Sea) {
+            assert_eq!(c.hard_limit[k], by_default.hard_limit[k], "{k:?}");
+            assert_eq!(c.target[k], by_default.target[k], "{k:?}");
+        }
+        assert_eq!(c.pool, by_default.pool);
+        assert!(Budget::new(c).is_ok());
     }
 
     /// A batch's sea is unbounded like every class of a batch, eight loads
@@ -431,19 +453,46 @@ mod wants {
         assert_eq!(seas_started(&back), [sea]);
     }
 
-    /// **A candidate's sea is a preload**: a tile a pose ahead lists, with
-    /// water, wants the sea of its base drape once that drape and its mesh
-    /// are drawable, at the candidate's urgency, not the present need's.
-    #[test]
-    fn a_candidates_sea_is_wanted_at_its_urgency() {
+    /// A watery view whose camera is headed to a watery tile, a pose
+    /// ahead, the candidates' seas as `preload` says: the tile shown, the
+    /// tile ahead, the rig after 30 steps.
+    fn headed_to_sea(preload: tuile_budget::SeaPreload) -> (TileId, TileId, Rig) {
         let shown = t(3, 1, 1);
         let ahead = t(3, 2, 1);
         let mut need = watery(&[shown], None);
         let mut cand = layered(ahead, 3, &[0, 1]);
         cand.water = Some(Water::Open);
         need.candidates.push((ahead, posed(cand)));
-        let mut r = Rig::interactive();
+        let mut c = Rig::interactive_config();
+        c.sea_preload = preload;
+        let mut r = Rig::new(c);
         run(&mut r, &need, 30);
+        (shown, ahead, r)
+    }
+
+    /// **A candidate's sea is not preloaded by default**: its drape is, and
+    /// its sea waits for the tile to be drawn.
+    #[test]
+    fn a_candidates_sea_is_not_preloaded_by_default() {
+        let (_, ahead, r) = headed_to_sea(tuile_budget::SeaPreload::DEFAULT);
+        assert!(r.b.residency().drawable(ahead), "the candidate preloaded");
+        for level in 0..23 {
+            let sea = ResourceId::sea_of(dl(ahead, 0, level)).unwrap();
+            assert_eq!(r.b.want_urgency(sea), None, "level {level}");
+            assert!(r.b.resource(sea).is_none(), "level {level}");
+        }
+    }
+
+    /// **A candidate's sea is a preload when asked**: a tile a pose ahead
+    /// lists, with water, wants the sea of its base drape once that drape
+    /// and its mesh are drawable, at the candidate's urgency, not the
+    /// present need's.
+    #[test]
+    fn a_candidates_sea_is_wanted_at_its_urgency() {
+        let (shown, ahead, r) = headed_to_sea(tuile_budget::SeaPreload {
+            candidates: true,
+            ..tuile_budget::SeaPreload::DEFAULT
+        });
         assert!(r.b.residency().drawable(ahead), "the candidate preloaded");
         // The level its drape is preloaded at: the one it needs once drawn.
         let level = (0..23)
@@ -607,9 +656,10 @@ mod dependent {
     use super::budget_common::*;
     use tuile_budget::config::Pool;
     use tuile_budget::cost::{sea_cost, SEA_SIDE};
+    use tuile_budget::score::{Reason, Side};
     use tuile_budget::{
-        check, Bytes, Class, NeedSet, Pressure, ResourceId, ResourceState, StepRecord, TileId,
-        Violations, Water,
+        check, Bytes, Class, Micros, NeedSet, Pressure, ResourceId, ResourceState, SeaYield,
+        StepRecord, TileId, Violations, Water,
     };
 
     fn watery(tiles: &[TileId]) -> NeedSet {
@@ -725,6 +775,27 @@ mod dependent {
         }
     }
 
+    /// **A sea's derivation in flight holds its class's slot, and the audit
+    /// counts it**: the ledger's loads in flight against the slots' recount
+    /// agree while a sea is ordered and not yet answered.
+    #[test]
+    fn the_audit_counts_a_sea_in_flight() {
+        let need = watery(&[t(4, 0, 3)]);
+        let mut r = Rig::interactive();
+        for _ in 0..30 {
+            let d = r.step(&need);
+            if d.start
+                .iter()
+                .any(|s| matches!(s.resource, ResourceId::Sea { .. }))
+            {
+                assert_eq!(r.b.audit(), Ok(()));
+                return;
+            }
+            r.complete(&d);
+        }
+        panic!("no sea ordered");
+    }
+
     /// **A host that stops drawing seas lets every one go at once**, worn
     /// or not; the drapes stay.
     #[test]
@@ -809,6 +880,81 @@ mod dependent {
         let mut w = Violations::default();
         check(&rec, &cfg, &mut w);
         assert_eq!(w.of(tuile_budget::observe::IS1 + 1), 1);
+    }
+
+    /// A pan over a sea class with room for two seas, the yield backoff as
+    /// `sea_yield` says, until a sea is evicted for the next one's room;
+    /// then the view goes back to that sea's tile alone, where it has all
+    /// the room. The wait its eviction set, and how long after it the sea
+    /// is delivered again.
+    fn yielded_and_back(sea_yield: SeaYield) -> (Micros, Micros) {
+        let mut c = Rig::interactive_config();
+        c.pool = Pool::NONE;
+        let two = sea_cost(SEA_SIDE).gpu.scaled(2, 1);
+        c.hard_limit[Class::Sea] = two;
+        c.target[Class::Sea] = two;
+        c.overflow[Class::Sea] = Bytes::ZERO;
+        c.sea_yield = sea_yield;
+        let mut r = Rig::new(c);
+        let mut taken = None;
+        for i in 0..120u64 {
+            let x = i / 10;
+            let need = watery(&[t(4, x, 3), t(4, x + 1, 3), t(4, x + 2, 3)]);
+            let now = r.now;
+            let d = r.step(&need);
+            r.complete(&d);
+            taken = d
+                .scores
+                .iter()
+                .find(|e| {
+                    e.class == Class::Sea && e.side == Side::Evict && e.reason == Reason::Admission
+                })
+                .map(|e| (e.resource, now));
+            if taken.is_some() {
+                break;
+            }
+        }
+        let (sea, at) = taken.expect("a sea evicted for another's room");
+        let wait =
+            r.b.snapshot()
+                .resources
+                .iter()
+                .find(|x| x.id == sea)
+                .map(|x| Micros(x.deliver_after.0 - at.0))
+                .unwrap();
+        let ResourceId::Sea { tile, .. } = sea else {
+            unreachable!()
+        };
+        let need = watery(&[tile]);
+        for _ in 0..240 {
+            let now = r.now;
+            let d = r.step(&need);
+            r.complete(&d);
+            if d.deliver.iter().any(|(x, _)| *x == sea) {
+                return (wait, Micros(now.0 - at.0));
+            }
+        }
+        panic!("{sea:?} never delivered again");
+    }
+
+    /// **A sea's yield backoff is the config's**: a sea evicted for another
+    /// sea's room waits [`SeaYield::first`] before it is delivered again —
+    /// a second by default — and a shorter first wait brings it back
+    /// sooner, its room free.
+    #[test]
+    fn a_shorter_yield_brings_the_sea_back_sooner() {
+        let short = SeaYield {
+            first: Micros::from_millis(50),
+            max: Micros::from_millis(200),
+            max_doublings: 2,
+        };
+        let (wait, back) = yielded_and_back(SeaYield::DEFAULT);
+        let (short_wait, short_back) = yielded_and_back(short);
+        assert_eq!(wait, SeaYield::DEFAULT.first);
+        assert_eq!(short_wait, short.first);
+        assert!(back >= SeaYield::DEFAULT.first, "{back:?}");
+        assert!(short_back >= short.first, "{short_back:?}");
+        assert!(short_back < SeaYield::DEFAULT.first, "{short_back:?}");
     }
 
     /// **The pool's hard limit holds with seas in it, and no sea takes the

@@ -813,14 +813,24 @@ layer, so the digests of before are unchanged.
 - **Coverage `Additive`, floor `None`** (§2.5): the ground is whole without it — a tile
   wears the sea of its mask alone — so it is **optional** (`Class::is_optional`): no floor,
   its own eviction band below the fine (optional 0, fine 1, coarse 2, floor 3), a member
-  of the scene's pool from 0 % to `SEA_CEILING_PERCENT` (20 %) of the ground's figure.
+  of the scene's pool from 0 % to `SeaShare::DEFAULT` (20 %) of the ground's figure.
 - **Dependent** (§2.4, `derives_from`): a sea goes with its drape, in the same step (I-S1).
 - **Wanted** by a tile whose need carries `Need.water`, for each base drape it wears or
   stands in with once the drape and its mesh are drawable (`Urgency::Sea`, anticipation
-  precedence, fits or waits), a candidate's and an ancestor's at their own urgency.
+  precedence, fits or waits), an ancestor's at its own urgency; a candidate's only when
+  `BudgetConfig::sea_preload` asks (off by default: in the coastal backward passes 128 of
+  343 derivations were candidates' seas, one of them ever worn).
 - **Shed** while the device strains (`Budget::sheds_optional`): no sea wanted, worn or
   protected, so the sweep takes them first; they come back when it eases. Seas never
   coarsen the detail (I-S4).
+- **Not taken and given back**: a sea evicted for another's room — a needed class's, or
+  another sea's — waits before it is delivered again, 1 s the first time and twice as
+  long each time after, up to 16 s (`BudgetConfig::sea_yield`, `SeaYield::DEFAULT`); its
+  order stays decoded. Only that sea waits: the other orders are delivered as soon as they
+  fit.
+- **An order waits decoded**: the order holds no decoded bytes, so the decoded tier's
+  sweep never takes it — it waits for its room until derived, or until the budget
+  withdraws it (its drape gone, an epoch, the floor value).
 - **The host's word** (`ClientMessage::Draws`): a host that draws no sea is asked for none;
   turning it off releases the class (`Budget::release_class`).
 

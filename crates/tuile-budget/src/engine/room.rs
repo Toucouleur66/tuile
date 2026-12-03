@@ -352,6 +352,24 @@ impl Budget {
         st.evictions[class][counted.index()] += 1;
         st.evictions_by_level[class][crate::stats::level_index(self.arena.level(s))] += 1;
         self.evicted(r, now);
+        if class.is_optional() && counted == EvictReason::Admission {
+            self.yield_backoff(now, s);
+        }
+    }
+
+    /// An optional copy evicted for another's room — a class the scene
+    /// needs, or another of its own class — waits before it is delivered
+    /// again: given back at once, the room is filled again the next step
+    /// and taken again by the next delivery, and during a fast move a sea
+    /// was derived over and over. It alone waits, twice as long each time
+    /// it is taken, as the config says ([`crate::SeaYield`]); its order
+    /// stays decoded, and the other seas are delivered as soon as they fit.
+    fn yield_backoff(&mut self, now: Micros, s: Slot) {
+        let backoff = self.cfg.sea_yield;
+        let cold = self.arena.cold_mut(s);
+        let wait = backoff.wait(u32::from(cold.yields));
+        cold.yields = cold.yields.saturating_add(1);
+        cold.deliver_after = cold.deliver_after.max(now.plus(wait));
     }
 
     /// The seas of the drapes the step evicted, and those that landed after their drape had gone
@@ -384,8 +402,24 @@ impl Budget {
             }
             if let Some(t) = self.arena.transit(s) {
                 self.arena.take_transit(s, &mut self.ledger);
-                d.cancel.push((sea, t.gen));
+                // Delivered this very step, the consumer has not seen it:
+                // the delivery is taken back rather than cancelled — a
+                // cancel is applied before the deliveries, and the upload
+                // would then land a sea the budget no longer counts. The
+                // upload plan, built before the evictions, lets it go too.
+                match d.deliver.iter().position(|&x| x == (sea, t.gen)) {
+                    Some(i) => {
+                        d.deliver.remove(i);
+                    }
+                    None => d.cancel.push((sea, t.gen)),
+                }
                 st.cancelled += 1;
+                unplan(
+                    &mut d.upload_plan,
+                    sea,
+                    t.cost.transfer,
+                    t.cost.encode_blocks,
+                );
             }
             if self.arena.has_gpu(s) {
                 self.evict_gpu(
@@ -397,6 +431,13 @@ impl Budget {
                     d,
                     st,
                 );
+                // An ancestor's sea is marked a member of its swap while it
+                // is on the GPU; gone with a drape the swap does not keep,
+                // it is a member no more (`swap_chain`). The marks were set
+                // before the evictions and are read again only when the
+                // want moves.
+                self.arena.mark(s, Mark::Swap, false);
+                self.arena.mark(s, Mark::Chain, false);
             }
         }
         self.dependents = seas;
@@ -476,4 +517,20 @@ impl Budget {
             None => self.room(wants, st),
         }
     }
+}
+
+/// Takes `r`, which crosses as `bytes` and whose GPU encode writes
+/// `blocks`, out of `plan`: its items, their bytes and blocks, and its swap
+/// group, which is kept only while two members are left.
+fn unplan(plan: &mut crate::decisions::UploadPlan, r: ResourceId, bytes: Bytes, blocks: u64) {
+    let Some(i) = plan.items.iter().position(|&x| x == r) else {
+        return;
+    };
+    plan.items.remove(i);
+    plan.bytes = plan.bytes.minus(bytes);
+    plan.encode_blocks = plan.encode_blocks.saturating_sub(blocks);
+    for g in &mut plan.groups {
+        g.members.retain(|&m| m != r);
+    }
+    plan.groups.retain(|g| g.members.len() > 1);
 }

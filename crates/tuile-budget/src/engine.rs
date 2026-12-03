@@ -1266,6 +1266,15 @@ impl Budget {
         self.scratch.picked = picked;
         self.down.draw_set_into(&mut d.draw);
         self.fades.dress(&mut d.draw, self.cfg.imagery_fade);
+        // The stacks were stepped before the evictions: a drape under a
+        // fade that gave its room to the view's work went with its sea
+        // (I-S1), and that sea is worn no more.
+        let a = &self.arena;
+        for u in &mut d.draw.under {
+            u.sea &= u
+                .worn_sea()
+                .is_some_and(|sea| a.find(sea).is_some_and(|s| a.has_gpu(s)));
+        }
         // A step that changed nothing the walk reads: no need named, no
         // arrival, no decision, the same scale.
         let quiet = named.is_empty()
