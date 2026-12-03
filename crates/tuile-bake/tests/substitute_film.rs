@@ -93,12 +93,44 @@ fn baked(server: &Server, out: &std::path::Path) -> Result<Vec<u8>, String> {
     match answer.recv_timeout(BOUND) {
         Ok(baked) => baked,
         Err(_) => panic!(
-            "the bake did not end within {BOUND:?}, {}; the server saw {}; the bake was at {:?}",
+            "the bake did not end within {BOUND:?}, {}; the server saw {}; the bake was at {:?}; \
+             the process's threads: {}",
             stage.lock().expect("stage"),
             server.seen.told(12),
-            tuile_bake::progress::snapshot()
+            tuile_bake::progress::snapshot(),
+            threads()
         ),
     }
+}
+
+/// Each thread of this process, by name, with its state and what it waits
+/// in, where the system says (Linux): `name state wchan`, counted.
+fn threads() -> String {
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+        return "not said on this system".into();
+    };
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    for task in tasks.flatten() {
+        let read = |what: &str| {
+            std::fs::read_to_string(task.path().join(what))
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        let stat = read("stat");
+        let state = stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .unwrap_or("?")
+            .to_owned();
+        *seen
+            .entry(format!("{} {state} {}", read("comm"), read("wchan")))
+            .or_default() += 1;
+    }
+    seen.iter()
+        .map(|(thread, n)| format!("{n}x {thread}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// [`baked`], unbounded: the bake itself.
