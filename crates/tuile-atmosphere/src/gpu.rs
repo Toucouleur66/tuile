@@ -159,6 +159,15 @@ pub struct AtmosphereUniform {
     pub night_atlas: [f32; 4],
     /// How towns are drawn ([`crate::towns::TownLook::uniform`]).
     pub towns: crate::towns::TownUniform,
+    /// A surface whose colour carries its light ([`crate::baked`]): x one
+    /// over the luminance of the reference light on level ground and the
+    /// picture's gain under it ([`crate::baked::reference_gain`]), y that
+    /// light's direct share, z the contrast's pivot, w nothing.
+    pub baked: [f32; 4],
+    /// What its dataset states ([`crate::baked::BakedFilter`]): x the
+    /// brightness and y its weight (1 stated, 0 the law's), z the contrast
+    /// and w its weight.
+    pub baked_stated: [f32; 4],
 }
 
 /// The sun's linear limb darkening, `1 − u (1 − μ)`: grey, `u = 0.6`.
@@ -329,7 +338,39 @@ impl AtmosphereUniform {
             night_window: [0.0; 4],
             night_atlas: [1.0, 1.0, 0.0, 0.0],
             towns: look.towns.uniform(),
+            baked: {
+                let (y, share) =
+                    crate::baked::reference(look.calibration.sun, look.calibration.sky);
+                let shown = crate::baked::reference_gain(
+                    look.exposure_ev,
+                    look.calibration.camera.shown_ev(0.0),
+                    look.white_balance,
+                );
+                [
+                    (1.0 / (y * shown)) as f32,
+                    share as f32,
+                    crate::baked::MIDDLE_GREY as f32,
+                    0.0,
+                ]
+            },
+            baked_stated: [1.0, 0.0, 1.0, 0.0],
         }
+    }
+
+    /// With a surface whose colour carries its light shown as its dataset
+    /// states ([`crate::baked::BakedFilter`]): each number it gives taken
+    /// as it is, the law's for the others.
+    pub fn with_baked(mut self, stated: &crate::baked::BakedFilter) -> Self {
+        if let Some(pivot) = stated.pivot {
+            self.baked[2] = pivot.max(1e-6);
+        }
+        self.baked_stated = [
+            stated.brightness.unwrap_or(1.0),
+            f32::from(u8::from(stated.brightness.is_some())),
+            stated.contrast.unwrap_or(1.0),
+            f32::from(u8::from(stated.contrast.is_some())),
+        ];
+        self
     }
 
     /// With the planets `lights` ([`crate::planets::lights_at`]): drawn as
