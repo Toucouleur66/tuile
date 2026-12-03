@@ -119,7 +119,36 @@ the GitHub CLI) — never a branch silently based on another branch.
 - Stacks live in one repository: a contributor's PR from a fork cannot join a
   stack. It is rebased onto `main` and merged on its own.
 
+## A branch is proven by its pull request's checks
+
+**Push, open the pull request as a draft, and read its checks.** GitHub Actions
+(`.github/workflows/ci.yml`) is where a branch is proven — not a private
+builder, not a side job, not a laptop.
+
+A second place to run the suite is a second queue to wait in, and a result
+nobody else can read. A fix has sat unpushed for hours, waiting for its turn on
+a shared builder, while the pull request it belonged to did not exist. A builder
+run has exited green in ninety seconds having executed no step at all.
+
+- Before a push, run `cargo fmt --all --check`. It is the one check worth
+  running by hand: it costs seconds, and a red format check hides the lint
+  behind it.
+- Open the pull request as a draft as soon as the branch is pushed
+  (`gh pr create --draft`, or `gh stack` for a stack), and mark it ready for
+  review only when every check is green. Nobody is handed a red pull request to
+  read.
+- The test seen failing (below) is seen failing in the same place: push the
+  test before the behaviour, read its failure at its own assertion in the `test`
+  job, cancel the rest of that run, then push the behaviour.
+- The slow tests, and the slow tests that render, have their own workflows, run
+  on demand on a branch: `gh workflow run slow-tests.yml --ref <branch>` and
+  `gh workflow run gpu-tests.yml --ref <branch>`.
+- `scripts/test-on-builder.sh` gives a look at a change from a remote machine.
+  Nothing it prints stands in for the checks.
+
 ## Useful commands
+
+For a quick look at a change; they prove nothing about a branch (above).
 
 ```bash
 cargo check --workspace                                    # quick build
