@@ -682,7 +682,7 @@ attribution = "the pictures' owner"
         assert_eq!(config.session.fallbacks.rules[0].gap, 1);
         let layer =
             tuile_core::raster::template_namespace("https://tiles.example/far/{z}/{x}/{y}.webp");
-        assert_eq!(far.substitute_layers(), [layer.clone()]);
+        assert_eq!(far.substitute_layers(), std::slice::from_ref(&layer));
         let def = far
             .store_layers()
             .into_iter()

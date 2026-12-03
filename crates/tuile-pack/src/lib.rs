@@ -2262,6 +2262,13 @@ mod tests {
         });
         plain(&mut w);
         assert_eq!(w.finish(), before, "no substitute, the same bytes");
+        // And the same header as a pack baked before substitutes were named:
+        // the field is absent, not an empty list.
+        let opened = Pack::open(&before).expect("open");
+        assert!(
+            opened.root.substitute_layers().is_none(),
+            "no substitute, no `substitute_layers` field in the header"
+        );
 
         let layers = [
             "imagery-template-a".to_owned(),
