@@ -103,10 +103,7 @@ fn air_share(height: f32, mu: f32, marched: f32) -> f32 {
 // its light outside the air against the sun's, and its kind — an emitter,
 // darkened towards its limb, or a reflector, lit in its phase. And where
 // its light is on its disc, in units of its radius: an axis across the
-// sky, the light's centre along it and its variance along it and across;
-// and the thinner of its radius and its lit part's thickness, in radii —
-// one for the sun and a Moon past its quarter, its lit share of the
-// diameter, `1 + cos α`, for a crescent.
+// sky, the light's centre along it and its variance along it and across.
 struct Body {
     towards: vec3f,
     rho: f32,
@@ -117,7 +114,6 @@ struct Body {
     axis: vec3f,
     centre: f32,
     variance: vec2f,
-    lit: f32,
 }
 
 // The frame's bodies: 0 the sun, 1 the Moon (weight 0 when there is none).
@@ -136,7 +132,6 @@ fn body_of(i: u32) -> Body {
         let u = atmosphere.sun_disc.z;
         let v = ((1.0 - u) / 4.0 + 2.0 * u / 15.0) / (1.0 - u / 3.0);
         b.variance = vec2f(v, v);
-        b.lit = 1.0;
     } else {
         b.towards = atmosphere.moon.xyz;
         b.true_rho = atmosphere.moon_disc.w;
@@ -147,7 +142,6 @@ fn body_of(i: u32) -> Body {
         b.axis = atmosphere.moon_disc.xyz;
         b.centre = atmosphere.moon_light.x;
         b.variance = atmosphere.moon_light.yz;
-        b.lit = min(1.0 + cos(atmosphere.moon_shade.w), 1.0);
     }
     return b;
 }
@@ -276,10 +270,13 @@ fn disc_seen(n: vec3f, pixel: f32, b: Body) -> DiscSeen {
     // as its image up to five pixels across and as the ramp from ten:
     // a ramp a pixel wide, sampled at the pixels, is out by a percent or two
     // on a disc a few pixels across, depending on where it falls on them.
-    // For a crescent thinner than its radius, the size that counts is the
-    // crescent's thickness: a crescent a pixel thick, sampled at the
-    // pixels, is out by far more, however long.
-    let k = clamp((b.lit * b.rho / pixel - 2.5) / 2.5, 0.0, 1.0);
+    // The size that counts is how far its light spreads: twice its widest
+    // deviation, the radius itself for a uniform disc. A crescent's light
+    // is drawn as its image only while the crescent's whole length is a
+    // few pixels — a Gaussian cannot draw a long curved arc — and by the
+    // law, per pixel, once it is longer, however thin.
+    let spread = 2.0 * sqrt(max(b.variance.x, b.variance.y)) * b.rho;
+    let k = clamp((spread / pixel - 2.5) / 2.5, 0.0, 1.0);
     out.radiance = through * mix(soft, sharp, k);
     out.cover = cover;
     return out;
