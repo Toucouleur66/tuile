@@ -173,6 +173,11 @@ pub struct AtmosphereUniform {
     /// way to the sun (`moon_disc.xyz`), y and z its variance along that way
     /// and across it; w: nothing.
     pub moon_light: [f32; 4],
+    /// The Moon's surface ([`crate::moon_surface`]): the rows of the turn
+    /// from the Earth's frame to the Moon's, w of the first 1 when the
+    /// surface is laid on the disc (0: a uniform, smooth Moon), w of the
+    /// second one over the near side's mean albedo; w of the third: nothing.
+    pub moon_body: [[f32; 4]; 3],
 }
 
 /// The sun's linear limb darkening, `1 − u (1 − μ)`: grey, `u = 0.6`.
@@ -214,7 +219,7 @@ impl AtmosphereUniform {
             ]
         };
         let rgb = |v: [f32; 3]| [v[0] * k, v[1] * k, v[2] * k, 0.0];
-        let (moon, moon_disc, moon_shade, moon_light) = match i.moon {
+        let (moon, moon_disc, moon_shade, moon_light, moon_body) = match i.moon {
             Some(m) => {
                 let to_moon = m.to_moon_ecef.normalize_or_zero();
                 // Across the sky towards the sun, seen from the eye: the
@@ -223,13 +228,38 @@ impl AtmosphereUniform {
                 let towards_eye = -to_moon;
                 let side = (i.to_sun_ecef - towards_eye * i.to_sun_ecef.dot(towards_eye))
                     .try_normalize()
-                    .unwrap_or_else(|| towards_eye.any_orthonormal_vector())
-                    .as_vec3();
+                    .unwrap_or_else(|| towards_eye.any_orthonormal_vector());
                 let a = f64::from(m.phase_angle);
                 let rho = f64::from(m.angular_radius);
                 let distance = crate::moon::MOON_RADIUS / rho.sin().max(1e-9);
                 let disc = crate::moon_light::MoonDisc::at(a, distance);
+                // The surface laid on the disc: the sunlit law's mean with
+                // it, which keeps the disc's light its law's. The earthshine
+                // is the albedo's own over the near side's, as a full Moon's
+                // light is: its share against the sunlit mean is the
+                // smooth, uniform disc's.
+                let (mean, moon_body) = match m.ecef_to_moon {
+                    Some(body) => {
+                        let near = crate::moon_surface::MoonSurface::embedded_near_side_mean();
+                        let laid = crate::moon_surface::moon_surface()
+                            .disc(a, to_moon, side, body, disc.mean, near);
+                        let row = |k: usize, w: f64| {
+                            let r = body.row(k).as_vec3();
+                            [r.x, r.y, r.z, w as f32]
+                        };
+                        (
+                            laid.lit_mean,
+                            [
+                                row(0, 1.0),
+                                row(1, 1.0 / near),
+                                row(2, f64::from(MOON_SURFACE_LEVELS - 1)),
+                            ],
+                        )
+                    }
+                    None => (disc.mean, [[0.0; 4]; 3]),
+                };
                 let t = to_moon.as_vec3();
+                let side = side.as_vec3();
                 (
                     [t.x, t.y, t.z, light.moon_strength as f32],
                     [side.x, side.y, side.z, m.angular_radius],
@@ -237,7 +267,7 @@ impl AtmosphereUniform {
                         // A Moon a hair from new has no sunlit mean to
                         // speak of: kept off nought in f32, its sunlit
                         // share is nought all the same.
-                        disc.mean.max(1e-30) as f32,
+                        mean.max(1e-30) as f32,
                         (disc.earthshine / disc.mean) as f32,
                         disc_solid_angle(rho) as f32,
                         disc.alpha as f32,
@@ -248,6 +278,7 @@ impl AtmosphereUniform {
                         disc.variance[1] as f32,
                         0.0,
                     ],
+                    moon_body,
                 )
             }
             None => (
@@ -255,6 +286,7 @@ impl AtmosphereUniform {
                 [0.0; 4],
                 [1.0, 0.0, 0.0, 0.0],
                 [0.0, 0.25, 0.25, 0.0],
+                [[0.0; 4]; 3],
             ),
         };
         let moon_distance = i.moon.map_or(0.0, |m| {
@@ -373,6 +405,7 @@ impl AtmosphereUniform {
             },
             baked_stated: [1.0, 0.0, 1.0, 0.0],
             moon_light,
+            moon_body,
         }
     }
 
@@ -468,6 +501,10 @@ pub struct AtmosphereGpu {
     /// whether it is uploaded yet.
     pub stars: wgpu::Texture,
     stars_held: bool,
+    /// The Moon's surface ([`MOON_SURFACE_FORMAT`]), and whether it is
+    /// uploaded yet.
+    pub moon_surface: wgpu::Texture,
+    moon_surface_held: bool,
     maker: TableMaker,
     aerial_maker: TableMaker,
 }
@@ -484,6 +521,13 @@ enum TableMaker {
         pipeline: wgpu::RenderPipeline,
     },
 }
+
+/// The Moon's surface on the GPU ([`crate::moon_surface`]): its albedo
+/// and its height in half floats, filterable on every device, in as many
+/// mip levels as halve the table evenly — the last one a texel of 4°, finer
+/// than a whole Moon drawn a dozen pixels wide asks for.
+pub const MOON_SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+pub const MOON_SURFACE_LEVELS: u32 = 5;
 
 /// 32-bit floats: a night's light is ten orders of magnitude under a
 /// day's, under what half floats hold. Read by hand (`lut_bilinear`): not
@@ -551,7 +595,7 @@ pub fn layout(
         filtered(9),
     ];
     if sky_view {
-        entries.extend([lut(2), lut(3), lut(6), lut(8)]);
+        entries.extend([lut(2), lut(3), lut(6), lut(8), filtered(10)]);
         entries.sort_by_key(|e| e.binding);
     }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -622,6 +666,21 @@ impl AtmosphereGpu {
             [star_table.width as usize, star_table.height as usize],
             U::COPY_DST,
         );
+        let surface = crate::moon_surface::moon_surface();
+        let moon_surface = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("atmosphere moon surface"),
+            size: wgpu::Extent3d {
+                width: surface.width,
+                height: surface.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: MOON_SURFACE_LEVELS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: MOON_SURFACE_FORMAT,
+            usage: U::TEXTURE_BINDING | U::COPY_DST,
+            view_formats: &[],
+        });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("atmosphere"),
             size: std::mem::size_of::<AtmosphereUniform>() as u64,
@@ -655,6 +714,7 @@ impl AtmosphereGpu {
             moon_view: nv.clone(),
             night_lights: night_lights.create_view(&Default::default()),
             stars: view(&stars),
+            moon_surface: view(&moon_surface),
             aerial: av.clone(),
             sampler: sampler.clone(),
         };
@@ -786,6 +846,8 @@ impl AtmosphereGpu {
             night_lights,
             stars,
             stars_held: false,
+            moon_surface,
+            moon_surface_held: false,
             maker,
             aerial_maker,
         }
@@ -825,6 +887,35 @@ impl AtmosphereGpu {
                 self.stars.size(),
             );
             self.stars_held = true;
+        }
+        if !self.moon_surface_held {
+            let levels = crate::moon_surface::moon_surface().texture_levels(MOON_SURFACE_LEVELS);
+            for (level, (w, h, texels)) in levels.iter().enumerate() {
+                let halves: Vec<u16> = texels
+                    .iter()
+                    .flat_map(|t| t.map(|v| half::f16::from_f32(v).to_bits()))
+                    .collect();
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.moon_surface,
+                        mip_level: level as u32,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&halves),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(w * 4),
+                        rows_per_image: Some(*h),
+                    },
+                    wgpu::Extent3d {
+                        width: *w,
+                        height: *h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            self.moon_surface_held = true;
         }
         if self.reference.is_none() {
             self.reference = Some(make(AtmosphereParams::default()));
@@ -1086,6 +1177,7 @@ struct Views {
     moon_view: wgpu::TextureView,
     night_lights: wgpu::TextureView,
     stars: wgpu::TextureView,
+    moon_surface: wgpu::TextureView,
     aerial: wgpu::TextureView,
     sampler: wgpu::Sampler,
 }
@@ -1123,6 +1215,7 @@ impl Views {
             entries.push(view(3, &self.sky_view));
             entries.push(view(6, &self.moon_view));
             entries.push(view(8, &self.stars));
+            entries.push(view(10, &self.moon_surface));
             entries.sort_by_key(|e| e.binding);
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {

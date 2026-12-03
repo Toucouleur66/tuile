@@ -93,6 +93,25 @@ the Moon from the frame's own eye.
   centre of its light, as long and as wide as that light — a crescent's
   on its sunward limb — cut at two and a half deviations, so that a disc
   thousands of times white does not spread into a plate.
+- **The Moon's surface.** Its albedo and relief at four cells a degree
+  (`moon_surface.rs`, the table `moon.surface`): the albedo from the
+  LROC Wide Angle Camera's Hapke-normalised 566 nm mosaic (Sato et al.
+  2014, 2017), with the LOLA 1064 nm albedo (Lemelin et al. 2016) scaled
+  onto it beyond 70° of latitude; the relief from the LOLA shape map
+  LDEM_4. Rebuilt from the public archive by `scripts/moon-surface.py`,
+  whose inputs are named by product id and SHA-256; credits in `NOTICE`.
+  The albedo is held to 256 levels a geometric step apart (under half a
+  percent off) and the heights to two metres, each row stored as
+  differences along it so that a transport's compression finds what
+  repeats: 3.1 MB in the binary, 1.9 MB of it under gzip.
+  Each point of the disc is lit by Akimov's law at its own facing, the
+  relief tilting it, times its albedo over the near side's mean; the
+  earthshine takes the albedo too, so the maria show on the night side.
+  The disc's total light stays the published law's. A cell is 7.6 km of
+  the Moon's equator: the maria, the rays, the basins and the large
+  craters' walls are there, nothing under some fifteen kilometres — no
+  rilles, no small craters, no valleys — and the relief shades but casts
+  no shadows.
 - **Glare.** `Look::glare` (1 by default; 0 for none) spreads a disc's
   light by a camera point-spread function: two normalised Lorentzian rings
   (4 % of the light in a 1.5° core, 1 % in an 8° halo) and a faint
@@ -210,7 +229,8 @@ the limb want a camera held to the Earth.
 ## Not done
 
 - Refraction (the sun and Moon are geometric).
-- The Moon's albedo and relief maps: the disc's albedo is uniform.
+- The Moon's surface finer than four cells a degree, and the shadows its
+  relief casts along the terminator.
 - The Moon's colour: its light is the sun's colour, a little too blue
   (the Moon's B−V is 0.92, the sun's 0.65).
 - A real star catalogue; planets.

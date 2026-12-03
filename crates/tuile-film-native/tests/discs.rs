@@ -218,6 +218,7 @@ fn a_full_moon_carries_its_light_at_any_size() {
         phase_angle: 0.05,
         angular_radius: 0.0045,
         moon_rgb: [0.0; 3],
+        ecef_to_moon: None,
     };
     for across in [3.0, 8.0, 50.0] {
         let Some(rows) = shoot(sun, Some(moon), to_moon, fovy_for(across), 2) else {
@@ -245,6 +246,7 @@ fn the_moon_hides_the_sun_behind_it() {
         phase_angle: std::f32::consts::PI,
         angular_radius: 0.0050,
         moon_rgb: [0.0; 3],
+        ecef_to_moon: None,
     };
     let Some(rows) = shoot(sun, Some(moon), sun, fovy_for(50.0), 2) else {
         return;

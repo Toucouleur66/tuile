@@ -15,6 +15,7 @@ pub mod illumination;
 pub mod look;
 pub mod moon;
 pub mod moon_light;
+pub mod moon_surface;
 pub mod params;
 pub mod planets;
 pub mod scenes;

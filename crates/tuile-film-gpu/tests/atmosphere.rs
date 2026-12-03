@@ -611,6 +611,7 @@ fn a_films_discs_are_the_same_to_the_byte() {
                 phase_angle: 1.0,
                 angular_radius: 0.0045,
                 moon_rgb: [0.0; 3],
+                ecef_to_moon: None,
             });
             film.set_light(light);
         }

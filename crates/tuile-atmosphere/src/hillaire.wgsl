@@ -150,6 +150,11 @@ struct Atmosphere {
     // along `moon_disc.xyz`, y and z its variance along it and across it;
     // w: nothing.
     moon_light: vec4f,
+    // The Moon's surface (`moon_surface.rs`): the rows of the turn from the
+    // Earth's frame to the Moon's; w of the first 1 when the surface is
+    // laid on the disc, of the second one over the near side's mean albedo,
+    // of the third the table's last mip level.
+    moon_body: array<vec4f, 3>,
 }
 
 const ATMOSPHERE_PI: f32 = 3.14159265358979;

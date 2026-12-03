@@ -9087,6 +9087,7 @@ dependencies = [
  "astro",
  "bytemuck",
  "glam 0.33.2",
+ "half",
  "image",
  "pollster",
  "solar-positioning",

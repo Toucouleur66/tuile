@@ -40,7 +40,7 @@
 //! stores frame by frame, as it stores the sun — and what it gives a
 //! surface facing it, through the air.
 
-use glam::{DVec3, Vec3};
+use glam::{DMat3, DVec3, Vec3};
 
 /// The EV100 a renderer's look is exposed for: full daylight, the "sunny
 /// 16" rule's 15. An illumination brighter than that is exposed down by the
@@ -181,6 +181,11 @@ pub struct Moonlight {
     /// the renderer's units — as `sun_rgb`. Zero until a model works it out
     /// ([`crate::LutAtmosphere::light`]).
     pub moon_rgb: [f32; 3],
+    /// The turn from the Earth's frame to the Moon's own
+    /// ([`crate::moon::ecef_to_moon`]): which of its faces the eye sees, and
+    /// so where its maria and its relief are on the disc
+    /// ([`crate::moon_surface`]). `None`: a Moon of uniform albedo, smooth.
+    pub ecef_to_moon: Option<DMat3>,
 }
 
 impl Moonlight {
@@ -191,6 +196,7 @@ impl Moonlight {
             phase_angle: seen.phase_angle as f32,
             angular_radius: seen.angular_radius as f32,
             moon_rgb: [0.0; 3],
+            ecef_to_moon: Some(seen.ecef_to_moon),
         }
     }
 
@@ -388,6 +394,7 @@ mod tests {
             phase_angle: 0.0,
             angular_radius: (crate::moon::MOON_RADIUS / crate::moon::MOON_MEAN_DISTANCE) as f32,
             moon_rgb: [0.0; 3],
+            ecef_to_moon: None,
         };
         let lux = full.outside_air() * 128_000.0;
         assert!((0.1..=0.35).contains(&lux), "{lux}");
