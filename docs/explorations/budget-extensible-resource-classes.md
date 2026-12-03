@@ -821,13 +821,6 @@ layer, so the digests of before are unchanged.
 - **Shed** while the device strains (`Budget::sheds_optional`): no sea wanted, worn or
   protected, so the sweep takes them first; they come back when it eases. Seas never
   coarsen the detail (I-S4).
-- **Not taken and given back**: a sea evicted for another's room — a needed class's, or
-  another sea's — waits before it is delivered again, 1 s the first time and twice as
-  long each time after, up to 16 s (`YIELD_BACKOFF`, `YIELD_BACKOFF_MAX`); its order
-  stays decoded. Only that sea waits: the other orders are delivered as soon as they fit.
-- **An order waits decoded**: the order holds no decoded bytes, so the decoded tier's
-  sweep never takes it — it waits for its room until derived, or until the budget
-  withdraws it (its drape gone, an epoch, the floor value).
 - **The host's word** (`ClientMessage::Draws`): a host that draws no sea is asked for none;
   turning it off releases the class (`Budget::release_class`).
 
