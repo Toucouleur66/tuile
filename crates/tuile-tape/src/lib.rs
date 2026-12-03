@@ -23,6 +23,7 @@ pub mod scan;
 pub mod session;
 pub mod timelapse;
 pub mod travel;
+pub mod waypoints;
 
 /// The topic a tape states its frames' instants on: one message, a
 /// versioned record (`{"version":1,"start_utc":…,"seconds_per_frame":…}`).

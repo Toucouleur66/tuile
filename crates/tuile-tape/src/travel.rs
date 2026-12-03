@@ -59,7 +59,7 @@ pub struct Place {
 
 impl Place {
     /// `what` names it in the error: finite, a latitude within ±90°.
-    fn check(&self, what: &str) -> Result<(), String> {
+    pub(crate) fn check(&self, what: &str) -> Result<(), String> {
         let finite =
             self.lon_deg.is_finite() && self.lat_deg.is_finite() && self.height_m.is_finite();
         if !finite || self.lat_deg.abs() > 90.0 {
@@ -126,7 +126,7 @@ impl Look {
 }
 
 /// `count` numbers separated by commas.
-fn numbers(text: &str, count: usize) -> Result<Vec<f64>, String> {
+pub(crate) fn numbers(text: &str, count: usize) -> Result<Vec<f64>, String> {
     let numbers: Vec<f64> = text
         .split(',')
         .map(|n| {
@@ -294,7 +294,7 @@ impl Travel {
     }
 
     /// The point a fraction `along` of the chord, 0 to 1.
-    fn at(&self, along: f64) -> DVec3 {
+    pub(crate) fn at(&self, along: f64) -> DVec3 {
         let foot = |p: Place| Place { height_m: 0.0, ..p }.ecef();
         let chord = foot(self.from).lerp(foot(self.to), along);
         let ground = ecef_to_geodetic(chord);
@@ -338,7 +338,7 @@ pub fn eased(t: f64, total: f64, ease: f64) -> f64 {
 }
 
 /// The local vertical at `p`: the ellipsoid's normal.
-fn up_at(p: DVec3) -> DVec3 {
+pub(crate) fn up_at(p: DVec3) -> DVec3 {
     let g = ecef_to_geodetic(p);
     DVec3::new(
         g.lat.cos() * g.lon.cos(),
@@ -369,7 +369,7 @@ fn north(zenith: DVec3) -> DVec3 {
 }
 
 /// The horizontal direction `heading_deg` from north through east at `p`.
-fn heading(p: DVec3, heading_deg: f64) -> DVec3 {
+pub(crate) fn heading(p: DVec3, heading_deg: f64) -> DVec3 {
     let zenith = up_at(p);
     let north = north(zenith);
     let east = north.cross(zenith);
@@ -378,7 +378,7 @@ fn heading(p: DVec3, heading_deg: f64) -> DVec3 {
 }
 
 /// `forward`, horizontal, raised `pitch_deg` over the horizon.
-fn pitched(forward: DVec3, zenith: DVec3, pitch_deg: f64) -> DVec3 {
+pub(crate) fn pitched(forward: DVec3, zenith: DVec3, pitch_deg: f64) -> DVec3 {
     let (sin, cos) = pitch_deg.to_radians().sin_cos();
     (forward * cos + zenith * sin).normalize()
 }

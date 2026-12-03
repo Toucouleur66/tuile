@@ -7,6 +7,7 @@
 //! tuile-tape border   [path] [minutes]
 //! tuile-tape merge    <out.mcap> <in.mcap> <in.mcap>...
 //! tuile-tape orbit    [path] [frames] [lon] [lat] [radius-m] [altitude-m]
+//! tuile-tape path     <path> <seconds|natural> <fps> <fovy-deg> <start-utc|none> <waypoint>...
 //! tuile-tape pyrenees [path] [minutes] [fps] [altitude_m] [offset_deg] [tilt_deg]
 //! tuile-tape travel   <path> <from> <to> <seconds> <fps> <look> [ease-s] [fovy-deg] [start-utc]
 //! tuile-tape zoom     [path] [frames-each-way]
@@ -21,6 +22,7 @@ use std::process::{ExitCode, Termination};
 mod border;
 mod merge;
 mod orbit;
+mod path;
 mod pyrenees;
 mod travel;
 mod zoom;
@@ -34,6 +36,8 @@ usage: tuile-tape <subcommand> [arguments]
            the channels of several MCAP files, in one
   orbit    [path] [frames] [lon] [lat] [radius-m] [altitude-m]
            a circle around a point on the ground
+  path     <path> <seconds|natural> <fps> <fovy-deg> <start-utc|none> <waypoint> <waypoint>...
+           a camera curve through waypoints <lon>,<lat>,<height>:<heading>,<pitch>[:<speed>]
   pyrenees [path] [minutes] [fps] [altitude_m] [offset_deg] [tilt_deg]
            a closed loop around the Pyrenees
   travel   <path> <from lon,lat,height> <to lon,lat,height> <seconds> <fps> <look>
@@ -54,6 +58,7 @@ fn main() -> ExitCode {
         "border" => border::run(rest).report(),
         "merge" => merge::run(rest),
         "orbit" => orbit::run(rest).report(),
+        "path" => path::run(rest).report(),
         "pyrenees" => pyrenees::run(rest).report(),
         "travel" => travel::run(rest).report(),
         "zoom" => zoom::run(rest).report(),
