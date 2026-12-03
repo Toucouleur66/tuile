@@ -85,13 +85,16 @@ fn baked(server: &Server, out: &std::path::Path) -> Result<Vec<u8>, String> {
     let layer = layer_of(server);
     let out = out.to_path_buf();
     let (tell, answer) = std::sync::mpsc::channel();
+    let stage = Arc::new(std::sync::Mutex::new("opening the session"));
+    let at = Arc::clone(&stage);
     std::thread::spawn(move || {
-        let _ = tell.send(bake_into(layer, &out));
+        let _ = tell.send(bake_into(layer, &out, &at));
     });
     match answer.recv_timeout(BOUND) {
         Ok(baked) => baked,
         Err(_) => panic!(
-            "the bake did not end within {BOUND:?}; the server saw {}; the bake was at {:?}",
+            "the bake did not end within {BOUND:?}, {}; the server saw {}; the bake was at {:?}",
+            stage.lock().expect("stage"),
             server.seen.told(12),
             tuile_bake::progress::snapshot()
         ),
@@ -99,7 +102,13 @@ fn baked(server: &Server, out: &std::path::Path) -> Result<Vec<u8>, String> {
 }
 
 /// [`baked`], unbounded: the bake itself.
-fn bake_into(layer: TemplateLayer, out: &std::path::Path) -> Result<Vec<u8>, String> {
+/// `stage` says where it is, for a bake that runs out of time.
+fn bake_into(
+    layer: TemplateLayer,
+    out: &std::path::Path,
+    stage: &std::sync::Mutex<&'static str>,
+) -> Result<Vec<u8>, String> {
+    let now = |s: &'static str| *stage.lock().expect("stage") = s;
     let namespace = layer.namespace();
     let packed = PackedMirror::new();
     let cache = tempfile::tempdir().expect("the transport's cache");
@@ -116,6 +125,7 @@ fn bake_into(layer: TemplateLayer, out: &std::path::Path) -> Result<Vec<u8>, Str
     };
     let config = config.with_substitute(SubstituteSource::Template(layer), rule);
     let mut session = Session::globe(config).map_err(|e| e.to_string())?;
+    now("baking the frames");
     let content = PackContent {
         content: tuile_pack::Content::References,
         terrain_layer: "terrain".into(),
@@ -124,7 +134,7 @@ fn bake_into(layer: TemplateLayer, out: &std::path::Path) -> Result<Vec<u8>, Str
         substitute_layers: vec![namespace],
     };
     let poses: Vec<tuile_tape::Frame> = (0..FRAMES).map(pose).collect();
-    bake_frames(
+    let baked = bake_frames(
         &mut session,
         &BakeFrames {
             first: 1,
@@ -137,8 +147,13 @@ fn bake_into(layer: TemplateLayer, out: &std::path::Path) -> Result<Vec<u8>, Str
             packed: &packed,
         },
         &mut Poses(&poses),
-    )
-    .map_err(|e| e.to_string())?;
+    );
+    now("closing the session, the frames baked or failed");
+    drop(session);
+    now("letting go of the transport's cache");
+    drop(cache);
+    now("returning");
+    baked.map_err(|e| e.to_string())?;
     Ok(std::fs::read(out).expect("the pack"))
 }
 
