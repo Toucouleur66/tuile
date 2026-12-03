@@ -19,7 +19,7 @@ struct SunMapPass { map: u32 }
 fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) slot: u32) -> @builtin(position) vec4f {
     let i = indices[v];
     let p = vec3f(positions[3u * i], positions[3u * i + 1u], positions[3u * i + 2u]);
-    var clip = frame.sun_view_proj * vec4f(p + tiles[slot].offset, 1.0);
+    var clip = frame.sun_view_proj * vec4f((p + tiles[slot].offset) + frame.fine.xyz, 1.0);
     // On the map's own grid: see `sun_map_shift`.
     clip = vec4f(clip.xy + sun_map_shift(sun_map_pass.map, frame.size.z, frame.shadow.z) * clip.w, clip.zw);
     // The map's planes hold the ground that receives. Ground nearer the

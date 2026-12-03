@@ -62,19 +62,25 @@ use tuile_film::ground::Ground;
 /// chord's middle — rather than on the chord: on these fine tiles the two
 /// differ by the chord's sag, millimetres, so every frame's ground moves in
 /// its last bits; the selections, the pack and its size are the same.
+/// And again once a terrain tile's origin is the lattice point nearest its
+/// centre (`tuile_core::stitch::LATTICE`, for seams closed without skirts):
+/// every tile's origin moves by two metres at most along each axis, so the
+/// pack's bytes — the same count of them — and every frame's ground, read off meshes
+/// narrowed to `f32` about another origin, move in their last bits; the
+/// survey's and the bake's selections are the same.
 const RECORDED: &str = concat!(
-    "{\"frames\":12,\"viewport\":[960,540],\"scene\":\"cb6dbb6b0f25b499\",\"pack_sha256\":",
-    "\"44aa812ad2bd9ad44f23062a635a9936e183f58f7cee0a1542ea61aece93fbf2\",\"pack_bytes\":813",
-    "84,\"survey_selections\":[\"695dfb50e1629ca4\",\"fa2ea7dfb3590923\",\"d67c0f3a55b4823b",
-    "\",\"d67c0f3a55b4823b\",\"d87843c3f9c106a3\",\"0577ebb7dd71ddfc\",\"d665b9a09809e3a4\"",
-    ",\"40a650076e0f2011\",\"40a650076e0f2011\",\"3aa047c5e32091d5\",\"107f35b921999aaf\",",
-    "\"107f35b921999aaf\"],\"grounds\":[\"c93b4e8147764ae8\",\"894418f16404c066\",\"2615b44a",
-    "f9c25de4\",\"da48350e2e6a3d51\",\"dda74725f55ef3e6\",\"506d483bc18e8f9d\",\"090bff74a1",
-    "5ccf92\",\"6b6f0f5482736e5e\",\"e85b4c2f9bf2378e\",\"5e3fe2ded297bdb1\",\"6df18d42fa9c",
-    "bb2e\",\"0d3f5207223c63ca\"],\"bake_selections\":[\"d230e4cf0d49dd86\",\"792210c854731",
-    "91b\",\"dbc11687c65471cb\",\"dbc11687c65471cb\",\"0577ebb7dd71ddfc\",\"0577ebb7dd71ddf",
-    "c\",\"d665b9a09809e3a4\",\"40a650076e0f2011\",\"40a650076e0f2011\",\"3aa047c5e32091d5",
-    "\",\"107f35b921999aaf\",\"107f35b921999aaf\"]}",
+    "{\"frames\":12,\"viewport\":[960,540],\"scene\":\"cb6dbb6b0f25b499\",\"pack_sha256\":\"310",
+    "186c21231add1710b01673827d4a2fd7f5c340b033227f9649c6c3877b087\",\"pack_bytes\":81384,\"sur",
+    "vey_selections\":[\"695dfb50e1629ca4\",\"fa2ea7dfb3590923\",\"d67c0f3a55b4823b\",\"d67c0f3",
+    "a55b4823b\",\"d87843c3f9c106a3\",\"0577ebb7dd71ddfc\",\"d665b9a09809e3a4\",\"40a650076e0f2",
+    "011\",\"40a650076e0f2011\",\"3aa047c5e32091d5\",\"107f35b921999aaf\",\"107f35b921999aaf\"]",
+    ",\"grounds\":[\"b07e0a99408d8d6f\",\"513d75aa8e50fa40\",\"0114fe5235f5c387\",\"43cf3d3bad4",
+    "80967\",\"7782a402064475bd\",\"74c058dff38bcd46\",\"d8f54af70d83926c\",\"f9b9884ad7c30752",
+    "\",\"7cc4fd63515a01aa\",\"c7f5a9b10940d6fa\",\"4e5feef85b6129fb\",\"93b2918a309da7f4\"],\"b",
+    "ake_selections\":[\"d230e4cf0d49dd86\",\"792210c85473191b\",\"dbc11687c65471cb\",\"dbc1168",
+    "7c65471cb\",\"0577ebb7dd71ddfc\",\"0577ebb7dd71ddfc\",\"d665b9a09809e3a4\",\"40a650076e0f2",
+    "011\",\"40a650076e0f2011\",\"3aa047c5e32091d5\",\"107f35b921999aaf\",\"107f35b921999aaf\"]",
+    "}",
 );
 
 /// Places a side the ground's height is read at, each frame.

@@ -6,16 +6,16 @@
 //! A pack of references holds no mesh: `from_store::terrain_mesh` builds
 //! each tile's from the store's bytes at render time. It decides nothing
 //! about seams — it calls the engine's one way of turning a terrain tile
-//! into ground — and this holds it to that: between the meshes it builds,
-//! whatever their levels, no ray passes. A pack baked before the engine
-//! closed its seams is built by the same call, so it is closed as well,
-//! without being baked again.
+//! into ground, nothing hung under it — and this holds it to that: between
+//! the meshes it builds, stitched as a film stitches them, whatever their
+//! levels, no ray passes. A pack baked before is built by the same call,
+//! so it is closed as well, without being baked again.
 
 #[path = "../../tuile-terrain/tests/support/mod.rs"]
 mod support;
 
 use glam::{DVec3, Mat4};
-use support::{along, encoded, measured, meeting, tile_at, LAT, LON};
+use support::{along, encoded, measured, meeting, stitched, tile_at, LAT, LON};
 use tuile_core::content::{DecodedMesh, DecodedTileContent, MaterialDesc};
 use tuile_core::seam::{seam, Side};
 use tuile_core::source::TileId;
@@ -112,11 +112,19 @@ fn meshes_built_from_two_terrain_tiles_of_the_store_are_closed() {
         .into_iter()
         .map(|t| (t, built(t, b, &bytes_b)))
         .collect();
-    let (cast, through, step) = rays(&west, &east);
+    let (cast, open, _) = rays(&west, &east);
     assert!(cast > 500, "the scene has few steps to look into: {cast}");
+    assert!(
+        open * 2 > cast,
+        "unstitched, most rays must pass: {open} of {cast}"
+    );
+    let all: Vec<_> = west.iter().chain(&east).cloned().collect();
+    let drawn = stitched(&all);
+    let (west, east) = drawn.split_at(west.len());
+    let (cast, through, step) = rays(west, east);
     assert_eq!(
         through, 0,
-        "{through} of {cast} rays pass, through steps of up to {step:.2} m"
+        "{through} of {cast} rays pass, stitched, through steps of up to {step:.2} m"
     );
 }
 

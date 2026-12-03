@@ -2305,7 +2305,8 @@ impl FilmGpu {
             .map_or(r.flags, |((_, flags, ..), ..)| {
                 flags | (r.flags & (4 | HAS_SEA))
             });
-        // Knots on a side, or a side that laps: the rows before the knots.
+        // Knots on a side: the rows before the knots. (A side pinned and
+        // nothing else moves nothing: its vertices are on their pins.)
         let any = strips.iter().take(10).any(|row| *row != [0.0; 4]);
         // Moved from where the mesh has them, never from where the last
         // stitching left them.
@@ -2898,7 +2899,9 @@ impl FilmGpu {
                 .resident
                 .get(key)
                 .ok_or(FilmGpuError::NotResident(*key))?;
-            let offset = camera.offset(r.origin_ecef);
+            // Against the eye's lattice point; the frame adds the rest.
+            let (offset, _) =
+                tuile_core::stitch::placed(glam::DVec3::from(r.origin_ecef), camera.eye);
             self.tiles[r.slot as usize] = TileFrame {
                 offset: offset.to_array(),
                 flags: r.flags,

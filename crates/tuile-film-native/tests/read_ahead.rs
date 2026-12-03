@@ -142,14 +142,17 @@ async fn what_the_next_frames_need_is_made_before_they_need_it() {
 /// The pictures of the regrowing film as the render made them before it
 /// read ahead — every tile made on its thread when a frame needed it — on
 /// the adapter the suite runs on (lavapipe): what reading ahead must give
-/// back, bit for bit.
+/// back, bit for bit. Recorded again when the seams closed without skirts:
+/// tile origins on their lattice point and pinned shared edges move 5 to 13
+/// pixels of each picture by one level of 255, no pixel black, the six
+/// read-ahead settings still alike.
 const BEFORE_READING_AHEAD: &[u64] = &[
-    0x198d7266a0318d50,
-    0x9da2531ee1d024fb,
-    0x267d2633143734b7,
-    0xfba715c07ae11254,
-    0xacafde0f73cdf225,
-    0x2c6e1c567e97ae31,
+    0x33e45f643386f0fd,
+    0x9ddc81b08bda9f73,
+    0x01ed291826649ae4,
+    0xbcfd9d49516f91f7,
+    0x2f2c9510083e65f6,
+    0x07e5cb2519e2fbfc,
 ];
 
 fn adapter_name() -> String {

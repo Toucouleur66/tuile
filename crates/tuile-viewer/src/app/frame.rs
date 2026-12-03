@@ -373,9 +373,9 @@ impl App {
                 .pump
                 .advance(&mut session.stream, &active.gpu, &views, origin, deadline)
         } else {
-            let uploaded = active.pump.pump(&mut session.stream, &active.gpu, deadline);
+            // The origin first: what the pump stitches is for this frame's eye.
             active.pump.rebase(&active.gpu.queue, origin);
-            uploaded
+            active.pump.pump(&mut session.stream, &active.gpu, deadline)
         };
         self.uploaded = uploaded;
         self.stats.uploads += uploaded as u64;

@@ -14,15 +14,17 @@
 //! The measurement they were missing is this one. Two neighbouring tiles at
 //! different levels genuinely do not meet: the coarser one's edge is a chord
 //! across a span the finer one crosses in several, so the two curves part
-//! company between their shared endpoints. That gap is what skirts are for, and
-//! it is visible from a camera the moment nothing fills it.
+//! company between their shared endpoints, and the gap is visible from a camera
+//! the moment nothing closes it. Nothing is hung under an edge: the stitch
+//! (`tuile_core::stitch`) closes it, and `docs/explorations/seams-without-skirts.md`
+//! says how.
 //!
-//! The test renders the same pair twice, with skirts and without, and asserts
-//! **both** directions:
+//! The test renders the same pair twice, bare and unstitched, then as the
+//! engine draws it, and asserts **both** directions:
 //!
-//! - without skirts the seam is there — otherwise the fixture is not
-//!   reproducing the defect and the test guards nothing;
-//! - with skirts it is gone.
+//! - bare, the seam is there — otherwise the fixture is not reproducing the
+//!   defect and the test guards nothing;
+//! - as drawn, it is gone.
 //!
 //! Which makes it self-validating: it cannot pass by testing nothing.
 //!
@@ -36,14 +38,14 @@ mod support;
 
 use glam::{DVec3, Vec3};
 
-use support::{exacts, gpu, mesh, Scripted};
+use support::{exact, exacts, fallback, gpu, mesh, Scripted};
 use tuile_core::budget::FrameDeadline;
 use tuile_core::content::DecodedTileContent;
 use tuile_core::geo::{geodetic_to_ecef, Geodetic};
 use tuile_core::source::TileId;
 use tuile_terrain::{
-    skirt_height, to_decoded, to_ground, upsample, GeoRect, GeographicTilingScheme, Header,
-    QuantizedMesh, TileCoord,
+    to_decoded, to_ground, upsample, GeoRect, GeographicTilingScheme, Header, QuantizedMesh,
+    TileCoord,
 };
 use tuile_wgpu::{
     prepare, ContentPump, GpuContext, TileRenderer, ViewUniform, DEPTH_FORMAT, SAMPLES,
@@ -119,11 +121,11 @@ fn grid_mesh(rect: &GeoRect, steps: usize) -> QuantizedMesh {
     }
 }
 
-fn content_for(tile: TileId, steps: usize, skirts: bool) -> DecodedTileContent {
+/// Tile `tile` as a grid of `steps` chords a side, as the engine makes
+/// ground of it: its surface, nothing hung under it.
+fn content_for(tile: TileId, steps: usize) -> DecodedTileContent {
     let rect = rect_of(tile);
-    let mesh = grid_mesh(&rect, steps);
-    let height = if skirts { skirt_height(&rect) } else { 0.0 };
-    to_decoded(&mesh, &rect, height)
+    to_ground(&grid_mesh(&rect, steps), &rect)
 }
 
 fn on_the_ground(rect: &GeoRect, u: f64, v: f64) -> DVec3 {
@@ -391,29 +393,28 @@ fn render(
 
 /// The same pair of different-detail tiles, but asked the question the coverage
 /// view asks: is any fragment reached by no imagery layer at all?
-fn magenta_at_a_lod_boundary(gpu: &GpuContext, skirts: bool) -> u64 {
+fn magenta_at_a_lod_boundary(gpu: &GpuContext, stitched: bool) -> u64 {
     let coarse = TileId::from_terrain(4, 17, 10);
     let fine = TileId::from_terrain(5, 33, 21);
     let mut stream = Scripted::new([
         support::select(exacts(&[coarse, fine]), 1),
-        mesh(coarse, 1, textured(coarse, 2, skirts)),
-        mesh(fine, 1, textured(fine, 8, skirts)),
+        mesh(coarse, 1, textured(coarse, 2)),
+        mesh(fine, 1, textured(fine, 8)),
     ]);
     let seam = on_the_ground(&rect_of(fine), 1.0, 0.5);
     let up = seam.normalize();
     let east = DVec3::Z.cross(up).normalize();
     let eye = seam + up * 60_000.0 + east * 60_000.0;
     let mut pump = ContentPump::new(eye);
-    // Skirts are what is asked about: the tiles are not stitched.
-    pump.set_stitching(None);
+    pump.set_stitching(stitched.then_some(tuile_wgpu::Morphing::AtOnce));
     pump.pump(&mut stream, gpu, FrameDeadline::UNBOUNDED);
     magenta_in_the_coverage_view(gpu, &mut pump, eye, seam)
 }
 
 /// A tile carrying one imagery layer over the whole of itself, as draped ground
 /// does — so a fragment with no layer means a fragment that is not this tile.
-fn textured(tile: TileId, steps: usize, skirts: bool) -> DecodedTileContent {
-    let mut c = content_for(tile, steps, skirts);
+fn textured(tile: TileId, steps: usize) -> DecodedTileContent {
+    let mut c = content_for(tile, steps);
     for mesh in &mut c.meshes {
         mesh.material.base_color_texture = None;
     }
@@ -433,20 +434,20 @@ fn a_lod_boundary_leaves_no_fragment_without_imagery() {
     let bare = magenta_at_a_lod_boundary(&gpu, false);
     assert!(
         bare > 0,
-        "the fixture shows no bare fragment even without skirts, so it is not \
+        "the fixture shows no bare fragment even unstitched, so it is not \
          reproducing the defect it is meant to guard"
     );
 
-    let skirted = magenta_at_a_lod_boundary(&gpu, true);
+    let stitched = magenta_at_a_lod_boundary(&gpu, true);
     assert_eq!(
-        skirted, 0,
-        "{skirted} fragments at the change of level were reached by no imagery \
-         layer ({bare} without skirts) — the backstop is showing through"
+        stitched, 0,
+        "{stitched} fragments at the change of level were reached by no imagery \
+         layer ({bare} unstitched) — the backstop is showing through"
     );
 }
 
-/// Sets the pair up and renders it, with skirts or without.
-fn holes_at_a_lod_boundary(gpu: &GpuContext, skirts: bool, stitched: bool) -> u64 {
+/// Sets the pair up and renders it, stitched or not.
+fn holes_at_a_lod_boundary(gpu: &GpuContext, stitched: bool) -> u64 {
     // A level-4 tile and the level-5 tile immediately west of its west edge:
     // the finer one crosses in several chords what the coarser one spans in
     // one, so their shared edge is two different curves between the same two
@@ -456,8 +457,8 @@ fn holes_at_a_lod_boundary(gpu: &GpuContext, skirts: bool, stitched: bool) -> u6
 
     let mut stream = Scripted::new([
         support::select(exacts(&[coarse, fine]), 1),
-        mesh(coarse, 1, content_for(coarse, 2, skirts)),
-        mesh(fine, 1, content_for(fine, 8, skirts)),
+        mesh(coarse, 1, content_for(coarse, 2)),
+        mesh(fine, 1, content_for(fine, 8)),
     ]);
 
     // The middle of the edge the two actually share — which is the middle of
@@ -481,7 +482,7 @@ fn holes_at_a_lod_boundary(gpu: &GpuContext, skirts: bool, stitched: bool) -> u6
 
     let mut pump = ContentPump::new(eye);
     // At once: one frame is drawn, and it is the one looked at.
-    pump.set_stitching(stitched.then_some(0));
+    pump.set_stitching(stitched.then_some(tuile_wgpu::Morphing::AtOnce));
     pump.pump(&mut stream, gpu, FrameDeadline::UNBOUNDED);
     holes_through_the_ground(gpu, &mut pump, eye, seam)
 }
@@ -516,7 +517,7 @@ fn uncovered_fragments_along_a_shared_edge(gpu: &GpuContext) -> u64 {
 
     let content = |tile| {
         let rect = rect_of(tile);
-        let mut c = to_decoded(&grid_mesh(&rect, 8), &rect, skirt_height(&rect));
+        let mut c = to_ground(&grid_mesh(&rect, 8), &rect);
         for mesh in &mut c.meshes {
             mesh.material.base_color_texture = None;
         }
@@ -569,30 +570,30 @@ fn no_fragment_of_the_ground_is_left_without_imagery() {
 /// **Two tiles of different detail leave no gap where they meet.**
 ///
 /// Asserts in both directions, so the test cannot pass by testing nothing: the
-/// gap must be there when the skirts are removed, and gone when they are not.
+/// gap must be there when the tiles are bare and unstitched, and gone as the
+/// engine draws them — stitched, nothing hung under them.
 #[test]
 fn a_lod_boundary_shows_no_seam() {
     let Some(gpu) = gpu() else { return };
 
-    // Skirts are what is asked about: the tiles are not stitched.
-    let bare = holes_at_a_lod_boundary(&gpu, false, false);
+    let bare = holes_at_a_lod_boundary(&gpu, false);
     assert!(
         bare > 0,
-        "the fixture no longer opens a seam even without skirts, so it no \
-         longer guards against one — the two tiles must actually disagree \
-         about the edge they share"
+        "the fixture no longer opens a seam unstitched, so it no longer \
+         guards against one — the two tiles must actually disagree about the \
+         edge they share"
     );
 
-    let skirted = holes_at_a_lod_boundary(&gpu, true, false);
+    let drawn = holes_at_a_lod_boundary(&gpu, true);
     assert_eq!(
-        skirted, 0,
-        "{skirted} pixels of void through the ground at the boundary between \
-         two levels ({bare} without skirts) — the wall did not cover the crack"
+        drawn, 0,
+        "{drawn} pixels of void through the ground at the boundary between \
+         two levels ({bare} unstitched)"
     );
 }
 
 /// Tiles cut from two terrain tiles, drawn where they meet: `as_built` the
-/// way the engine builds them, or bare of anything hung from their edges.
+/// way the engine builds them (`to_ground`), or straight from the mesh.
 fn holes_between_cut_tiles(gpu: &GpuContext, as_built: bool, stitched: bool) -> u64 {
     // Two terrain tiles of level 4 side by side, the western one measured
     // finely and the eastern in three chords: along the meridian they share,
@@ -649,7 +650,7 @@ fn holes_between_cut_tiles(gpu: &GpuContext, as_built: bool, stitched: bool) -> 
     let eye = seam + up * STANDOFF + east_of * STANDOFF;
 
     let mut pump = ContentPump::new(eye);
-    pump.set_stitching(stitched.then_some(0));
+    pump.set_stitching(stitched.then_some(tuile_wgpu::Morphing::AtOnce));
     pump.pump(&mut stream, gpu, FrameDeadline::UNBOUNDED);
     holes_through_the_ground(gpu, &mut pump, eye, seam)
 }
@@ -658,9 +659,9 @@ fn holes_between_cut_tiles(gpu: &GpuContext, as_built: bool, stitched: bool) -> 
 ///
 /// The boundary above is between two tiles drawn from their own data. Most of
 /// what a camera sees is not that: past the level a source stops at, every
-/// tile is cut from an ancestor, and a cut tile used to carry no edge list
-/// and so no wall. Where two of them met across a line of the source's own
-/// grid, the void showed through.
+/// tile is cut from an ancestor, and a cut tile used to carry no edge list.
+/// Where two of them met across a line of the source's own grid, the void
+/// showed through.
 #[test]
 fn tiles_cut_from_two_terrain_tiles_show_no_seam() {
     let Some(gpu) = gpu() else { return };
@@ -668,35 +669,35 @@ fn tiles_cut_from_two_terrain_tiles_show_no_seam() {
     let bare = holes_between_cut_tiles(&gpu, false, false);
     assert!(
         bare > 0,
-        "the fixture opens no seam between its cut tiles even with no wall, so \
-         it guards against nothing"
+        "the fixture opens no seam between its cut tiles unstitched, so it \
+         guards against nothing"
     );
 
-    let built = holes_between_cut_tiles(&gpu, true, false);
+    let built = holes_between_cut_tiles(&gpu, true, true);
     assert_eq!(
         built, 0,
-        "{built} pixels of void between tiles cut from two terrain tiles \
-         ({bare} with no wall at all)"
+        "{built} pixels of void between tiles cut from two terrain tiles, as \
+         drawn ({bare} unstitched)"
     );
 }
 
 /// **Stitched, two tiles of different detail meet with nothing hung between
 /// them.**
 ///
-/// The same two fixtures, their skirts taken away and the tiles put on one
-/// line by the vertex stage (`tuile_core::stitch`, applied in `shader.wgsl`):
-/// the void that shows through both when neither skirts nor stitching are
-/// there — the two tests above hold that it does — does not show at all.
+/// The same two fixtures, straight from their meshes, put on one line by the
+/// vertex stage (`tuile_core::stitch`, applied in `shader.wgsl`): the void
+/// that shows through both unstitched — the two tests above hold that it
+/// does — does not show at all.
 #[test]
 fn stitched_tiles_show_no_seam_with_no_skirt_at_all() {
     let Some(gpu) = gpu() else { return };
 
-    let levels = holes_at_a_lod_boundary(&gpu, false, true);
+    let levels = holes_at_a_lod_boundary(&gpu, true);
     assert_eq!(
         levels,
         0,
         "{levels} pixels of void between two levels, stitched ({} unstitched)",
-        holes_at_a_lod_boundary(&gpu, false, false)
+        holes_at_a_lod_boundary(&gpu, false)
     );
     let cut = holes_between_cut_tiles(&gpu, false, true);
     assert_eq!(
@@ -707,97 +708,519 @@ fn stitched_tiles_show_no_seam_with_no_skirt_at_all() {
     );
 }
 
-/// **When what is drawn beside a tile changes, its edge slides to its new
-/// place over a few frames, and the ground is closed in every one of them.**
-///
-/// A level-5 tile beside a level-4 tile of two chords: stitched, its east
-/// edge is on those chords, kilometres under the curve of the Earth. Then the
-/// level-4 tile is replaced by its children, which follow the curve as the
-/// level-5 tile does: the edge has to come back up, and it does so over
-/// [`tuile_wgpu::STITCH_SLIDE_FRAMES`] frames.
-///
-/// Seen twice. With no skirts, to see the slide itself: closed before, closed
-/// once arrived, and open while the edge is on its way — its new neighbours
-/// are where they belong from their first frame, it is not yet. With skirts,
-/// as tiles are drawn: closed in every frame. The skirts are the net under
-/// the slide.
-#[test]
-#[ignore = "slow: gpu: an edge slides without a gap, ~43 s in debug"]
-fn an_edge_slides_to_its_new_neighbour_and_never_gaps() {
-    let Some(gpu) = gpu() else { return };
+/// The scene of a change of level beside a seam: a level-5 tile, `fine`,
+/// beside a level-4 tile of two chords (`coarse`), which is then replaced by
+/// its children, following the curve of the Earth as `fine` does. Stitched,
+/// `fine`'s east edge is first on the chords, kilometres under the curve; it
+/// has to come back up.
+fn a_change_of_level() -> (TileId, TileId, Vec<TileId>) {
     let coarse = TileId::from_terrain(4, 17, 10);
     let fine = TileId::from_terrain(5, 33, 21);
-    let children: Vec<TileId> = (0..4)
+    let children = (0..4)
         .map(|k| TileId::from_terrain(5, 34 + k % 2, 20 + k / 2))
         .collect();
+    (coarse, fine, children)
+}
+
+/// The detail each tile of [`a_change_of_level`] is built with.
+fn steps_of(tile: TileId) -> usize {
+    if tile.terrain_coord().0 == 4 {
+        2
+    } else {
+        8
+    }
+}
+
+/// A tile of [`a_change_of_level`] wearing stripes across it, east to
+/// west, a few kilometres apart: where a vertex of the band is drawn shows in the picture, which
+/// plain ground under a fixed normal does not.
+fn striped(tile: TileId) -> DecodedTileContent {
+    let mut c = content_for(tile, steps_of(tile));
+    for mesh in &mut c.meshes {
+        mesh.material.base_color_texture = None;
+    }
+    // A hundred and twenty-eight stripes, a few kilometres each: the band
+    // moves by more than one.
+    let texels: Vec<u8> = (0..512)
+        .flat_map(|k| {
+            if (k % 256 / 2) % 2 == 0 {
+                [60u8, 60, 60, 255]
+            } else {
+                [220, 220, 220, 255]
+            }
+        })
+        .collect();
+    c.imagery = vec![tuile_core::raster::ImageryLayer {
+        texture: std::sync::Arc::new(tuile_core::content::DecodedTexture::from_rgba8(
+            256, 2, texels,
+        )),
+        ..whole_tile_layer()
+    }];
+    c
+}
+
+/// The imagery exactly as sampled, unlit: see `shader.wgsl`.
+const DIAGNOSTIC_UNLIT: f32 = 1.0;
+
+/// Pixels two frames show in another shade.
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    a.chunks(4)
+        .zip(b.chunks(4))
+        .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 8))
+        .count()
+}
+
+/// Pixels of the void in the middle of a frame (see [`render_and_count`]).
+fn void_in(data: &[u8]) -> u64 {
+    let (lo, hi) = (SIZE * 3 / 8, SIZE * 5 / 8);
+    let mut holes = 0u64;
+    for row in lo..hi {
+        for col in lo..hi {
+            let i = ((row * SIZE + col) * 4) as usize;
+            holes += u64::from(data[i] < 8 && data[i + 1] < 8 && data[i + 2] < 8);
+        }
+    }
+    holes
+}
+
+/// **A seam follows the camera, never the clock.** When what is drawn
+/// beside a tile changes level, its pinned edge is on its new neighbours at
+/// once, and the band behind it morphs from its old strips to its new ones
+/// as a function of the eye's distance to the seam
+/// (`tuile_wgpu::prepare::morphed`): the screen-space error the traversal
+/// refines on, read there.
+///
+/// The camera comes from where the change happened towards the seam, stops
+/// part-way, and the GPU read-back shows the intermediate state — not the
+/// end state an at-once stitch draws from the same eye — and the very same
+/// pixels frames later. It moves on and reaches the end state; it goes back
+/// and passes through the same states, bit for bit. The ground is closed at
+/// every one of them, nothing hung under any edge.
+///
+/// What it does not cover: a change that comes with a still camera (a tile
+/// arriving) holds its band where it starts until the eye moves; and pixels
+/// are read under lavapipe, not on a device's own rasteriser.
+#[test]
+#[ignore = "slow: gpu: a seam stopped part-way, ~40 s in debug"]
+fn a_seam_follows_the_camera_and_holds_when_it_stops() {
+    let Some(gpu) = gpu() else { return };
+    let (coarse, fine, children) = a_change_of_level();
+    let mut now: Vec<TileId> = vec![fine];
+    now.extend(&children);
     let select = |tiles: &[TileId]| support::select(exacts(tiles), 1);
     let seam = on_the_ground(&rect_of(fine), 1.0, 0.5);
     let up = seam.normalize();
     let east = DVec3::Z.cross(up).normalize();
-    // From over the tile that slides: its edge starts under its new
-    // neighbours', and a step is looked into from its lower side.
-    let eye = seam + up * 60_000.0 - east * 60_000.0;
-
-    // Holes in the picture: before the change, then frame by frame after it.
-    let holes = |skirts: bool| -> Vec<u64> {
-        let content = |tile: TileId, steps: usize| mesh(tile, 1, content_for(tile, steps, skirts));
-        let mut messages = Vec::from([
-            select(&[coarse, fine]),
-            content(coarse, 2),
-            content(fine, 8),
-        ]);
-        messages.extend(children.iter().map(|child| content(*child, 8)));
-        let mut stream = Scripted::new(messages);
-        let mut pump = ContentPump::new(eye);
-        pump.pump(&mut stream, &gpu, FrameDeadline::UNBOUNDED);
-        assert_eq!(
-            pump.sliding(),
-            0,
-            "tiles that appear are where they belong at once"
-        );
-        let mut seen = vec![holes_through_the_ground(&gpu, &mut pump, eye, seam)];
-
-        let mut now: Vec<TileId> = vec![fine];
-        now.extend(&children);
-        stream.inbox.push_back(select(&now));
-        pump.pump(&mut stream, &gpu, FrameDeadline::UNBOUNDED);
-        assert_eq!(
-            pump.sliding(),
-            1,
-            "the tile that stays slides; its new neighbours do not"
-        );
-        for _ in 0..tuile_wgpu::STITCH_SLIDE_FRAMES + 2 {
-            seen.push(holes_through_the_ground(&gpu, &mut pump, eye, seam));
-            pump.pump(&mut stream, &gpu, FrameDeadline::UNBOUNDED);
+    // From over the tile that morphs: its edge starts under its new
+    // neighbours', and a step is looked into from its lower side. `toward(k)`
+    // is `k` times as far from the seam, on the same line of sight.
+    let start = seam + up * 60_000.0 - east * 60_000.0;
+    let toward = |k: f64| seam + (start - seam) * k;
+    let all = || {
+        let mut messages = vec![select(&[coarse, fine])];
+        for tile in [coarse, fine].iter().chain(&children) {
+            messages.push(mesh(*tile, 1, striped(*tile)));
         }
-        assert_eq!(pump.sliding(), 0, "the slide ends");
-        seen
+        Scripted::new(messages)
+    };
+    // One frame as a host draws it: the origin, the pump, the picture.
+    let frame = |pump: &mut ContentPump, stream: &mut Scripted, eye: DVec3| {
+        pump.rebase(&gpu.queue, eye);
+        pump.pump(stream, &gpu, FrameDeadline::UNBOUNDED);
+        let picture = render(&gpu, pump, eye, seam, DIAGNOSTIC_UNLIT, None);
+        let void = void_in(&picture);
+        assert_eq!(void, 0, "the void shows at {:?}", pump.band_morph(fine));
+        (picture, pump.band_morph(fine))
     };
 
-    let bare = holes(false);
-    let (before, arrived) = (bare[0], bare[bare.len() - 1]);
+    let mut stream = all();
+    let mut pump = ContentPump::new(start);
+    frame(&mut pump, &mut stream, start);
+    stream.inbox.push_back(select(&now));
+    let (_, at_change) = frame(&mut pump, &mut stream, start);
     assert_eq!(
-        (before, arrived),
-        (0, 0),
-        "stitched, both ends are closed: {bare:?}"
+        at_change,
+        Some(0.0),
+        "where it changed, nothing has morphed yet"
     );
-    let half = bare[tuile_wgpu::STITCH_SLIDE_FRAMES as usize / 2];
-    assert!(
-        half > 0,
-        "the edge is on its way half-way through: {bare:?}"
-    );
-    // It closes as it goes: never wider than when it set off.
-    assert!(bare[1..].windows(2).all(|w| w[1] <= w[0]), "{bare:?}");
+    let morphing = |n: usize| {
+        assert!(n <= 1, "only the tile that stays morphs; {n} did");
+    };
+    morphing(pump.sliding());
 
-    let skirted = holes(true);
+    // Stopped part-way: the intermediate state, held.
+    let mid = toward(0.5f64.sqrt());
+    let (held, m) = frame(&mut pump, &mut stream, mid);
+    let m = m.expect("the tile morphs");
+    assert!(m > 0.2 && m < 0.8, "part-way is {m}");
+    for _ in 0..5 {
+        let (again, m_again) = frame(&mut pump, &mut stream, mid);
+        assert_eq!(
+            m_again.map(f32::to_bits),
+            Some(m.to_bits()),
+            "a still camera, a still band"
+        );
+        assert!(again == held, "a still camera, the same pixels");
+        assert_eq!(pump.sliding(), 0, "nothing moves while the camera does not");
+    }
+    // And it is the intermediate state, not the end one: an at-once stitch
+    // of the same scene, from the same eye, draws another picture.
+    let at_once = {
+        let mut stream = all();
+        let mut pump = ContentPump::new(start);
+        pump.set_stitching(Some(tuile_wgpu::Morphing::AtOnce));
+        frame(&mut pump, &mut stream, start);
+        stream.inbox.push_back(select(&now));
+        frame(&mut pump, &mut stream, start);
+        frame(&mut pump, &mut stream, mid).0
+    };
+    let apart = differing(&held, &at_once);
     assert!(
-        skirted.iter().all(|n| *n == 0),
-        "a frame shows the void: {skirted:?}"
+        apart > 1_000,
+        "part-way looks like the end ({apart} pixels apart)"
+    );
+
+    // On to the end, then back over the same eyes.
+    let path = [0.6, 0.5, 0.45];
+    let mut going = vec![(held.clone(), m)];
+    for k in path {
+        let (picture, m) = frame(&mut pump, &mut stream, toward(k));
+        going.push((picture, m.expect("still morphing")));
+    }
+    assert!(
+        going.windows(2).all(|w| w[1].1 >= w[0].1),
+        "it only goes on"
+    );
+    assert_eq!(going.last().map(|g| g.1), Some(1.0), "the end state");
+    for (k, (picture, m)) in [0.5, 0.6, 0.5f64.sqrt()]
+        .into_iter()
+        .zip(going.iter().rev().skip(1))
+    {
+        let (back, m_back) = frame(&mut pump, &mut stream, toward(k));
+        assert_eq!(
+            m_back.map(f32::to_bits),
+            Some(m.to_bits()),
+            "back through {m}"
+        );
+        assert!(back == *picture, "back through the same picture at {k}");
+    }
+}
+
+/// **A band beside a tile that came late goes by the clock.** The tile was
+/// asked for before it was on the GPU — its ancestor stood in meanwhile —
+/// and nothing of the scene moves when it lands: the camera stays where it
+/// is. The band beside it goes to its new strips over
+/// [`tuile_wgpu::LANDING_MORPH_SECONDS`] from the frame it becomes the
+/// ground there, and arrives, the camera still never having moved. Closed
+/// at every frame drawn.
+///
+/// What it does not cover: the duration itself (a tuning value), and the
+/// band's place in the frames between those drawn.
+#[test]
+#[ignore = "slow: gpu: a band beside a late tile, ~20 s in debug"]
+fn a_band_beside_a_tile_that_lands_late_goes_by_the_clock() {
+    let Some(gpu) = gpu() else { return };
+    let (coarse, fine, children) = a_change_of_level();
+    let seam = on_the_ground(&rect_of(fine), 1.0, 0.5);
+    let up = seam.normalize();
+    let east = DVec3::Z.cross(up).normalize();
+    let eye = seam + up * 60_000.0 - east * 60_000.0;
+    let mut now: Vec<TileId> = vec![fine];
+    now.extend(&children);
+    let frame = |pump: &mut ContentPump, stream: &mut Scripted| {
+        pump.rebase(&gpu.queue, eye);
+        pump.pump(stream, &gpu, FrameDeadline::UNBOUNDED);
+        let picture = render(&gpu, pump, eye, seam, DIAGNOSTIC_UNLIT, None);
+        assert_eq!(
+            void_in(&picture),
+            0,
+            "the void shows at {:?}",
+            pump.band_morph(fine)
+        );
+        pump.band_morph(fine)
+    };
+    let mut stream = Scripted::new([
+        support::select(exacts(&[coarse, fine]), 1),
+        mesh(coarse, 1, striped(coarse)),
+        mesh(fine, 1, striped(fine)),
+    ]);
+    let mut pump = ContentPump::new(eye);
+    frame(&mut pump, &mut stream);
+    // The children are asked for; the coarse tile stands in for them.
+    let mut asked = exacts(&now);
+    asked.push(fallback(coarse, &children));
+    stream.inbox.push_back(support::select(asked, 2));
+    assert_eq!(
+        frame(&mut pump, &mut stream),
+        None,
+        "nothing changed beside it"
+    );
+    // They land, late; the ancestor still stands in this frame.
+    for child in &children {
+        stream.inbox.push_back(mesh(*child, 1, striped(*child)));
+    }
+    frame(&mut pump, &mut stream);
+    // They are the ground there: the band sets off, by the clock.
+    stream.inbox.push_back(support::select(exacts(&now), 3));
+    let began = std::time::Instant::now();
+    let set_off = frame(&mut pump, &mut stream).expect("the band morphs");
+    let took = began.elapsed().as_secs_f32();
+    assert!(
+        set_off < 1.0,
+        "{set_off}: at once, {took} s after it set off"
+    );
+    // The camera never moves; the band arrives all the same.
+    std::thread::sleep(std::time::Duration::from_secs_f32(
+        tuile_wgpu::LANDING_MORPH_SECONDS,
+    ));
+    assert_eq!(frame(&mut pump, &mut stream), None, "the band has arrived");
+}
+
+/// **A band part-way when a tile beside it lands late goes on from where it
+/// is drawn.** The camera stops with the band beside one seam part-way
+/// through a change of level ([`a_seam_follows_the_camera_and_holds_when_it_stops`]);
+/// then the tiles across another of its sides land late and are drawn. The
+/// band's new morph sets off from the strips it shows — the mix it was at,
+/// `tuile_core::stitch::Strips::between`, which moves every vertex as far
+/// as that mix does (its own test) — and goes on by the clock: the camera
+/// still, no frame's picture of the seam in view jumps from the one before.
+///
+/// What it does not cover: the pixels across the frame it changes in,
+/// where the tiles that land replace their ancestor's surface whole.
+#[test]
+#[ignore = "slow: gpu: a band part-way meets a late tile, ~30 s in debug"]
+fn a_band_part_way_meets_a_late_tile_without_a_jump() {
+    let Some(gpu) = gpu() else { return };
+    let (coarse, fine, children) = a_change_of_level();
+    // North of `fine`: its parent's northern neighbour, then its children.
+    let above = TileId::from_terrain(4, 16, 11);
+    let above_children: Vec<TileId> = (0..4)
+        .map(|k| TileId::from_terrain(5, 32 + k % 2, 22 + k / 2))
+        .collect();
+    let seam = on_the_ground(&rect_of(fine), 1.0, 0.5);
+    let up = seam.normalize();
+    let east = DVec3::Z.cross(up).normalize();
+    let start = seam + up * 60_000.0 - east * 60_000.0;
+    let mid = seam + (start - seam) * 0.5f64.sqrt();
+    let frame = |pump: &mut ContentPump, stream: &mut Scripted, eye: DVec3| {
+        pump.rebase(&gpu.queue, eye);
+        pump.pump(stream, &gpu, FrameDeadline::UNBOUNDED);
+        let picture = render(&gpu, pump, eye, seam, DIAGNOSTIC_UNLIT, None);
+        assert_eq!(
+            void_in(&picture),
+            0,
+            "the void shows at {:?}",
+            pump.band_morph(fine)
+        );
+        (picture, pump.band_morph(fine))
+    };
+    let tiles = |tiles: &[&[TileId]]| -> Vec<TileId> { tiles.concat() };
+    let mut messages = vec![support::select(exacts(&[coarse, fine, above]), 1)];
+    for tile in [coarse, fine, above].iter().chain(&children) {
+        messages.push(mesh(*tile, 1, striped(*tile)));
+    }
+    let mut stream = Scripted::new(messages);
+    let mut pump = ContentPump::new(start);
+    frame(&mut pump, &mut stream, start);
+    // The camera's change: the children east were on the GPU.
+    let east_now = tiles(&[&[fine, above], &children]);
+    stream
+        .inbox
+        .push_back(support::select(exacts(&east_now), 2));
+    frame(&mut pump, &mut stream, start);
+    let (mut last, part_way) = frame(&mut pump, &mut stream, mid);
+    let part_way = part_way.expect("the band morphs");
+    assert!(part_way > 0.2 && part_way < 0.8, "part-way is {part_way}");
+    // From here the camera never moves. Each frame's picture against the
+    // one before: the seam in view is the band's that was part-way, drawn
+    // where it was at every change.
+    let mut held = |pump: &mut ContentPump, stream: &mut Scripted, what: &str| {
+        let (picture, m) = frame(pump, stream, mid);
+        let moved = differing(&last, &picture);
+        assert!(moved < 64, "{moved} pixels jumped when {what} (at {m:?})");
+        last = picture;
+        m
+    };
+    // A clock slow enough that the band is seen where it sets off: what is
+    // looked at is the junction, not the clock (its own test).
+    pump.set_landing_morph(60.0);
+    // North, tiles asked for and not there: their parent stands in.
+    let all_now = tiles(&[&[fine], &children, &above_children]);
+    let mut asked = exacts(&all_now);
+    asked.push(fallback(above, &above_children));
+    stream.inbox.push_back(support::select(asked, 3));
+    held(&mut pump, &mut stream, "the tiles north were asked for");
+    for tile in &above_children {
+        stream.inbox.push_back(mesh(*tile, 1, striped(*tile)));
+    }
+    held(&mut pump, &mut stream, "they landed");
+    stream.inbox.push_back(support::select(exacts(&all_now), 4));
+    let set_off = held(&mut pump, &mut stream, "they became the ground")
+        .expect("the band morphs on, by the clock");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let later = frame(&mut pump, &mut stream, mid)
+        .1
+        .expect("still on its way");
+    assert!(
+        later > set_off,
+        "{later} after {set_off}: the clock drives it"
     );
 }
 
+/// **At every factor of the morph, the band folds nothing over its seam.**
+///
+/// The scene of [`a_change_of_level`], on the CPU, as the vertex stage
+/// draws the tile that morphs: its mesh split and pinned for the new plan,
+/// each vertex moved by the old strips and the new mixed by the factor. At
+/// seventeen factors from 0 to 1, the pinned edge does not move, no other
+/// vertex is east of the seam's meridian (inside its neighbours), and no
+/// triangle turns over: the two tiles meet on one line and cover no ground
+/// twice — no surface coplanar with another, at any factor.
+///
+/// What it does not cover: the neighbours' own vertices (drawn at once,
+/// tested above), and depth as a rasteriser resolves it.
+#[test]
+fn a_band_part_way_folds_nothing_over_its_seam() {
+    use tuile_core::stitch;
+    let (coarse, fine, children) = a_change_of_level();
+    let plan_for = |tiles: &[TileId]| -> stitch::Stitch {
+        let held: Vec<(TileId, DecodedTileContent)> = tiles
+            .iter()
+            .map(|t| (*t, content_for(*t, steps_of(*t))))
+            .collect();
+        let edges: Vec<stitch::Edges> = held.iter().map(|(_, c)| stitch::Edges::of(c)).collect();
+        let drawn: Vec<stitch::Tile<'_>> = held
+            .iter()
+            .zip(&edges)
+            .map(|((tile, _), edges)| {
+                let (level, x, y) = tile.terrain_coord();
+                stitch::Tile {
+                    level,
+                    x,
+                    y,
+                    source: level,
+                    edges,
+                }
+            })
+            .collect();
+        let at = tiles
+            .iter()
+            .position(|t| *t == fine)
+            .expect("fine is drawn");
+        stitch::plan(&drawn, (2, 1), stitch::BAND).swap_remove(at)
+    };
+    let before = plan_for(&[coarse, fine]);
+    let mut now = vec![fine];
+    now.extend(&children);
+    let after = plan_for(&now);
+    assert!(before.sides != after.sides, "the band has somewhere to go");
+    assert!(!after.pins[2].is_empty(), "the east side is pinned");
+
+    let content = content_for(fine, steps_of(fine));
+    let origin = content.local_origin_ecef;
+    let drawn = stitch::drawn_mesh(&content.meshes[0], origin, &after);
+    let uvs = drawn.uvs.clone().expect("terrain has uvs");
+    let east = rect_of(fine).east;
+    let outward = DVec3::new(-east.sin(), east.cos(), 0.0);
+    let place = |m: f32| -> Vec<DVec3> {
+        drawn
+            .positions
+            .iter()
+            .zip(&uvs)
+            .map(|(p, uv)| {
+                let moved = if after.is_pinned(*uv) {
+                    Vec3::ZERO
+                } else {
+                    before
+                        .offset(*uv, stitch::BAND)
+                        .lerp(after.offset(*uv, stitch::BAND), m)
+                };
+                origin + (Vec3::from(*p) + moved).as_dvec3()
+            })
+            .collect()
+    };
+    let facing = |at: &[DVec3], tri: &[u32]| {
+        let [a, b, c] = [0, 1, 2].map(|k| at[tri[k] as usize]);
+        (b - a).cross(c - a).dot(a.normalize()).signum()
+    };
+    let unmoved: Vec<DVec3> = drawn
+        .positions
+        .iter()
+        .map(|p| origin + Vec3::from(*p).as_dvec3())
+        .collect();
+    let pinned: Vec<DVec3> = after
+        .pins
+        .iter()
+        .flatten()
+        .map(|pin| origin + Vec3::from(pin.local).as_dvec3())
+        .collect();
+    for k in 0..=16 {
+        let m = k as f32 / 16.0;
+        let at = place(m);
+        for (v, uv) in at.iter().zip(&uvs) {
+            if after.is_pinned(*uv) {
+                // The seam itself: one of the points its neighbours share,
+                // bit for bit (rounded to the pins' grid, so a hair off the
+                // meridian).
+                assert!(
+                    pinned.contains(v),
+                    "a vertex of the seam off its pins at {m}"
+                );
+            } else {
+                let past = v.dot(outward);
+                assert!(past < 0.0, "a vertex {past} m inside the neighbours at {m}");
+            }
+        }
+        for tri in drawn.indices.chunks(3) {
+            assert_eq!(
+                facing(&at, tri),
+                facing(&unmoved, tri),
+                "a triangle turned over at {m}"
+            );
+        }
+    }
+}
+
+/// **A tile beside an ancestor standing in for its missing neighbour meets
+/// it.**
+///
+/// The ancestor is drawn as ground, and planned with the tiles beside it.
+/// Seen from both sides of the seam; bare of the stitch, the fixture opens
+/// it from the lower side.
+#[test]
+fn a_tile_beside_a_stand_in_shows_no_seam() {
+    let Some(gpu) = gpu() else { return };
+    let ancestor = TileId::from_terrain(4, 17, 10);
+    let fine = TileId::from_terrain(5, 33, 21);
+    let missing = TileId::from_terrain(5, 34, 21);
+    let seam = on_the_ground(&rect_of(fine), 1.0, 0.5);
+    let up = seam.normalize();
+    let east = DVec3::Z.cross(up).normalize();
+    let holes = |side: f64, stitched: bool| {
+        let eye = seam + up * 60_000.0 + east * side * 60_000.0;
+        let mut stream = Scripted::new([
+            support::select(vec![exact(fine), fallback(ancestor, &[missing])], 1),
+            mesh(ancestor, 1, content_for(ancestor, 2)),
+            mesh(fine, 1, content_for(fine, 8)),
+        ]);
+        let mut pump = ContentPump::new(eye);
+        pump.set_stitching(stitched.then_some(tuile_wgpu::Morphing::AtOnce));
+        pump.pump(&mut stream, &gpu, FrameDeadline::UNBOUNDED);
+        holes_through_the_ground(&gpu, &mut pump, eye, seam)
+    };
+    let bare = holes(1.0, false);
+    assert!(bare > 0, "the fixture opens no seam unstitched");
+    for side in [1.0, -1.0] {
+        let drawn = holes(side, true);
+        assert_eq!(
+            drawn, 0,
+            "{drawn} pixels of void beside a stand-in, eye on side {side} ({bare} unstitched)"
+        );
+    }
+}
+
 /// A block of `n × n` same-level neighbours, flat at sea level, each drawn as
-/// the engine draws ground (`to_ground`: its skirts as deep as it needs) and
+/// the engine draws ground (`to_ground`: its surface, nothing under it) and
 /// carrying one flat imagery layer over the whole of itself; and the pixels of
 /// one frame of it, looked at obliquely from a kilometre up — the view a
 /// person flies at, where the hairlines were seen.
@@ -855,7 +1278,7 @@ fn flat_block(gpu: &GpuContext, stitched: bool) -> (Vec<u8>, [u8; 4]) {
     );
     shell.rebase(&gpu.queue, eye);
     let mut pump = ContentPump::new(eye);
-    pump.set_stitching(stitched.then_some(0));
+    pump.set_stitching(stitched.then_some(tuile_wgpu::Morphing::AtOnce));
     pump.pump(&mut stream, gpu, FrameDeadline::UNBOUNDED);
     let pixels = render(gpu, &mut pump, eye, target, DIAGNOSTIC_OFF, Some(&shell));
     // The ground's colour: what the middle of the frame is.
@@ -885,7 +1308,7 @@ fn off_colour(pixels: &[u8], ground: [u8; 4]) -> Vec<(u32, u32, [u8; 4])> {
 /// The dotted grey-blue hairlines along tile edges, on flat ground, on every
 /// backend: a block of same-level tiles, one colour all over, must come out
 /// one colour all over — the joins included. Asked stitched, as a window
-/// draws, and with the skirts alone.
+/// draws, and unstitched.
 #[test]
 fn flat_ground_shows_no_hairline_between_neighbours() {
     let Some(gpu) = gpu() else { return };

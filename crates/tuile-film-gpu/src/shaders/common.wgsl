@@ -41,11 +41,17 @@ struct Frame {
     // xyz: the white balance, gains on the picture's light with the
     // exposure — never on the overlays.
     white_balance: vec4f,
+    // xyz: from the eye's lattice point to the eye, added after a tile's
+    // offset: a point two tiles share is the same bits from both
+    // (`tuile_core::stitch::placed`).
+    fine: vec4f,
 }
 
 // One resident tile, as this frame places it.
 struct TileFrame {
-    // Tile origin minus eye, narrowed only after the f64 subtraction.
+    // Tile origin minus the eye's lattice point, narrowed only after the
+    // f64 subtraction: exact for a tile on the lattice. `frame.fine` goes
+    // after it.
     offset: vec3f,
     // bit 0: has normals; bit 1: has UVs; bit 2: has a texture; bit 3: has
     // a sea texture (`tuile_sea`), drawn where a frame states a sea.

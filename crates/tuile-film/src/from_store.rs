@@ -282,9 +282,8 @@ mod tests {
 
     /// A bake that names its tiles decodes none of their normals; the render
     /// builds each tile again from the store's own bytes, and those carry
-    /// them. So a tile built from the store has its normals, one a vertex,
-    /// skirts included — and as many vertices and indices as the bake
-    /// counted without them, which is what its pack records.
+    /// them. So a tile built from the store has its normals, one a vertex —
+    /// and as many vertices and indices as the ground built without them.
     #[test]
     fn a_tile_built_from_the_store_has_the_normals_the_bake_never_decoded() {
         let source = TileCoord::new(9, 507, 385);
@@ -306,7 +305,7 @@ mod tests {
             let id = TileId::from_terrain(level, x, y).0;
             let mesh = terrain_mesh(id, &refs, &bytes, [1.0; 4]).expect("built");
             let vertices = mesh.positions.len() / 12;
-            assert!(vertices > 25, "{level}: the skirts are there too");
+            assert!(vertices >= 9, "{level}: the surface is there");
             assert_eq!(
                 mesh.normals.len(),
                 mesh.positions.len(),

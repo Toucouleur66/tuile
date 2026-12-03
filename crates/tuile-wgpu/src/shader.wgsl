@@ -30,6 +30,10 @@ struct TileUniform {
     // x: how far the tile has slid from the strips it had to the strips it
     // has, 0 to 1; y: whether it has any at all.
     stitch: vec4f,
+    // xyz: from the lattice point the model is placed against to the render
+    // origin — the same for every tile, added after the model
+    // (`tuile_core::stitch::placed`).
+    fine: vec4f,
     // `Stitch::packed`, twice: the strips the tile has now, then the ones it
     // had before its neighbourhood last changed.
     strips: array<vec4f, /*STITCH_ROWS_TWICE*/>,
@@ -50,9 +54,9 @@ struct TileUniform {
 //   1      the row each side's knots begin at
 //   2..5   the correction at the south-west, south-east, north-east and
 //          north-west corners
-//   6..9   how far the west, south, east and north sides go past the
-//          edge they are put on: a hair, so that rounding laps and never
-//          gaps
+//   6..9   whether the west, south, east and north sides are pinned (x):
+//          a vertex on one is drawn where its mesh has it, which is the
+//          point the tiles sharing it share, and takes no correction
 //   10..   the knots: where along the side, then the correction
 fn stitch_weight(across: f32) -> f32 {
     return clamp(1.0 - across / STITCH_BAND, 0.0, 1.0);
@@ -86,10 +90,10 @@ fn stitch_offset(base: u32, uv: vec2f) -> vec3f {
         stitch_weight(1.0 - north),
     );
     if (all(w == vec4f(0.0))) { return vec3f(0.0); }
-    return w.x * (stitch_side(base, 0u, north) + tile.strips[base + 6u].xyz)
-        + w.y * (stitch_side(base, 1u, u) + tile.strips[base + 7u].xyz)
-        + w.z * (stitch_side(base, 2u, north) + tile.strips[base + 8u].xyz)
-        + w.w * (stitch_side(base, 3u, u) + tile.strips[base + 9u].xyz)
+    return w.x * stitch_side(base, 0u, north)
+        + w.y * stitch_side(base, 1u, u)
+        + w.z * stitch_side(base, 2u, north)
+        + w.w * stitch_side(base, 3u, u)
         - (w.x * w.y) * tile.strips[base + 2u].xyz
         - (w.y * w.z) * tile.strips[base + 3u].xyz
         - (w.z * w.w) * tile.strips[base + 4u].xyz
@@ -99,8 +103,22 @@ fn stitch_offset(base: u32, uv: vec2f) -> vec3f {
 // A vertex, in the tile's own frame: where its mesh has it, moved by the
 // tile's strips — sliding, for the few frames after its neighbourhood
 // changed, from where the strips it had put it.
+// Whether a vertex is on a side the strips the tile has now say is pinned
+// (`Stitch::is_pinned`).
+fn stitch_pinned(uv: vec2f) -> bool {
+    let north = 1.0 - uv.y;
+    let across = vec4f(uv.x, north, 1.0 - uv.x, 1.0 - north);
+    let pinned = vec4f(
+        tile.strips[6u].x,
+        tile.strips[7u].x,
+        tile.strips[8u].x,
+        tile.strips[9u].x,
+    );
+    return any((abs(across) < vec4f(1.0e-6)) & (pinned != vec4f(0.0)));
+}
+
 fn stitched(position: vec3f, uv: vec2f) -> vec3f {
-    if (tile.stitch.y == 0.0) { return position; }
+    if (tile.stitch.y == 0.0 || stitch_pinned(uv)) { return position; }
     let now = stitch_offset(0u, uv);
     let slid = tile.stitch.x;
     if (slid >= 1.0) { return position + now; }
@@ -178,7 +196,9 @@ struct VsOut {
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
-    let world = tile.model * vec4f(stitched(in.position, in.uv), 1.0);
+    // Placed against the lattice point, then the remainder to the render
+    // origin: a point two tiles share is the same bits from both.
+    let world = vec4f((tile.model * vec4f(stitched(in.position, in.uv), 1.0)).xyz + tile.fine.xyz, 1.0);
     out.clip = view.view_proj * world;
     out.normal = (tile.model * vec4f(in.normal, 0.0)).xyz;
     out.uv = in.uv;

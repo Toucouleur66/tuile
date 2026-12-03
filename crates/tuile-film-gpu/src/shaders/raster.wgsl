@@ -22,7 +22,7 @@ fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) slot: u32) -> Out 
     let i = indices[v];
     let p = vec3f(positions[3u * i], positions[3u * i + 1u], positions[3u * i + 2u]);
     var out: Out;
-    out.clip = frame.view_proj * vec4f(p + tiles[slot].offset, 1.0);
+    out.clip = frame.view_proj * vec4f((p + tiles[slot].offset) + frame.fine.xyz, 1.0);
     // Slot + 1, so that 0 is "no tile": the sky.
     out.id = vec2u(slot + 1u, v / 3u);
     return out;

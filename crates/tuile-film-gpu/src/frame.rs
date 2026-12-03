@@ -33,6 +33,9 @@ pub struct FrameUniform {
     /// xyz: the white balance ([`Look::white_balance`]); w: where the
     /// roll-off of highlights begins ([`Look::highlight_knee`]).
     pub white_balance: [f32; 4],
+    /// xyz: from the eye's lattice point to the eye, which every tile adds
+    /// after its offset (`tuile_core::stitch::placed`).
+    pub fine: [f32; 4],
 }
 
 /// The sun's view of one frame: an orthographic projection down the sun's
@@ -173,6 +176,10 @@ impl FrameUniform {
             horizon: air.map_or([0.0; 4], |(haze, _)| haze.horizon.extend(0.0).to_array()),
             zenith: air.map_or([0.0; 4], |(haze, _)| haze.zenith.extend(0.0).to_array()),
             white_balance: look.white_balance.extend(look.highlight_knee).to_array(),
+            fine: tuile_core::stitch::placed(DVec3::ZERO, camera.eye)
+                .1
+                .extend(0.0)
+                .to_array(),
         }
     }
 

@@ -83,11 +83,11 @@ pub struct Entering {
 /// Which of [`Held::ground`] is the tile drawn by `told`.
 const STITCHED: usize = 1;
 
-/// Whether two plans move a tile's sides alike, bit for bit: their knots
-/// and their laps.
+/// Whether two plans move a tile's sides alike, bit for bit: their knots,
+/// and which sides are pinned.
 fn same_knots(a: &Stitch, b: &Stitch) -> bool {
-    let laps = |s: &Stitch| s.laps.map(|lap| lap.map(f32::to_bits));
-    laps(a) == laps(b)
+    let pinned = |s: &Stitch| s.pins.each_ref().map(|p| p.is_empty());
+    pinned(a) == pinned(b)
         && a.sides.iter().zip(&b.sides).all(|(a, b)| {
             a.len() == b.len()
                 && a.iter().zip(b).all(|(a, b)| {
@@ -97,22 +97,32 @@ fn same_knots(a: &Stitch, b: &Stitch) -> bool {
         })
 }
 
-/// Whether two plans give a tile the same vertices, bit for bit.
-fn same_inserts(a: &[Vec<stitch::Insert>; 4], b: &[Vec<stitch::Insert>; 4]) -> bool {
-    a.iter().zip(b).all(|(a, b)| {
+/// Whether two plans give a tile the same vertices, where they are, bit for
+/// bit: the ones it gains, and the pins of its sides.
+fn same_vertices(a: &Stitch, b: &Stitch) -> bool {
+    let inserts = a.inserts.iter().zip(&b.inserts).all(|(a, b)| {
         a.len() == b.len()
             && a.iter().zip(b).all(|(a, b)| {
                 a.along.to_bits() == b.along.to_bits()
                     && a.local.map(f32::to_bits) == b.local.map(f32::to_bits)
             })
-    })
+    });
+    inserts
+        && a.pins.iter().zip(&b.pins).all(|(a, b)| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    a.along.to_bits() == b.along.to_bits()
+                        && a.local.map(f32::to_bits) == b.local.map(f32::to_bits)
+                })
+        })
 }
 
 /// What a renderer does for one tile before it draws the frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Restitch {
     pub key: TileKey,
-    /// The tile's mesh with the vertices its neighbours give it, when those
+    /// The tile's mesh with the vertices its neighbours give it and its
+    /// pinned sides on their pins (`stitch::drawn_mesh`), when those
     /// changed: to upload in place of the one it holds.
     pub mesh: Option<Mesh>,
     /// `Stitch::packed`: the strips its vertex stages read.
@@ -278,18 +288,21 @@ impl Stitching {
 
     /// The mesh of `key` as the stitch pass leaves it for the frame last
     /// planned, about its origin: split where the plan gives it vertices,
-    /// every vertex moved by `Stitch::offset` — the shaders' arithmetic, on
-    /// the CPU. `None` for a tile not held.
+    /// its pinned sides on their pins, every other vertex moved by
+    /// `Stitch::offset` — the shaders' arithmetic, on the CPU. `None` for a
+    /// tile not held.
     pub fn drawn(&self, key: &TileKey) -> Option<(DVec3, DecodedMesh)> {
         let held = self.held.get(key)?;
         Some((held.edges.origin, self.drawn_mesh(held)))
     }
 
     fn drawn_mesh(&self, held: &Held) -> DecodedMesh {
-        let mut mesh = if held.told.inserts.iter().all(Vec::is_empty) {
+        let mut mesh = if held.told.inserts.iter().all(Vec::is_empty)
+            && held.told.pins.iter().all(Vec::is_empty)
+        {
             DecodedMesh::clone(&held.mesh)
         } else {
-            stitch::split(&held.mesh, held.edges.origin, &held.told.inserts)
+            stitch::drawn_mesh(&held.mesh, held.edges.origin, &held.told)
         };
         self.offset(held, &mut mesh.positions, mesh.uvs.as_deref());
         mesh
@@ -422,12 +435,12 @@ impl Stitching {
             // whatever plans came before.
             let (moves, splits) = (
                 !same_knots(&held.told, &plan),
-                !same_inserts(&held.told.inserts, &plan.inserts),
+                !same_vertices(&held.told, &plan),
             );
             if moves || splits {
                 let mesh = splits.then(|| {
                     encoded(
-                        &stitch::split(&held.mesh, held.edges.origin, &plan.inserts),
+                        &stitch::drawn_mesh(&held.mesh, held.edges.origin, &plan),
                         held.edges.origin.to_array(),
                         held.factor,
                     )
@@ -535,15 +548,8 @@ mod tests {
         stitching.enter(north, None, &north_mesh);
 
         // Alone, the fine tiles have nothing to meet but each other, at
-        // one height: no edge moves. The northern one, second by place,
-        // laps over the southern by a hair and that is all.
-        let told = stitching.frame(&[south, north]);
-        assert_eq!(told.len(), 1);
-        assert_eq!(
-            (told[0].key, told[0].reach, told[0].strips[0]),
-            (north, 0.0, [0.0; 4])
-        );
-        assert!(told[0].mesh.is_none());
+        // one height: no edge moves, and nothing is told.
+        assert!(stitching.frame(&[south, north]).is_empty());
 
         // With the coarse tile drawn, each fine one comes down to it — and
         // the coarse one gains the vertex where the two fine ones meet.

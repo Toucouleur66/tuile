@@ -24,7 +24,7 @@ pub use heights::TerrainHeights;
 pub use http::HttpTerrainSource;
 pub use layer::{AvailabilityRange, LayerError, LayerJson, TileUrlError};
 pub use mesh::{
-    fill_content, globe_shell, skirt_depth, skirt_depth_cut, skirt_depth_cut_with,
+    fill_content, globe_shell, hang_apart, skirt_depth, skirt_depth_cut, skirt_depth_cut_with,
     skirt_depth_with, skirt_height, surface_uvs, to_decoded, to_decoded_with, to_ground,
     to_ground_apart, to_ground_skirted, to_ground_with, Foot, SkirtOptions, Skirts,
 };

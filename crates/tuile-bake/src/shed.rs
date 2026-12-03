@@ -264,7 +264,9 @@ mod tests {
 
     fn relief() -> DecodedTileContent {
         let (mesh, rect) = quantized();
+        // Whole: the skirts that ride apart hung back under it.
         let mut content = to_ground(&mesh, &rect);
+        tuile_terrain::hang_apart(&mut content);
         content.meshes[0].material = MaterialDesc {
             base_color_factor: [0.3, 0.4, 0.2, 1.0],
             ..MaterialDesc::default()

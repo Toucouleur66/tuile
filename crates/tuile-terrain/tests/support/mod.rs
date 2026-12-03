@@ -199,3 +199,27 @@ pub fn encoded(mesh: &QuantizedMesh) -> Vec<u8> {
     }
     out
 }
+
+/// `tiles` put on one line where they meet, as a renderer that stitches
+/// draws them (`tuile_core::stitch`): each one's mesh split and pinned, and
+/// moved by its correction, on the CPU.
+pub fn stitched(tiles: &[(TileCoord, DecodedTileContent)]) -> Vec<(TileCoord, DecodedTileContent)> {
+    use tuile_core::stitch;
+    let edges: Vec<stitch::Edges> = tiles.iter().map(|(_, c)| stitch::Edges::of(c)).collect();
+    let drawn: Vec<stitch::Tile<'_>> = tiles
+        .iter()
+        .zip(&edges)
+        .map(|((at, _), edges)| stitch::Tile {
+            level: at.level,
+            x: at.x,
+            y: at.y,
+            source: at.level,
+            edges,
+        })
+        .collect();
+    tiles
+        .iter()
+        .zip(stitch::plan(&drawn, (2, 1), stitch::BAND))
+        .map(|((at, content), plan)| (*at, stitch::displaced(content, &plan, stitch::BAND, 1.0)))
+        .collect()
+}

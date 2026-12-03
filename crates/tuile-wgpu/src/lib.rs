@@ -42,7 +42,7 @@ pub use prepare::{
     PreparedTile, Vertex, STITCH_ROWS,
 };
 pub use pump::{
-    ContentPump, Drawn, FrameUploads, PumpTotals, Resolution, STITCH_SLIDE_FRAMES,
+    ContentPump, Drawn, FrameUploads, Morphing, PumpTotals, Resolution, LANDING_MORPH_SECONDS,
     UPLOAD_SHARE_PERMILLE,
 };
 pub use readback::{MappedFrame, Readback, ReadbackRing};
