@@ -26,6 +26,21 @@
 // Units: a radiance is per unit of the sun's irradiance outside the air;
 // `atmosphere.illuminance` says what one is in the renderer's units.
 
+// How towns are drawn: `towns::TownUniform`, byte for byte, the look's
+// `TownLook` packed.
+struct Towns {
+    // x the brightest's display level, y its share of the least light, z
+    // and w the passage's centre and width, in stops of the ground's own
+    // light over the night floor.
+    law: vec4f,
+    // xyz a town's colour, w the exponent that takes the night map's stored
+    // value back to light.
+    colour: vec4f,
+    // x the width of the rounding between the share and the level, in the
+    // level's units.
+    rounding: vec4f,
+}
+
 struct Atmosphere {
     // xyz: the centre of the sphere the air is laid on, from the eye;
     // w: its radius, in metres.
@@ -121,13 +136,14 @@ struct Atmosphere {
     // picture takes (x, y: at its top left), then the window's (z, w:
     // under it).
     night_atlas: vec4f,
-    // How towns are drawn: x the brightest's display level, y its share of
-    // the least light, z and w the passage's centre and width, in stops of
-    // the ground's own light over the night floor.
-    towns: vec4f,
+    // How towns are drawn.
+    towns: Towns,
 }
 
 const ATMOSPHERE_PI: f32 = 3.14159265358979;
+// The luminance of linear sRGB: Rec. 709's weights (ITU-R BT.709-6), the
+// crate's `REC709_LUMA`.
+const REC709_LUMA: vec3f = vec3f(0.2126, 0.7152, 0.0722);
 // The planet radius the tables are laid out for: `hillaire::LUT_RADIUS`.
 const LUT_RADIUS: f32 = 6360000.0;
 const TRANSMITTANCE_SIZE: vec2f = vec2f(256.0, 64.0);
@@ -728,6 +744,10 @@ fn night_lit(lon: f32, lat: f32) -> f32 {
     return mix(coarse, fine, smoothstep(0.0, 1.0, inside));
 }
 
+// The quadratic smooth maximum's own coefficient: `towns.rs`'s
+// `SMOOTH_MAX_QUADRATIC`.
+const SMOOTH_MAX_QUADRATIC: f32 = 4.0;
+
 // The brightest town's level and how much of a town shows, `towns.rs`'s
 // twins: the level a smooth maximum of the least light's share and the
 // look's own (exactly the larger away from where they meet); the passage a
@@ -736,19 +756,29 @@ fn night_lit(lon: f32, lat: f32) -> f32 {
 // the exposure.
 fn town_light(lit: f32, own: vec3f) -> vec3f {
     let towns = atmosphere.towns;
-    let luma = vec3f(0.2126, 0.7152, 0.0722);
-    let share = towns.y * max(dot(atmosphere.least.xyz, luma), 1e-30);
-    var level = max(share, towns.x);
-    if (towns.x > 0.0) {
-        let h = max(towns.x - abs(share - towns.x), 0.0);
-        level += h * h / (4.0 * towns.x);
-    }
-    let floor = max(dot(atmosphere.added.xyz, luma), 1e-30);
-    let stops = log2(max(dot(own, luma), 1e-30) / floor);
-    let half = 0.5 * max(towns.w, 1e-3);
-    let fade = 1.0 - smoothstep(towns.z - half, towns.z + half, stops);
-    // Sodium and LED: a warm white.
-    return vec3f(1.0, 0.78, 0.5) * (pow(max(lit, 0.0), 2.2) * level * fade);
+    let share = towns.law.y * max(dot(atmosphere.least.xyz, REC709_LUMA), 1e-30);
+    let level = smooth_max(share, towns.law.x, towns.rounding.x);
+    let floor = max(dot(atmosphere.added.xyz, REC709_LUMA), 1e-30);
+    let stops = log2(max(dot(own, REC709_LUMA), 1e-30) / floor);
+    let half = towns.law.w / 2.0;
+    let fade = 1.0 - step_or_smooth(towns.law.z - half, towns.law.z + half, stops);
+    return towns.colour.xyz * (pow(max(lit, 0.0), towns.colour.w) * level * fade);
+}
+
+// `a` and `b`'s larger, rounded over `width` on either side of where they
+// meet: `towns.rs`'s `smooth_max`, its coefficient its own.
+fn smooth_max(a: f32, b: f32, width: f32) -> f32 {
+    let m = max(a, b);
+    if (width <= 0.0) { return m; }
+    let h = max(width - abs(a - b), 0.0);
+    return m + h * h / (SMOOTH_MAX_QUADRATIC * width);
+}
+
+// `smoothstep`, and a step where its edges meet (WGSL leaves that
+// undefined): `towns.rs`'s `smoothstep`.
+fn step_or_smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    if (e1 <= e0) { return select(1.0, 0.0, x < e0); }
+    return smoothstep(e0, e1, x);
 }
 
 // The light of towns at night at `p` (eye-relative), in the renderer's

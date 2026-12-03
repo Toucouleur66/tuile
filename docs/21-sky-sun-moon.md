@@ -139,7 +139,18 @@ the Moon from the frame's own eye.
   - **Level.** The brightest town is 0.8 of the frame's least light, or a
     display level of the look's own where that is brighter (`--town-level`,
     none by default): a smooth maximum, exactly the larger away from where
-    they meet, with no crease where they do.
+    they meet, with no crease where they do (`--town-level-rounding`, the
+    rounding's width as a share of the level, one by default).
+  - **Colour and decode.** A town's colour (`--town-colour`, by default
+    1, 0.78, 0.5: a warm white, a 4130 K black body's against the sun's
+    white) and the exponent that takes the night map's stored value back
+    to light (`--town-lights-exponent`, by default the sRGB reference
+    display's 2.2).
+
+  Every number of the drawing is a field of `TownLook`, each with a flag
+  of the film command; the defaults are `tuile_atmosphere::towns`'s
+  `DEFAULT_TOWN_*`, and the defaults name a film as it was named before
+  the fields existed.
 
 ## Ground imagery
 

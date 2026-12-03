@@ -20,17 +20,33 @@
 //!   the exposure. A smoothstep over those stops, [`TownLook::passage`].
 //!
 //! Every light here is in the renderer's units, pre-exposed: as the uniform
-//! holds them.
+//! holds them. Every number of the drawing is the look's ([`TownLook`]);
+//! the module's own constants are its defaults, named once.
 
-/// A town's colour: sodium and LED, a warm white.
-pub const TOWN_COLOUR: [f32; 3] = [1.0, 0.78, 0.5];
+use crate::REC709_LUMA;
 
-/// The luminance weights the shader takes (Rec. 709).
-pub const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+/// A town's colour by default: a warm white for sodium and LED street
+/// light, chosen by eye when towns were first drawn. It lies on the black
+/// body locus: its chromaticity is a 4130 K black body's against the sun's
+/// white ([`crate::stars::colour_of`]) within 1 %
+/// ([`DEFAULT_TOWN_COLOUR_KELVIN`]). Its luminance, 0.806, scales every
+/// town's: the brightest's is [`TownLook::floor_share`] × that × the least
+/// light.
+pub const DEFAULT_TOWN_COLOUR: [f32; 3] = [1.0, 0.78, 0.5];
+
+/// The black body temperature, kelvin, whose colour against the sun's
+/// [`DEFAULT_TOWN_COLOUR`] is: what the default says of itself, checked by
+/// a test, never read by the drawing.
+pub const DEFAULT_TOWN_COLOUR_KELVIN: f64 = 4130.0;
 
 /// The display level of the brightest town by default: none of its own
 /// ([`TownLook::level`]).
 pub const DEFAULT_TOWN_LEVEL: f32 = 0.0;
+
+/// The width of the rounding between the least light's share and the
+/// look's level by default, as a share of the level: rounded over one whole
+/// level on either side of where they meet ([`TownLook::level_rounding`]).
+pub const DEFAULT_TOWN_LEVEL_ROUNDING: f32 = 1.0;
 
 /// The brightest town's share of the frame's least light by default:
 /// about eight times ground of a tenth's reflectance under it — the
@@ -42,7 +58,37 @@ pub const DEFAULT_TOWN_FLOOR_SHARE: f32 = 0.8;
 /// over the floor (about where the sun is 6° under the horizon, the end of
 /// civil twilight) and gone 18 stops over it (about 1° under the horizon,
 /// before the sun reaches the ground, which is 19 stops over it).
-pub const DEFAULT_TOWN_PASSAGE: [f32; 2] = [15.0, 6.0];
+pub const DEFAULT_TOWN_PASSAGE: TownPassage = TownPassage {
+    centre: 15.0,
+    width: 6.0,
+};
+
+/// The exponent that takes the night map's stored value back to light by
+/// default: the map is a picture, encoded for a display of gamma 2.2 — the
+/// sRGB reference display's (IEC 61966-2-1, its reference conditions) —
+/// and decoded by it ([`TownLook::lights_exponent`]).
+pub const DEFAULT_TOWN_LIGHTS_EXPONENT: f32 = 2.2;
+
+/// The least light a ratio or a logarithm is taken of: under any light the
+/// renderer holds, over `f32`'s smallest normal — a guard against nought,
+/// not a level (`hillaire.wgsl` guards alike).
+const NO_LIGHT: f32 = 1e-30;
+
+/// The quadratic smooth maximum's own coefficient: `max + h² / (4 w)`
+/// over a rounding `w` meets each side with the slope it has there (one,
+/// nought) — the polynomial smooth minimum's form, turned to a maximum.
+const SMOOTH_MAX_QUADRATIC: f32 = 4.0;
+
+/// The towns' passage across the terminator, in stops of the ground's own
+/// light over the night floor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TownPassage {
+    /// Where towns are half on.
+    pub centre: f32,
+    /// Over how many stops they come on: fully on half of it under the
+    /// centre, gone half of it over. Nought or less: a step at the centre.
+    pub width: f32,
+}
 
 /// How towns are drawn: the specification's values, with their defaults.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,89 +98,140 @@ pub struct TownLook {
     /// light; one is a white texel under a light of one). 0: none — the
     /// level is the share of the least light alone.
     pub level: f32,
+    /// The width of the rounding between the share and [`Self::level`], as
+    /// a share of the level: the two meet with no crease over that much on
+    /// either side.
+    pub level_rounding: f32,
     /// The brightest town's share of the frame's least light.
     pub floor_share: f32,
-    /// The passage: its centre and its width, in stops of the ground's own
-    /// light over the night floor.
-    pub passage: [f32; 2],
+    /// Where towns come on across the terminator.
+    pub passage: TownPassage,
+    /// A town's colour, linear sRGB: its hue, and its luminance's scale.
+    pub colour: [f32; 3],
+    /// The exponent that takes the night map's stored value (0 to 1) back
+    /// to light.
+    pub lights_exponent: f32,
 }
 
 impl Default for TownLook {
     fn default() -> Self {
         Self {
             level: DEFAULT_TOWN_LEVEL,
+            level_rounding: DEFAULT_TOWN_LEVEL_ROUNDING,
             floor_share: DEFAULT_TOWN_FLOOR_SHARE,
             passage: DEFAULT_TOWN_PASSAGE,
+            colour: DEFAULT_TOWN_COLOUR,
+            lights_exponent: DEFAULT_TOWN_LIGHTS_EXPONENT,
         }
     }
 }
 
+/// [`TownLook`] as `hillaire.wgsl`'s `Towns` holds it, byte for byte: the
+/// packed form, at the GPU boundary only.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TownUniform {
+    /// x the level, y the floor share, z and w the passage's centre and
+    /// width.
+    pub law: [f32; 4],
+    /// xyz the colour, w the night map's exponent.
+    pub colour: [f32; 4],
+    /// x the rounding's width, in the level's units; yzw unused.
+    pub rounding: [f32; 4],
+}
+
 impl TownLook {
-    /// As the uniform holds it: x the level, y the share, z and w the
-    /// passage's centre and width.
-    pub fn uniform(&self) -> [f32; 4] {
-        [
-            self.level.max(0.0),
-            self.floor_share.max(0.0),
-            self.passage[0],
-            self.passage[1].max(0.0),
-        ]
+    /// The look as drawn: every value in its domain — no negative level,
+    /// share, width, colour or exponent.
+    pub fn drawn(&self) -> Self {
+        Self {
+            level: self.level.max(0.0),
+            level_rounding: self.level_rounding.max(0.0),
+            floor_share: self.floor_share.max(0.0),
+            passage: TownPassage {
+                centre: self.passage.centre,
+                width: self.passage.width.max(0.0),
+            },
+            colour: self.colour.map(|c| c.max(0.0)),
+            lights_exponent: self.lights_exponent.max(0.0),
+        }
+    }
+
+    /// The width of the rounding, in the level's units.
+    fn rounding(&self) -> f32 {
+        self.level * self.level_rounding
+    }
+
+    /// As the uniform holds it.
+    pub fn uniform(&self) -> TownUniform {
+        let d = self.drawn();
+        TownUniform {
+            law: [d.level, d.floor_share, d.passage.centre, d.passage.width],
+            colour: [d.colour[0], d.colour[1], d.colour[2], d.lights_exponent],
+            rounding: [d.rounding(), 0.0, 0.0, 0.0],
+        }
     }
 }
 
-fn luma(v: [f32; 3]) -> f32 {
-    LUMA[0] * v[0] + LUMA[1] * v[1] + LUMA[2] * v[2]
+/// The luminance of linear sRGB `v`.
+pub fn luma(v: [f32; 3]) -> f32 {
+    (0..3).map(|i| REC709_LUMA[i] as f32 * v[i]).sum()
 }
 
-/// `a` and `b`'s larger, rounded over `b` on either side of where they
-/// meet: exactly the larger where they differ by `b` or more — so exactly
-/// `a` where `b` is nought — and in between `max + h² / 4b`, `h = b − |a −
-/// b|`, whose slope runs from one to nought with no step.
-pub fn smooth_max(a: f32, b: f32) -> f32 {
+/// `a` and `b`'s larger, rounded over `width` on either side of where they
+/// meet: exactly the larger where they differ by `width` or more, and in
+/// between `max + h² / 4w`, `h = w − |a − b|`, whose slope runs from one to
+/// nought with no step. A width of nought or less: the plain maximum.
+pub fn smooth_max(a: f32, b: f32, width: f32) -> f32 {
     let m = a.max(b);
-    if b <= 0.0 {
+    if width <= 0.0 {
         return m;
     }
-    let h = (b - (a - b).abs()).max(0.0);
-    m + h * h / (4.0 * b)
+    let h = (width - (a - b).abs()).max(0.0);
+    m + h * h / (SMOOTH_MAX_QUADRATIC * width)
 }
 
-/// WGSL's `smoothstep`.
+/// WGSL's `smoothstep`, and its step where the edges meet.
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    if e1 <= e0 {
+        return if x < e0 { 0.0 } else { 1.0 };
+    }
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
 /// The brightest town's level under a frame whose least light has the
 /// luminance `least`: [`smooth_max`] of its share and the look's level.
-pub fn town_level(least: f32, towns: [f32; 4]) -> f32 {
-    smooth_max(towns[1] * least, towns[0])
+pub fn town_level(least: f32, look: &TownLook) -> f32 {
+    let d = look.drawn();
+    smooth_max(d.floor_share * least, d.level, d.rounding())
 }
 
 /// How much of a town shows over ground whose own light, unclamped, has
 /// the luminance `ground`, the night floor `floor`: 1 at night, 0 where
 /// the sun reaches, the passage between.
-pub fn town_passage(ground: f32, floor: f32, towns: [f32; 4]) -> f32 {
-    let stops = (ground.max(1e-30) / floor.max(1e-30)).log2();
-    let half = 0.5 * towns[3].max(1e-3);
-    1.0 - smoothstep(towns[2] - half, towns[2] + half, stops)
+pub fn town_passage(ground: f32, floor: f32, look: &TownLook) -> f32 {
+    let p = look.drawn().passage;
+    let stops = (ground.max(NO_LIGHT) / floor.max(NO_LIGHT)).log2();
+    let half = p.width / 2.0;
+    1.0 - smoothstep(p.centre - half, p.centre + half, stops)
 }
 
-/// The towns' light over a ground point lit `lit` (the night lights' 0 to
+/// The towns' light over a ground point lit `lit` (the night map's 0 to
 /// 1), under its own light `ground` (unclamped), in a frame whose least
-/// light is `least` and night floor `floor`, drawn as `towns`
-/// ([`TownLook::uniform`]).
+/// light is `least` and night floor `floor`, drawn as `look`.
 pub fn town_light(
     lit: f32,
     ground: [f32; 3],
     least: [f32; 3],
     floor: [f32; 3],
-    towns: [f32; 4],
+    look: &TownLook,
 ) -> [f32; 3] {
-    let level = town_level(luma(least).max(1e-30), towns);
-    let fade = town_passage(luma(ground), luma(floor), towns);
-    let shown = lit.max(0.0).powf(2.2) * level * fade;
-    TOWN_COLOUR.map(|c| c * shown)
+    let d = look.drawn();
+    let level = town_level(luma(least).max(NO_LIGHT), &d);
+    let fade = town_passage(luma(ground), luma(floor), &d);
+    let shown = lit.max(0.0).powf(d.lights_exponent) * level * fade;
+    d.colour.map(|c| c * shown)
 }
 
 #[cfg(test)]
@@ -147,6 +244,27 @@ mod tests {
     use std::sync::OnceLock;
     use tuile_core::geo::{enu_frame, Geodetic};
 
+    /// Any mid-latitude place on land, a little over the sea: the law has
+    /// no place in it (the Pyrenees' foothills, degrees and metres).
+    const PLACE: (f64, f64, f64) = (0.5, 43.0, 500.0);
+
+    /// The sun's elevation, degrees, of a frame exposed for the day.
+    const DAY_FRAME: f64 = 30.0;
+    /// … and of one exposed for the night.
+    const NIGHT_FRAME: f64 = -30.0;
+    /// Astronomical night begins with the sun 18° under the horizon (the
+    /// almanacs' twilight lines: 6°, 12°, 18°).
+    const ASTRONOMICAL_NIGHT: f64 = -18.0;
+    /// Civil twilight ends with the sun 6° under the horizon.
+    const CIVIL_DUSK: f64 = -6.0;
+    /// A sun well into the night, for a town fully on.
+    const DEEP_NIGHT: f64 = -25.0;
+    /// The sun's step between two frames of a fast time-lapse, degrees: a
+    /// minute of a day each.
+    const SUN_STEP: f64 = 0.05;
+    /// Relative agreement between a formula and its twin.
+    const SAME: f32 = 1e-5;
+
     fn air() -> &'static LutAtmosphere {
         static AIR: OnceLock<LutAtmosphere> = OnceLock::new();
         AIR.get_or_init(LutAtmosphere::today)
@@ -154,9 +272,9 @@ mod tests {
 
     fn place() -> Geodetic {
         Geodetic {
-            lon: 0.5f64.to_radians(),
-            lat: 43.0f64.to_radians(),
-            height: 500.0,
+            lon: PLACE.0.to_radians(),
+            lat: PLACE.1.to_radians(),
+            height: PLACE.2,
         }
     }
 
@@ -196,65 +314,64 @@ mod tests {
         })
     }
 
-    fn town(light: &SkyLight, k: f32, elevation: f64, towns: [f32; 4]) -> f32 {
+    fn town(light: &SkyLight, k: f32, elevation: f64, look: &TownLook) -> f32 {
         let (least, floor) = lights(light, k);
         luma(town_light(
             1.0,
             ground(light, k, elevation),
             least,
             floor,
-            towns,
+            look,
         ))
     }
 
-    const COLOUR: f32 = 0.2126 * 1.0 + 0.7152 * 0.78 + 0.0722 * 0.5;
-
     #[test]
     fn in_a_frame_exposed_for_the_day_the_brightest_town_reads_at_its_level() {
-        let (light, k) = frame(30.0);
+        let (light, k) = frame(DAY_FRAME);
         let (least, _) = lights(&light, k);
+        let look = TownLook::default();
+        let colour = luma(look.colour);
         // At the default, the frame's least light's share.
-        let towns = TownLook::default().uniform();
-        let shown = town(&light, k, -18.0, towns) / COLOUR;
-        let share = 0.8 * luma(least);
+        let shown = town(&light, k, ASTRONOMICAL_NIGHT, &look) / colour;
+        let share = look.floor_share * luma(least);
         assert!(
-            (shown - share).abs() <= 1e-5 * share,
+            (shown - share).abs() <= SAME * share,
             "{shown} against {share}"
         );
-        // Given a level well over it, the level: raised by the smooth
-        // maximum's rounding, a sixteenth of the share's square over it.
-        let level = 4.0 * share;
-        let towns = TownLook {
-            level,
-            ..TownLook::default()
-        }
-        .uniform();
-        let shown = town(&light, k, -18.0, towns) / COLOUR;
-        let rounded = level + share * share / (4.0 * level);
+        // Given a level well over it — past the rounding's reach — the
+        // level, raised by the rounding: `h² / 4w` with `h = w − (level −
+        // share)`, `w` the rounding's width.
+        let over = 4.0;
+        let level = over * share;
+        let look = TownLook { level, ..look };
+        let shown = town(&light, k, ASTRONOMICAL_NIGHT, &look) / colour;
+        let w = level * look.level_rounding;
+        let h = (w - (level - share)).max(0.0);
+        let rounded = level + h * h / (SMOOTH_MAX_QUADRATIC * w);
         assert!(
-            (shown - rounded).abs() <= 1e-5 * level,
-            "{shown} against {level}"
+            (shown - rounded).abs() <= SAME * level,
+            "{shown} against {rounded}"
         );
-        assert!(shown <= 1.02 * level, "{shown} against {level}");
     }
 
     #[test]
     fn in_a_frame_exposed_for_the_night_a_town_reads_as_it_always_did() {
-        // Today's law: the least light's 0.8, faded between twice and forty
-        // times it by the ground's light as drawn.
-        let (light, k) = frame(-30.0);
+        // The law before the passage: the least light's share, faded
+        // between twice and forty times it by the ground's light as drawn.
+        const BEFORE_FADE: [f32; 2] = [2.0, 40.0];
+        let (light, k) = frame(NIGHT_FRAME);
         let (least, floor) = lights(&light, k);
-        let towns = TownLook::default().uniform();
-        for elevation in [-18.0, -25.0, -40.0] {
+        let look = TownLook::default();
+        for elevation in [ASTRONOMICAL_NIGHT, DEEP_NIGHT, 2.0 * DEEP_NIGHT] {
             let g = ground(&light, k, elevation);
             let drawn = luma(g).max(luma(least));
             let f = luma(least);
-            let fade = 1.0 - smoothstep(2.0 * f, 40.0 * f, drawn);
-            let before = COLOUR * 0.8 * f * fade;
-            let now = luma(town_light(1.0, g, least, floor, towns));
+            let fade = 1.0 - smoothstep(BEFORE_FADE[0] * f, BEFORE_FADE[1] * f, drawn);
+            let before = luma(look.colour) * look.floor_share * f * fade;
+            let now = luma(town_light(1.0, g, least, floor, &look));
             assert!(fade == 1.0, "{elevation}°: {fade}");
             assert!(
-                (now - before).abs() <= 1e-5 * before,
+                (now - before).abs() <= SAME * before,
                 "{elevation}°: {now} against {before}"
             );
         }
@@ -262,70 +379,192 @@ mod tests {
 
     #[test]
     fn towns_come_on_as_the_sun_goes_down_and_never_go_back() {
-        let towns = TownLook::default().uniform();
-        for e0 in [30.0, -30.0] {
+        let look = TownLook::default();
+        for e0 in [DAY_FRAME, NIGHT_FRAME] {
             let (light, k) = frame(e0);
             let mut last = 0.0;
-            let mut at = 20.0;
-            while at >= -25.0 {
-                let now = town(&light, k, at, towns);
+            let mut at = DAY_FRAME;
+            while at >= DEEP_NIGHT {
+                let now = town(&light, k, at, &look);
                 assert!(now >= last, "frame {e0}°, sun {at}°: {now} after {last}");
                 last = now;
-                at -= 0.05;
+                at -= SUN_STEP;
             }
-            // Fully on by the end of civil twilight.
-            let full = town(&light, k, -25.0, towns);
-            assert!(town(&light, k, -6.5, towns) >= 0.99 * full, "frame {e0}°");
+            // Fully on by the end of civil twilight (the default passage's
+            // full end, 12 stops over the floor, lies about there).
+            let full = town(&light, k, DEEP_NIGHT, &look);
+            let dusk = town(&light, k, CIVIL_DUSK - 10.0 * SUN_STEP, &look);
+            assert!(dusk >= 0.99 * full, "frame {e0}°");
         }
     }
 
     #[test]
     fn ground_the_sun_reaches_has_no_town() {
-        let towns = TownLook::default().uniform();
-        for e0 in [30.0, 2.0, -30.0] {
+        let look = TownLook::default();
+        for e0 in [DAY_FRAME, 2.0, NIGHT_FRAME] {
             let (light, k) = frame(e0);
-            for at in [60.0, 30.0, 10.0, 2.0, 0.0] {
-                assert_eq!(town(&light, k, at, towns), 0.0, "frame {e0}°, sun {at}°");
+            for at in [60.0, DAY_FRAME, 10.0, 2.0, 0.0] {
+                assert_eq!(town(&light, k, at, &look), 0.0, "frame {e0}°, sun {at}°");
             }
         }
     }
 
     #[test]
     fn a_town_moves_through_the_passage_and_through_an_exposure_ramp_without_a_step() {
-        let towns = TownLook::default().uniform();
-        let (light, k) = frame(30.0);
-        // The terminator moving: a ground point's sun 0.05° lower each
-        // frame, a minute of a day each at 60 frames a second of a fast
-        // time-lapse. Never more than a twentieth of the town between two.
-        let full = town(&light, k, -25.0, towns);
+        let look = TownLook::default();
+        let (light, k) = frame(DAY_FRAME);
+        // The terminator moving a sun step a frame: never more than a
+        // twentieth of the town between two.
+        let most = 0.05;
+        let full = town(&light, k, DEEP_NIGHT, &look);
         let mut at = 2.0;
-        let mut last = town(&light, k, at, towns);
-        while at > -12.0 {
-            at -= 0.05;
-            let now = town(&light, k, at, towns);
+        let mut last = town(&light, k, at, &look);
+        while at > 2.0 * CIVIL_DUSK {
+            at -= SUN_STEP;
+            let now = town(&light, k, at, &look);
             assert!(
-                (now - last).abs() <= 0.05 * full,
+                (now - last).abs() <= most * full,
                 "sun {at}°: {last} → {now}"
             );
             last = now;
         }
-        // The frame's least light ramping through the look's level: the
-        // level follows it with no crease — its slope never changes by more
-        // than a few hundredths of the ramp between two frames.
-        let level = 0.3;
-        let towns = [level, 0.8, 15.0, 6.0];
+        // The frame's least light ramping through the look's level, from
+        // nought to twice the light whose share is the level: the level
+        // follows it with no crease — its slope never changes by more than
+        // a few hundredths of the ramp between two frames.
+        let look = TownLook { level: 0.3, ..look };
         let steps = 400;
+        let top = 2.0 * look.level / look.floor_share;
         let levels: Vec<f32> = (0..=steps)
-            .map(|i| {
-                let least = 2.0 * level / 0.8 * i as f32 / steps as f32;
-                town_level(least, towns)
-            })
+            .map(|i| town_level(top * i as f32 / steps as f32, &look))
             .collect();
-        let ramp = 2.0 * level / steps as f32;
+        let ramp = 2.0 * look.level / steps as f32;
         for w in levels.windows(3) {
             let (d0, d1) = (w[1] - w[0], w[2] - w[1]);
             assert!(d0 >= -1e-6 && d1 <= ramp + 1e-6, "{w:?}");
             assert!((d1 - d0).abs() <= 0.02 * ramp, "a crease: {d0} then {d1}");
         }
+    }
+
+    /// Every field of the look reaches the drawing: changed alone, it
+    /// changes a town that shows — the test that fails when a field is
+    /// ignored.
+    #[test]
+    fn every_field_of_the_look_changes_the_town_it_draws() {
+        let (light, k) = frame(DAY_FRAME);
+        let (least, floor) = lights(&light, k);
+        let base = TownLook {
+            level: 1.5 * look_share(&least),
+            ..TownLook::default()
+        };
+        // In the passage, half lit, a little off its centre, and near
+        // where the share and the level meet: every field bites there.
+        let lit = 0.5;
+        let stops = base.passage.centre + base.passage.width / 4.0;
+        let g = luma(floor) * stops.exp2();
+        let at = |look: &TownLook| town_light(lit, [g; 3], least, floor, look);
+        let drawn = at(&base);
+        let moved = [
+            (
+                "level",
+                TownLook {
+                    level: 2.0 * base.level,
+                    ..base
+                },
+            ),
+            (
+                "level_rounding",
+                TownLook {
+                    level_rounding: 0.5 * base.level_rounding,
+                    ..base
+                },
+            ),
+            (
+                "floor_share",
+                TownLook {
+                    floor_share: 1.2 * base.floor_share,
+                    ..base
+                },
+            ),
+            (
+                "passage.centre",
+                TownLook {
+                    passage: TownPassage {
+                        centre: base.passage.centre + 1.0,
+                        ..base.passage
+                    },
+                    ..base
+                },
+            ),
+            (
+                "passage.width",
+                TownLook {
+                    passage: TownPassage {
+                        width: 2.0 * base.passage.width,
+                        ..base.passage
+                    },
+                    ..base
+                },
+            ),
+            (
+                "colour",
+                TownLook {
+                    colour: [base.colour[2], base.colour[1], base.colour[0]],
+                    ..base
+                },
+            ),
+            (
+                "lights_exponent",
+                TownLook {
+                    lights_exponent: 1.0,
+                    ..base
+                },
+            ),
+        ];
+        // Every field is checked before the test fails, so a run names
+        // each one ignored.
+        let ignored: Vec<&str> = moved
+            .iter()
+            .filter(|(_, look)| {
+                let other = at(look);
+                (0..3).all(|c| (other[c] - drawn[c]).abs() <= 1e-3 * drawn[c].abs())
+            })
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(ignored.is_empty(), "fields ignored: {ignored:?}");
+    }
+
+    /// The least light's share at the default: where the level bites.
+    fn look_share(least: &[f32; 3]) -> f32 {
+        TownLook::default().floor_share * luma(*least)
+    }
+
+    #[test]
+    fn the_default_colour_is_a_black_body_s_against_the_sun() {
+        let body = crate::stars::colour_of(DEFAULT_TOWN_COLOUR_KELVIN);
+        let l = luma(DEFAULT_TOWN_COLOUR);
+        for c in 0..3 {
+            let ours = f64::from(DEFAULT_TOWN_COLOUR[c] / l);
+            assert!(
+                (ours - body[c]).abs() <= 0.01 * body[c],
+                "channel {c}: {ours} against {}",
+                body[c]
+            );
+        }
+    }
+
+    #[test]
+    fn a_passage_of_no_width_is_a_step_at_its_centre() {
+        let look = TownLook {
+            passage: TownPassage {
+                width: 0.0,
+                ..DEFAULT_TOWN_PASSAGE
+            },
+            ..TownLook::default()
+        };
+        let floor = 1.0;
+        let c = look.passage.centre;
+        assert_eq!(town_passage((c - 0.01).exp2(), floor, &look), 1.0);
+        assert_eq!(town_passage((c + 0.01).exp2(), floor, &look), 0.0);
     }
 }

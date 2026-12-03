@@ -246,7 +246,7 @@ fn ground_seen_through(
         // high above, would otherwise lay a uniform grey over ground lit by
         // little — and the relief would go. A soft bound: the veil it
         // leaves keeps its colour and its gradient with distance.
-        let luma = vec3f(0.2126, 0.7152, 0.0722);
+        let luma = REC709_LUMA;
         let lit = ground_light_of(lights, up, ambient, 1.0);
         let texel = 0.1 * atmosphere.illuminance.y / (ATMOSPHERE_PI * max(atmosphere.ground.y, 1e-30));
         let cap = atmosphere.tuning.x * texel * dot(lit, luma);
@@ -264,7 +264,7 @@ fn ground_seen_through(
     // noon times its reflectance is all but black, and across a night side
     // seen at a grazing angle the air leaves next to nothing of it — a
     // black band under a sky drawn no darker than its least.
-    let luma = vec3f(0.2126, 0.7152, 0.0722);
+    let luma = REC709_LUMA;
     let texel_floor = 0.025 * atmosphere.illuminance.y
         / (ATMOSPHERE_PI * max(atmosphere.ground.y, 1e-30));
     let tenths = dot(max(base, vec3f(texel_floor)), luma)
@@ -278,7 +278,7 @@ fn ground_seen_through(
 // their ratios. A picture pushed bright keeps what its bright ground
 // showed, where a straight clip turned towns and beaches to flat white.
 fn roll_off(linear: vec3f, knee: f32) -> vec3f {
-    let luma = vec3f(0.2126, 0.7152, 0.0722);
+    let luma = REC709_LUMA;
     let lit = dot(linear, luma);
     var out = linear;
     if (lit > knee) {
@@ -305,7 +305,7 @@ fn graded(linear: vec3f) -> vec3f {
 // is left as it is. Both one for a film, which grades the whole frame.
 fn air_graded(air: vec3f) -> vec3f {
     let raised = air * atmosphere.tuning.w;
-    let luma = dot(raised, vec3f(0.2126, 0.7152, 0.0722));
+    let luma = dot(raised, REC709_LUMA);
     return max(vec3f(luma) + (raised - vec3f(luma)) * atmosphere.discs.w, vec3f(0.0));
 }
 

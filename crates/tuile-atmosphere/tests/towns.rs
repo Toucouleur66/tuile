@@ -9,7 +9,7 @@
 #![cfg(feature = "wgpu")]
 
 use tuile_atmosphere::gpu::{layout, AtmosphereGpu, AtmosphereUniform, SkyViewPass};
-use tuile_atmosphere::towns::{town_light, TownLook};
+use tuile_atmosphere::towns::{town_light, TownLook, TownPassage};
 
 const PROBE: &str = r"
 @group(1) @binding(0) var<storage, read> probes: array<vec4f>;
@@ -146,64 +146,100 @@ fn probe(gpu: &Gpu, uniform: &AtmosphereUniform, at: &[[f32; 4]]) -> Vec<[f32; 3
         .collect()
 }
 
+/// A frame exposed for the day: its least light 21 stops over the night
+/// floor, as the model has it.
+const DAY_LEAST: [f32; 3] = [0.29, 0.31, 0.33];
+/// The night floor, pre-exposed as in that frame; a frame exposed for the
+/// night has its least light there too.
+const FLOOR: [f32; 3] = [3.1e-7, 3.2e-7, 3.4e-7];
+/// How far apart the shader and its twin may be, relatively.
+const SAME: f32 = 1e-4;
+
+/// The looks the shader is held to: the default, and each field moved
+/// alone — so the test fails when the shader ignores one.
+fn looks() -> Vec<TownLook> {
+    let d = TownLook::default();
+    let level = 0.3;
+    vec![
+        d,
+        TownLook { level, ..d },
+        TownLook {
+            level,
+            level_rounding: 0.5 * d.level_rounding,
+            ..d
+        },
+        TownLook {
+            floor_share: 1.5 * d.floor_share,
+            ..d
+        },
+        TownLook {
+            passage: TownPassage {
+                centre: d.passage.centre - 2.0,
+                ..d.passage
+            },
+            ..d
+        },
+        TownLook {
+            passage: TownPassage {
+                width: 0.5 * d.passage.width,
+                ..d.passage
+            },
+            ..d
+        },
+        TownLook {
+            passage: TownPassage {
+                width: 0.0,
+                ..d.passage
+            },
+            ..d
+        },
+        TownLook {
+            colour: [d.colour[2], d.colour[1], d.colour[0]],
+            ..d
+        },
+        TownLook {
+            lights_exponent: 1.0,
+            ..d
+        },
+    ]
+}
+
 #[test]
 fn the_shader_draws_the_towns_as_their_cpu_twin_does() {
     let Some(gpu) = gpu() else {
         eprintln!("skipping GPU test: no usable adapter with compute");
         return;
     };
-    // A frame exposed for the day: its least light 21 stops over the night
-    // floor, as the model has it; and one exposed for the night, the two
-    // alike.
-    let floor = [3.1e-7, 3.2e-7, 3.4e-7];
-    for (least, looks) in [
-        (
-            [0.29f32, 0.31, 0.33],
-            [
-                TownLook::default(),
-                TownLook {
-                    level: 0.3,
-                    ..TownLook::default()
-                },
-            ],
-        ),
-        (
-            floor,
-            [
-                TownLook::default(),
-                TownLook {
-                    level: 0.3,
-                    ..TownLook::default()
-                },
-            ],
-        ),
-    ] {
-        for look in looks {
+    // Every look is checked before the test fails, so a run names each
+    // one the shader draws otherwise.
+    let mut differing = Vec::new();
+    for least in [DAY_LEAST, FLOOR] {
+        for look in looks() {
             let mut uniform = AtmosphereUniform::zeroed_off();
             uniform.least = [least[0], least[1], least[2], 0.0];
-            uniform.added = [floor[0], floor[1], floor[2], 0.0];
+            uniform.added = [FLOOR[0], FLOOR[1], FLOOR[2], 0.0];
             uniform.towns = look.uniform();
             // Lit from faintly to full, under ground from the floor to the
-            // sun's, a stop at a time across the passage.
+            // sun's, a stop at a time across the passage (a half stop off
+            // the whole, so no probe sits on a step's edge).
             let mut at = Vec::new();
             for lit in [0.05f32, 0.3, 1.0] {
                 for stops in 0..=22 {
-                    let own = floor[1] * (stops as f32).exp2();
+                    let own = FLOOR[1] * (stops as f32 + 0.5).exp2();
                     at.push([lit, own, own, own]);
                 }
             }
             let seen = probe(&gpu, &uniform, &at);
-            for (p, got) in at.iter().zip(seen) {
-                let want = town_light(p[0], [p[1], p[2], p[3]], least, floor, look.uniform());
-                for c in 0..3 {
-                    assert!(
-                        (got[c] - want[c]).abs() <= 1e-4 * want[c].abs() + 1e-9,
-                        "{look:?}, lit {}, own {}: {got:?} against {want:?}",
-                        p[0],
-                        p[1]
-                    );
-                }
+            let first = at.iter().zip(seen).find_map(|(p, got)| {
+                let want = town_light(p[0], [p[1], p[2], p[3]], least, FLOOR, &look);
+                (0..3)
+                    .any(|c| (got[c] - want[c]).abs() > SAME * want[c].abs() + 1e-9)
+                    .then(|| format!("lit {}, own {}: {got:?} against {want:?}", p[0], p[1]))
+            });
+            if let Some(why) = first {
+                differing.push(format!("{look:?} under {least:?}: {why}"));
             }
         }
     }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
