@@ -194,7 +194,7 @@ fn looks() -> Vec<TownLook> {
             ..d
         },
         TownLook {
-            colour: [d.colour[2], d.colour[1], d.colour[0]],
+            colour_kelvin: 0.5 * d.colour_kelvin,
             ..d
         },
         TownLook {

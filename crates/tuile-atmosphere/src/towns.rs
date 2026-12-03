@@ -25,19 +25,12 @@
 
 use crate::REC709_LUMA;
 
-/// A town's colour by default: a warm white for sodium and LED street
-/// light, chosen by eye when towns were first drawn. It lies on the black
-/// body locus: its chromaticity is a 4130 K black body's against the sun's
-/// white ([`crate::stars::colour_of`]) within 1 %
-/// ([`DEFAULT_TOWN_COLOUR_KELVIN`]). Its luminance, 0.806, scales every
-/// town's: the brightest's is [`TownLook::floor_share`] × that × the least
-/// light.
-pub const DEFAULT_TOWN_COLOUR: [f32; 3] = [1.0, 0.78, 0.5];
-
-/// The black body temperature, kelvin, whose colour against the sun's
-/// [`DEFAULT_TOWN_COLOUR`] is: what the default says of itself, checked by
-/// a test, never read by the drawing.
-pub const DEFAULT_TOWN_COLOUR_KELVIN: f64 = 4130.0;
+/// A town's colour temperature by default, kelvin: a warm white for
+/// sodium and LED street light, the black body whose colour against the
+/// sun's white ([`crate::stars::colour_of`]), its largest channel one, is
+/// within a display code of the warm white towns were first drawn with
+/// (1, 0.78, 0.5): 1, 0.772, 0.500 ([`TownLook::colour`]).
+pub const DEFAULT_TOWN_COLOUR_KELVIN: f32 = 4130.0;
 
 /// The display level of the brightest town by default: none of its own
 /// ([`TownLook::level`]).
@@ -106,8 +99,9 @@ pub struct TownLook {
     pub floor_share: f32,
     /// Where towns come on across the terminator.
     pub passage: TownPassage,
-    /// A town's colour, linear sRGB: its hue, and its luminance's scale.
-    pub colour: [f32; 3],
+    /// A town's colour temperature, kelvin: its colour is a black body's
+    /// against the sun's white ([`Self::colour`]).
+    pub colour_kelvin: f32,
     /// The exponent that takes the night map's stored value (0 to 1) back
     /// to light.
     pub lights_exponent: f32,
@@ -120,7 +114,7 @@ impl Default for TownLook {
             level_rounding: DEFAULT_TOWN_LEVEL_ROUNDING,
             floor_share: DEFAULT_TOWN_FLOOR_SHARE,
             passage: DEFAULT_TOWN_PASSAGE,
-            colour: DEFAULT_TOWN_COLOUR,
+            colour_kelvin: DEFAULT_TOWN_COLOUR_KELVIN,
             lights_exponent: DEFAULT_TOWN_LIGHTS_EXPONENT,
         }
     }
@@ -142,7 +136,7 @@ pub struct TownUniform {
 
 impl TownLook {
     /// The look as drawn: every value in its domain — no negative level,
-    /// share, width, colour or exponent.
+    /// share, width, temperature or exponent.
     pub fn drawn(&self) -> Self {
         Self {
             level: self.level.max(0.0),
@@ -152,8 +146,22 @@ impl TownLook {
                 centre: self.passage.centre,
                 width: self.passage.width.max(0.0),
             },
-            colour: self.colour.map(|c| c.max(0.0)),
+            colour_kelvin: self.colour_kelvin.max(0.0),
             lights_exponent: self.lights_exponent.max(0.0),
+        }
+    }
+
+    /// A town's colour, linear sRGB: a black body's at
+    /// [`Self::colour_kelvin`] against the sun's white, its largest channel
+    /// one — a fully lit texel draws its brightest channel at the level. No
+    /// light at all (a temperature of nought): no colour.
+    pub fn colour(&self) -> [f32; 3] {
+        let c = crate::stars::colour_of(f64::from(self.colour_kelvin.max(0.0)));
+        let most = c.iter().copied().fold(0.0, f64::max);
+        if most > 0.0 {
+            c.map(|v| (v / most) as f32)
+        } else {
+            [0.0; 3]
         }
     }
 
@@ -167,7 +175,10 @@ impl TownLook {
         let d = self.drawn();
         TownUniform {
             law: [d.level, d.floor_share, d.passage.centre, d.passage.width],
-            colour: [d.colour[0], d.colour[1], d.colour[2], d.lights_exponent],
+            colour: {
+                let c = d.colour();
+                [c[0], c[1], c[2], d.lights_exponent]
+            },
             rounding: [d.rounding(), 0.0, 0.0, 0.0],
         }
     }
@@ -231,7 +242,7 @@ pub fn town_light(
     let level = town_level(luma(least).max(NO_LIGHT), &d);
     let fade = town_passage(luma(ground), luma(floor), &d);
     let shown = lit.max(0.0).powf(d.lights_exponent) * level * fade;
-    d.colour.map(|c| c * shown)
+    d.colour().map(|c| c * shown)
 }
 
 #[cfg(test)]
@@ -330,7 +341,7 @@ mod tests {
         let (light, k) = frame(DAY_FRAME);
         let (least, _) = lights(&light, k);
         let look = TownLook::default();
-        let colour = luma(look.colour);
+        let colour = luma(look.colour());
         // At the default, the frame's least light's share.
         let shown = town(&light, k, ASTRONOMICAL_NIGHT, &look) / colour;
         let share = look.floor_share * luma(least);
@@ -367,7 +378,7 @@ mod tests {
             let drawn = luma(g).max(luma(least));
             let f = luma(least);
             let fade = 1.0 - smoothstep(BEFORE_FADE[0] * f, BEFORE_FADE[1] * f, drawn);
-            let before = luma(look.colour) * look.floor_share * f * fade;
+            let before = luma(look.colour()) * look.floor_share * f * fade;
             let now = luma(town_light(1.0, g, least, floor, &look));
             assert!(fade == 1.0, "{elevation}°: {fade}");
             assert!(
@@ -507,9 +518,9 @@ mod tests {
                 },
             ),
             (
-                "colour",
+                "colour_kelvin",
                 TownLook {
-                    colour: [base.colour[2], base.colour[1], base.colour[0]],
+                    colour_kelvin: 2.0 * base.colour_kelvin,
                     ..base
                 },
             ),
@@ -539,18 +550,39 @@ mod tests {
         TownLook::default().floor_share * luma(*least)
     }
 
+    /// The colour the default temperature gives, against the warm white
+    /// towns were first drawn with: within a display code — a hundredth of
+    /// a channel, linear.
     #[test]
-    fn the_default_colour_is_a_black_body_s_against_the_sun() {
-        let body = crate::stars::colour_of(DEFAULT_TOWN_COLOUR_KELVIN);
-        let l = luma(DEFAULT_TOWN_COLOUR);
+    fn the_default_colour_is_the_warm_white_towns_were_drawn_with() {
+        const FIRST_DRAWN: [f32; 3] = [1.0, 0.78, 0.5];
+        let colour = TownLook::default().colour();
         for c in 0..3 {
-            let ours = f64::from(DEFAULT_TOWN_COLOUR[c] / l);
             assert!(
-                (ours - body[c]).abs() <= 0.01 * body[c],
-                "channel {c}: {ours} against {}",
-                body[c]
+                (colour[c] - FIRST_DRAWN[c]).abs() <= 0.01,
+                "channel {c}: {colour:?} against {FIRST_DRAWN:?}"
             );
         }
+    }
+
+    /// A town's colour follows its temperature: warmer under fewer kelvin,
+    /// its largest channel one.
+    #[test]
+    fn a_town_s_colour_follows_its_temperature() {
+        let at = |k: f32| {
+            TownLook {
+                colour_kelvin: k,
+                ..TownLook::default()
+            }
+            .colour()
+        };
+        let (warm, cool) = (
+            at(DEFAULT_TOWN_COLOUR_KELVIN / 2.0),
+            at(DEFAULT_TOWN_COLOUR_KELVIN),
+        );
+        assert!(warm[2] / warm[0] < cool[2] / cool[0], "{warm:?}, {cool:?}");
+        assert_eq!(warm.iter().copied().fold(0.0, f32::max), 1.0);
+        assert_eq!(at(0.0), [0.0; 3]);
     }
 
     #[test]

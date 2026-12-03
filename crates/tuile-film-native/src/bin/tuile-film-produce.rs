@@ -195,10 +195,10 @@ struct Args {
     /// the centre, gone half of it over.
     #[arg(long)]
     town_passage_width: Option<f32>,
-    /// A town's colour, `<r>,<g>,<b>` linear: its hue and its luminance's
-    /// scale.
+    /// A town's colour temperature, kelvin: a black body's colour against
+    /// the sun's white.
     #[arg(long)]
-    town_colour: Option<String>,
+    town_colour_kelvin: Option<f32>,
     /// The exponent that takes the night map's stored value back to light.
     #[arg(long)]
     town_lights_exponent: Option<f32>,
@@ -415,7 +415,7 @@ fn rendering(args: &Args, tape_clock: Option<tuile_tape::Clock>) -> Result<Rende
         town_floor_share: args.town_floor_share,
         town_passage_centre: args.town_passage_centre,
         town_passage_width: args.town_passage_width,
-        town_colour: args.town_colour.clone(),
+        town_colour_kelvin: args.town_colour_kelvin,
         town_lights_exponent: args.town_lights_exponent,
         stereo: args.stereo.as_deref().map(|packing| StereoSpec {
             packing: if packing == "top-bottom" {

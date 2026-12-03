@@ -141,9 +141,10 @@ the Moon from the frame's own eye.
     none by default): a smooth maximum, exactly the larger away from where
     they meet, with no crease where they do (`--town-level-rounding`, the
     rounding's width as a share of the level, one by default).
-  - **Colour and decode.** A town's colour (`--town-colour`, by default
-    1, 0.78, 0.5: a warm white, a 4130 K black body's against the sun's
-    white) and the exponent that takes the night map's stored value back
+  - **Colour and decode.** A town's colour temperature
+    (`--town-colour-kelvin`, 4130 K by default: a black body's colour
+    against the sun's white, its largest channel one — 1, 0.772, 0.500, a
+    warm white) and the exponent that takes the night map's stored value back
     to light (`--town-lights-exponent`, by default the sRGB reference
     display's 2.2).
 

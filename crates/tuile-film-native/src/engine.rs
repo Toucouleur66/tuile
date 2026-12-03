@@ -122,8 +122,8 @@ pub struct RenderSpec {
     /// `tuile_atmosphere::TownLook`, one field each): the brightest's
     /// display level and the rounding where the least light's share meets
     /// it, that share, the passage's centre and width in stops of the
-    /// ground's own light over the night floor, a town's colour
-    /// (`<r>,<g>,<b>` linear) and the exponent the night map is decoded by.
+    /// ground's own light over the night floor, a town's colour temperature
+    /// (kelvin) and the exponent the night map is decoded by.
     /// Absent: the look's defaults.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub town_level: Option<f32>,
@@ -136,7 +136,7 @@ pub struct RenderSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub town_passage_width: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub town_colour: Option<String>,
+    pub town_colour_kelvin: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub town_lights_exponent: Option<f32>,
 }
@@ -252,7 +252,7 @@ impl Default for RenderSpec {
             town_floor_share: None,
             town_passage_centre: None,
             town_passage_width: None,
-            town_colour: None,
+            town_colour_kelvin: None,
             town_lights_exponent: None,
         }
     }
@@ -261,17 +261,14 @@ impl Default for RenderSpec {
 impl RenderSpec {
     /// The spec's town fields over `towns`: each one stated replaces the
     /// look's.
-    fn towns_over(&self, towns: &mut tuile_atmosphere::TownLook) -> Result<(), Error> {
+    fn towns_over(&self, towns: &mut tuile_atmosphere::TownLook) {
         towns.level = self.town_level.unwrap_or(towns.level);
         towns.level_rounding = self.town_level_rounding.unwrap_or(towns.level_rounding);
         towns.floor_share = self.town_floor_share.unwrap_or(towns.floor_share);
         towns.passage.centre = self.town_passage_centre.unwrap_or(towns.passage.centre);
         towns.passage.width = self.town_passage_width.unwrap_or(towns.passage.width);
-        if let Some(colour) = &self.town_colour {
-            towns.colour = crate::setup::rgb("town-colour", colour)?.to_array();
-        }
+        towns.colour_kelvin = self.town_colour_kelvin.unwrap_or(towns.colour_kelvin);
         towns.lights_exponent = self.town_lights_exponent.unwrap_or(towns.lights_exponent);
-        Ok(())
     }
 
     /// The rendering it asks for. A colour that is not three values, none
@@ -321,7 +318,7 @@ impl RenderSpec {
         if let Some(texels) = self.night_texels {
             order.night.texels = texels;
         }
-        self.towns_over(&mut order.look.towns)?;
+        self.towns_over(&mut order.look.towns);
         if let Some(scale) = self.sun_scale {
             order.look.sun_scale = scale;
         }
@@ -452,7 +449,7 @@ const LATER_FIELDS: [&str; 12] = [
     // A tileset over the globe: none, the films there were.
     ", tileset: None",
     // How towns are drawn: today's law at its defaults.
-    ", towns: TownLook { level: 0.0, level_rounding: 1.0, floor_share: 0.8, passage: TownPassage { centre: 15.0, width: 6.0 }, colour: [1.0, 0.78, 0.5], lights_exponent: 2.2 }",
+    ", towns: TownLook { level: 0.0, level_rounding: 1.0, floor_share: 0.8, passage: TownPassage { centre: 15.0, width: 6.0 }, colour_kelvin: 4130.0, lights_exponent: 2.2 }",
 ];
 
 /// The text a rendering is named by: everything but which frames are
@@ -876,7 +873,7 @@ mod tests {
             |r| r.order.look.towns.level_rounding = 0.5,
             |r| r.order.look.towns.passage.centre = 14.0,
             |r| r.order.look.towns.passage.width = 4.0,
-            |r| r.order.look.towns.colour = [1.0, 0.8, 0.5],
+            |r| r.order.look.towns.colour_kelvin = 3000.0,
             |r| r.order.look.towns.lights_exponent = 2.0,
             |r| r.order.look.reflectance = 5.0,
             |r| r.order.look.atmosphere = Some(tuile_film::AtmosphereParams::default()),
@@ -982,7 +979,7 @@ mod tests {
             town_floor_share: Some(moved(d.floor_share)),
             town_passage_centre: Some(moved(d.passage.centre)),
             town_passage_width: Some(moved(d.passage.width)),
-            town_colour: Some("0.5,0.25,0.125".into()),
+            town_colour_kelvin: Some(moved(d.colour_kelvin)),
             town_lights_exponent: Some(moved(d.lights_exponent)),
             ..RenderSpec::default()
         };
@@ -997,7 +994,7 @@ mod tests {
                     centre: moved(d.passage.centre),
                     width: moved(d.passage.width),
                 },
-                colour: [0.5, 0.25, 0.125],
+                colour_kelvin: moved(d.colour_kelvin),
                 lights_exponent: moved(d.lights_exponent),
             }
         );
