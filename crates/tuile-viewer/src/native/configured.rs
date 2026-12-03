@@ -14,12 +14,11 @@
 
 use std::sync::Arc;
 
-use tuile_core::fetch::Credential;
-use tuile_core::raster::{ImageryProvider, TemplateProvider};
+use tuile_core::raster::ImageryProvider;
 use tuile_native_fetchers::NativeHttp;
 use tuile_terrain::{LayerJson, TerrainSource};
 
-use crate::config_file::{IssuedAs, Settings, TemplateLayer};
+use crate::config_file::{Settings, TemplateLayer};
 use crate::embed::{Identity, ImageryChoice, Sources, TerrainChoice, ViewerHost};
 
 /// `inner`, with what `settings` names in place of its own.
@@ -110,50 +109,17 @@ struct Templated {
 
 impl Templated {
     /// The provider of `layer`: its tiles over HTTP, with its credential
-    /// when it takes one — or the sentence that says it has none to send.
+    /// when it takes one (`tuile_native_fetchers::template`) — or the
+    /// sentence that says it has none to send.
     fn provider(&self, layer: &TemplateLayer) -> Result<Arc<dyn ImageryProvider>, String> {
-        if let (Some(issuer), Some(header)) = (&layer.issuer, &layer.token_header) {
-            let url = url::Url::parse(&issuer.url).map_err(|e| e.to_string())?;
-            let answer = match &issuer.answer {
-                IssuedAs::Cookie(name) => tuile_native_fetchers::IssuedAs::Cookie(name.clone()),
-                IssuedAs::Field(name) => tuile_native_fetchers::IssuedAs::Json(name.clone()),
-            };
-            let issuer = tuile_native_fetchers::CredentialIssuer::new(url, answer)
-                .map_err(|e| e.to_string())?;
-            let renewing = crate::renew::Renewing::new(
-                crate::renew::NativeTransport(self.http.clone()),
-                crate::renew::NativeIssuer {
-                    issuer,
-                    header: header.clone(),
-                },
-            );
-            return Ok(Arc::new(TemplateProvider::new(
-                layer.template.clone(),
-                Arc::new(renewing),
-                layer.tiling(),
-            )));
-        }
-        let Some(header) = &layer.token_header else {
-            return Ok(Arc::new(TemplateProvider::new(
-                layer.template.clone(),
-                Arc::new(self.http.clone()),
-                layer.tiling(),
-            )));
-        };
-        let token = (self.token)(&layer.key).ok_or_else(|| {
-            format!(
+        let token = (self.token)(&layer.key);
+        if layer.issuer.is_none() && layer.token_header.is_some() && token.is_none() {
+            return Err(format!(
                 "the layer {:?} takes a token and none is kept: open its configuration file again",
                 layer.key
-            )
-        })?;
-        let fetcher = self
-            .http
-            .with_credential(Credential::under(header, token.expose()));
-        Ok(Arc::new(TemplateProvider::new(
-            layer.template.clone(),
-            Arc::new(fetcher),
-            layer.tiling(),
-        )))
+            ));
+        }
+        layer.provider(&self.http, token.as_ref().map(|t| t.expose()))
     }
 }
 
@@ -178,6 +144,7 @@ impl Sources for Templated {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config_file::IssuedAs;
     use tuile_core::raster::{ImageryCoord, RasterError};
 
     const TILES: &str = "tiles.0123456789abcdef.not-a-real-token";

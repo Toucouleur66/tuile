@@ -1588,6 +1588,42 @@ pub trait ImageryProvider: Send + Sync {
     }
 }
 
+/// A stable key for an address — a template, a URL, a version string: the
+/// FNV-1a 64 of its bytes, in hex. The same from one run, one machine and
+/// one target to the next, so a store namespace made from it finds again
+/// what an earlier run kept.
+pub fn address_key(address: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in address.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// The store namespace of the imagery a URL template serves:
+/// `imagery-template-<key>`, the template and nothing else. Two templates
+/// never share their tiles, whoever names them; a server that draws a
+/// different map at the same template says so by changing the template (a
+/// `?v=2` it ignores is enough).
+pub fn template_namespace(template: &str) -> String {
+    format!("imagery-template-{}", address_key(template))
+}
+
+/// The grid a template's tiles are cut on — web-mercator unless
+/// `geographic` — as deep as `max_level` says they go.
+pub fn template_tiling(geographic: bool, max_level: Option<u32>) -> TilingScheme {
+    let mut scheme = if geographic {
+        TilingScheme::geographic()
+    } else {
+        TilingScheme::web_mercator()
+    };
+    if let Some(deepest) = max_level {
+        scheme.maximum_level = deepest;
+    }
+    scheme
+}
+
 /// URL-template imagery provider: expands `{z}/{x}/{y}` against any
 /// [`TileFetcher`] and decodes JPEG/PNG. `tuile-cesium-ion`'s
 /// `ImageryEndpoint::tile_url` produces exactly such URLs.

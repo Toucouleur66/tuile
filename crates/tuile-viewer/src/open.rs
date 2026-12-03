@@ -20,7 +20,6 @@
 //!   the geographic one (two), which the person names (`scheme` on a page,
 //!   `--imagery-scheme` on the command line).
 
-use tuile_core::raster::TilingScheme;
 use tuile_terrain::LayerJson;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,20 +35,13 @@ pub(crate) const URL_TERRAIN: i64 = -1;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const TEMPLATE_IMAGERY: i64 = -1;
 
-/// A stable name for an address, for a store namespace: two servers never
-/// share tiles, and the same server finds its own again in the next session.
-///
-/// FNV-1a, 64 bits: the standard library's hasher is not promised to give
-/// the same answer from one release of the compiler to the next, and a store
-/// on disk outlives the binary that wrote it.
-pub(crate) fn address_key(address: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in address.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
-}
+// A stable name for an address, for a store namespace: two servers never
+// share tiles, and the same server finds its own again in the next session.
+// FNV-1a, 64 bits, shared with every other store a template's tiles go to.
+pub(crate) use tuile_core::raster::address_key;
+
+// The grid a template's tiles are cut on, as deep as it says they go.
+pub(crate) use tuile_core::raster::template_tiling;
 
 impl TerrainChoice {
     /// The terrain whose `layer.json` is at `url`, stored under a namespace
@@ -110,7 +102,7 @@ impl ImageryChoice {
         template: &str,
     ) -> Self {
         Self::new(key, name, asset, attribution)
-            .cached_as(&format!("imagery-template-{}", address_key(template)))
+            .cached_as(&tuile_core::raster::template_namespace(template))
     }
 }
 
@@ -134,19 +126,6 @@ pub(crate) fn check_template(what: &str, template: &str) -> Result<(), String> {
         .replace("{x}", "0")
         .replace("{y}", "0");
     absolute_url(what, &probe).map(|_| ())
-}
-
-/// The grid a template's tiles are cut on, as deep as it says they go.
-pub(crate) fn template_tiling(geographic: bool, max_level: Option<u32>) -> TilingScheme {
-    let mut scheme = if geographic {
-        TilingScheme::geographic()
-    } else {
-        TilingScheme::web_mercator()
-    };
-    if let Some(deepest) = max_level {
-        scheme.maximum_level = deepest;
-    }
-    scheme
 }
 
 #[cfg(test)]

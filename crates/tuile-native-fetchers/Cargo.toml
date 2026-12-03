@@ -24,6 +24,10 @@ tracing = { workspace = true }
 url = { workspace = true }
 tuile-core = { version = "0.19.0", path = "../tuile-core" }
 tuile-cesium-ion = { version = "0.19.0", path = "../tuile-cesium-ion" }
+# A credential renewed in memory, for a template layer's issuer (`template`).
+tuile-planetary = { version = "0.19.0", path = "../tuile-planetary" }
+# A template layer's keys, as a configuration file says them (`template`).
+toml = "1.1"
 thiserror = { workspace = true }
 reqwest-middleware = { workspace = true }
 http-cache-reqwest = { workspace = true }

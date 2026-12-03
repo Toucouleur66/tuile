@@ -19,6 +19,8 @@ async-trait = { workspace = true }
 bytes = { workspace = true }
 futures-channel = { workspace = true }
 futures-util = { workspace = true }
+# A renewed credential's count (`renew`), on the facade the hosts publish.
+metrics = "0.24"
 serde = { workspace = true }
 tracing = { workspace = true }
 # The CPU encode's clock, in a browser's decode worker as natively.

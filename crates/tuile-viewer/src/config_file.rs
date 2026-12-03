@@ -144,92 +144,13 @@ pub(crate) struct Settings {
     pub snapshot: Option<crate::photo::SnapshotSettings>,
 }
 
-/// An imagery layer from a tile server, named by its URL template.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TemplateLayer {
-    /// The layer's key in [`Settings::imagery`].
-    pub key: String,
-    /// The number it is asked for by: negative, never a catalog's.
-    pub asset: i64,
-    /// `https://…/{z}/{x}/{y}…`.
-    pub template: String,
-    /// On the geographic grid (two tiles at level 0) rather than
-    /// web-mercator.
-    pub geographic: bool,
-    /// The deepest level it serves.
-    pub max_level: Option<u32>,
-    /// The header its credential goes in, when it takes one: the token
-    /// itself is in secure storage, under [`layer_token_variable`], or
-    /// handed out by its issuer.
-    pub token_header: Option<String>,
-    /// Where its token is handed out, when it is not given once: asked for
-    /// a fresh one before it runs out and when the server refuses it, and
-    /// kept in memory only (`crate::renew`).
-    pub issuer: Option<TokenIssuer>,
-}
-
-/// A template layer's token issuer: a URL whose answer carries the token.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TokenIssuer {
-    /// `https`, or `http` on this machine's loopback.
-    pub url: String,
-    pub answer: IssuedAs,
-}
-
-/// How an issuer's answer carries the token.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum IssuedAs {
-    /// The cookie of this name (`Set-Cookie`, with its `Max-Age`).
-    Cookie(String),
-    /// This field of a JSON object (with `expires_in`, in seconds).
-    Field(String),
-}
-
-/// A layer's `token_url` and its `token_cookie` or `token_field`, checked.
-fn read_issuer(
-    at: &dyn Fn(&str) -> String,
-    text: &dyn Fn(&str) -> Result<Option<String>, Problem>,
-    has_token: bool,
-) -> Result<Option<TokenIssuer>, Problem> {
-    let url = text("token_url")?;
-    let (cookie, field) = (text("token_cookie")?, text("token_field")?);
-    let Some(url) = url else {
-        if cookie.is_some() {
-            return Err((at("token_cookie"), "goes with a `token_url` only".into()));
-        }
-        if field.is_some() {
-            return Err((at("token_field"), "goes with a `token_url` only".into()));
-        }
-        return Ok(None);
-    };
-    if has_token {
-        return Err((
-            at("token_url"),
-            "a layer has a `token` or a `token_url`, not both".into(),
-        ));
-    }
-    // Checked as an API base is: https, or http on the loopback; said
-    // without the address.
-    api_base(&url).map_err(|why| (at("token_url"), why))?;
-    let answer = match (cookie, field) {
-        (Some(name), None) => IssuedAs::Cookie(name),
-        (None, Some(name)) => IssuedAs::Field(name),
-        _ => {
-            return Err((
-                at("token_url"),
-                "names its answer by a `token_cookie` or a `token_field`, one of them".into(),
-            ))
-        }
-    };
-    Ok(Some(TokenIssuer { url, answer }))
-}
-
-impl TemplateLayer {
-    /// The grid its tiles are cut on.
-    pub(crate) fn tiling(&self) -> tuile_core::raster::TilingScheme {
-        crate::open::template_tiling(self.geographic, self.max_level)
-    }
-}
+// A layer from a tile server, its token's issuer and how the issuer's
+// answer carries the token: the vocabulary every host that reads such a
+// layer shares, a film's substitute too (`tuile_native_fetchers::template`).
+// The token itself is in secure storage, under [`layer_token_variable`], or
+// handed out by its issuer and kept in memory only.
+pub(crate) use tuile_native_fetchers::template::{TemplateLayer, TokenIssuer};
+pub(crate) use tuile_native_fetchers::IssuedAs;
 
 /// The first number a configuration file's template layers are asked for
 /// by, the next ones counting down: negative, as every address's is
@@ -602,38 +523,12 @@ fn read_imagery(section: &str, layers: &[Value]) -> Result<Imagery, Problem> {
             out.push(ImageryChoice::new(&key, &name, asset, &attribution));
             continue;
         };
-        let geographic = match text("scheme")?.as_deref() {
-            None | Some("webmercator") => false,
-            Some("geographic") => true,
-            Some(_) => return Err((at("scheme"), "is \"webmercator\" or \"geographic\"".into())),
-        };
-        let max_level = match layer.get("max_level") {
-            None => None,
-            Some(Value::Integer(n)) if (0..=30).contains(n) => Some(*n as u32),
-            Some(_) => return Err((at("max_level"), "must be a level from 0 to 30".into())),
-        };
-        let token_header = text("token_header")?;
-        if let Some(header) = &token_header {
-            let fine = header
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-            if !fine {
-                return Err((
-                    at("token_header"),
-                    "must be a header name: letters, digits and dashes".into(),
-                ));
-            }
-        }
         let token = layer
             .get("token")
             .map(|value| read_token(&at("token"), value))
             .transpose()?;
-        let issuer = read_issuer(&at, &text, token.is_some())?;
-        let token_header = match (token.is_some() || issuer.is_some(), token_header) {
-            (_, Some(header)) => Some(header),
-            (true, None) => Some(tuile_core::fetch::Credential::AUTHORIZATION.to_owned()),
-            (false, None) => None,
-        };
+        let keys =
+            tuile_native_fetchers::template::read_template_keys(layer, &at, token.is_some())?;
         if let Some(token) = token {
             tokens.push((key.clone(), token));
         }
@@ -648,10 +543,10 @@ fn read_imagery(section: &str, layers: &[Value]) -> Result<Imagery, Problem> {
             key: key.clone(),
             asset,
             template,
-            geographic,
-            max_level,
-            token_header,
-            issuer,
+            geographic: keys.geographic,
+            max_level: keys.max_level,
+            token_header: keys.token_header,
+            issuer: keys.issuer,
         });
     }
     // A substitute is another layer of the list, by its key; the rule's
@@ -847,21 +742,10 @@ fn asset(value: &Value) -> Result<i64, String> {
     }
 }
 
-/// An API base: `https`, ending in `/` so the service's paths are read under
-/// it. `http` only for this machine's own loopback.
+/// An API base: `https`, ending in `/`; `http` only on this machine's own
+/// loopback.
 fn api_base(text: &str) -> Result<url::Url, String> {
-    let mut url = url::Url::parse(text.trim()).map_err(|_| "is not a URL".to_owned())?;
-    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    if url.scheme() != "https" && !(url.scheme() == "http" && local) {
-        return Err("must be an https:// URL".into());
-    }
-    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() {
-        return Err("must not carry a user, a password or a query".into());
-    }
-    if !url.path().ends_with('/') {
-        url.set_path(&format!("{}/", url.path()));
-    }
-    Ok(url)
+    tuile_native_fetchers::template::https_base(text)
 }
 
 /// The example file's token, or one like it: refused, so a tester who
@@ -906,7 +790,7 @@ pub(crate) fn settings_text(section: &str, settings: &Settings) -> String {
                             t.insert("token_url".into(), Value::String(issuer.url.clone()));
                             let (key, name) = match &issuer.answer {
                                 IssuedAs::Cookie(name) => ("token_cookie", name),
-                                IssuedAs::Field(name) => ("token_field", name),
+                                IssuedAs::Json(name) => ("token_field", name),
                             };
                             t.insert(key.into(), Value::String(name.clone()));
                         }
@@ -1273,7 +1157,7 @@ mod tests {
         let t = &json.settings.templates[0];
         assert_eq!(
             t.issuer.as_ref().map(|i| &i.answer),
-            Some(&IssuedAs::Field("token".into()))
+            Some(&IssuedAs::Json("token".into()))
         );
         let wrong = [
             (
