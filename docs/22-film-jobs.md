@@ -66,6 +66,23 @@ the local vertical), and the credits its tiles name are written along the
 bottom of every picture. `--tileset-sse` sets the error it is traversed at
 (16 px, the error 3D Tiles authors choose for).
 
+The base imagery's far levels can be drawn from a substitute layer
+(`docs/explorations/imagery-layer-substitution.md` §5.3). The launcher
+takes the file, a viewer's `[[<section>.imagery]]` layers, refuses it if it
+carries a `token` (before anything is uploaded), puts it in the run beside
+the tape (`renders/<run>/substitute.tuile`) and gives it to the production
+as `--substitute store:<key>`:
+
+```bash
+tuile-launch-job film --tape travelling.mcap --name travelling-far \
+  --substitute far.tuile -- --atmosphere --fps 30
+```
+
+The bake fetches the substitute's tiles into the tile store as a layer of
+their own; the render reads them there and takes no argument for it. The
+file stays outside the repository; a layer that takes a token names its
+issuer, and the token is issued in the job, in memory only.
+
 The frames' instants are in the tape (`tuile-film-timelapse` writes them);
 the production reads them from it. `--dry-run` has the service validate the
 request and run nothing; `--no-watch` returns once started, and

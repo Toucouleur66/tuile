@@ -257,6 +257,38 @@ fn read_issuer(
     Ok(Some(TokenIssuer { url, answer }))
 }
 
+/// Refuses a `token` key anywhere in a file's `table`, in nested tables and
+/// in tables of arrays: a file that travels to other machines (a film's
+/// substitute) names a layer's issuer (`token_url`), never a token. The
+/// problem names the key's path under `at`, never its value.
+pub fn refuse_tokens(table: &Table, at: &str) -> Result<(), Problem> {
+    for (key, value) in table {
+        let here = if at.is_empty() {
+            key.clone()
+        } else {
+            format!("{at}.{key}")
+        };
+        if key == "token" {
+            return Err((
+                here,
+                "a film reads no token from a file: name the layer's issuer (`token_url`)".into(),
+            ));
+        }
+        match value {
+            Value::Table(inner) => refuse_tokens(inner, &here)?,
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    if let Value::Table(inner) = item {
+                        refuse_tokens(inner, &format!("{here}[{i}]"))?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// A service's base: `https`, ending in `/` so the service's paths are read
 /// under it. `http` only for this machine's own loopback.
 pub fn https_base(text: &str) -> Result<Url, String> {
@@ -272,4 +304,33 @@ pub fn https_base(text: &str) -> Result<Url, String> {
         url.set_path(&format!("{}/", url.path()));
     }
     Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `token` is refused wherever it sits — at the top, in a table, in
+    /// an array of tables — by its path, and never with its value.
+    #[test]
+    fn a_token_is_refused_wherever_it_sits_and_by_its_key() {
+        let secret = "not-to-be-printed";
+        for (text, path) in [
+            (format!("token = \"{secret}\""), "token"),
+            (format!("[ion]\ntoken = \"{secret}\""), "ion.token"),
+            (
+                format!("[[ion.imagery]]\nkey = \"a\"\n[[ion.imagery]]\nkey = \"b\"\ntoken = \"{secret}\""),
+                "ion.imagery[1].token",
+            ),
+        ] {
+            let table: Table = text.parse().expect("toml");
+            let (at, why) = refuse_tokens(&table, "").expect_err(path);
+            assert_eq!(at, path);
+            assert!(!at.contains(secret) && !why.contains(secret), "{why}");
+        }
+        let clean: Table = "[[ion.imagery]]\nkey = \"a\"\ntoken_url = \"https://issuer.example/\""
+            .parse()
+            .expect("toml");
+        assert_eq!(refuse_tokens(&clean, ""), Ok(()));
+    }
 }

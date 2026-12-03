@@ -9907,9 +9907,11 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "toml 1.1.8+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "tuile-mp4",
+ "tuile-native-fetchers",
  "tuile-pack",
  "url",
 ]

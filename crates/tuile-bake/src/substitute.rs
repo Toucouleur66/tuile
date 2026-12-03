@@ -39,7 +39,7 @@
 
 use toml::{Table, Value};
 use tuile_core::budget::{FallbackRule, FallbackSpec, LayerId};
-use tuile_native_fetchers::template::{read_template_keys, TemplateLayer};
+use tuile_native_fetchers::template::{read_template_keys, refuse_tokens, TemplateLayer};
 
 use crate::globe::SubstituteSource;
 
@@ -186,35 +186,6 @@ fn layers_of(table: &Table) -> Result<Vec<(String, Table)>, (String, String)> {
         }
     }
     Ok(out)
-}
-
-/// Refuses a `token` anywhere in the file: a film reads none from a file.
-fn refuse_tokens(table: &Table, at: &str) -> Result<(), (String, String)> {
-    for (key, value) in table {
-        let here = if at.is_empty() {
-            key.clone()
-        } else {
-            format!("{at}.{key}")
-        };
-        if key == "token" {
-            return Err((
-                here,
-                "a film reads no token from a file: name the layer's issuer (`token_url`)".into(),
-            ));
-        }
-        match value {
-            Value::Table(inner) => refuse_tokens(inner, &here)?,
-            Value::Array(items) => {
-                for (i, item) in items.iter().enumerate() {
-                    if let Value::Table(inner) = item {
-                        refuse_tokens(inner, &format!("{here}[{i}]"))?;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 fn text_of(

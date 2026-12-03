@@ -341,7 +341,11 @@ vocabulary of §5.1 and §5.2, read by the same code
 (`tuile_native_fetchers::template::read_template_keys`), its tiles fetched by
 the same provider and renewal (`TemplateLayer::provider`,
 `tuile_planetary::renew::Renewing`, moved out of the viewer for both). Every
-other section and key a viewer's file holds is left alone.
+other section and key a viewer's file holds is left alone. The file is a
+path, or `store:<key>`, an object of the run store, as the tape is: a film
+job's launcher (`tuile-launch-job film --substitute <file>`, see
+`docs/22-film-jobs.md`) refuses a file that carries a token, then puts it in
+the run beside the tape and passes its key.
 
 ```toml
 [[ion.imagery]]
@@ -389,6 +393,9 @@ Tests: `tuile_pack::tests::a_pack_names_its_substitutes_layers_in_order`,
 `tuile_film::cursor::tests::a_substitutes_tiles_are_said_under_its_own_layer`,
 `tuile_film_native::source::tests::a_substitutes_tile_is_read_from_its_own_layer`,
 `tuile_bake::substitute::tests::*` (the file read; a token refused by its key),
+`tuile_native_fetchers::template::tests::a_token_is_refused_wherever_it_sits_and_by_its_key`
+(the one rule the bake and the launcher apply), `tuile_farm::launch::tuile::film_tests::*`
+(the launcher puts the file byte for byte, puts nothing when it is refused, and passes its key),
 `tuile_bake::tape::tests::a_substitute_names_its_scene_and_its_store_layer`,
 `tests/substitute_film.rs` (a local server behind a cookie issuer: served,
 absent, refused, issuer down). Not covered: a film rendered end to end from a

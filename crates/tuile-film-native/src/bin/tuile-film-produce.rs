@@ -179,9 +179,10 @@ struct Args {
     /// `substitute_hysteresis`). The bake fetches its tiles into the tile
     /// store as a layer of their own, the packs name them, and the render
     /// reads them there. No token is read from it: a layer that takes one
-    /// names its issuer (`token_url`).
+    /// names its issuer (`token_url`). A file here, or `store:<key>`, an
+    /// object of the run store, as the tape is.
     #[arg(long)]
-    substitute: Option<std::path::PathBuf>,
+    substitute: Option<String>,
     /// How towns are drawn under --night-lights, each unset flag the look's
     /// default (`tuile_atmosphere::towns`, `DEFAULT_TOWN_*`). The display
     /// level the brightest town is raised to where the frame's least light
@@ -470,20 +471,31 @@ enum Ended {
     Waiting,
 }
 
+/// A file the production is given: `arg` itself, or, for `store:<key>`,
+/// that object of the run store fetched under `scratch` as `name`.
+async fn here_or_fetched(
+    store: &dyn RunStore,
+    arg: &str,
+    scratch: &std::path::Path,
+    name: &str,
+) -> Result<PathBuf, Error> {
+    Ok(match arg.strip_prefix("store:") {
+        Some(key) => {
+            let here = scratch.join(name);
+            store.get(key, &here).await?;
+            here
+        }
+        None => PathBuf::from(arg),
+    })
+}
+
 async fn run(args: Args) -> Result<Ended, Error> {
     let task = task_of(args.task, |name| std::env::var(name).ok())?;
     // The run store: a bucket, unless the environment names a directory.
     let store = Arc::new(ObjectRunStore::from_env()?);
     // What the render reads is kept here while the film is made.
     let scratch = tempfile::tempdir()?;
-    let tape = match args.tape.strip_prefix("store:") {
-        Some(key) => {
-            let here = scratch.path().join("tape.mcap");
-            store.get(key, &here).await?;
-            here
-        }
-        None => PathBuf::from(&args.tape),
-    };
+    let tape = here_or_fetched(store.as_ref(), &args.tape, scratch.path(), "tape.mcap").await?;
     let poses = TapeBake::poses_of(&tape)?;
     let whole = Stretch {
         first: 1,
@@ -530,7 +542,11 @@ async fn run(args: Args) -> Result<Ended, Error> {
         substitute: None,
     };
     let bake = match &args.substitute {
-        Some(path) => bake.with_substitute_file(path)?,
+        Some(file) => {
+            let here =
+                here_or_fetched(store.as_ref(), file, scratch.path(), "substitute.tuile").await?;
+            bake.with_substitute_file(&here)?
+        }
         None => bake,
     };
 
@@ -643,6 +659,51 @@ mod tests {
 
     fn parsed(line: &str) -> Result<Args, clap::Error> {
         Args::try_parse_from(line.split_whitespace())
+    }
+
+    /// `--substitute` travels as the tape does: `store:<key>` is that object
+    /// of the run store, fetched into the scratch under its own name, byte
+    /// for byte; a path is the path.
+    #[test]
+    fn a_substitute_in_the_run_store_is_fetched_as_the_tape_is() {
+        let key = "renders/r/substitute.tuile";
+        let args = parsed(&format!(
+            "tuile-film-produce store:renders/r/traj.mcap --substitute store:{key}"
+        ))
+        .expect("parse");
+        assert_eq!(args.substitute, Some(format!("store:{key}")));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ObjectRunStore::local(&dir.path().join("store"), tuile_farm::Tuning::default())
+            .expect("store");
+        let file = dir.path().join("far.tuile");
+        std::fs::write(&file, "[[ion.imagery]]\nkey = \"aerial\"\nasset = 2\n").expect("write");
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir_all(&scratch).expect("scratch");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            store.put(&file, key).await.expect("put");
+            let here = here_or_fetched(
+                &store,
+                &format!("store:{key}"),
+                &scratch,
+                "substitute.tuile",
+            )
+            .await
+            .expect("fetched");
+            assert_eq!(here, scratch.join("substitute.tuile"));
+            assert_eq!(
+                std::fs::read(&here).expect("fetched bytes"),
+                std::fs::read(&file).expect("file bytes")
+            );
+            let path = file.to_string_lossy();
+            let as_is = here_or_fetched(&store, &path, &scratch, "substitute.tuile")
+                .await
+                .expect("a path");
+            assert_eq!(as_is, file);
+        });
     }
 
     #[test]

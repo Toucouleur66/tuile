@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::{fmt_float, fmt_number, redacted, CommonArgs, Farm, Launch, LaunchError, Result};
+use crate::RunStore;
 
 /// Where the engine's runs are filed in the bucket.
 pub const RUN_PREFIX: &str = "renders";
@@ -731,6 +732,12 @@ pub struct FilmArgs {
     /// The film's name under `videos/`. Default: the run's.
     #[arg(long)]
     pub name: Option<String>,
+    /// The imagery's substitute: a viewer's `[[<section>.imagery]]` layers
+    /// (`tuile-film-produce --substitute`). Put in the run beside the tape
+    /// and given to the production as `store:<key>`; a file that carries a
+    /// `token` is refused before anything is uploaded.
+    #[arg(long)]
+    pub substitute: Option<PathBuf>,
     /// `tuile-film-produce`'s flags, after `--`.
     #[arg(last = true)]
     pub produce: Vec<String>,
@@ -747,10 +754,20 @@ pub fn film_job(spatial: bool) -> String {
 }
 
 /// The production's arguments: the tape where the run keeps it, the flags
-/// as given, and where its receipt goes.
-pub fn film_args(tape_key: &str, flags: &[String], receipt: &str) -> Vec<String> {
+/// as given, the substitute where the run keeps it when there is one, and
+/// where its receipt goes.
+pub fn film_args(
+    tape_key: &str,
+    flags: &[String],
+    substitute_key: Option<&str>,
+    receipt: &str,
+) -> Vec<String> {
     let mut args = vec![format!("store:{tape_key}")];
     args.extend(flags.iter().cloned());
+    if let Some(key) = substitute_key {
+        args.push("--substitute".into());
+        args.push(format!("store:{key}"));
+    }
     args.push("--receipt".into());
     args.push(receipt.to_string());
     args
@@ -768,6 +785,31 @@ pub fn film_launch(job: &str, common: &CommonArgs) -> Result<Launch> {
     })
 }
 
+/// Puts a film's substitute file in the run store under `key`, as it is,
+/// once it is read as TOML and found to carry no `token`
+/// ([`tuile_native_fetchers::template::refuse_tokens`], the bake's own
+/// rule): a refused file puts nothing. A problem names the file and the
+/// key, never a value.
+pub async fn stage_substitute(store: &dyn RunStore, file: &Path, key: &str) -> Result<()> {
+    let name = file.display();
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| LaunchError::Refused(format!("reading {name}: {e}")))?;
+    let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+        // The line alone: the parser's message quotes the text.
+        let line = e
+            .span()
+            .map(|span| text[..span.start.min(text.len())].lines().count().max(1));
+        LaunchError::Refused(format!(
+            "{name}: line {}: not valid TOML",
+            line.unwrap_or(1)
+        ))
+    })?;
+    tuile_native_fetchers::template::refuse_tokens(&table, "")
+        .map_err(|(at, why)| LaunchError::Refused(format!("{name}: {at}: {why}")))?;
+    store.put(file, key).await?;
+    Ok(())
+}
+
 /// Launches a film, follows it, brings it home: the run's tape, manifest and
 /// receipt under `renders/<run>/`, as every launch keeps its own.
 pub async fn film(farm: &Farm, args: &FilmArgs, common: &CommonArgs, videos: &Path) -> Result<()> {
@@ -778,6 +820,10 @@ pub async fn film(farm: &Farm, args: &FilmArgs, common: &CommonArgs, videos: &Pa
     );
     let prefix = format!("{RUN_PREFIX}/{run}");
     let tape_key = format!("{prefix}/traj.mcap");
+    let substitute_key = args
+        .substitute
+        .as_ref()
+        .map(|_| format!("{prefix}/substitute.tuile"));
     let receipt = format!("{prefix}/receipt.json");
     let job = film_job(args.spatial);
     let launch = film_launch(&job, common)?;
@@ -785,8 +831,17 @@ pub async fn film(farm: &Farm, args: &FilmArgs, common: &CommonArgs, videos: &Pa
         Some(name) if name.contains('/') => name.clone(),
         Some(name) => format!("{}/executions/{name}", farm.jobs.job_path(&job)),
         None => {
+            // The substitute first: a refused file leaves nothing in the run.
+            if let (Some(file), Some(key)) = (&args.substitute, &substitute_key) {
+                stage_substitute(farm.store.as_ref(), file, key).await?;
+            }
             farm.store.put(&args.tape, &tape_key).await?;
-            let produce = film_args(&tape_key, &args.produce, &receipt);
+            let produce = film_args(
+                &tape_key,
+                &args.produce,
+                substitute_key.as_deref(),
+                &receipt,
+            );
             farm.put_json(
                 &format!("{prefix}/config.json"),
                 &manifest(
@@ -851,7 +906,12 @@ mod film_tests {
     fn a_film_is_given_its_tape_its_flags_and_where_its_receipt_goes() {
         let flags = ["--atmosphere".to_string(), "--fps".into(), "60".into()];
         assert_eq!(
-            film_args("renders/r/traj.mcap", &flags, "renders/r/receipt.json"),
+            film_args(
+                "renders/r/traj.mcap",
+                &flags,
+                None,
+                "renders/r/receipt.json"
+            ),
             [
                 "store:renders/r/traj.mcap",
                 "--atmosphere",
@@ -863,6 +923,83 @@ mod film_tests {
         );
         assert_eq!(film_job(false), "tuile-film-oneoff");
         assert_eq!(film_job(true), "tuile-film-oneoff-spatial");
+    }
+
+    #[test]
+    fn a_film_is_given_its_substitute_where_the_run_keeps_it() {
+        let flags = ["--atmosphere".to_string()];
+        assert_eq!(
+            film_args(
+                "renders/r/traj.mcap",
+                &flags,
+                Some("renders/r/substitute.tuile"),
+                "renders/r/receipt.json"
+            ),
+            [
+                "store:renders/r/traj.mcap",
+                "--atmosphere",
+                "--substitute",
+                "store:renders/r/substitute.tuile",
+                "--receipt",
+                "renders/r/receipt.json"
+            ]
+        );
+    }
+
+    fn run_store(dir: &Path) -> crate::ObjectRunStore {
+        crate::ObjectRunStore::local(&dir.join("store"), crate::Tuning::default()).expect("store")
+    }
+
+    /// The substitute is put in the run as it is: the bytes the production
+    /// fetches are the file's.
+    #[tokio::test]
+    async fn a_substitute_is_put_in_the_run_byte_for_byte() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = run_store(dir.path());
+        let file = dir.path().join("far.tuile");
+        let text = "# far ground\n[[ion.imagery]]\nkey = \"aerial\"\nasset = 2\nsubstitute = \"far\"\n\n[[ion.imagery]]\nkey = \"far\"\ntemplate = \"https://tiles.example/far/{z}/{x}/{y}.webp\"\ntoken_url = \"https://tiles.example/\"\ntoken_cookie = \"Visit\"\n";
+        std::fs::write(&file, text).expect("write");
+        let key = "renders/r/substitute.tuile";
+        stage_substitute(&store, &file, key).await.expect("staged");
+        let back = dir.path().join("back.tuile");
+        store.get(key, &back).await.expect("get");
+        assert_eq!(
+            std::fs::read(&back).expect("staged bytes"),
+            std::fs::read(&file).expect("file bytes")
+        );
+    }
+
+    /// A file that carries a token, or is not TOML, is refused by its key
+    /// or its line, never quoting a value, and nothing is put in the run.
+    #[tokio::test]
+    async fn a_substitute_with_a_token_is_refused_and_leaves_nothing_in_the_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = run_store(dir.path());
+        let secret = "not-to-be-printed";
+        for (text, said) in [
+            (
+                format!("[[ion.imagery]]\nkey = \"far\"\ntoken = \"{secret}\"\n"),
+                "ion.imagery[0].token",
+            ),
+            (format!("key = \"{secret}"), "line 1"),
+        ] {
+            let file = dir.path().join("far.tuile");
+            std::fs::write(&file, &text).expect("write");
+            let refused = stage_substitute(&store, &file, "renders/r/substitute.tuile")
+                .await
+                .expect_err("refused")
+                .to_string();
+            assert!(refused.contains(said), "{refused}");
+            assert!(!refused.contains(secret), "{refused}");
+            assert!(
+                !store
+                    .exists("renders/r/substitute.tuile")
+                    .await
+                    .expect("exists"),
+                "a refused file is put nowhere"
+            );
+            assert!(store.list("").await.expect("list").is_empty());
+        }
     }
 
     #[derive(clap::Parser)]
