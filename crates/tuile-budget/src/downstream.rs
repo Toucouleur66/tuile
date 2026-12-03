@@ -1861,7 +1861,7 @@ impl Budget {
                 }
                 self.fades.touch(m);
             }
-            (None, Some(_), Some(_)) => self.fades.touch(m),
+            (None, Some(_), Some(_)) => self.fades.enter(m),
             (Some(o), _, None) => {
                 for was in o.drapes() {
                     self.fades.vanish(m, *was);

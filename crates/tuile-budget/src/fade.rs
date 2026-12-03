@@ -219,6 +219,8 @@ pub(crate) struct Fades {
     vanished: Vec<(ResourceId, DrapeChoice)>,
     /// The meshes whose drawn item changed this step, still drawn.
     touched: Vec<ResourceId>,
+    /// Of those, the meshes that were not drawn the step before.
+    entered: Vec<ResourceId>,
     /// The stacks a ramp still holds — every one by the clock, a
     /// landing's by the camera (law S3): work left, which time alone ends.
     /// The others the scene holds, for as long as the camera stays.
@@ -284,6 +286,13 @@ impl Fades {
         self.touched.push(mesh);
     }
 
+    /// `mesh` entered the draw set this step: it was not drawn the step
+    /// before.
+    pub fn enter(&mut self, mesh: ResourceId) {
+        self.touched.push(mesh);
+        self.entered.push(mesh);
+    }
+
     /// Whether `r` is beside the top of a stack.
     pub fn holds(&self, r: ResourceId) -> bool {
         !self.held.is_empty() && self.held.contains_key(&r)
@@ -342,11 +351,19 @@ impl Fades {
         let mut out = FadeStep::default();
         let mut vanished = std::mem::take(&mut self.vanished);
         let mut touched = std::mem::take(&mut self.touched);
+        let mut entered = std::mem::take(&mut self.entered);
         let pairs = if !vanished.is_empty() && !touched.is_empty() {
-            swaps(&mut vanished, &mut touched, &worn, &places.parent)
+            swaps(
+                &mut vanished,
+                (&mut touched, &mut entered),
+                &worn,
+                &places.parent,
+            )
         } else {
             Vec::new()
         };
+        entered.clear();
+        self.entered = entered;
         if !pairs.is_empty() {
             let mut gone: Vec<ResourceId> = pairs.iter().map(|p| p.1).collect();
             gone.sort_unstable();
@@ -671,10 +688,25 @@ const SWAP_DEPTH: usize = 64;
 /// gone mesh (a zoom-out: the parent drawn in place of its children) or a
 /// descendant of it (a zoom-in: the children in place of their parent),
 /// the nearest found up the parent links. Only meshes that wore a drape,
-/// and takers that wear one. Sorted by taker, then gone.
+/// and takers that wear one. Sorted by taker; for one taker, the meshes
+/// gone below it, then the one gone above it: [`Fades::hand_over`] puts
+/// each pair's pictures under the ones before, and a coarser mesh that
+/// stood in above the taker was behind the finer ones held in its place,
+/// so its picture is painted first, theirs over it.
+///
+/// A zoom-in's taker is a mesh that `entered` the draw set this step, and
+/// the mesh gone is the nearest ancestor of it that was drawn. A mesh
+/// drawn the step before showed its own picture on its ground, in front
+/// of any coarser mesh standing in behind it (`Role::Fallback`): when that
+/// stand-in leaves, it took nothing from it, though its item changed the
+/// same step — the level it asks moves with the camera. And a mesh that
+/// enters under an ancestor still drawn had that ancestor's picture on
+/// its ground, not the one of a coarser mesh gone above it. Either would
+/// put a coarser picture, opaque on the first frame, over ground that
+/// showed a finer one.
 fn swaps<'a, W, I>(
     vanished: &mut [(ResourceId, DrapeChoice)],
-    touched: &mut Vec<ResourceId>,
+    (touched, entered): (&mut Vec<ResourceId>, &mut Vec<ResourceId>),
     worn: &W,
     parent: &impl Fn(TileId) -> Option<TileId>,
 ) -> Vec<(ResourceId, ResourceId)>
@@ -686,6 +718,9 @@ where
     touched.sort_unstable();
     touched.dedup();
     touched.retain(|m| worn(*m).is_some_and(|mut d| d.next().is_some()));
+    entered.sort_unstable();
+    entered.dedup();
+    entered.retain(|m| touched.binary_search(m).is_ok());
     let gone = |m: ResourceId| vanished.binary_search_by_key(&m, |(g, _)| *g).is_ok();
     let taker = |m: ResourceId| touched.binary_search(&m).is_ok();
     let up = |t: TileId| {
@@ -693,11 +728,13 @@ where
             .take(SWAP_DEPTH)
             .map(ResourceId::Mesh)
     };
+    // (taker, whether a zoom-in, gone).
     let mut pairs = Vec::new();
     // A zoom-in: a taker below a mesh gone.
-    for &n in touched.iter() {
-        if let Some(o) = up(n.tile()).find(|a| gone(*a)) {
-            pairs.push((n, o));
+    for &n in entered.iter() {
+        let above = up(n.tile()).find(|a| gone(*a) || worn(*a).is_some());
+        if let Some(o) = above.filter(|a| gone(*a)) {
+            pairs.push((n, true, o));
         }
     }
     // A zoom-out: a mesh gone below a taker.
@@ -708,12 +745,12 @@ where
         }
         last = Some(o);
         if let Some(n) = up(o.tile()).find(|a| taker(*a)) {
-            pairs.push((n, o));
+            pairs.push((n, false, o));
         }
     }
     pairs.sort_unstable();
     pairs.dedup();
-    pairs
+    pairs.into_iter().map(|(n, _, o)| (n, o)).collect()
 }
 
 /// A count, saturated.
@@ -858,7 +895,7 @@ mod tests {
     }
 
     /// One step where `gone` left the draw set and `drawn` is drawn, each
-    /// mesh `drawn` names touched.
+    /// mesh `drawn` names entered this step.
     fn swap_step(
         f: &mut Fades,
         now: u64,
@@ -870,7 +907,7 @@ mod tests {
             f.vanish(ResourceId::Mesh(*t), *c);
         }
         for (t, _) in drawn {
-            f.touch(ResourceId::Mesh(*t));
+            f.enter(ResourceId::Mesh(*t));
         }
         let worn: Vec<(ResourceId, [DrapeChoice; 1])> = drawn
             .iter()
