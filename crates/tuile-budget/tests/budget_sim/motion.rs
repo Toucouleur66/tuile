@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tuile_budget::imagery::{needed_level, LevelClamp};
-use tuile_budget::{Class, Micros, ResourceId, Role, TileId};
+use tuile_budget::{Class, FadeDriver, Micros, ResourceId, Role, TileId};
 
 use super::detmath;
 use super::patterns::{converged_within, listed, quiet, record};
@@ -660,11 +660,14 @@ fn a_zoom_out_on_a_headset_never_shows_a_hole_in_either_eye() {
 /// the approach hold drapes that are no longer drawn while the present need
 /// makes room for its own. Red when the bytes a delivery counts evictable
 /// include those a crossfade holds: the count and the scan it is checked
-/// against part.
+/// against part. Under either driver of the crossfade: the clock's stacks
+/// are all kept from the step's work, the camera's only a landing's.
 #[test]
 fn a_stereo_approach_holds_under_the_engines_debug_checks() {
-    let mut sim = Sim::new(quiet(Profile::headset(90)), 102);
-    settle(&mut sim, 1.0);
+    for driver in [FadeDriver::Time, FadeDriver::Scene] {
+        let mut sim = Sim::new(quiet(Profile::headset(90).fading_by(driver)), 102);
+        settle(&mut sim, 1.0);
+    }
 }
 
 /// P4.1: ground newly visible during a small yaw from a converged pose is
@@ -677,13 +680,19 @@ fn a_stereo_approach_holds_under_the_engines_debug_checks() {
     ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
 )]
 fn newly_visible_ground_is_covered_the_step_it_appears() {
-    for (profile, seed) in [
-        (Profile::desktop(), 100),
-        (Profile::handheld(), 101),
-        (Profile::headset(90), 102),
+    // Under either driver of the crossfade: the camera's holds blends at
+    // rest, which give their room to this ground (law S2); the clock's has
+    // let every fade go by then.
+    for (profile, seed, driver) in [
+        (Profile::desktop(), 100, FadeDriver::Time),
+        (Profile::handheld(), 101, FadeDriver::Time),
+        (Profile::headset(90), 102, FadeDriver::Time),
+        (Profile::desktop(), 100, FadeDriver::Scene),
+        (Profile::handheld(), 101, FadeDriver::Scene),
+        (Profile::headset(90), 102, FadeDriver::Scene),
     ] {
         let name = profile.name;
-        let mut sim = Sim::new(quiet(profile), seed);
+        let mut sim = Sim::new(quiet(profile.fading_by(driver)), seed);
         settle(&mut sim, 10.0);
         // A flick of 20° in one step: the newly visible ground lies beyond
         // the old view's edge, so only the reachable floor (rotations are

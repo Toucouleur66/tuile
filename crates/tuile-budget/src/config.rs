@@ -210,6 +210,34 @@ pub const IMAGERY_FADE: Micros = Micros::from_millis(250);
 /// ([`BudgetConfig::imagery_fade_lag`]).
 pub const IMAGERY_FADE_LAG: Micros = Micros::from_millis(100);
 
+/// What drives the imagery crossfade's weight: how far a picture has come
+/// in over the one a drawn mesh wore before it, and when the one under it
+/// is let go (`docs/explorations/imagery-crossfade.md`, "The two drivers").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FadeDriver {
+    /// The clock: every fade is a ramp over [`BudgetConfig::imagery_fade`]
+    /// from when it started, whatever the camera does, and the drape under
+    /// it is released when the ramp and the consumer's lag
+    /// ([`BudgetConfig::imagery_fade_lag`]) are over (laws 1–12). A camera
+    /// at rest always ends on the picture the budget chose, whole.
+    #[default]
+    Time,
+    /// The camera: the weight is read from the mesh's texel footprint, and
+    /// both pictures stay resident for as long as it is under 1 — a camera
+    /// that stops inside a band holds the blend; only a picture that was
+    /// waiting for its load ramps in, up to the scene's weight (laws
+    /// S1–S5).
+    Scene,
+}
+
+impl FadeDriver {
+    /// The clock. On a phone replaying a user's camera path, the camera's
+    /// weight left the picture a quarter to a half less sharp and uneven
+    /// from one tile to the next at rest: the measurement is in the
+    /// crossfade's note.
+    pub const DEFAULT: Self = FadeDriver::Time;
+}
+
 /// Every number the budget runs on.
 ///
 /// Built from [`BudgetConfig::interactive`] or [`BudgetConfig::batch`], then
@@ -322,6 +350,11 @@ pub struct BudgetConfig {
     /// lags by no more than this has finished its fade when the drape under
     /// it goes. 100 ms by default.
     pub imagery_fade_lag: Micros,
+    /// What the crossfade's weight follows: the clock, or the camera. The
+    /// clock by default, interactive and batch alike; handed to the
+    /// consumer with the draw set
+    /// ([`DrawSet::fade_driver`](crate::DrawSet::fade_driver)).
+    pub imagery_fade_driver: FadeDriver,
 }
 
 impl BudgetConfig {
@@ -417,6 +450,7 @@ impl BudgetConfig {
             decoded_reserved: Bytes::ZERO,
             imagery_fade: IMAGERY_FADE,
             imagery_fade_lag: IMAGERY_FADE_LAG,
+            imagery_fade_driver: FadeDriver::DEFAULT,
         }
     }
 
@@ -462,6 +496,7 @@ impl BudgetConfig {
             decoded_reserved: Bytes::ZERO,
             imagery_fade: IMAGERY_FADE,
             imagery_fade_lag: IMAGERY_FADE_LAG,
+            imagery_fade_driver: FadeDriver::DEFAULT,
         }
     }
 

@@ -11,16 +11,27 @@ to be tuned by measuring.
 
 ## The one rule everything else follows
 
-**A fade is a continuous function of the scene** (amended 2026-11-30, laws
-S1–S5 below; it was "of a time the host gives"). How far one picture has
-replaced another on a mesh is read from where the camera is: the texel
-footprint the budget chooses the mesh's imagery level from. A camera that
-stops holds the blend where it is, for as long as it stays; a camera that
-goes back plays it backwards. One clock is left, isolated and named: the
-ramp that brings in a picture that was waiting for its load and lands
-(law S3, Laurent's ruling). Neither the core nor the shader ever reads a wall clock: the ramp
-runs on the host's time, as before (laws 9 and 12). There is one code path
-for every mode, with no switch.
+**A fade is a continuous function of a time the host gives** (amended
+2026-12-03, "The two drivers" below: the rule of 2026-11-28 again, by
+default). How far one picture has replaced another on a mesh is a ramp from
+when the change was first drawn, over `D`: it reaches the new picture by the
+clock, whatever the camera does, and the old one is let go when it has
+(laws 1–12). A camera at rest always ends on the picture the budget chose,
+whole.
+
+The rule of 2026-11-30 — **a fade is a continuous function of the scene**,
+laws S1–S5 — is kept behind the configuration
+(`BudgetConfig::imagery_fade_driver`, `FadeDriver::Scene`). There the
+weight is read from where the camera is: the texel footprint the budget
+chooses the mesh's imagery level from. A camera that stops holds the blend
+where it is, for as long as it stays; a camera that goes back plays it
+backwards. One clock is left, isolated and named: the ramp that brings in a
+picture that was waiting for its load and lands (law S3, Laurent's ruling).
+
+Under either, neither the core nor the shader ever reads a wall clock: the
+ramp runs on the host's time (laws 9 and 12), and the budget's releases on
+the budget's. There is one code path for every mode; the driver is a value
+the draw set carries, not a mode of the renderer.
 
 ## Vocabulary
 
@@ -153,7 +164,65 @@ for every mode, with no switch.
     handed to another mesh carries its budget time with it, so it keeps its
     `t₀` and its fade goes on, rather than starting again on the new mesh.
 
+## The two drivers (2026-12-03)
+
+What a fade's weight follows is a configuration value,
+`BudgetConfig::imagery_fade_driver`, beside `imagery_fade` and
+`imagery_fade_lag`:
+
+- `FadeDriver::Time`, **the default**, interactive and batch alike. Laws
+  1–12 as they are written above. Every fade — a drape changing level on a
+  mesh, a layer and its substitute, a zoom's swap of meshes (law 11), a
+  picture landing — is the ramp `w = smoothstep(clamp((t − t₀) / D, 0, 1))`
+  from the consumer's first frame of it (laws 2 and 12). The drape under
+  it, or the picture over it, is released `D + M` of the budget's time
+  after the change (law 4), wherever the camera is. Every stack is a ramp
+  still running: kept from eviction and from the room the budget's own work
+  makes (law 7), and counted as work left (`BudgetStats::fades_ramping`).
+  The step still tells each fade's class and footprint (`Underlay::landed`,
+  `Underlay::ratio`); under this driver nothing reads them.
+- `FadeDriver::Scene`. Laws S1–S5 below, unchanged: the decisions are those
+  of before the flag, digest for digest (checked on five profiles, six
+  motions and two seeds of the budget's simulation, 60 runs).
+
+A host sets it on its configuration before it builds the budget
+(`cfg.imagery_fade_driver = FadeDriver::Scene`); one that sets nothing gets
+the clock. The budget reads it where a stack's drapes are let go and kept
+(`fade.rs`: `Stack::covers`, `Stack::ramping`); the draw set carries it to
+the consumer (`DrawSet::fade_driver`, on `tuile-web`'s wire with `D`),
+which weighs each fade through `tuile_core::fade::driven`. Deterministic
+under either (S4): the release is a function of the step's time and, for
+the scene, its footprints.
+
+**Why the clock is the default** (decided with Laurent, 2026-12-03: a
+flag, the clock by default). Measured on a phone (iPhone 12 Pro Max) replaying a
+user's 109 s camera path, sea off, three runs each, the picture's sharpness
+as its mean edge energy:
+
+| | sharpness |
+|---|---|
+| before the zoom's swap and the scene's weight (42ea14e0) | 31.0 / 30.3 / 31.0 |
+| the zoom's swap faded, weights by the clock (507743c0) | 30.7 / 30.0 |
+| the scene's weight (a3e71e96) | 22.5 / 17.3 / 19.8 |
+
+The frame rate is the same. With the scene's weight the two finest imagery
+levels are worn about half as often. That is the law doing what it says: a
+camera inside a band is shown the finer picture at a part of its weight
+(S1), for as long as it stays there (S2). Neighbouring tiles sit at
+different footprints, so at different weights: the picture is uneven at
+rest. And the held blends are bytes: in the simulation's zoom, at rest,
+306 stacks and 92.6 MB on the desktop and 104 stacks and 30.8 MB on the
+handheld, against none
+by the clock (`fade::by_the_clock_a_camera_at_rest_after_a_zoom_holds_no_fade`
+and its counterpart by the camera).
+
+What the clock gives up is the request S1–S5 answered: a camera stopped
+mid-course sees the fade run to its end, and one that goes back sees a new
+fade forward (law 6).
+
 ## The scene's weight (2026-11-30, second request)
+
+Under `FadeDriver::Scene` only (see "The two drivers").
 
 Laurent, 2026-11-30: « au niveau des shaders de texture : à mi-course, on
 devrait voir l'état transitoire si la caméra s'arrête ». And, about the
@@ -398,15 +467,18 @@ drives them, not the clock.
 
 ## What the code is
 
-- `tuile_core::fade::scene` (the scene's weight, S1), `weight` / `weight_at`
-  (the landing's ramp, S3) and `drawn` (the two together): the law of `w`,
+- `tuile_core::fade::driven` (what a fade is weighed with under the
+  configured driver), `scene` (the scene's weight, S1), `weight` /
+  `weight_at` (the ramp: every fade's by the clock, a landing's by the
+  camera, S3) and `drawn` (the two together): the law of `w`,
   evaluated by the consumer for the drapes fading. `blend_layer` in
   `raster.wgsl` takes it as the layer's opacity and multiplies the layer's
   mask by it, on the GPU. At opacity 1 the arithmetic is the same as before,
   operation for operation.
 - `tuile-budget`: `fade.rs` keeps the stacks, starts and ends fades, and
   protects their drapes. It runs between the draw set and the marks of each
-  step. The draw set carries `DrawSet::under` and `DrawSet::fade` (`D`).
+  step. The draw set carries `DrawSet::under`, `DrawSet::fade` (`D`) and
+  `DrawSet::fade_driver`.
   Digests feed `under` only when it is not empty, so a run without any
   transition keeps its digests unchanged. The draw set's update notes, per
   step, the drapes replaced on a drawn mesh, the meshes that left the draw
@@ -424,7 +496,7 @@ drives them, not the clock.
   draws through the pump — the native viewer, the web page (WebGPU and
   WebGL2 alike), Bevy, a film made on the interactive path — gets it.
 - `tuile-web`'s wire carries `under` (with `since`, `over`, `landed` and
-  `ratio`) and `D` to the page.
+  `ratio`), `D` and the driver to the page.
 
 ## Not in this note
 

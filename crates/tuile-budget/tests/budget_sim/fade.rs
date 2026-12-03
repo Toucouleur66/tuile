@@ -4,9 +4,12 @@
 //! The imagery crossfade on a zoom (`docs/explorations/imagery-crossfade.md`):
 //! the zoom out to 200 km and back, counted step by step from the budget's
 //! own statistics — the drapes replaced on a drawn mesh, the meshes whose
-//! ground a parent or children took, and what faded of each.
+//! ground a parent or children took, and what faded of each — under each
+//! driver of the crossfade (`BudgetConfig::imagery_fade_driver`), and what
+//! is left of it once the camera is at rest: nothing by the clock, the
+//! blends the scene holds by the camera.
 
-use tuile_budget::{BudgetStats, Class};
+use tuile_budget::{BudgetStats, Class, FadeDriver, Micros};
 
 use super::scenarios::zoom;
 use super::server::{Profile, Sim};
@@ -82,18 +85,23 @@ fn tally(profile: Profile, seed: u64) -> Vec<(&'static str, Tally)> {
 /// The zoom's tally, printed for the record, and held to the law: every
 /// mesh whose ground went to its parent or its children while the budget
 /// was not pressed hands its picture over to fade out (`fades_inherited`),
-/// and the zoom does start fades in both directions.
+/// and the zoom does start fades in both directions. Under either driver.
 #[test]
 #[cfg_attr(
     debug_assertions,
     ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
 )]
 fn a_zoom_fades_the_imagery_both_ways() {
-    for (profile, seed) in [(Profile::desktop(), 4), (Profile::handheld(), 4)] {
+    for (profile, seed, driver) in [
+        (Profile::desktop(), 4, FadeDriver::Time),
+        (Profile::handheld(), 4, FadeDriver::Time),
+        (Profile::desktop(), 4, FadeDriver::Scene),
+        (Profile::handheld(), 4, FadeDriver::Scene),
+    ] {
         let name = profile.name;
         let lag = profile.dt.0 * profile.lag as u64;
-        let phases = tally(profile, seed);
-        eprintln!("profile {name}: consumer lag {lag} us");
+        let phases = tally(profile.fading_by(driver), seed);
+        eprintln!("profile {name}, fades driven by {driver:?}: consumer lag {lag} us");
         eprintln!(
             "{:<9} {:>5} {:>7} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7} {:>9} {:>7} {:>6} {:>10} {:>6} {:>10}",
             "phase",
@@ -141,6 +149,89 @@ fn a_zoom_fades_the_imagery_both_ways() {
                     t.swapped
                 );
             }
+        }
+    }
+}
+
+/// The zoom, then the camera still at where it ended until the budget has
+/// nothing left to do, then three seconds more: the steps of that rest.
+fn rest_after_the_zoom(profile: Profile, seed: u64) -> Vec<BudgetStats> {
+    let mut sim = Sim::new(profile, seed);
+    sim.run(17.0, &zoom);
+    let rest = sim.run_to_rest(zoom(17.0), 30.0);
+    sim.run(3.0, &|_| zoom(17.0));
+    let stats: Vec<BudgetStats> = sim
+        .log
+        .iter()
+        .filter(|l| l.now >= rest)
+        .map(|l| l.stats.clone())
+        .collect();
+    assert!(stats.len() > 180, "three seconds of rest and more");
+    stats
+}
+
+/// By the clock, the default: a camera at rest after a zoom holds no fade.
+/// Every stack ended with its ramp, no drape is kept apart for one, and
+/// every tile wears the imagery level its footprint asks, whole — none
+/// left half way to it for as long as the camera stays. Red when a fade
+/// outlives its ramp: the picture uneven and soft at rest, as measured on
+/// a phone with the camera's driver.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn by_the_clock_a_camera_at_rest_after_a_zoom_holds_no_fade() {
+    for profile in [Profile::desktop(), Profile::handheld()] {
+        let name = profile.name;
+        assert_eq!(
+            profile.budget.imagery_fade_driver,
+            FadeDriver::Time,
+            "{name}: the clock is what a host gets without asking"
+        );
+        assert!(
+            profile.budget.imagery_fade > Micros::ZERO,
+            "{name}: a fade with a ramp is what runs"
+        );
+        for (i, s) in rest_after_the_zoom(profile, 4).iter().enumerate() {
+            assert_eq!(
+                (s.fading, s.fading_bytes.0, s.fades_ramping),
+                (0, 0, 0),
+                "{name}: a fade held at rest, step {i}"
+            );
+            assert_eq!(
+                (
+                    s.deficit.imagery_under_tiles,
+                    s.deficit.imagery_over_tiles,
+                    s.underdraped
+                ),
+                (0, 0, 0),
+                "{name}: a tile not at the level chosen for it at rest, step {i}"
+            );
+        }
+    }
+}
+
+/// By the camera: the same rest holds the blends of the bands the camera
+/// stopped in (law S2), for as long as it stays, and none of them is a
+/// ramp still running.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn by_the_camera_a_camera_at_rest_after_a_zoom_holds_its_blends() {
+    for profile in [Profile::desktop(), Profile::handheld()] {
+        let name = profile.name;
+        let rest = rest_after_the_zoom(profile.fading_by(FadeDriver::Scene), 4);
+        let first = rest.first().map(|s| s.fading);
+        for (i, s) in rest.iter().enumerate() {
+            assert!(
+                s.fading > 0 && s.fading_bytes.0 > 0,
+                "{name}: no blend held at rest, step {i}"
+            );
+            assert_eq!(s.fades_ramping, 0, "{name}: a ramp at rest, step {i}");
+            assert_eq!(Some(s.fading), first, "{name}: the blends moved at rest");
         }
     }
 }

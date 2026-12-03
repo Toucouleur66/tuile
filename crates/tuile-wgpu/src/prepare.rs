@@ -286,10 +286,11 @@ pub(crate) struct Worn<'a> {
     /// It fades out (the picture of a mesh this tile took the ground of):
     /// its opacity is one minus the crossfade's weight.
     pub fading_out: bool,
-    /// The scene's weight this step (`tuile_core::fade::scene`).
+    /// The scene's weight this step (`tuile_core::fade::driven`): 1 when
+    /// the clock drives the fade.
     pub scene: f32,
-    /// A picture that landed after it was asked: the ramp from
-    /// `fading_since` caps the scene's weight.
+    /// The ramp from `fading_since` caps the scene's weight: a picture
+    /// that landed after it was asked, or any fade the clock drives.
     pub landed: bool,
 }
 

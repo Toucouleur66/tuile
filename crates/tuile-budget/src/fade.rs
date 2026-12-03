@@ -10,9 +10,11 @@
 //! pictures over its own drape, fading out (law 11). This module keeps
 //! those stacks: it starts one when a worn drape changes or a zoom swaps
 //! meshes, puts a third drape on top of a stack already fading, drops a
-//! drape once the weight over it is 1 — the scene's weight, read from the
-//! mesh's texel footprint (law S1), and the ramp of a picture that landed
-//! late, covered by the fade and the consumer's lag (law S3) — and
+//! drape once the weight over it is 1 — by the clock, the fade and the
+//! consumer's lag after the drape over it went on (law 4), or by the
+//! camera: the scene's weight, read from the mesh's texel footprint (law
+//! S1), and the ramp of a picture that landed late (law S3), as the
+//! configuration's [`FadeDriver`] says — and
 //! collapses every stack when the budget is pressed. It
 //! keeps its drapes from eviction for as long as they are in a stack, and it
 //! writes them into the draw set as [`DrawSet::under`](crate::DrawSet::under).
@@ -25,6 +27,7 @@ use std::collections::BTreeMap;
 
 use smallvec::SmallVec;
 
+use crate::config::FadeDriver;
 use crate::decisions::{DrapeChoice, DrawSet, Underlay};
 use crate::imagery::{scene_complete, GeoRect, UvTransform};
 use crate::types::{LayerId, Micros, ResourceId, TileId};
@@ -49,6 +52,25 @@ struct Entry {
     /// Whether it landed after it was asked (law S3): under, when it went
     /// on top; over, the swap that put it there.
     landed: bool,
+}
+
+/// The step's time, and what ends a fade at it: the driver, and how long
+/// a ramp is covered — the fade and the consumer's lag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Clock {
+    /// The budget's time this step.
+    pub now: Micros,
+    /// The fade's duration and the consumer's lag (laws 4 and S3).
+    pub hold: Micros,
+    /// What the weights follow.
+    pub driver: FadeDriver,
+}
+
+impl Clock {
+    /// Whether a ramp started at `since` still runs.
+    fn runs(&self, since: Micros) -> bool {
+        self.now < since.plus(self.hold)
+    }
 }
 
 /// One drawn mesh's stack for one layer.
@@ -89,59 +111,56 @@ impl Stack {
     }
 
     /// Whether a drape of level `new`, on top since `since`, covers one of
-    /// level `old` whole: the scene's weight is 1 at this step's footprint
-    /// (law S1) and, for a drape that `landed` after it was asked, its ramp
-    /// is over — `hold` of the budget's time since it went on (law S3). A
+    /// level `old` whole. By the clock ([`FadeDriver::Time`]): its ramp is
+    /// over — the hold of the budget's time since it went on (law 4),
+    /// wherever the camera is. By the camera ([`FadeDriver::Scene`]): the
+    /// scene's weight is 1 at this step's footprint (law S1) and, for a
+    /// drape that `landed` after it was asked, its ramp is over (law S3); a
     /// change the camera made is the scene's alone.
-    fn covers(
-        &self,
-        now: Micros,
-        hold: Micros,
-        (new, old): (u32, u32),
-        since: Micros,
-        landed: bool,
-    ) -> bool {
-        (!landed || now >= since.plus(hold)) && scene_complete(self.ratio, new, old, landed)
+    fn covers(&self, at: Clock, (new, old): (u32, u32), since: Micros, landed: bool) -> bool {
+        match at.driver {
+            FadeDriver::Time => !at.runs(since),
+            FadeDriver::Scene => {
+                !(landed && at.runs(since)) && scene_complete(self.ratio, new, old, landed)
+            }
+        }
     }
 
     /// Drops what a drape over it covers whole ([`Self::covers`]):
     /// everything under the highest such drape — the whole stack once the
     /// top covers what is under it — and every picture over the top that
     /// the top covers whole.
-    fn expire(&mut self, now: Micros, hold: Micros) {
+    fn expire(&mut self, at: Clock) {
         let (top, since, landed) = (self.level, self.since, self.landed);
         let over = std::mem::take(&mut self.over);
         self.over = over
             .into_iter()
-            .filter(|e| !self.covers(now, hold, (top, e.drape.level), e.since, e.landed))
+            .filter(|e| !self.covers(at, (top, e.drape.level), e.since, e.landed))
             .collect();
         if self
             .under
             .last()
-            .is_some_and(|e| self.covers(now, hold, (top, e.drape.level), since, landed))
+            .is_some_and(|e| self.covers(at, (top, e.drape.level), since, landed))
         {
             self.under.clear();
             return;
         }
         let covered = (1..self.under.len()).rev().find(|&i| {
             let (e, below) = (&self.under[i], &self.under[i - 1]);
-            self.covers(
-                now,
-                hold,
-                (e.drape.level, below.drape.level),
-                e.since,
-                e.landed,
-            )
+            self.covers(at, (e.drape.level, below.drape.level), e.since, e.landed)
         });
         if let Some(i) = covered {
             self.under.drain(..i);
         }
     }
 
-    /// Whether a landing's ramp in it still runs at `now`: the top's, a
-    /// drape's under it, or a picture's over it.
-    fn ramping(&self, now: Micros, hold: Micros) -> bool {
-        let runs = |landed: bool, since: Micros| landed && now < since.plus(hold);
+    /// Whether a ramp in it still runs: the top's, a drape's under it, or
+    /// a picture's over it. By the clock every fade is a ramp; by the
+    /// camera, a landing's only.
+    fn ramping(&self, at: Clock) -> bool {
+        let runs = |landed: bool, since: Micros| {
+            (landed || at.driver == FadeDriver::Time) && at.runs(since)
+        };
         (!self.under.is_empty() && runs(self.landed, self.since))
             || self.under.iter().skip(1).any(|e| runs(e.landed, e.since))
             || self.over.iter().any(|e| runs(e.landed, e.since))
@@ -200,12 +219,12 @@ pub(crate) struct Fades {
     vanished: Vec<(ResourceId, DrapeChoice)>,
     /// The meshes whose drawn item changed this step, still drawn.
     touched: Vec<ResourceId>,
-    /// The stacks a landing's ramp still holds (law S3): work left, which
-    /// time alone ends. The others the scene holds, for as long as the
-    /// camera stays.
+    /// The stacks a ramp still holds — every one by the clock, a
+    /// landing's by the camera (law S3): work left, which time alone ends.
+    /// The others the scene holds, for as long as the camera stays.
     ramping: usize,
-    /// The drapes beside a top in a stack a landing's ramp holds: kept even
-    /// from the room the budget's own work makes. The others — blends the
+    /// The drapes beside a top in a stack a ramp holds: kept even from
+    /// the room the budget's own work makes. The others — blends the
     /// scene holds for as long as the camera stays — give way to it (law
     /// S2).
     firm: BTreeMap<ResourceId, ()>,
@@ -280,12 +299,13 @@ impl Fades {
         self.stacks.len()
     }
 
-    /// Whether `r` is beside the top of a stack a landing's ramp holds.
+    /// Whether `r` is beside the top of a stack a ramp holds: any fade by
+    /// the clock, a landing's by the camera.
     pub fn holds_firm(&self, r: ResourceId) -> bool {
         !self.firm.is_empty() && self.firm.contains_key(&r)
     }
 
-    /// The stacks a landing's ramp still holds, as of the last step.
+    /// The stacks a ramp still holds, as of the last step.
     pub fn ramping(&self) -> usize {
         self.ramping
     }
@@ -298,13 +318,13 @@ impl Fades {
     /// took the ground of meshes that left the draw set wears their pictures
     /// over its drape; neither when the step is `pressed`. Every stack then
     /// reads its mesh's footprint and drops what a drape over it covers
-    /// whole (the scene's weight 1, and `hold` since that drape went on:
-    /// laws S2, S3), or everything when `pressed`, and what is no longer
+    /// whole at `at` (by the clock, the hold since that drape went on: law
+    /// 4; by the camera, the scene's weight 1 and a landing's hold: laws
+    /// S2, S3), or everything when `pressed`, and what is no longer
     /// drawable; a sea under a top no longer drawable stops being worn.
     pub fn step<'a, W, I, P, R, F, L>(
         &mut self,
-        now: Micros,
-        hold: Micros,
+        at: Clock,
         pressed: bool,
         worn: W,
         drawable: impl Fn(ResourceId) -> bool,
@@ -318,6 +338,7 @@ impl Fades {
         F: Fn(ResourceId) -> f64,
         L: Fn(ResourceId) -> bool,
     {
+        let now = at.now;
         let mut out = FadeStep::default();
         let mut vanished = std::mem::take(&mut self.vanished);
         let mut touched = std::mem::take(&mut self.touched);
@@ -458,7 +479,7 @@ impl Fades {
                 return false;
             }
             st.ratio = (places.ratio)(*mesh);
-            st.expire(now, hold);
+            st.expire(at);
             st.under.retain(|e| drawable(e.drape.resource));
             st.over.retain(|e| drawable(e.drape.resource));
             // A sea under a fade stays worn while it is drawable.
@@ -467,15 +488,11 @@ impl Fades {
             }
             !st.is_empty()
         });
-        self.ramping = self
-            .stacks
-            .values()
-            .filter(|st| st.ramping(now, hold))
-            .count();
+        self.ramping = self.stacks.values().filter(|st| st.ramping(at)).count();
         self.held.clear();
         self.firm.clear();
         for st in self.stacks.values() {
-            let firm = st.ramping(now, hold);
+            let firm = st.ramping(at);
             for e in st.under.iter().chain(&st.over) {
                 *self.held.entry(e.drape.resource).or_insert(0) += 1;
                 if let Some(sea) = e.drape.worn_sea() {
@@ -619,10 +636,11 @@ impl Fades {
 
     /// Writes the stacks into `draw` ([`DrawSet::under`]: by mesh, then
     /// layer, as the stacks are kept; under bottom first, then over newest
-    /// first, as each is), and the fade's duration. Every stack's mesh is
-    /// drawn: [`Self::step`] drops the others.
-    pub fn dress(&self, draw: &mut DrawSet, fade: Micros) {
+    /// first, as each is), the fade's duration and its driver. Every
+    /// stack's mesh is drawn: [`Self::step`] drops the others.
+    pub fn dress(&self, draw: &mut DrawSet, fade: Micros, driver: FadeDriver) {
         draw.fade = fade;
+        draw.fade_driver = driver;
         draw.under.clear();
         for st in self.stacks.values() {
             draw.under.extend(st.underlays());
@@ -718,6 +736,17 @@ mod tests {
     const HOLD: Micros = Micros(350_000);
     const L: LayerId = LayerId(0);
 
+    /// The step's clock of the tests of the stacks themselves (laws 1–12):
+    /// the default driver. They give no footprint and call every change a
+    /// landing, so the hold alone ends a fade under either driver.
+    fn at(now: u64) -> Clock {
+        Clock {
+            now: Micros(now),
+            hold: HOLD,
+            driver: FadeDriver::Time,
+        }
+    }
+
     fn mesh() -> ResourceId {
         ResourceId::Mesh(TileId(1))
     }
@@ -749,8 +778,7 @@ mod tests {
         }
         let worn = [choice(wears)];
         f.step(
-            Micros(now),
-            HOLD,
+            at(now),
             pressed,
             |m| (m == mesh()).then(|| worn.iter()),
             |_| true,
@@ -849,8 +877,7 @@ mod tests {
             .map(|(t, c)| (ResourceId::Mesh(*t), [*c]))
             .collect();
         f.step(
-            Micros(now),
-            HOLD,
+            at(now),
             pressed,
             |m| worn.iter().find(|(w, _)| *w == m).map(|(_, c)| c.iter()),
             |_| true,
@@ -860,7 +887,7 @@ mod tests {
 
     fn beside(f: &Fades, t: TileId) -> Vec<Underlay> {
         let mut d = DrawSet::default();
-        f.dress(&mut d, Micros(250_000));
+        f.dress(&mut d, Micros(250_000), FadeDriver::Time);
         d.under(ResourceId::Mesh(t), L).copied().collect()
     }
 
@@ -976,8 +1003,7 @@ mod tests {
             ..choice(3)
         }];
         let done = f.step(
-            Micros(0),
-            HOLD,
+            at(0),
             false,
             |m| (m == mesh()).then(|| worn.iter()),
             |_| true,
@@ -985,7 +1011,7 @@ mod tests {
         );
         assert_eq!((done.changed, done.switched, done.started), (1, 1, 1));
         let mut d = DrawSet::default();
-        f.dress(&mut d, Micros(250_000));
+        f.dress(&mut d, Micros(250_000), FadeDriver::Time);
         let under: Vec<_> = d.under(mesh(), sub).map(|u| u.resource).collect();
         assert_eq!(under, [dr(3)], "the layer's drape under its substitute's");
     }
@@ -995,7 +1021,7 @@ mod tests {
             items: vec![crate::DrawItem::new(mesh(), crate::Role::Exact)],
             ..Default::default()
         };
-        f.dress(&mut d, Micros(250_000));
+        f.dress(&mut d, Micros(250_000), FadeDriver::Time);
         d.under(mesh(), L).map(|u| u.resource).collect()
     }
 
@@ -1050,8 +1076,7 @@ mod tests {
         step(&mut f, 0, Some(3), 4, false);
         let worn = [choice(4)];
         f.step(
-            Micros(10),
-            HOLD,
+            at(10),
             false,
             |m| (m == mesh()).then(|| worn.iter()),
             |r| r != dr(3),
@@ -1066,8 +1091,7 @@ mod tests {
         step(&mut f, 0, Some(3), 4, false);
         // Not drawn: no drape of it is replaced, so nothing is noted.
         f.step(
-            Micros(10),
-            HOLD,
+            at(10),
             false,
             |_| None::<std::slice::Iter<'_, DrapeChoice>>,
             |_| true,
@@ -1083,14 +1107,31 @@ mod tests {
         assert_eq!(f.fading(), 0);
     }
 
-    /// One step of the scene's laws (S1–S3): a mesh that wore `was` and
-    /// wears `wears`, its footprint at `λ = lambda`, the new drape a
-    /// landing or the camera's change.
+    /// One step of the scene's laws (S1–S3), [`FadeDriver::Scene`]: a mesh
+    /// that wore `was` and wears `wears`, its footprint at `λ = lambda`,
+    /// the new drape a landing or the camera's change.
     fn scene_step(
         f: &mut Fades,
         now: u64,
         was: Option<u32>,
         wears: u32,
+        lambda: f64,
+        landed: bool,
+    ) {
+        driven_step(f, FadeDriver::Scene, now, (was, wears), lambda, landed);
+    }
+
+    /// [`scene_step`] under [`FadeDriver::Time`]: the same camera, the
+    /// clock's laws.
+    fn time_step(f: &mut Fades, now: u64, was: Option<u32>, wears: u32, lambda: f64, landed: bool) {
+        driven_step(f, FadeDriver::Time, now, (was, wears), lambda, landed);
+    }
+
+    fn driven_step(
+        f: &mut Fades,
+        driver: FadeDriver,
+        now: u64,
+        (was, wears): (Option<u32>, u32),
         lambda: f64,
         landed: bool,
     ) {
@@ -1100,8 +1141,11 @@ mod tests {
         let worn = [choice(wears)];
         let ratio = 2f64.powf(lambda);
         f.step(
-            Micros(now),
-            HOLD,
+            Clock {
+                now: Micros(now),
+                hold: HOLD,
+                driver,
+            },
             false,
             |m| (m == mesh()).then(|| worn.iter()),
             |_| true,
@@ -1115,11 +1159,61 @@ mod tests {
     }
 
     #[test]
+    fn by_the_clock_a_camera_stopped_mid_band_ends_on_the_chosen_picture() {
+        // The same camera as the scene's test below: level 4 asked at
+        // λ = 3.5, the camera stopped at λ = 4, both pictures resident.
+        let mut f = Fades::default();
+        time_step(&mut f, 0, Some(3), 4, 4.0, false);
+        assert!(f.holds(dr(3)) && f.holds_firm(dr(3)));
+        assert_eq!(f.ramping(), 1, "a fade by the clock is work left");
+        time_step(&mut f, HOLD.0 - 1, None, 4, 4.0, false);
+        assert!(f.holds(dr(3)), "still fading a microsecond before");
+        time_step(&mut f, HOLD.0, None, 4, 4.0, false);
+        assert!(!f.holds(dr(3)), "released at the hold, the camera still");
+        assert_eq!((f.fading(), f.ramping()), (0, 0));
+    }
+
+    #[test]
+    fn by_the_clock_the_camera_neither_holds_a_fade_nor_ends_it() {
+        // Where the scene's weight is 0 (the camera went back): released
+        // at the hold all the same.
+        let mut f = Fades::default();
+        time_step(&mut f, 0, Some(3), 4, 3.6, false);
+        time_step(&mut f, HOLD.0, None, 4, 3.0, false);
+        assert!(!f.holds(dr(3)));
+        // Where it is 1 at the very next step: held for the ramp.
+        let mut f = Fades::default();
+        time_step(&mut f, 0, Some(3), 4, 3.6, false);
+        time_step(&mut f, 1, None, 4, 4.6, false);
+        assert!(f.holds(dr(3)), "the ramp has not run: the weight is not 1");
+        // A coarser picture, and a landing: the same hold.
+        for landed in [false, true] {
+            let mut f = Fades::default();
+            time_step(&mut f, 0, Some(5), 4, 3.4, landed);
+            time_step(&mut f, HOLD.0 - 1, None, 4, 3.4, landed);
+            assert!(f.holds(dr(5)));
+            time_step(&mut f, HOLD.0, None, 4, 3.4, landed);
+            assert!(!f.holds(dr(5)));
+        }
+    }
+
+    #[test]
+    fn the_draw_set_says_which_driver_weighs_its_fades() {
+        let f = Fades::default();
+        let mut d = DrawSet::default();
+        assert_eq!(d.fade_driver, FadeDriver::Time);
+        f.dress(&mut d, Micros(250_000), FadeDriver::Scene);
+        assert_eq!(d.fade_driver, FadeDriver::Scene);
+    }
+
+    #[test]
     fn a_camera_change_is_held_for_as_long_as_the_camera_stays_mid_band() {
         let mut f = Fades::default();
         // Level 4 asked at λ = 3.5; the camera stops at λ = 4: half way.
         scene_step(&mut f, 0, Some(3), 4, 4.0, false);
         assert!(f.holds(dr(3)));
+        assert!(!f.holds_firm(dr(3)), "the scene's blend gives way to work");
+        assert_eq!(f.ramping(), 0);
         for k in 1..=100 {
             scene_step(&mut f, k * 100_000, None, 4, 4.0, false);
             assert!(f.holds(dr(3)), "let go at {} ms, the camera still", k * 100);

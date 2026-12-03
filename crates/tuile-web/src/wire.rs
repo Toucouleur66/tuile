@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 use glam::{DVec2, DVec3, Mat4};
 use tuile_core::budget::{
-    Bytes, Class, DrapeChoice, DrawItem, DrawSet, Draws, Generation, LayerId, PerClass, Pressure,
-    ResourceId, Role, SwapGroup, Thermal, Underlay, UploadPlan, UvTransform, Water,
+    Bytes, Class, DrapeChoice, DrawItem, DrawSet, Draws, FadeDriver, Generation, LayerId, PerClass,
+    Pressure, ResourceId, Role, SwapGroup, Thermal, Underlay, UploadPlan, UvTransform, Water,
 };
 use tuile_core::content::{
     DecodedMesh, DecodedTexture, DecodedTileContent, DrapeContent, MaterialDesc,
@@ -378,6 +378,10 @@ pub fn encode_server(message: &ServerMessage) -> Vec<u8> {
         } => {
             w.u8(0);
             w.u64(draw.fade.0);
+            w.u8(match draw.fade_driver {
+                FadeDriver::Time => 0,
+                FadeDriver::Scene => 1,
+            });
             w.len(draw.items.len());
             for item in &draw.items {
                 w.item(item);
@@ -492,6 +496,16 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
     let message = match r.u8()? {
         0 => {
             let fade = tuile_core::budget::Micros(r.u64()?);
+            let fade_driver = match r.u8()? {
+                0 => FadeDriver::Time,
+                1 => FadeDriver::Scene,
+                tag => {
+                    return Err(WireError::Tag {
+                        what: "a fade driver",
+                        tag,
+                    })
+                }
+            };
             let n = r.len()?;
             let mut items = Vec::with_capacity(n.min(1 << 16));
             for _ in 0..n {
@@ -526,7 +540,12 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
                 Bytes(r.u64()?),
             ]);
             ServerMessage::Select {
-                draw: DrawSet { items, under, fade },
+                draw: DrawSet {
+                    items,
+                    under,
+                    fade,
+                    fade_driver,
+                },
                 plan: UploadPlan {
                     items: plan_items,
                     bytes: plan_bytes,
@@ -1777,6 +1796,7 @@ mod tests {
                 ratio: 2f64.powf(4.3),
             }],
             fade: tuile_core::budget::Micros(250_000),
+            fade_driver: FadeDriver::Scene,
         };
         let plan = UploadPlan {
             items: vec![drape, ResourceId::Mesh(TileId(5))],

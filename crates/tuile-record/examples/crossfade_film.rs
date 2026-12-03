@@ -29,8 +29,8 @@ use std::sync::Arc;
 
 use glam::{DVec3, Mat4, Vec3};
 use tuile_core::budget::{
-    Bytes, Class, DrapeChoice, DrawItem, DrawSet, FrameDeadline, Generation, LayerId, Micros,
-    PerClass, ResourceId, Role, Underlay, UploadPlan, UvTransform,
+    Bytes, Class, DrapeChoice, DrawItem, DrawSet, FadeDriver, FrameDeadline, Generation, LayerId,
+    Micros, PerClass, ResourceId, Role, Underlay, UploadPlan, UvTransform,
 };
 use tuile_core::content::{
     DecodedMesh, DecodedTexture, DecodedTileContent, DrapeContent, MaterialDesc,
@@ -232,7 +232,12 @@ fn draw_set(frame: u64, fade: Micros) -> DrawSet {
     items.sort_by_key(|i| i.mesh);
     // By mesh, then bottom first: a stable sort keeps each stack's order.
     under.sort_by_key(|u| (u.mesh, u.layer));
-    DrawSet { items, under, fade }
+    DrawSet {
+        items,
+        under,
+        fade,
+        fade_driver: FadeDriver::Time,
+    }
 }
 
 fn select(draw: DrawSet, generation: u64) -> ServerMessage {

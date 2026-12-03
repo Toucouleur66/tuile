@@ -2,9 +2,9 @@
 // Copyright (c) lapoule.dev
 
 //! **A drape that replaces another fades in over it, on the same surface,
-//! as a function of where the camera is — or, for a picture that landed
-//! late, of the time since it landed, up to that — and the ground is never
-//! bare.**
+//! by the clock — or, where the budget is configured so, as a function of
+//! where the camera is, and for a picture that landed late of the time
+//! since it landed, up to that — and the ground is never bare.**
 //!
 //! The imagery crossfade (`docs/explorations/imagery-crossfade.md`), read
 //! back from the GPU. One quad wears a red drape; the budget's next draw set
@@ -21,14 +21,19 @@
 //! | the same frames at the same times are the same bytes | a film that is not reproducible |
 //! | a time that does not move holds the picture | a fade that runs on a clock of its own |
 //! | a stack whose bottom the pump no longer holds still covers the tile | a hole when the drape under goes early |
-//! | a camera stopped mid-course holds the blend the scene says, frame after frame | a fade that runs on with time, the camera still |
+//! | by the clock, a camera stopped mid-course ends on the new picture | a blend held for as long as the camera stays: a picture that never sharpens at rest |
+//! | by the camera, a camera stopped mid-course holds the blend the scene says, frame after frame | a fade that runs on with time, the camera still |
 //! | a camera going on and back plays the blend both ways, the same pixels at the same place | a fade that only goes forward |
 //! | a picture landed at rest ramps in and ends on the scene's weight | a jump on landing, or a fade to the whole picture |
 //! | a picture landed mid-band joins the moving scene without a jump | a step where the ramp meets the scene |
 //!
-//! The first group is a landing with no footprint known: the ramp alone
-//! (laws 2, S3). The scene's tests set the footprint the draw set carries
-//! (laws S1–S3). What they do not cover: a real budget and a real camera
+//! Each test says which driver it is about (`FadeDriver`, carried by the
+//! draw set). The first group and the zoom's are the clock's, the default
+//! (laws 1–12): their draw sets carry a footprint half way through the
+//! band and call the change the camera's — what the camera's driver would
+//! hold at one half, or show at once — and the ramp alone moves them. The
+//! scene's tests are the camera's (laws S1–S3) and set the footprint the
+//! draw set carries. What they do not cover: a real budget and a real camera
 //! feeding the draw sets (the budget's own tests and its simulation do
 //! that, without pixels); a stack of three; a picture faded out over a
 //! taker with a footprint (the zoom tests here run with none).
@@ -41,7 +46,9 @@ mod support;
 use glam::{DVec3, Mat4, Vec3};
 
 use support::{drape, exact, gpu_with, mesh, painted, select, wearing, whole_drape, Scripted};
-use tuile_core::budget::{FrameDeadline, LayerId, Micros, ResourceId, Underlay, UvTransform};
+use tuile_core::budget::{
+    FadeDriver, FrameDeadline, LayerId, Micros, ResourceId, Underlay, UvTransform,
+};
 use tuile_core::content::{DecodedMesh, DecodedTileContent, MaterialDesc};
 use tuile_core::protocol::ServerMessage;
 use tuile_core::source::TileId;
@@ -102,16 +109,36 @@ fn quad() -> DecodedTileContent {
     }
 }
 
-/// The draw set: the quad wearing `top`, with `under` beneath it, each a
-/// picture that landed late with no footprint known: the ramp over `FADE`
-/// alone moves it (laws 2, S3).
+/// The draw set by the clock ([`FadeDriver::Time`]): the quad wearing
+/// `top`, with `under` beneath it. The ramp over `FADE` alone moves it
+/// (law 2), though the footprint is half way through the band and the
+/// change is the camera's among resident pictures.
 fn wears(top: ResourceId, under: &[ResourceId], generation: u64) -> ServerMessage {
-    wears_at(top, under, generation, 0.0, true)
+    wears_by(
+        FadeDriver::Time,
+        top,
+        under,
+        generation,
+        at_level(4.0),
+        false,
+    )
 }
 
-/// [`wears`], the mesh's footprint at the ratio `ratio` and the change a
-/// landing (`landed`) or the camera's among resident pictures.
+/// The draw set by the camera ([`FadeDriver::Scene`]): the mesh's
+/// footprint at the ratio `ratio` and the change a landing (`landed`) or
+/// the camera's among resident pictures.
 fn wears_at(
+    top: ResourceId,
+    under: &[ResourceId],
+    generation: u64,
+    ratio: f64,
+    landed: bool,
+) -> ServerMessage {
+    wears_by(FadeDriver::Scene, top, under, generation, ratio, landed)
+}
+
+fn wears_by(
+    driver: FadeDriver,
     top: ResourceId,
     under: &[ResourceId],
     generation: u64,
@@ -145,6 +172,7 @@ fn wears_at(
     if let ServerMessage::Select { draw, .. } = &mut msg {
         draw.under = under;
         draw.fade = FADE;
+        draw.fade_driver = driver;
     }
     msg
 }
@@ -495,9 +523,48 @@ fn a_stack_whose_bottom_is_gone_still_covers_the_tile() {
 }
 
 // ---------------------------------------------------------------------------
-// The scene's weight (laws S1–S3): a change the camera made among resident
-// pictures is weighed by where the camera is; a picture that landed late is
-// brought in by the ramp, up to the scene's weight.
+// The clock (`FadeDriver::Time`, the default): the camera has no say.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn by_the_clock_a_camera_stopped_mid_course_ends_on_the_new_picture() {
+    let Some(gpu) = gpu_with(ImageryCompression::Off) else {
+        return;
+    };
+    let renderer = TileRenderer::new(&gpu, TEXTURE_FORMAT);
+    let (mut pump, mut stream) = scene(&gpu);
+    // The same camera as the scene's test below: level 4 asked at λ = 3.5,
+    // both pictures resident, the camera stopped at λ = 4.
+    let t0 = Micros(2_000_000);
+    let set = Some(wears(new(), &[old()], 2));
+    let first = frame(&gpu, &renderer, &mut pump, &mut stream, t0, set);
+    let (_, hi) = blend(&first, "the first frame");
+    assert!(hi < 0.01, "a jump at the start: {hi:.3}");
+    assert_eq!(pump.fading(), 1, "a fade by the clock moves with the time");
+    let mut last = 0.0;
+    for k in 1..=30u64 {
+        let now = Micros(t0.0 + k * 16_667);
+        let pixels = frame(&gpu, &renderer, &mut pump, &mut stream, now, None);
+        let (lo, hi) = blend(&pixels, &format!("at {now:?}"));
+        let want = f64::from(tuile_core::fade::weight_at(now, t0, FADE));
+        assert!(
+            (lo - want).abs() < 0.03 && (hi - want).abs() < 0.03,
+            "at {now:?}: {lo:.3}..{hi:.3}, the ramp says {want:.3}"
+        );
+        last = lo;
+    }
+    assert!(
+        last > 0.99,
+        "the camera still, the new picture whole: {last:.3}"
+    );
+    assert_eq!(pump.fading(), 0, "the ramp is over");
+}
+
+// ---------------------------------------------------------------------------
+// The scene's weight (laws S1–S3, `FadeDriver::Scene`): a change the
+// camera made among resident pictures is weighed by where the camera is; a
+// picture that landed late is brought in by the ramp, up to the scene's
+// weight.
 // ---------------------------------------------------------------------------
 
 /// The footprint ratio at the continuous level `λ`.
@@ -783,11 +850,14 @@ fn zoom_set(
                 sea: false,
                 since: SWAP,
                 over: true,
-                landed: true,
+                // The camera's swap, every piece resident: by the clock it
+                // ramps all the same.
+                landed: false,
                 ratio: 0.0,
             })
             .collect();
         draw.fade = FADE;
+        draw.fade_driver = FadeDriver::Time;
     }
     msg
 }
