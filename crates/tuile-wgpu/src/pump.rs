@@ -440,10 +440,10 @@ impl ContentPump {
         self.now
     }
 
-    /// The tiles the last [`Self::resolve`] drew with a landing's ramp still
-    /// under way (law S3): what changes with the time alone. A blend the
-    /// scene holds is not counted: it moves with the camera, and a camera
-    /// at rest holds it.
+    /// The tiles the last [`Self::resolve`] drew with a ramp still under
+    /// way — any fade by the clock, a landing's by the camera (law S3):
+    /// what changes with the time alone. A blend the scene holds is not
+    /// counted: it moves with the camera, and a camera at rest holds it.
     pub fn fading(&self) -> usize {
         self.fading
     }
@@ -1575,6 +1575,13 @@ impl ContentPump {
                 let beside = || self.draw.under(item.mesh, choice.layer);
                 // The mesh's footprint this step, the same on every entry.
                 let ratio = beside().next().map_or(0.0, |u| u.ratio);
+                // What each fade is weighed with: its ramp alone by the
+                // clock; by the camera the scene's weight, and a
+                // landing's ramp up to it (`FadeDriver`).
+                let driver = self.draw.fade_driver;
+                let weigh = |new: u32, old: u32, landed: bool| {
+                    tuile_core::fade::driven(driver, ratio, new, old, landed)
+                };
                 let stack = beside()
                     .filter(|u| !u.over)
                     .map(|u| {
@@ -1610,30 +1617,28 @@ impl ContentPump {
                     // carries (under), or its own swap's (over), weighed
                     // between it and what it covers — over, between the worn
                     // drape and it.
-                    let (from, scene) = if out {
-                        let scene = fade_of.map_or(1.0, |(_, landed)| {
-                            tuile_core::fade::scene(ratio, choice.level, level, landed)
+                    let (from, (scene, ramps)) = if out {
+                        let weighed = fade_of.map_or((1.0, false), |(_, landed)| {
+                            weigh(choice.level, level, landed)
                         });
-                        (fade_of, scene)
+                        (fade_of.map(|(s, _)| s), weighed)
                     } else {
-                        let scene = match (cover, below) {
-                            (Some((_, landed)), Some(b)) => {
-                                tuile_core::fade::scene(ratio, level, b, landed)
-                            }
-                            _ => 1.0,
+                        let weighed = match (cover, below) {
+                            (Some((_, landed)), Some(b)) => weigh(level, b, landed),
+                            _ => (1.0, false),
                         };
-                        let from = cover;
+                        let from = cover.map(|(s, _)| s);
                         cover = fade_of;
                         below = Some(level);
-                        (from, scene)
+                        (from, weighed)
                     };
                     let Some(drape) = self.drapes.get(&resource) else {
                         continue;
                     };
                     let (fading_since, landed) = match from {
-                        Some((s, landed)) if !bottom => {
+                        Some(s) if !bottom => {
                             fade_seen.push(s);
-                            (Some(*self.fade_starts.entry(s).or_insert(self.now)), landed)
+                            (Some(*self.fade_starts.entry(s).or_insert(self.now)), ramps)
                         }
                         _ => (None, false),
                     };

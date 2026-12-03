@@ -4,11 +4,17 @@
 //! The imagery crossfade, as the budget decides it
 //! (`docs/explorations/imagery-crossfade.md`): when a drawn tile's drape
 //! changes, the one it wore stays under the new one — in the draw set,
-//! resident, kept from eviction — until the weight over it is 1: the
+//! resident, kept from eviction — until the weight over it is 1; under
+//! pressure it goes at once. The drape worn is always the one the step
+//! chose: a fade never delays a drape.
+//!
+//! When the weight is 1 is the configuration's
+//! (`BudgetConfig::imagery_fade_driver`). By the clock, the default
+//! (`FadeDriver::Time`): the fade and the consumer's lag after the change,
+//! wherever the camera is (law 4). By the camera (`FadeDriver::Scene`): the
 //! scene's weight, read from the tile's texel footprint (law S1), and for
-//! a picture that landed late its ramp, covered by the fade and the
-//! consumer's lag (law S3); under pressure it goes at once. The drape worn
-//! is always the one the step chose: a fade never delays a drape.
+//! a picture that landed late its ramp too (law S3). Each test says which
+//! driver it is about; the ones about both run under each.
 //!
 //! The rig's footprint for a level `L` sits at `λ = L − 0.15`
 //! (`budget_common::footprint`): a tile that went from level 3 to level 4
@@ -22,10 +28,44 @@ mod budget_common;
 
 use budget_common::*;
 use tuile_budget::{
-    Bytes, Class, Decisions, LayerId, Micros, NeedSet, Pressure, Protection, ResourceId, TileId,
+    Bytes, Class, Decisions, FadeDriver, LayerId, Micros, NeedSet, Pressure, Protection,
+    ResourceId, TileId,
 };
 
 const RED: &str = "the imagery crossfade regressed";
+
+/// Both drivers, for what holds under either.
+const DRIVERS: [FadeDriver; 2] = [FadeDriver::Time, FadeDriver::Scene];
+
+/// The viewer's configuration, its crossfade driven by `driver`.
+fn config(driver: FadeDriver) -> tuile_budget::BudgetConfig {
+    let mut cfg = Rig::interactive_config();
+    cfg.imagery_fade_driver = driver;
+    cfg
+}
+
+/// A viewer whose crossfade `driver` drives.
+fn viewer(driver: FadeDriver) -> Rig {
+    Rig::new(config(driver))
+}
+
+#[test]
+fn the_clock_drives_the_crossfade_unless_the_host_says_otherwise() {
+    assert_eq!(
+        Rig::interactive_config().imagery_fade_driver,
+        FadeDriver::Time
+    );
+    assert_eq!(
+        tuile_budget::BudgetConfig::batch().imagery_fade_driver,
+        FadeDriver::Time
+    );
+    let mut r = Rig::interactive();
+    let k = t(5, 3, 3);
+    let d = swap(&mut r, k);
+    assert_eq!(d.draw.fade_driver, FadeDriver::Time, "it goes with the set");
+    let d = swap(&mut viewer(FadeDriver::Scene), k);
+    assert_eq!(d.draw.fade_driver, FadeDriver::Scene);
+}
 
 fn mesh(id: TileId) -> ResourceId {
     ResourceId::Mesh(id)
@@ -83,9 +123,17 @@ fn swap_from(r: &mut Rig, k: TileId, from: u32) -> Decisions {
 
 #[test]
 fn a_landing_past_its_band_stays_under_for_the_ramp_then_goes() {
-    let mut r = Rig::interactive();
+    // Either driver: the scene's weight is 1 already, the ramp is all
+    // there is.
+    for driver in DRIVERS {
+        a_landing_past_its_band(driver);
+    }
+}
+
+fn a_landing_past_its_band(driver: FadeDriver) {
+    let mut r = viewer(driver);
     let k = t(5, 3, 3);
-    let cfg = Rig::interactive_config();
+    let cfg = config(driver);
     let hold = cfg.imagery_fade.plus(cfg.imagery_fade_lag);
     // Level 1 worn, level 4 asked and landing: the scene's weight is 1
     // already, the ramp alone brings it in.
@@ -139,8 +187,49 @@ fn a_landing_past_its_band_stays_under_for_the_ramp_then_goes() {
 }
 
 #[test]
-fn a_blend_mid_band_is_held_for_as_long_as_the_camera_stays_and_goes_past_it() {
-    let mut r = Rig::interactive();
+fn by_the_clock_a_blend_mid_band_is_let_go_at_the_hold_the_camera_still() {
+    let mut r = viewer(FadeDriver::Time);
+    let k = t(5, 3, 3);
+    let cfg = config(FadeDriver::Time);
+    let hold = cfg.imagery_fade.plus(cfg.imagery_fade_lag);
+    // Level 3 to level 4: a third of the way through the band, where the
+    // camera's driver holds both pictures for as long as it stays.
+    let d = swap(&mut r, k);
+    assert_eq!(under(&d, k), [dr(k, 3)], "{RED}: the old drape is under it");
+    assert_eq!(d.stats.fades_ramping, 1, "a fade by the clock is work left");
+    let swapped = r.now.since(r.dt);
+    let n4 = need(k, 4);
+    loop {
+        let at = r.now;
+        let d = r.step(&n4);
+        assert_eq!(worn(&d, k), Some(dr(k, 4)));
+        assert_eq!(d.stats.lost, 0, "the ground is never lost");
+        if at < swapped.plus(hold) {
+            assert_eq!(under(&d, k), [dr(k, 3)], "{RED}: let go early at {at:?}");
+            assert_eq!(protection(&r, dr(k, 3)), Some(Protection::Fading));
+        } else {
+            assert!(
+                under(&d, k).is_empty(),
+                "{RED}: still held at {at:?}, the ramp over: the picture never sharpens at rest"
+            );
+            assert_eq!((d.stats.fading, d.stats.fades_ramping), (0, 0));
+            assert_eq!(d.stats.fading_bytes, Bytes::ZERO);
+            assert_ne!(protection(&r, dr(k, 3)), Some(Protection::Fading));
+            break;
+        }
+    }
+    // At rest for twenty holds more: nothing held, the chosen level worn.
+    let end = r.now.plus(Micros(20 * hold.0));
+    while r.now < end {
+        let d = r.step(&n4);
+        assert_eq!(worn(&d, k), Some(dr(k, 4)));
+        assert!(d.draw.under.is_empty(), "{RED}: a stack at rest");
+    }
+}
+
+#[test]
+fn by_the_camera_a_blend_mid_band_is_held_for_as_long_as_the_camera_stays_and_goes_past_it() {
+    let mut r = viewer(FadeDriver::Scene);
     let k = t(5, 3, 3);
     let cfg = Rig::interactive_config();
     let hold = cfg.imagery_fade.plus(cfg.imagery_fade_lag);
@@ -182,7 +271,13 @@ fn a_blend_mid_band_is_held_for_as_long_as_the_camera_stays_and_goes_past_it() {
 
 #[test]
 fn under_pressure_the_fade_gives_way_and_no_hole_is_made() {
-    let mut r = Rig::interactive();
+    for driver in DRIVERS {
+        under_pressure_no_fade_starts(driver);
+    }
+}
+
+fn under_pressure_no_fade_starts(driver: FadeDriver) {
+    let mut r = viewer(driver);
     let k = t(5, 3, 3);
     let d = r.settle(&need(k, 3), 60);
     assert_eq!(worn(&d, k), Some(dr(k, 3)));
@@ -205,7 +300,13 @@ fn under_pressure_the_fade_gives_way_and_no_hole_is_made() {
 
 #[test]
 fn pressure_during_a_fade_lets_the_old_drape_go_at_once() {
-    let mut r = Rig::interactive();
+    for driver in DRIVERS {
+        pressure_during_a_fade(driver);
+    }
+}
+
+fn pressure_during_a_fade(driver: FadeDriver) {
+    let mut r = viewer(driver);
     let k = t(5, 3, 3);
     let d = swap(&mut r, k);
     assert_eq!(under(&d, k), [dr(k, 3)]);
@@ -224,17 +325,22 @@ fn pressure_during_a_fade_lets_the_old_drape_go_at_once() {
 
 #[test]
 fn a_film_fades_as_the_viewer_does() {
-    let mut r = Rig::batch();
-    let k = t(5, 3, 3);
-    let d = swap(&mut r, k);
-    assert_eq!(worn(&d, k), Some(dr(k, 4)));
-    assert_eq!(under(&d, k), [dr(k, 3)], "{RED}: one law in every mode");
+    for driver in DRIVERS {
+        let mut cfg = tuile_budget::BudgetConfig::batch();
+        cfg.imagery_fade_driver = driver;
+        cfg.pinned_level = None;
+        let mut r = Rig::new(cfg);
+        let k = t(5, 3, 3);
+        let d = swap(&mut r, k);
+        assert_eq!(worn(&d, k), Some(dr(k, 4)));
+        assert_eq!(under(&d, k), [dr(k, 3)], "{RED}: one law in every mode");
+    }
 }
 
 #[test]
 fn the_same_steps_decide_the_same_fades() {
-    let run = || {
-        let mut r = Rig::interactive();
+    let run = |driver: FadeDriver| {
+        let mut r = viewer(driver);
         let k = t(5, 3, 3);
         let mut digests = vec![swap(&mut r, k).digest()];
         for _ in 0..30 {
@@ -242,20 +348,32 @@ fn the_same_steps_decide_the_same_fades() {
         }
         digests
     };
-    assert_eq!(run(), run());
+    for driver in DRIVERS {
+        assert_eq!(run(driver), run(driver), "{driver:?}");
+    }
+    // The clock lets the old drape go where the camera holds it: not the
+    // same decisions.
+    assert_ne!(run(FadeDriver::Time), run(FadeDriver::Scene));
 }
 
 #[test]
 fn no_fade_is_no_change_to_the_decisions() {
     // No ramp and no lag: a landing past its band is over in the step it
-    // starts, and the draw set is the one of before.
-    let mut cfg = Rig::interactive_config();
-    cfg.imagery_fade = Micros::ZERO;
-    cfg.imagery_fade_lag = Micros::ZERO;
-    let mut r = Rig::new(cfg);
-    let k = t(5, 3, 3);
-    let d = swap_from(&mut r, k, 1);
-    assert!(under(&d, k).is_empty(), "nothing held without a hold");
+    // starts, and the draw set is the one of before. By the clock, so is
+    // every fade, mid-band too.
+    for (driver, from) in [
+        (FadeDriver::Time, 1),
+        (FadeDriver::Time, 3),
+        (FadeDriver::Scene, 1),
+    ] {
+        let mut cfg = config(driver);
+        cfg.imagery_fade = Micros::ZERO;
+        cfg.imagery_fade_lag = Micros::ZERO;
+        let mut r = Rig::new(cfg);
+        let k = t(5, 3, 3);
+        let d = swap_from(&mut r, k, from);
+        assert!(under(&d, k).is_empty(), "nothing held without a hold");
+    }
 }
 
 /// The drapes over the base layer's of `k`'s item, fading out: the
@@ -284,7 +402,13 @@ fn until(r: &mut Rig, n: &NeedSet, done: impl Fn(&Decisions) -> bool) -> Decisio
 
 #[test]
 fn on_a_zoom_in_the_parents_picture_fades_out_over_its_children() {
-    let mut r = Rig::interactive();
+    for driver in DRIVERS {
+        a_zoom_in(driver);
+    }
+}
+
+fn a_zoom_in(driver: FadeDriver) {
+    let mut r = viewer(driver);
     let p = t(5, 3, 3);
     let kids = children(p);
     let d = r.settle(&need(p, 3), 60);
@@ -325,9 +449,9 @@ fn on_a_zoom_in_the_parents_picture_fades_out_over_its_children() {
         "{RED}: the picture fading out is evicted"
     );
     assert_eq!(protection(&r, dr(p, 3)), Some(Protection::Fading));
-    // Held past the ramp while the camera stays a third of the way through
-    // level 4's band, the children drawn all along (law S1)...
-    let cfg = Rig::interactive_config();
+    // The camera stays a third of the way through level 4's band for four
+    // holds, the children drawn all along...
+    let cfg = config(driver);
     let end = r
         .now
         .plus(Micros(4 * cfg.imagery_fade.plus(cfg.imagery_fade_lag).0));
@@ -336,11 +460,25 @@ fn on_a_zoom_in_the_parents_picture_fades_out_over_its_children() {
         assert_eq!(d.stats.lost, 0);
         d = r.step(&n);
     }
-    assert!(
-        kids.iter().any(|k| !over(&d, *k).is_empty()),
-        "{RED}: let go, the camera still mid-band"
-    );
-    // ...and gone once the camera is past it.
+    match driver {
+        // ...by the clock the ramp is long over: every child wears its own
+        // picture, whole (law 4).
+        FadeDriver::Time => {
+            assert!(
+                d.draw.under.is_empty(),
+                "{RED}: held past the ramp, the camera still"
+            );
+            assert_eq!(d.stats.fading, 0);
+            assert_ne!(protection(&r, dr(p, 3)), Some(Protection::Fading));
+        }
+        // ...by the camera the parent's picture is held past the ramp (law
+        // S1)...
+        FadeDriver::Scene => assert!(
+            kids.iter().any(|k| !over(&d, *k).is_empty()),
+            "{RED}: let go, the camera still mid-band"
+        ),
+    }
+    // ...and gone once the camera is past the band, under either.
     let on = drawn_draped(&kids, 5);
     let d = r.step(&on);
     assert!(
@@ -351,7 +489,13 @@ fn on_a_zoom_in_the_parents_picture_fades_out_over_its_children() {
 
 #[test]
 fn on_a_zoom_out_the_childrens_pictures_fade_out_over_their_parent() {
-    let mut r = Rig::interactive();
+    for driver in DRIVERS {
+        a_zoom_out(driver);
+    }
+}
+
+fn a_zoom_out(driver: FadeDriver) {
+    let mut r = viewer(driver);
     let p = t(5, 3, 3);
     let kids = children(p);
     let d = r.settle(&drawn_draped(&kids, 4), 60);

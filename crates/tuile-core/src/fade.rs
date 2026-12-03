@@ -6,20 +6,24 @@
 //!
 //! When the drape a drawn mesh wears changes, the old one stays under the
 //! new one on the same surface, and the new one is mixed over it with the
-//! weight given here ([`drawn`]). The weight is the scene's ([`scene`],
-//! law S1): read from the mesh's texel footprint, where the camera is —
-//! a camera that stops holds it, one that goes back plays it backwards.
-//! A picture that was waiting for its load and lands late is brought in by
-//! the one clock left ([`weight`], law S3), a time the host gives (its
-//! frame time when interactive, frame index over fps in a film), up to the
-//! scene's weight and never past it. There is no wall clock here.
+//! weight given here ([`drawn`]). What the weight follows is the budget's
+//! configuration ([`FadeDriver`], carried by the draw set; [`driven`]).
+//! By the clock, the default, it is a ramp ([`weight`]) from when the
+//! consumer first drew the fade, on a time the host gives (its frame time
+//! when interactive, frame index over fps in a film): it reaches 1
+//! whatever the camera does. By the camera it is the scene's ([`scene`],
+//! law S1): read from the mesh's texel footprint, where the camera is — a
+//! camera that stops holds it, one that goes back plays it backwards — and
+//! only a picture that was waiting for its load and lands late is brought
+//! in by the ramp (law S3), up to the scene's weight and never past it.
+//! There is no wall clock here.
 //!
 //! A renderer evaluates it every frame for the drapes fading in and hands it
 //! to `blend_layer` ([`crate::raster::WGSL`]) as the layer's opacity, packed
 //! by [`crate::raster::opacity_table`]: the mix itself is the GPU's.
 
 use crate::budget::imagery::{scene_anchor, HYSTERESIS_LEVELS};
-use crate::budget::Micros;
+use crate::budget::{FadeDriver, Micros};
 
 /// The scene's weight (law S1) of a drape of level `new` put over one of
 /// level `old`, on a mesh whose texel footprint ratio is `ratio`: with
@@ -40,6 +44,19 @@ pub fn scene(ratio: f64, new: u32, old: u32, landed: bool) -> f32 {
         start - ratio.log2()
     };
     (toward / f64::from(HYSTERESIS_LEVELS)).clamp(0.0, 1.0) as f32
+}
+
+/// What a fade is weighed with under `driver`, as [`drawn`] takes it: its
+/// scene's weight and whether the ramp caps it. By the clock
+/// ([`FadeDriver::Time`]) the scene has no say — its weight is 1 — and
+/// every fade ramps, whether its picture landed or the camera chose it
+/// among resident ones: the weight is the ramp's alone. By the camera
+/// ([`FadeDriver::Scene`]) it is [`scene`], and the ramp is a landing's.
+pub fn driven(driver: FadeDriver, ratio: f64, new: u32, old: u32, landed: bool) -> (f32, bool) {
+    match driver {
+        FadeDriver::Time => (1.0, true),
+        FadeDriver::Scene => (scene(ratio, new, old, landed), landed),
+    }
 }
 
 /// The weight a drape is drawn with: its scene's weight `scene` and, for a
@@ -161,6 +178,30 @@ mod tests {
         assert_eq!(drawn(half, true, Micros(100 * D.0), Micros(0), D), half);
         // The camera's change: the scene at once, whatever the time.
         assert_eq!(drawn(half, false, Micros(0), Micros(0), D), half);
+    }
+
+    #[test]
+    fn by_the_clock_a_fade_is_its_ramp_wherever_the_camera_is() {
+        let r = |l: f64| 2f64.powf(l);
+        // Mid-band, where the scene's weight is ½, and before the band,
+        // where it is 0; the camera's change and a landing alike.
+        for (ratio, landed) in [(r(4.0), false), (r(3.0), false), (r(4.0), true)] {
+            let (s, ramps) = driven(FadeDriver::Time, ratio, 4, 3, landed);
+            assert_eq!((s, ramps), (1.0, true));
+            assert_eq!(drawn(s, ramps, Micros(0), Micros(0), D), 0.0);
+            assert_eq!(drawn(s, ramps, Micros(D.0 / 2), Micros(0), D), 0.5);
+            assert_eq!(drawn(s, ramps, Micros(D.0), Micros(0), D), 1.0);
+        }
+    }
+
+    #[test]
+    fn by_the_camera_a_fade_is_the_scenes_and_only_a_landing_ramps() {
+        let r = |l: f64| 2f64.powf(l);
+        let (s, ramps) = driven(FadeDriver::Scene, r(4.0), 4, 3, false);
+        assert!((s - 0.5).abs() < 1e-6 && !ramps);
+        assert_eq!(drawn(s, ramps, Micros(100 * D.0), Micros(0), D), s);
+        let (s, ramps) = driven(FadeDriver::Scene, r(3.8), 4, 1, true);
+        assert_eq!((s, ramps), (1.0, true));
     }
 
     #[test]

@@ -1265,7 +1265,11 @@ impl Budget {
         picked.clear();
         self.scratch.picked = picked;
         self.down.draw_set_into(&mut d.draw);
-        self.fades.dress(&mut d.draw, self.cfg.imagery_fade);
+        self.fades.dress(
+            &mut d.draw,
+            self.cfg.imagery_fade,
+            self.cfg.imagery_fade_driver,
+        );
         // The stacks were stepped before the evictions: a drape under a
         // fade that gave its room to the view's work went with its sea
         // (I-S1), and that sea is worn no more.
@@ -1352,7 +1356,11 @@ impl Budget {
         let c = Class::Drape;
         let pressed = (!eff.batch && self.pressure != Pressure::Normal)
             || self.ledger.gpu[c] > eff.target[c].plus(eff.overflow[c]);
-        let hold = self.cfg.imagery_fade.plus(self.cfg.imagery_fade_lag);
+        let at = super::fade::Clock {
+            now,
+            hold: self.cfg.imagery_fade.plus(self.cfg.imagery_fade_lag),
+            driver: self.cfg.imagery_fade_driver,
+        };
         let down = &self.down;
         let arena = &self.arena;
         let shedding = self.shedding;
@@ -1368,8 +1376,7 @@ impl Budget {
                 .map(|i| i.footprint.relaxed(scale).ratio())
         };
         let done = self.fades.step(
-            now,
-            hold,
+            at,
             pressed,
             |m| down.drawn(m).map(|i| i.drapes()),
             // A sea is drawn only while the optional classes are not shed.

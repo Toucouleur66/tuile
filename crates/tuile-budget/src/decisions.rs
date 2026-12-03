@@ -191,6 +191,10 @@ pub struct DrawSet {
     /// ([`DrawSet::under`]): the crossfade's duration, the budget's
     /// [`BudgetConfig::imagery_fade`](crate::config::BudgetConfig::imagery_fade).
     pub fade: crate::types::Micros,
+    /// What the weight of every fade follows, the clock or the camera
+    /// (`tuile_core::fade::driven`): the budget's
+    /// [`BudgetConfig::imagery_fade_driver`](crate::config::BudgetConfig::imagery_fade_driver).
+    pub fade_driver: crate::config::FadeDriver,
 }
 
 impl DrawSet {
