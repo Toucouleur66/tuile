@@ -813,7 +813,7 @@ layer, so the digests of before are unchanged.
 - **Coverage `Additive`, floor `None`** (§2.5): the ground is whole without it — a tile
   wears the sea of its mask alone — so it is **optional** (`Class::is_optional`): no floor,
   its own eviction band below the fine (optional 0, fine 1, coarse 2, floor 3), a member
-  of the scene's pool from 0 % to `SEA_CEILING_PERCENT` (20 %) of the ground's figure.
+  of the scene's pool from 0 % to `SeaShare::DEFAULT` (20 %) of the ground's figure.
 - **Dependent** (§2.4, `derives_from`): a sea goes with its drape, in the same step (I-S1).
 - **Wanted** by a tile whose need carries `Need.water`, for each base drape it wears or
   stands in with once the drape and its mesh are drawable (`Urgency::Sea`, anticipation

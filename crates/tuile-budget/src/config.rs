@@ -160,11 +160,23 @@ impl Pool {
     }
 }
 
-/// The ceiling of the procedural sea's bytes ([`Class::Sea`]) in a viewer,
-/// percent of the ground's figure (82 % of the device): its hard limit, its
-/// target and overflow following by the rule of every other class. A first
-/// proposal, to tune from simulated curves.
-pub const SEA_CEILING_PERCENT: u64 = 20;
+/// The procedural sea's share of a viewer's pool ([`Class::Sea`]), which
+/// [`BudgetConfig::interactive_with_sea`] sizes it from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SeaShare {
+    /// The ceiling of the sea's bytes, percent of the ground's figure (82 %
+    /// of the device): its hard limit, its target and overflow following by
+    /// the rule of every other class.
+    pub ceiling_percent: u8,
+}
+
+impl SeaShare {
+    /// A fifth of the ground's figure. A first proposal, to tune from
+    /// simulated curves.
+    pub const DEFAULT: Self = SeaShare {
+        ceiling_percent: 20,
+    };
+}
 
 /// The imagery crossfade's default duration ([`BudgetConfig::imagery_fade`]).
 pub const IMAGERY_FADE: Micros = Micros::from_millis(250);
@@ -298,11 +310,16 @@ impl BudgetConfig {
     /// the 82 %), imagery between 40 % and 75 %, 3D Tiles from nothing to
     /// what the ground's floors leave (35 %): the ground's floors hold only
     /// when it is contested. The procedural sea shares the pool from
-    /// nothing to [`SEA_CEILING_PERCENT`] of the ground's figure: an
+    /// nothing to [`SeaShare::DEFAULT`]'s ceiling of the ground's figure: an
     /// optional class holds no floor. Overlays keep 3 % of their own. Every
     /// other number is a first proposal (decision D5), tuned per profile
     /// from simulated curves.
     pub fn interactive(gpu: Bytes) -> Self {
+        Self::interactive_with_sea(gpu, SeaShare::DEFAULT)
+    }
+
+    /// [`Self::interactive`], the sea's ceiling as `sea` says.
+    pub fn interactive_with_sea(gpu: Bytes, sea: SeaShare) -> Self {
         let share = |pct: u64| gpu.scaled(pct, 100);
         // What the targets are measured on: the ground's pool of before.
         let ground = share(82);
@@ -327,7 +344,7 @@ impl BudgetConfig {
             ground.scaled(35, 100),
             ground.scaled(75, 100),
             share(3),
-            ground.scaled(SEA_CEILING_PERCENT, 100),
+            ground.scaled(u64::from(sea.ceiling_percent), 100),
         ]);
         BudgetConfig {
             policy: Policy::Interactive,

@@ -75,8 +75,7 @@ fn last_of_the_last_tile_is_the_greatest_resource() {
 }
 
 mod class {
-    use tuile_budget::config::SEA_CEILING_PERCENT;
-    use tuile_budget::{Budget, BudgetConfig, Bytes, Class, PerClass};
+    use tuile_budget::{Budget, BudgetConfig, Bytes, Class, PerClass, SeaShare};
 
     /// **The sea is a class of its own, last**: index 4, after the four of
     /// before, whose indices (hashed by the digest) are unchanged. It is
@@ -103,7 +102,7 @@ mod class {
     }
 
     /// **A viewer's sea shares the scene's pool, from nothing to a fifth of
-    /// the ground**: no floor, a ceiling of [`SEA_CEILING_PERCENT`] of the
+    /// the ground**: no floor, a ceiling of [`SeaShare::DEFAULT`]'s percent of the
     /// ground's figure, target and overflow by the same 70 % / 15 % as the
     /// other classes, four loads in flight. The other classes' numbers are
     /// those of before.
@@ -112,8 +111,8 @@ mod class {
         for total in [Bytes::mib(512), Bytes::gib(2), Bytes::gib(8)] {
             let c = BudgetConfig::interactive(total);
             let ground = total.scaled(82, 100);
-            let hard = ground.scaled(SEA_CEILING_PERCENT, 100);
-            assert_eq!(SEA_CEILING_PERCENT, 20);
+            let hard = ground.scaled(20, 100);
+            assert_eq!(SeaShare::DEFAULT.ceiling_percent, 20);
             assert!(c.pool.holds(Class::Sea));
             assert_eq!(c.pool.floor_percent[Class::Sea], 0);
             assert_eq!(c.hard_limit[Class::Sea], hard);
@@ -126,6 +125,29 @@ mod class {
             assert_eq!(c.max_in_flight.0[..4], [16, 16, 16, 4]);
             assert!(Budget::new(c).is_ok());
         }
+    }
+
+    /// **The sea's ceiling is the host's to set**: another share sizes the
+    /// sea alone, every other class as by default.
+    #[test]
+    fn another_sea_share_sizes_the_sea_alone() {
+        let total = Bytes::gib(2);
+        let by_default = BudgetConfig::interactive(total);
+        assert_eq!(
+            BudgetConfig::interactive_with_sea(total, SeaShare::DEFAULT),
+            by_default
+        );
+        let c = BudgetConfig::interactive_with_sea(total, SeaShare { ceiling_percent: 5 });
+        let hard = total.scaled(82, 100).scaled(5, 100);
+        assert_eq!(c.hard_limit[Class::Sea], hard);
+        assert_eq!(c.target[Class::Sea], hard.scaled(70, 100));
+        assert_eq!(c.overflow[Class::Sea], hard.scaled(15, 100));
+        for k in Class::ALL.into_iter().filter(|k| *k != Class::Sea) {
+            assert_eq!(c.hard_limit[k], by_default.hard_limit[k], "{k:?}");
+            assert_eq!(c.target[k], by_default.target[k], "{k:?}");
+        }
+        assert_eq!(c.pool, by_default.pool);
+        assert!(Budget::new(c).is_ok());
     }
 
     /// A batch's sea is unbounded like every class of a batch, eight loads
