@@ -2,7 +2,9 @@
 // Copyright (c) lapoule.dev
 
 //! **A drape that replaces another fades in over it, on the same surface,
-//! as a function of the host's time — and the ground is never bare.**
+//! as a function of where the camera is — or, for a picture that landed
+//! late, of the time since it landed, up to that — and the ground is never
+//! bare.**
 //!
 //! The imagery crossfade (`docs/explorations/imagery-crossfade.md`), read
 //! back from the GPU. One quad wears a red drape; the budget's next draw set
@@ -19,6 +21,17 @@
 //! | the same frames at the same times are the same bytes | a film that is not reproducible |
 //! | a time that does not move holds the picture | a fade that runs on a clock of its own |
 //! | a stack whose bottom the pump no longer holds still covers the tile | a hole when the drape under goes early |
+//! | a camera stopped mid-course holds the blend the scene says, frame after frame | a fade that runs on with time, the camera still |
+//! | a camera going on and back plays the blend both ways, the same pixels at the same place | a fade that only goes forward |
+//! | a picture landed at rest ramps in and ends on the scene's weight | a jump on landing, or a fade to the whole picture |
+//! | a picture landed mid-band joins the moving scene without a jump | a step where the ramp meets the scene |
+//!
+//! The first group is a landing with no footprint known: the ramp alone
+//! (laws 2, S3). The scene's tests set the footprint the draw set carries
+//! (laws S1–S3). What they do not cover: a real budget and a real camera
+//! feeding the draw sets (the budget's own tests and its simulation do
+//! that, without pixels); a stack of three; a picture faded out over a
+//! taker with a footprint (the zoom tests here run with none).
 //!
 //! A machine without a usable adapter skips, with a printed reason. Set
 //! `TUILE_REQUIRE_GPU=1` to turn that skip into a failure.
@@ -41,6 +54,9 @@ const SIZE: u32 = 64;
 const RED: [u8; 3] = [220, 20, 20];
 const GREEN: [u8; 3] = [20, 200, 40];
 const FADE: Micros = Micros(250_000);
+/// The budget's time of a swap: what a fade is keyed by, whatever the
+/// host's time.
+const SWAP: Micros = Micros(7);
 
 fn tile() -> TileId {
     TileId::from_terrain(3, 2, 1)
@@ -86,23 +102,43 @@ fn quad() -> DecodedTileContent {
     }
 }
 
-/// The draw set: the quad wearing `top`, with `under` beneath it, fading
-/// over `FADE`.
+/// The draw set: the quad wearing `top`, with `under` beneath it, each a
+/// picture that landed late with no footprint known: the ramp over `FADE`
+/// alone moves it (laws 2, S3).
 fn wears(top: ResourceId, under: &[ResourceId], generation: u64) -> ServerMessage {
+    wears_at(top, under, generation, 0.0, true)
+}
+
+/// [`wears`], the mesh's footprint at the ratio `ratio` and the change a
+/// landing (`landed`) or the camera's among resident pictures.
+fn wears_at(
+    top: ResourceId,
+    under: &[ResourceId],
+    generation: u64,
+    ratio: f64,
+    landed: bool,
+) -> ServerMessage {
     let level = |r: ResourceId| match r {
         ResourceId::Drape { level, .. } | ResourceId::Sea { level, .. } => level,
         ResourceId::Mesh(_) => 0,
     };
     let item = wearing(exact(tile()), top, level(top), UvTransform::IDENTITY);
+    // Each drape under went under at the budget's step `SWAP`, one after
+    // the other.
     let under: Vec<Underlay> = under
         .iter()
-        .map(|r| Underlay {
+        .enumerate()
+        .map(|(i, r)| Underlay {
             mesh: ResourceId::Mesh(tile()),
             layer: LayerId(0),
             resource: *r,
             level: level(*r),
             uv: UvTransform::IDENTITY,
             sea: false,
+            since: Micros(SWAP.0 + i as u64),
+            over: false,
+            landed,
+            ratio,
         })
         .collect();
     let mut msg = select(vec![item], generation);
@@ -455,5 +491,479 @@ fn a_stack_whose_bottom_is_gone_still_covers_the_tile() {
             off < 0.02 && w > 0.99,
             "{p:?}: the tile is not covered by the drape it wears"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The scene's weight (laws S1–S3): a change the camera made among resident
+// pictures is weighed by where the camera is; a picture that landed late is
+// brought in by the ramp, up to the scene's weight.
+// ---------------------------------------------------------------------------
+
+/// The footprint ratio at the continuous level `λ`.
+fn at_level(lambda: f64) -> f64 {
+    2f64.powf(lambda)
+}
+
+/// How far every pixel inside is from red towards green, at least and at
+/// most, after checking each is a mix of the two: never bare.
+fn blend(pixels: &[u8], when: &str) -> (f64, f64) {
+    let mut lo = f64::MAX;
+    let mut hi = f64::MIN;
+    for p in inside(pixels) {
+        let (w, off) = mix_of(p);
+        assert!(
+            off < 0.02,
+            "{when}: {p:?} is no mix of the two drapes: bare ground"
+        );
+        lo = lo.min(w);
+        hi = hi.max(w);
+    }
+    (lo, hi)
+}
+
+#[test]
+fn a_camera_stopped_mid_course_holds_the_blend() {
+    let Some(gpu) = gpu_with(ImageryCompression::Off) else {
+        return;
+    };
+    let renderer = TileRenderer::new(&gpu, TEXTURE_FORMAT);
+    let (mut pump, mut stream) = scene(&gpu);
+    // Level 4 asked at λ = 3.5 by the camera, both pictures resident; the
+    // camera stops at λ = 4: half way through the band.
+    let t0 = Micros(2_000_000);
+    let first = frame(
+        &gpu,
+        &renderer,
+        &mut pump,
+        &mut stream,
+        t0,
+        Some(wears_at(new(), &[old()], 2, at_level(4.0), false)),
+    );
+    let (lo, hi) = blend(&first, "the first frame");
+    assert!(
+        (lo - 0.5).abs() < 0.03 && (hi - 0.5).abs() < 0.03,
+        "the camera half way: the blend is {lo:.3}..{hi:.3}, the scene says 0.5"
+    );
+    assert_eq!(
+        pump.fading(),
+        0,
+        "a blend the scene holds is no fade in time"
+    );
+    // Ten seconds later, the camera still: the same pixels.
+    for k in 1..=10u64 {
+        let now = Micros(t0.0 + k * 1_000_000);
+        let later = frame(&gpu, &renderer, &mut pump, &mut stream, now, None);
+        assert!(
+            later == first,
+            "the picture moved at {now:?}, the camera still"
+        );
+    }
+}
+
+#[test]
+fn a_camera_going_on_and_back_plays_the_blend_both_ways() {
+    let Some(gpu) = gpu_with(ImageryCompression::Off) else {
+        return;
+    };
+    let renderer = TileRenderer::new(&gpu, TEXTURE_FORMAT);
+    let (mut pump, mut stream) = scene(&gpu);
+    let path = [3.5, 3.7, 3.9, 4.1, 4.3, 4.6, 4.3, 4.1, 3.9, 3.7, 3.5];
+    let mut seen: Vec<(f64, Vec<u8>)> = Vec::new();
+    for (k, lambda) in path.iter().enumerate() {
+        let now = Micros(2_000_000 + k as u64 * 16_667);
+        let set = wears_at(new(), &[old()], 2 + k as u64, at_level(*lambda), false);
+        let pixels = frame(&gpu, &renderer, &mut pump, &mut stream, now, Some(set));
+        let (lo, hi) = blend(&pixels, &format!("at λ = {lambda}"));
+        let want = f64::from(tuile_core::fade::scene(at_level(*lambda), 4, 3, false));
+        assert!(
+            (lo - want).abs() < 0.03 && (hi - want).abs() < 0.03,
+            "at λ = {lambda}: the blend is {lo:.3}..{hi:.3}, the scene says {want:.3}"
+        );
+        if let Some((_, before)) = seen.iter().find(|(l, _)| l == lambda) {
+            assert!(
+                before == &pixels,
+                "back at λ = {lambda}: not the picture it was"
+            );
+        }
+        seen.push((*lambda, pixels));
+    }
+    let top = f64::from(tuile_core::fade::scene(at_level(4.6), 4, 3, false));
+    assert_eq!(
+        top, 1.0,
+        "the camera went past the band: the new picture whole"
+    );
+}
+
+#[test]
+fn a_picture_landed_at_rest_ramps_in_to_the_scenes_weight() {
+    let Some(gpu) = gpu_with(ImageryCompression::Off) else {
+        return;
+    };
+    let renderer = TileRenderer::new(&gpu, TEXTURE_FORMAT);
+    let (mut pump, mut stream) = scene(&gpu);
+    // It was waiting for its load; it lands with the camera at rest half
+    // way through the band.
+    let t0 = Micros(2_000_000);
+    let set = Some(wears_at(new(), &[old()], 2, at_level(4.0), true));
+    let first = frame(&gpu, &renderer, &mut pump, &mut stream, t0, set);
+    let (_, hi) = blend(&first, "the landing's first frame");
+    assert!(hi < 0.01, "a jump on landing: {hi:.3}");
+    let mut last = 0.0;
+    for k in 1..=30u64 {
+        let now = Micros(t0.0 + k * 16_667);
+        let pixels = frame(&gpu, &renderer, &mut pump, &mut stream, now, None);
+        let (lo, hi) = blend(&pixels, &format!("at {now:?}"));
+        let ramp = f64::from(tuile_core::fade::weight_at(now, t0, FADE));
+        let want = ramp.min(0.5);
+        assert!(
+            (lo - want).abs() < 0.03 && (hi - want).abs() < 0.03,
+            "at {now:?}: {lo:.3}..{hi:.3}, the law says {want:.3}"
+        );
+        assert!(lo >= last - 0.005, "back at {now:?}");
+        last = lo;
+    }
+    assert!(
+        (last - 0.5).abs() < 0.03,
+        "it ends on the scene's weight: {last:.3}"
+    );
+    assert_eq!(
+        pump.fading(),
+        0,
+        "the ramp is over: nothing moves with time"
+    );
+}
+
+#[test]
+fn a_picture_landed_mid_band_joins_the_moving_scene_without_a_jump() {
+    let Some(gpu) = gpu_with(ImageryCompression::Off) else {
+        return;
+    };
+    let renderer = TileRenderer::new(&gpu, TEXTURE_FORMAT);
+    let (mut pump, mut stream) = scene(&gpu);
+    let t0 = Micros(2_000_000);
+    let mut last: Option<f64> = None;
+    // The camera closes in through the band while the picture ramps in.
+    for k in 0..=40u64 {
+        let now = Micros(t0.0 + k * 16_667);
+        let lambda = 3.8 + 0.015 * k as f64;
+        let set = wears_at(new(), &[old()], 2 + k, at_level(lambda), true);
+        let pixels = frame(&gpu, &renderer, &mut pump, &mut stream, now, Some(set));
+        let (lo, hi) = blend(&pixels, &format!("at {now:?}"));
+        let scene = f64::from(tuile_core::fade::scene(at_level(lambda), 4, 3, true));
+        let want = scene.min(f64::from(tuile_core::fade::weight_at(now, t0, FADE)));
+        assert!(
+            (lo - want).abs() < 0.03 && (hi - want).abs() < 0.03,
+            "at {now:?}, λ = {lambda:.3}: {lo:.3}..{hi:.3}, the law says {want:.3}"
+        );
+        assert!(hi <= scene + 0.03, "above what the scene says at {now:?}");
+        if let Some(l) = last {
+            // The steepest a frame may move: the ramp's (1.5 / D per
+            // second) or the scene's (0.015 of a level), and the rounding.
+            assert!(
+                (lo - l).abs() < 0.12,
+                "a jump at {now:?}: {l:.3} to {lo:.3}"
+            );
+        }
+        last = Some(lo);
+    }
+    let end = f64::from(tuile_core::fade::scene(at_level(3.8 + 0.6), 4, 3, true));
+    assert!(
+        (last.unwrap_or(0.0) - end).abs() < 0.03,
+        "it follows the scene once the ramp is over"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A zoom (law 11): the mesh itself is replaced — the parent by its four
+// children, or the children by their parent — and the picture of what was
+// replaced fades out over the new meshes' own drapes, on their surface.
+// ---------------------------------------------------------------------------
+
+/// The four children of `tile()`, in the order of their quarters: west then
+/// east, north then south.
+fn kids() -> [TileId; 4] {
+    let (z, x, y) = tile().terrain_coord();
+    [
+        TileId::from_terrain(z + 1, 2 * x, 2 * y),
+        TileId::from_terrain(z + 1, 2 * x + 1, 2 * y),
+        TileId::from_terrain(z + 1, 2 * x, 2 * y + 1),
+        TileId::from_terrain(z + 1, 2 * x + 1, 2 * y + 1),
+    ]
+}
+
+/// The quarter `i` of the unit quad: `(dx, dy)`, east and south.
+fn quarter(i: usize) -> (f32, f32) {
+    ((i % 2) as f32, (i / 2) as f32)
+}
+
+/// A quad over `[x0, x1] × [y0, y1]`, white and bare, its uv square the
+/// whole of it (`v` southward).
+fn quad_over(x0: f32, y0: f32, x1: f32, y1: f32) -> DecodedTileContent {
+    let mut q = quad();
+    q.meshes[0].positions = vec![[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]];
+    q
+}
+
+/// Child `i`'s quad: its quarter of the parent's.
+fn kid_quad(i: usize) -> DecodedTileContent {
+    let (dx, dy) = quarter(i);
+    quad_over(-1.0 + dx, -dy, dx, 1.0 - dy)
+}
+
+fn red_of(t: TileId) -> ResourceId {
+    ResourceId::drape(t, LayerId(0), 3)
+}
+
+fn green_of(t: TileId) -> ResourceId {
+    ResourceId::drape(t, LayerId(0), 4)
+}
+
+/// The parent and its four children, each mesh held with a red drape at
+/// level 3 and a green one at level 4, nothing drawn yet.
+fn family(gpu: &GpuContext) -> (ContentPump, Scripted) {
+    let flat = |t: TileId, level: u32, c: [u8; 3]| {
+        let mut d = whole_drape(
+            t,
+            level,
+            painted(gpu, 4, 4, move |_, _| [c[0], c[1], c[2], 255]),
+        );
+        d.tiles[0].coord.level += 10 * level;
+        drape(t, 1, d)
+    };
+    let mut messages = vec![
+        mesh(tile(), 1, quad()),
+        flat(tile(), 3, RED),
+        flat(tile(), 4, GREEN),
+    ];
+    for (i, k) in kids().iter().enumerate() {
+        messages.push(mesh(*k, 1, kid_quad(i)));
+        messages.push(flat(*k, 3, RED));
+        messages.push(flat(*k, 4, GREEN));
+    }
+    let mut pump = ContentPump::new(DVec3::ZERO);
+    let mut stream = Scripted::new(messages);
+    pump.set_time(Micros(1_000_000));
+    pump.pump(&mut stream, gpu, FrameDeadline::UNBOUNDED);
+    (pump, stream)
+}
+
+/// The draw set of `tops` (each tile wearing a drape of its own), with
+/// `over` faded out over `on`'s drape: `(drape, uv)`, all from the swap at
+/// the budget's time `SWAP`.
+fn zoom_set(
+    tops: &[(TileId, ResourceId)],
+    on: TileId,
+    over: &[(ResourceId, UvTransform)],
+    generation: u64,
+) -> ServerMessage {
+    let items = tops
+        .iter()
+        .map(|(t, r)| {
+            let level = match r {
+                ResourceId::Drape { level, .. } | ResourceId::Sea { level, .. } => *level,
+                ResourceId::Mesh(_) => 0,
+            };
+            wearing(exact(*t), *r, level, UvTransform::IDENTITY)
+        })
+        .collect();
+    let mut msg = select(items, generation);
+    if let ServerMessage::Select { draw, .. } = &mut msg {
+        draw.under = over
+            .iter()
+            .map(|(r, uv)| Underlay {
+                mesh: ResourceId::Mesh(on),
+                layer: LayerId(0),
+                resource: *r,
+                level: match r {
+                    ResourceId::Drape { level, .. } | ResourceId::Sea { level, .. } => *level,
+                    ResourceId::Mesh(_) => 0,
+                },
+                uv: *uv,
+                sea: false,
+                since: SWAP,
+                over: true,
+                landed: true,
+                ratio: 0.0,
+            })
+            .collect();
+        draw.fade = FADE;
+    }
+    msg
+}
+
+/// The pixels around the middle of quarter `i` of the frame.
+fn in_quarter(pixels: &[u8], i: usize) -> impl Iterator<Item = [u8; 3]> + '_ {
+    let (dx, dy) = quarter(i);
+    // The quad spans about ±0.87 of the half-frame: a quarter's middle is
+    // ±14 pixels off the frame's.
+    let cx = (SIZE as f32 / 2.0 + (dx - 0.5) * 28.0) as u32;
+    let cy = (SIZE as f32 / 2.0 + (dy - 0.5) * 28.0) as u32;
+    (cy - 3..cy + 3).flat_map(move |row| {
+        (cx - 3..cx + 3).map(move |col| {
+            let i = ((row * SIZE + col) * 4) as usize;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        })
+    })
+}
+
+/// Every frame of a swap from `before` to `after` (sent at `t0`), every
+/// 1/60 s through the fade and past it: each quarter in `quarters` read as
+/// how far it is from red towards green, held to `want(w)`, `w` the
+/// crossfade's weight; never off the line between the two.
+fn hold_the_zoom(
+    gpu: &GpuContext,
+    before: ServerMessage,
+    after: ServerMessage,
+    quarters: &[usize],
+    want: impl Fn(f64) -> f64,
+) {
+    let renderer = TileRenderer::new(gpu, TEXTURE_FORMAT);
+    let (mut pump, mut stream) = family(gpu);
+    let t0 = Micros(2_000_000);
+    let first = frame(
+        gpu,
+        &renderer,
+        &mut pump,
+        &mut stream,
+        Micros(1_990_000),
+        Some(before),
+    );
+    let mut next = Some(after);
+    for k in 0..=24u64 {
+        let now = Micros(t0.0 + k * 16_667);
+        let pixels = frame(gpu, &renderer, &mut pump, &mut stream, now, next.take());
+        let law = want(f64::from(tuile_core::fade::weight_at(now, t0, FADE)));
+        for &q in quarters {
+            for p in in_quarter(&pixels, q) {
+                let (w, off) = mix_of(p);
+                assert!(
+                    off < 0.02,
+                    "at {now:?}, quarter {q}: {p:?} is no mix of red and green: bare ground"
+                );
+                assert!(
+                    (w - law).abs() < 0.03,
+                    "at {now:?}, quarter {q}: {p:?} is {w:.3} green, the law says {law:.3}"
+                );
+            }
+        }
+        if k == 0 {
+            for &q in quarters {
+                assert!(
+                    in_quarter(&pixels, q).eq(in_quarter(&first, q)),
+                    "quarter {q}: a jump at the swap"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn on_a_zoom_in_the_parents_picture_fades_out_over_its_children() {
+    let Some(gpu) = gpu_with(ImageryCompression::Off) else {
+        return;
+    };
+    // The parent in red; then its four children in green, each with its
+    // quarter of the parent's red drape over its own.
+    let before = zoom_set(&[(tile(), red_of(tile()))], tile(), &[], 1);
+    let kids = kids();
+    let tops: Vec<_> = kids.iter().map(|k| (*k, green_of(*k))).collect();
+    let mut after = zoom_set(&tops, kids[0], &[], 2);
+    if let ServerMessage::Select { draw, .. } = &mut after {
+        let mut under = Vec::new();
+        for (i, k) in kids.iter().enumerate() {
+            let (dx, dy) = quarter(i);
+            let uv = UvTransform {
+                scale: [0.5, 0.5],
+                offset: [0.5 * f64::from(dx), 0.5 * f64::from(dy)],
+            };
+            if let ServerMessage::Select { draw: one, .. } =
+                zoom_set(&[], *k, &[(red_of(tile()), uv)], 0)
+            {
+                under.extend(one.under);
+            }
+        }
+        // Sorted by mesh, as the budget sends it.
+        under.sort_by_key(|u| (u.mesh, u.layer));
+        draw.under = under;
+    }
+    hold_the_zoom(&gpu, before, after, &[0, 1, 2, 3], |w| w);
+}
+
+#[test]
+fn on_a_zoom_out_the_childrens_pictures_fade_out_over_their_parent() {
+    let Some(gpu) = gpu_with(ImageryCompression::Off) else {
+        return;
+    };
+    // The four children in green; then the parent in red, with each
+    // child's green drape over its quarter of the parent's.
+    let kids = kids();
+    let tops: Vec<_> = kids.iter().map(|k| (*k, green_of(*k))).collect();
+    let before = zoom_set(&tops, kids[0], &[], 1);
+    let over: Vec<_> = kids
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let (dx, dy) = quarter(i);
+            (
+                green_of(*k),
+                UvTransform {
+                    scale: [2.0, 2.0],
+                    offset: [-f64::from(dx), -f64::from(dy)],
+                },
+            )
+        })
+        .collect();
+    let after = zoom_set(&[(tile(), red_of(tile()))], tile(), &over, 2);
+    hold_the_zoom(&gpu, before, after, &[0, 1, 2, 3], |w| 1.0 - w);
+}
+
+#[test]
+fn a_quarter_no_child_covered_shows_the_parent_at_once_and_never_bare() {
+    let Some(gpu) = gpu_with(ImageryCompression::Off) else {
+        return;
+    };
+    // Three children's pictures handed to the parent: the fourth quarter
+    // has nothing fading over it, and is the parent's red from the swap on.
+    let kids = kids();
+    let tops: Vec<_> = kids.iter().map(|k| (*k, green_of(*k))).collect();
+    let before = zoom_set(&tops, kids[0], &[], 1);
+    let over: Vec<_> = kids
+        .iter()
+        .enumerate()
+        .take(3)
+        .map(|(i, k)| {
+            let (dx, dy) = quarter(i);
+            (
+                green_of(*k),
+                UvTransform {
+                    scale: [2.0, 2.0],
+                    offset: [-f64::from(dx), -f64::from(dy)],
+                },
+            )
+        })
+        .collect();
+    let after = zoom_set(&[(tile(), red_of(tile()))], tile(), &over, 2);
+    let renderer = TileRenderer::new(&gpu, TEXTURE_FORMAT);
+    let (mut pump, mut stream) = family(&gpu);
+    let _ = frame(
+        &gpu,
+        &renderer,
+        &mut pump,
+        &mut stream,
+        Micros(1_990_000),
+        Some(before),
+    );
+    let mut next = Some(after);
+    for k in 0..=24u64 {
+        let now = Micros(2_000_000 + k * 16_667);
+        let pixels = frame(&gpu, &renderer, &mut pump, &mut stream, now, next.take());
+        for p in in_quarter(&pixels, 3) {
+            let (w, off) = mix_of(p);
+            assert!(
+                off < 0.02 && w < 0.01,
+                "at {now:?}: {p:?} in the quarter nothing fades over is not the parent's red"
+            );
+        }
     }
 }

@@ -6,15 +6,56 @@
 //!
 //! When the drape a drawn mesh wears changes, the old one stays under the
 //! new one on the same surface, and the new one is mixed over it with the
-//! weight given here. The weight is a function of a time the host gives
-//! (its frame time when interactive, frame index over fps in a film) and of
-//! nothing else. There is no clock here, and no step or threshold.
+//! weight given here ([`drawn`]). The weight is the scene's ([`scene`],
+//! law S1): read from the mesh's texel footprint, where the camera is —
+//! a camera that stops holds it, one that goes back plays it backwards.
+//! A picture that was waiting for its load and lands late is brought in by
+//! the one clock left ([`weight`], law S3), a time the host gives (its
+//! frame time when interactive, frame index over fps in a film), up to the
+//! scene's weight and never past it. There is no wall clock here.
 //!
 //! A renderer evaluates it every frame for the drapes fading in and hands it
 //! to `blend_layer` ([`crate::raster::WGSL`]) as the layer's opacity, packed
 //! by [`crate::raster::opacity_table`]: the mix itself is the GPU's.
 
+use crate::budget::imagery::{scene_anchor, HYSTERESIS_LEVELS};
 use crate::budget::Micros;
+
+/// The scene's weight (law S1) of a drape of level `new` put over one of
+/// level `old`, on a mesh whose texel footprint ratio is `ratio`: with
+/// `λ = log2(ratio)` and `a` the budget's
+/// [`scene_anchor`],
+/// `clamp((λ − (a − ½)) / H, 0, 1)` for a finer drape and
+/// `clamp(((a − ½) − λ) / H, 0, 1)` for a coarser, `H` the width of the
+/// level's hysteresis. Continuous in `λ`, so in the camera. The same level,
+/// or a ratio that is not finite and positive, is 1: no scene variable.
+pub fn scene(ratio: f64, new: u32, old: u32, landed: bool) -> f32 {
+    if new == old || !(ratio.is_finite() && ratio > 0.0) {
+        return 1.0;
+    }
+    let start = scene_anchor(new, old, landed) as f64 - 0.5;
+    let toward = if new > old {
+        ratio.log2() - start
+    } else {
+        start - ratio.log2()
+    };
+    (toward / f64::from(HYSTERESIS_LEVELS)).clamp(0.0, 1.0) as f32
+}
+
+/// The weight a drape is drawn with: its scene's weight `scene` and, for a
+/// picture that `landed` after it was asked, the ramp from when the
+/// consumer first drew it (`since`, the host's time) to `now`, over
+/// `duration`, whichever is less — so the ramp brings it in from 0 up to
+/// the scene's weight, without a jump, and the scene rules from there (law
+/// S3). A change the camera made among resident pictures is the scene's
+/// alone.
+pub fn drawn(scene: f32, landed: bool, now: Micros, since: Micros, duration: Micros) -> f32 {
+    if landed {
+        scene.min(weight_at(now, since, duration))
+    } else {
+        scene
+    }
+}
 
 /// The weight of a drape that went on top `elapsed` ago, for a fade of
 /// `duration`. It is 0 at the start and 1 from `duration` on, eased at both
@@ -71,6 +112,55 @@ mod tests {
             last = w;
         }
         assert_eq!(last, 1.0);
+    }
+
+    #[test]
+    fn the_scene_is_where_the_camera_is_between_the_two_levels() {
+        let r = |l: f64| 2f64.powf(l);
+        // Finer, by the camera: 0 where it is asked (λ = n − ½), ½ at n,
+        // 1 at the next switch (n + ½).
+        assert_eq!(scene(r(3.49), 4, 3, false), 0.0);
+        assert!((scene(r(4.0), 4, 3, false) - 0.5).abs() < 1e-6);
+        assert_eq!(scene(r(4.6), 4, 3, false), 1.0);
+        assert_eq!(scene(r(2.0), 4, 3, false), 0.0);
+        // Coarser: 0 at n − ½, 1 at n − 1½.
+        assert_eq!(scene(r(3.51), 4, 5, false), 0.0);
+        assert!((scene(r(3.0), 4, 5, false) - 0.5).abs() < 1e-6);
+        assert_eq!(scene(r(2.4), 4, 5, false), 1.0);
+        // A landing over a stand-in: past its band.
+        assert_eq!(scene(r(3.8), 4, 1, true), 1.0);
+        // No scene variable.
+        assert_eq!(scene(r(3.8), 4, 4, false), 1.0);
+        assert_eq!(scene(0.0, 4, 3, false), 1.0);
+    }
+
+    #[test]
+    fn the_scene_goes_back_the_way_it_came_and_never_steps() {
+        let at = |k: i32| 2f64.powf(3.5 + f64::from(k) / 200.0);
+        let mut last = 0.0f32;
+        for k in 0..=200 {
+            let w = scene(at(k), 4, 3, false);
+            assert!(w >= last && w - last <= 0.0051, "a step at {k}");
+            last = w;
+        }
+        assert_eq!(last, 1.0);
+        for k in (0..=200).rev() {
+            let w = scene(at(k), 4, 3, false);
+            assert!(w <= last && last - w <= 0.0051, "a step back at {k}");
+            last = w;
+        }
+        assert_eq!(last, 0.0);
+    }
+
+    #[test]
+    fn a_landing_ramps_up_to_the_scene_and_no_further() {
+        let half = 0.5;
+        assert_eq!(drawn(half, true, Micros(0), Micros(0), D), 0.0);
+        assert!(drawn(half, true, Micros(D.0 / 4), Micros(0), D) < half);
+        assert_eq!(drawn(half, true, Micros(D.0), Micros(0), D), half);
+        assert_eq!(drawn(half, true, Micros(100 * D.0), Micros(0), D), half);
+        // The camera's change: the scene at once, whatever the time.
+        assert_eq!(drawn(half, false, Micros(0), Micros(0), D), half);
     }
 
     #[test]

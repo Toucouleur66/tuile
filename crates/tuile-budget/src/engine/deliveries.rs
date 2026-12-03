@@ -430,7 +430,7 @@ impl Budget {
                 let a = &self.arena;
                 !(a.grouped(s)
                     && a.has_gpu(s)
-                    && !self.kept(s)
+                    && !self.kept_from_work(s)
                     && !self.is_floor(a.class(s), a.level(s)))
             },
             "{r:?}: a stale copy the room counts is delivered again"

@@ -70,7 +70,7 @@ use super::types::{
     sat_u32, Bytes, Class, Failure, LayerId, Micros, PerClass, Policy, Pressure, ResourceId,
     Thermal, TileId,
 };
-use super::{Budget, FrameInput};
+use super::{Budget, Event, FrameInput};
 
 mod arrivals;
 mod deliveries;
@@ -1079,6 +1079,17 @@ impl Budget {
         self.steps += 1;
 
         let arrivals = self.events.len();
+        // What comes onto the GPU this step: a picture that was waiting for
+        // its load, for the crossfade (law S3).
+        let mut landed: Vec<ResourceId> = self
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Drawable(r, ..) => Some(*r),
+                _ => None,
+            })
+            .collect();
+        landed.sort_unstable();
         self.apply_events(now, &mut st);
         // What the device's strain sheds, read once for the step: the seas
         // worn are read again when it moves.
@@ -1104,7 +1115,7 @@ impl Budget {
         // 3b. The crossfade: the drapes the draw set stopped wearing stay
         // under the ones it wears, kept, while those fade in — before the
         // marks, so the eviction never takes what a stack holds.
-        self.fade_step(now, &eff, &mut st);
+        self.fade_step(now, &eff, (tiles, &landed), &mut st);
 
         // 4. Mark: needed now, or unneeded since when; the swap and chain
         // sets; the eviction order's newest group.
@@ -1322,7 +1333,13 @@ impl Budget {
     /// start, extend and end, given way under pressure — the platform's
     /// signal, or the drape class past its target and the headroom over it
     /// (its pool's share, as the view sets it) — and their statistics.
-    fn fade_step(&mut self, now: Micros, eff: &Eff, st: &mut BudgetStats) {
+    fn fade_step(
+        &mut self,
+        now: Micros,
+        eff: &Eff,
+        (needs, landed): (&SortedMap<TileId, TileNeed>, &[ResourceId]),
+        st: &mut BudgetStats,
+    ) {
         let c = Class::Drape;
         let pressed = (!eff.batch && self.pressure != Pressure::Normal)
             || self.ledger.gpu[c] > eff.target[c].plus(eff.overflow[c]);
@@ -1330,6 +1347,17 @@ impl Budget {
         let down = &self.down;
         let arena = &self.arena;
         let shedding = self.shedding;
+        let tiles = &self.tiles;
+        let scale = self.scale;
+        // A tile's footprint ratio under the LOD's relaxation, as its level
+        // is chosen from: a mesh's own need, or for a mesh drawn in the
+        // place of others, the finest of theirs (law S1).
+        let ratio_of = |t: TileId| {
+            needs
+                .get(&t)
+                .and_then(|tn| tn.need.imagery.as_ref())
+                .map(|i| i.footprint.relaxed(scale).ratio())
+        };
         let done = self.fades.step(
             now,
             hold,
@@ -1340,9 +1368,30 @@ impl Budget {
                 (!shedding || !matches!(r, ResourceId::Sea { .. }))
                     && arena.find(r).is_some_and(|s| arena.has_gpu(s))
             },
+            super::fade::Places {
+                parent: |t: TileId| tiles.get(&t).and_then(|i| i.parent()),
+                rect: |t: TileId| tiles.get(&t).and_then(|i| i.rect()),
+                ratio: |m: ResourceId| {
+                    ratio_of(m.tile())
+                        .or_else(|| {
+                            down.run(m)
+                                .filter_map(|(t, _)| ratio_of(t))
+                                .reduce(f64::max)
+                        })
+                        .unwrap_or(0.0)
+                },
+                landed: |r: ResourceId| landed.binary_search(&r).is_ok(),
+            },
         );
         st.fades_started = done.started;
         st.fades_yielded = done.yielded;
+        st.drapes_changed = done.changed;
+        st.layers_switched = done.switched;
+        st.fades_refused = done.refused;
+        st.meshes_swapped = done.swapped;
+        st.fades_inherited = done.inherited;
+        st.fades_landed = done.landed;
+        st.fades_ramping = sat_u32(self.fades.ramping());
         st.fading = sat_u32(self.fades.fading());
         let a = &self.arena;
         st.fading_bytes = self

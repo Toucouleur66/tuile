@@ -995,9 +995,11 @@ impl Sim {
                 && d.stats.in_flight.iter().all(|(_, n)| n == 0)
                 && d.stats.local_reads == 0
                 && d.stats.in_transit == Bytes::ZERO
-                // A crossfade still running is work left: its underlays go
-                // at the end of the hold, and the draw set with them.
-                && d.stats.fading == 0,
+                // A landing's ramp still running is work left: its
+                // underlays go at the end of the hold, and the draw set
+                // with them. A blend the scene holds is not: it stays for
+                // as long as the camera does (law S2).
+                && d.stats.fades_ramping == 0,
             held: self
                 .gpu
                 .drawable

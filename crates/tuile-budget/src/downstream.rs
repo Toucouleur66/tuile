@@ -912,7 +912,7 @@ impl Downstream {
 
     /// The run of `mesh`: (tile served, role), from the capped selection
     /// when the draw set is drawn for it.
-    fn run(&self, mesh: ResourceId) -> impl Iterator<Item = (TileId, Role)> + '_ {
+    pub(super) fn run(&self, mesh: ResourceId) -> impl Iterator<Item = (TileId, Role)> + '_ {
         let capped = &self.step.capped;
         let (a, b) = if self.capped {
             let from = capped.partition_point(|x| x.0 < mesh);
@@ -1839,15 +1839,35 @@ impl Budget {
         // A drape it wore that the new item replaces, for the same layer:
         // where the crossfade may start (`fade`). Only the drapes that
         // changed, so the bookkeeping is the transitions', not the items'.
-        if let (Some(o), Some(b), Some(_)) = (old, &l.built, stats) {
-            for was in o.drapes() {
-                let replaced = b.drape(was.layer).is_some_and(|now| {
-                    now.resource != was.resource || !crate::fade::same_uv(now.uv, was.uv)
-                });
-                if replaced {
-                    self.fades.note(m, *was);
+        // A layer and its substitute are one picture of the ground: a drape
+        // of the other is a replacement too. A mesh that leaves the draw
+        // set, and one whose item changed: where a zoom's swap may hand a
+        // picture from one mesh to another.
+        match (old, &l.built, stats) {
+            (Some(o), Some(b), Some(_)) => {
+                for was in o.drapes() {
+                    let replaced = b
+                        .drapes
+                        .iter()
+                        .find(|now| now.layer.base() == was.layer.base())
+                        .is_some_and(|now| {
+                            now.layer != was.layer
+                                || now.resource != was.resource
+                                || !crate::fade::same_uv(now.uv, was.uv)
+                        });
+                    if replaced {
+                        self.fades.note(m, *was);
+                    }
+                }
+                self.fades.touch(m);
+            }
+            (None, Some(_), Some(_)) => self.fades.touch(m),
+            (Some(o), _, None) => {
+                for was in o.drapes() {
+                    self.fades.vanish(m, *was);
                 }
             }
+            _ => {}
         }
         let new = match (stats, &l.built) {
             (Some(st), Some(b)) => Some(Item::of(b, st)),
