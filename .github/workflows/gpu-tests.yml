@@ -23,15 +23,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-host
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: test
           save-if: false
-      - uses: taiki-e/install-action@v2
+      - if: env.TUILE_CI_IMAGE != '1'
+        uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.148
-      - run: |
+      - if: env.TUILE_CI_IMAGE != '1'
+        run: |
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       - run: cargo nextest run --profile slow --run-ignored only --workspace -E "$(scripts/slow-tests-filter.sh gpu)"
