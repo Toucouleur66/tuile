@@ -2149,6 +2149,7 @@ impl<'a> Pack<'a> {
   pub const VT_IMAGERY_LAYER: ::flatbuffers::VOffsetT = 26;
   pub const VT_NIGHT_LAYER: ::flatbuffers::VOffsetT = 28;
   pub const VT_NIGHT_DRAPES: ::flatbuffers::VOffsetT = 30;
+  pub const VT_SUBSTITUTE_LAYERS: ::flatbuffers::VOffsetT = 32;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -2161,6 +2162,7 @@ impl<'a> Pack<'a> {
   ) -> ::flatbuffers::WIPOffset<Pack<'bldr>> {
     let mut builder = PackBuilder::new(_fbb);
     builder.add_blob_digest(args.blob_digest);
+    if let Some(x) = args.substitute_layers { builder.add_substitute_layers(x); }
     if let Some(x) = args.night_drapes { builder.add_night_drapes(x); }
     if let Some(x) = args.night_layer { builder.add_night_layer(x); }
     if let Some(x) = args.imagery_layer { builder.add_imagery_layer(x); }
@@ -2301,6 +2303,16 @@ impl<'a> Pack<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<NightDrape>>>>(Pack::VT_NIGHT_DRAPES, None)}
   }
+  /// The tile store's layers of the imagery's substitutes, in order: a
+  /// reference whose level has the substitute bit (0x80) is a tile of
+  /// `substitute_layers[(level >> 5) & 3]`, at `level & 0x1f`.
+  #[inline]
+  pub fn substitute_layers(&self) -> Option<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>(Pack::VT_SUBSTITUTE_LAYERS, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for Pack<'_> {
@@ -2323,6 +2335,7 @@ impl ::flatbuffers::Verifiable for Pack<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("imagery_layer", Self::VT_IMAGERY_LAYER, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("night_layer", Self::VT_NIGHT_LAYER, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<NightDrape>>>>("night_drapes", Self::VT_NIGHT_DRAPES, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<&'_ str>>>>("substitute_layers", Self::VT_SUBSTITUTE_LAYERS, false)?
      .finish();
     Ok(())
   }
@@ -2342,6 +2355,7 @@ pub struct PackArgs<'a> {
     pub imagery_layer: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub night_layer: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub night_drapes: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<NightDrape<'a>>>>>,
+    pub substitute_layers: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>,
 }
 impl<'a> Default for PackArgs<'a> {
   #[inline]
@@ -2361,6 +2375,7 @@ impl<'a> Default for PackArgs<'a> {
       imagery_layer: None,
       night_layer: None,
       night_drapes: None,
+      substitute_layers: None,
     }
   }
 }
@@ -2427,6 +2442,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> PackBuilder<'a, 'b, A> {
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(Pack::VT_NIGHT_DRAPES, night_drapes);
   }
   #[inline]
+  pub fn add_substitute_layers(&mut self, substitute_layers: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , ::flatbuffers::ForwardsUOffset<&'b  str>>>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(Pack::VT_SUBSTITUTE_LAYERS, substitute_layers);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> PackBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     PackBuilder {
@@ -2458,6 +2477,7 @@ impl ::core::fmt::Debug for Pack<'_> {
       ds.field("imagery_layer", &self.imagery_layer());
       ds.field("night_layer", &self.night_layer());
       ds.field("night_drapes", &self.night_drapes());
+      ds.field("substitute_layers", &self.substitute_layers());
       ds.finish()
   }
 }

@@ -205,6 +205,11 @@ table Pack {
   // ── a pack with night drapes only; absent from every other ───────────
   /// The deduplicated pool of night drapes, in insertion order.
   night_drapes: [NightDrape];
+  // ── a pack with substitute imagery only; absent from every other ─────
+  /// The tile store's layers of the imagery's substitutes, in order: a
+  /// reference whose level has the substitute bit (0x80) is a tile of
+  /// `substitute_layers[(level >> 5) & 3]`, at `level & 0x1f`.
+  substitute_layers: [string];
 }
 
 root_type Pack;

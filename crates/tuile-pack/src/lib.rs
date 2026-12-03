@@ -58,9 +58,11 @@ pub const READABLE: std::ops::RangeInclusive<u32> = 1..=3;
 /// the bake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoreTile {
-    /// The tile's level; for an imagery tile, with
-    /// [`StoreTile::SUBSTITUTE`] set when it is a tile of the scene's
-    /// **substitute** imagery store rather than its imagery's.
+    /// The tile's level; for an imagery tile of one of the scene's
+    /// **substitute** imagery stores rather than its imagery's, with
+    /// [`StoreTile::SUBSTITUTE`] set and the substitute's place in the
+    /// pack's list ([`Pack::substitute_layers`]) in
+    /// [`StoreTile::SUBSTITUTE_INDEX`].
     pub level: u8,
     pub x: u32,
     pub y: u32,
@@ -69,20 +71,41 @@ pub struct StoreTile {
 }
 
 impl StoreTile {
-    /// The bit of [`StoreTile::level`] that names an imagery tile of the
+    /// The bit of [`StoreTile::level`] that names an imagery tile of a
     /// substitute store (`docs/explorations/imagery-layer-substitution.md`).
     /// Levels are below 32, so it was always clear: a pack baked without a
     /// substitute is the pack it was.
     pub const SUBSTITUTE: u8 = 0x80;
 
-    /// Whether it is a tile of the substitute imagery store.
+    /// The bits of [`StoreTile::level`] under [`StoreTile::SUBSTITUTE`]
+    /// that say which substitute, by its place in the pack's ordered list:
+    /// 0 — the first, `0x80 | level` alone — to 3.
+    pub const SUBSTITUTE_INDEX: u8 = 0x60;
+
+    /// How many substitutes a level can name.
+    pub const SUBSTITUTES: usize = 4;
+
+    /// The level a tile of substitute `index` at `level` is named by.
+    pub fn substitute_level(level: u8, index: usize) -> u8 {
+        debug_assert!(level < 32 && index < Self::SUBSTITUTES);
+        Self::SUBSTITUTE | (((index as u8) << 5) & Self::SUBSTITUTE_INDEX) | (level & 0x1f)
+    }
+
+    /// Whether it is a tile of a substitute imagery store.
     pub fn is_substitute(&self) -> bool {
         self.level & Self::SUBSTITUTE != 0
     }
 
-    /// Its level in its store, the substitute bit apart.
+    /// The place of its substitute in the pack's list, for a substitute's
+    /// tile.
+    pub fn substitute_index(&self) -> Option<usize> {
+        self.is_substitute()
+            .then(|| usize::from((self.level & Self::SUBSTITUTE_INDEX) >> 5))
+    }
+
+    /// Its level in its store, the substitute's bits apart.
     pub fn store_level(&self) -> u8 {
-        self.level & !Self::SUBSTITUTE
+        self.level & !(Self::SUBSTITUTE | Self::SUBSTITUTE_INDEX)
     }
 }
 
@@ -362,6 +385,9 @@ pub struct PackWriter {
     imagery_layer: String,
     /// The store's layer of the night lights, empty for none.
     night_layer: String,
+    /// The store's layers of the imagery's substitutes, in order; empty for
+    /// none.
+    substitute_layers: Vec<String>,
 }
 
 /// One tile, once its payloads are already in the blob.
@@ -518,6 +544,7 @@ impl PackWriter {
             terrain_layer: String::new(),
             imagery_layer: String::new(),
             night_layer: String::new(),
+            substitute_layers: Vec::new(),
         })
     }
 
@@ -636,6 +663,15 @@ impl PackWriter {
     /// only: one that embeds its tiles has no store to read them from.
     pub fn with_night_layer(mut self, layer: &str) -> Self {
         self.night_layer = layer.to_string();
+        self
+    }
+
+    /// Names the tile store's layers of the imagery's substitutes, in the
+    /// order a reference's [`StoreTile::substitute_index`] counts them;
+    /// empty for none, and then the pack is the pack it always was. Kept by
+    /// a pack of references only.
+    pub fn with_substitute_layers(mut self, layers: &[String]) -> Self {
+        self.substitute_layers = layers.to_vec();
         self
     }
 
@@ -956,6 +992,14 @@ impl PackWriter {
         let imagery_layer = fbb.create_string(&self.imagery_layer);
         let night_layer =
             (!self.night_layer.is_empty()).then(|| fbb.create_string(&self.night_layer));
+        let substitute_layers = (!self.substitute_layers.is_empty()).then(|| {
+            let names: Vec<_> = self
+                .substitute_layers
+                .iter()
+                .map(|l| fbb.create_string(l))
+                .collect();
+            fbb.create_vector(&names)
+        });
         let first = self.frames.first().map_or(0, |(n, _, _)| *n);
         let last = self.frames.last().map_or(0, |(n, _, _)| *n);
         let mut b = fb::PackBuilder::new(&mut fbb);
@@ -974,6 +1018,9 @@ impl PackWriter {
             b.add_imagery_layer(imagery_layer);
             if let Some(night) = night_layer {
                 b.add_night_layer(night);
+            }
+            if let Some(layers) = substitute_layers {
+                b.add_substitute_layers(layers);
             }
             if let Some(drapes) = night_drapes {
                 b.add_night_drapes(drapes);
@@ -1270,6 +1317,32 @@ impl<'a> Pack<'a> {
             return None;
         }
         self.root.night_layer().filter(|l| !l.is_empty())
+    }
+
+    /// The tile store's layers of the imagery's substitutes, in order:
+    /// empty for a pack that names none (every pack written before it
+    /// could).
+    pub fn substitute_layers(&self) -> Vec<&'a str> {
+        if self.content() == Content::Embedded {
+            return Vec::new();
+        }
+        self.root
+            .substitute_layers()
+            .map(|layers| layers.iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// The store layer an imagery tile of this pack is read from, and its
+    /// level there: the imagery's, or its substitute's for a tile with
+    /// [`StoreTile::SUBSTITUTE`] set. `None` for a pack that names no such
+    /// layer — a substitute's tile with no substitute layer is a pack that
+    /// cannot be rendered, and says so.
+    pub fn imagery_store_of(&self, tile: &StoreTile) -> Option<(&'a str, u8)> {
+        let layer = match tile.substitute_index() {
+            None => self.store_layers()?.1,
+            Some(index) => *self.substitute_layers().get(index)?,
+        };
+        Some((layer, tile.store_level()))
     }
 
     /// From version 2 on a texture is stored as its codec produced it;
@@ -2166,6 +2239,73 @@ mod tests {
         w.frame(1, a_view(0.0), [a_tile(7, 100)]);
         let embedded = w.finish();
         assert_eq!(Pack::open(&embedded).expect("open").night_layer(), None);
+    }
+
+    /// **A pack names its substitutes' store layers in order, and a
+    /// substitute's tile is read from the one its index names**: the first
+    /// substitute is `0x80 | level` as it always was, the second has its
+    /// index under the bit; a pack without substitutes writes the bytes it
+    /// always wrote, and one that names a substitute's tile and no layer for
+    /// it says it has none to read it from.
+    #[test]
+    fn a_pack_names_its_substitutes_layers_in_order() {
+        let plain = |w: &mut Bake| {
+            w.frame(1, a_view(0.0), [with_refs(a_tile(7, 100), 1)]);
+        };
+        let mut w = Bake::new("s", [0.0; 3])
+            .with(|w| w.with_content(Content::References, "terrain", "imagery"));
+        plain(&mut w);
+        let before = w.finish();
+        let mut w = Bake::new("s", [0.0; 3]).with(|w| {
+            w.with_content(Content::References, "terrain", "imagery")
+                .with_substitute_layers(&[])
+        });
+        plain(&mut w);
+        assert_eq!(w.finish(), before, "no substitute, the same bytes");
+
+        let layers = [
+            "imagery-template-a".to_owned(),
+            "imagery-template-b".to_owned(),
+        ];
+        let mut w = Bake::new("s", [0.0; 3]).with(|w| {
+            w.with_content(Content::References, "terrain", "imagery")
+                .with_substitute_layers(&layers)
+        });
+        plain(&mut w);
+        let bytes = w.finish();
+        let pack = Pack::open(&bytes).expect("open");
+        assert_eq!(
+            pack.substitute_layers(),
+            ["imagery-template-a", "imagery-template-b"]
+        );
+        let at = |level| StoreTile {
+            level,
+            x: 3,
+            y: 4,
+            digest: 0,
+        };
+        assert_eq!(StoreTile::substitute_level(12, 0), 0x80 | 12);
+        let first = at(StoreTile::substitute_level(12, 0));
+        let second = at(StoreTile::substitute_level(12, 1));
+        assert_eq!(
+            (first.substitute_index(), second.substitute_index()),
+            (Some(0), Some(1))
+        );
+        assert_eq!((first.store_level(), second.store_level()), (12, 12));
+        assert_eq!(at(12).substitute_index(), None);
+        assert_eq!(pack.imagery_store_of(&at(12)), Some(("imagery", 12)));
+        assert_eq!(
+            pack.imagery_store_of(&first),
+            Some(("imagery-template-a", 12))
+        );
+        assert_eq!(
+            pack.imagery_store_of(&second),
+            Some(("imagery-template-b", 12))
+        );
+        let third = at(StoreTile::substitute_level(12, 2));
+        assert_eq!(pack.imagery_store_of(&third), None);
+        let without = Pack::open(&before).expect("open");
+        assert_eq!(without.imagery_store_of(&first), None);
     }
 
     /// Two night drapes with values no default would produce: an own one,
