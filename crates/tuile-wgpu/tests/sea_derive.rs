@@ -557,6 +557,31 @@ fn an_order_derives_the_sea_at_its_estimate() {
     assert!(wears_drapes_sea(&gpu, &mut pump), "worn once it does");
 }
 
+/// **The pump derives as many seas a frame as its pacing says**: none,
+/// and the order waits in the queue, unanswered; the default, and it is
+/// derived and acknowledged.
+#[test]
+fn the_seas_a_frame_derives_are_the_pacings() {
+    use tuile_wgpu::SeaPacing;
+    let Some(gpu) = gpu() else { return };
+    let (mut pump, mut stream, _, drape) = coast_drawn(&gpu);
+    pump.set_sea_pacing(SeaPacing {
+        derives_per_frame: 0,
+        ..SeaPacing::DEFAULT
+    });
+    turn(&gpu, &mut pump, &mut stream, [order(drape, 2, SIDE)]);
+    let sea = ResourceId::sea_of(drape).unwrap();
+    assert_eq!(said(&stream, sea), None, "no sea derived");
+    assert_eq!(pump.sea_bytes(), 0);
+    pump.set_sea_pacing(SeaPacing::DEFAULT);
+    turn(&gpu, &mut pump, &mut stream, []);
+    assert!(
+        matches!(said(&stream, sea), Some(Some(_))),
+        "derived once paced"
+    );
+    assert!(pump.sea_bytes() > 0);
+}
+
 /// **An order whose drape is not held is discarded**: nothing to derive
 /// from, and the budget is told so.
 #[test]

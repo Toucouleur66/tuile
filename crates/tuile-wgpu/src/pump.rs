@@ -232,6 +232,8 @@ pub struct ContentPump {
     throughput: f64,
     /// Where each frame's record goes: the session's meter.
     meter: Option<SharedMeter>,
+    /// How many seas a frame derives ([`Self::set_sea_pacing`]).
+    sea_pacing: SeaPacing,
     /// Drapes evicted since the last resolve: their wearers let go of them
     /// there, where the device is.
     undress_wearers: Vec<ResourceId>,
@@ -324,15 +326,32 @@ fn touches(a: (u32, u64, u64), b: (u32, u64, u64)) -> bool {
     ax0 <= bx1 && bx0 <= ax1 && ay0 <= by1 && by0 <= ay1
 }
 
-/// The seas a frame derives on the budget's order, at most: each is a
-/// compute pass over the drape's imagery and four masks, a fraction of a
-/// millisecond; those over wait in the queue for the next frames.
-pub const SEA_DERIVES_PER_FRAME: usize = 4;
+/// How many seas a frame derives, at most ([`ContentPump::set_sea_pacing`]):
+/// each is a compute pass over the drape's imagery and four masks, a
+/// fraction of a millisecond.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SeaPacing {
+    /// The seas derived on the budget's order; those over wait in the
+    /// queue for the next frames.
+    pub derives_per_frame: usize,
+    /// The seas derived again on the pump's own: a drape replaced in place,
+    /// or a neighbour come that a held sea lacked. Same bytes, no message.
+    pub refreshes_per_frame: usize,
+}
 
-/// The seas a frame derives again on its own, at most: a drape replaced in
-/// place, or a neighbour come that a held sea lacked. Same bytes, no
-/// message.
-pub const SEA_REFRESHES_PER_FRAME: usize = 2;
+impl SeaPacing {
+    /// Four derived on order and two again a frame.
+    pub const DEFAULT: Self = SeaPacing {
+        derives_per_frame: 4,
+        refreshes_per_frame: 2,
+    };
+}
+
+impl Default for SeaPacing {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 /// How many levels the sharpest draped imagery may sit above a tile before
 /// the tile counts as smeared in [`Resolution::smeared_drawn`]. Two levels is
@@ -379,6 +398,7 @@ impl ContentPump {
             landing_seconds: LANDING_MORPH_SECONDS,
             throughput: ASSUMED_BYTES_PER_MS,
             meter: None,
+            sea_pacing: SeaPacing::DEFAULT,
             undress_wearers: Vec::new(),
             encode_bucket: EncodeBucket::default(),
             encode_share: u64::MAX,
@@ -544,6 +564,12 @@ impl ContentPump {
     /// [`LANDING_MORPH_SECONDS`].
     pub fn set_landing_morph(&mut self, seconds: f32) {
         self.landing_seconds = seconds.max(0.0);
+    }
+
+    /// How many seas a frame derives, on the budget's order and again on
+    /// the pump's own: see [`SeaPacing`]. [`SeaPacing::DEFAULT`] unless set.
+    pub fn set_sea_pacing(&mut self, pacing: SeaPacing) {
+        self.sea_pacing = pacing;
     }
 
     /// Puts the tiles this frame draws on one line where they meet.
@@ -740,7 +766,7 @@ impl ContentPump {
     /// whose mask now lends past their edge. The same bytes: a refresh of
     /// what the budget holds, no message.
     fn refresh_seas(&mut self, gpu: &GpuContext) {
-        let mut left = SEA_REFRESHES_PER_FRAME;
+        let mut left = self.sea_pacing.refreshes_per_frame;
         let mut waiting = Vec::new();
         for (r, side) in std::mem::take(&mut self.sea_refresh) {
             let held = ResourceId::sea_of(r).is_some_and(|s| self.held.contains_key(&s));
@@ -1011,7 +1037,7 @@ impl ContentPump {
         }
         // Then the seas, in the plan's order: each derived over its drape
         // and the drape's tile, the masks of their neighbours lent.
-        for r in seas.into_iter().take(SEA_DERIVES_PER_FRAME) {
+        for r in seas.into_iter().take(self.sea_pacing.derives_per_frame) {
             let Some(q) = self.queue.remove(&r) else {
                 continue;
             };
