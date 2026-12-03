@@ -352,6 +352,23 @@ fn ground_seen(base: vec3f, p: vec3f, ground: vec3f, normal: vec3f, ambient: vec
     );
 }
 
+// The reflectance the towns' light is stated for: `towns.rs`'s
+// `TOWN_REFERENCE_REFLECTANCE`.
+const TOWN_REFERENCE_REFLECTANCE: f32 = 0.1;
+
+// The towns' light `town` (what ground of the reference reflectance shows
+// under it) on ground whose imagery's colour is `base`: that ground's own
+// share of it, its reflectance over the reference's — `base` in the
+// renderer's units, where ground of reflectance r under the illuminance is
+// r · illuminance / (π · ground). Streets and roofs lit, fields and water
+// darker: the town reads as lit ground, not as a colour laid over it.
+// `towns.rs`'s `town_on_ground`.
+fn town_on_ground(town: vec3f, base: vec3f) -> vec3f {
+    let reference = TOWN_REFERENCE_REFLECTANCE * atmosphere.illuminance.y
+        / (ATMOSPHERE_PI * max(atmosphere.ground.y, 1e-30));
+    return town * base / reference;
+}
+
 // `ground_seen`, the air between the eye and the ground given: `veil` the
 // light it scatters towards the eye, in the renderer's units, and
 // `through` what it lets through of the ground.
@@ -363,7 +380,8 @@ fn ground_seen(base: vec3f, p: vec3f, ground: vec3f, normal: vec3f, ambient: vec
 // picture. Then the air between the eye and the ground: what it lets
 // through, and the light it scatters towards the eye under the sun and the
 // Moon — with, at night, the floor's share of the sky's, so that far ground
-// fades to the night sky.
+// fades to the night sky. The towns' light lights it as the sun does: the
+// ground sends back its own share of it (`town_on_ground`).
 fn ground_seen_through(
     base: vec3f, p: vec3f, ground: vec3f, normal: vec3f, ambient: vec3f, lit: f32,
     veil_in: vec3f, through: vec3f,
@@ -377,7 +395,8 @@ fn ground_seen_through(
         let light = max(own, atmosphere.least.xyz);
         let texel_floor = 0.025 * atmosphere.illuminance.y
             / (ATMOSPHERE_PI * max(atmosphere.ground.y, 1e-30));
-        radiance = max(base, vec3f(texel_floor)) * light + city_light(p, own);
+        let drawn = max(base, vec3f(texel_floor));
+        radiance = drawn * light + town_on_ground(city_light(p, own), drawn);
     }
     let up = normalize(ground - atmosphere.centre.xyz);
     return through_the_air(radiance, base, lights, up, ambient, veil_in, through);

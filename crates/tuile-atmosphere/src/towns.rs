@@ -245,6 +245,23 @@ pub fn town_light(
     d.colour().map(|c| c * shown)
 }
 
+/// The reflectance the towns' light is stated for: [`town_light`] is what
+/// ground of a tenth's reflectance shows under the towns' light — the
+/// level's own definition ([`DEFAULT_TOWN_FLOOR_SHARE`]: about eight times
+/// such ground under the frame's least light), the same tenth the night
+/// floor and the veil's bound take in `seen.wgsl`. A reflectance, no unit.
+pub const TOWN_REFERENCE_REFLECTANCE: f32 = 0.1;
+
+/// The towns' light on ground of `reflectance` (per channel, 0 to 1): the
+/// streets, roofs and fields under it light up by what they send back of
+/// it, as they do by day — ground darker than a tenth's shows less of it,
+/// brighter more. `town` is [`town_light`]'s, the light ground of
+/// [`TOWN_REFERENCE_REFLECTANCE`] shows. Of the point alone: nothing else
+/// the frame holds moves it.
+pub fn town_on_ground(town: [f32; 3], reflectance: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|c| town[c] * reflectance[c] / TOWN_REFERENCE_REFLECTANCE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,5 +615,24 @@ mod tests {
         let c = look.passage.centre;
         assert_eq!(town_passage((c - 0.01).exp2(), floor, &look), 1.0);
         assert_eq!(town_passage((c + 0.01).exp2(), floor, &look), 0.0);
+    }
+
+    /// The towns' light on ground is the ground's own share of it: the
+    /// town's light itself on ground of the reference reflectance, in
+    /// proportion to the reflectance elsewhere, channel by channel.
+    #[test]
+    fn ground_shows_the_towns_light_by_its_reflectance() {
+        let town = [0.6, 0.46, 0.3];
+        assert_eq!(town_on_ground(town, [TOWN_REFERENCE_REFLECTANCE; 3]), town);
+        let dark = town_on_ground(town, [0.05; 3]);
+        let bright = town_on_ground(town, [0.4; 3]);
+        for c in 0..3 {
+            assert!((bright[c] / dark[c] - 8.0).abs() < 1e-5);
+        }
+        let tinted = town_on_ground(town, [0.2, 0.1, 0.05]);
+        assert!((tinted[0] - 2.0 * town[0]).abs() < 1e-6);
+        assert!((tinted[1] - town[1]).abs() < 1e-6);
+        assert!((tinted[2] - 0.5 * town[2]).abs() < 1e-6);
+        assert_eq!(town_on_ground(town, [0.0; 3]), [0.0; 3]);
     }
 }

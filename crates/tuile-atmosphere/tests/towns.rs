@@ -9,7 +9,9 @@
 #![cfg(feature = "wgpu")]
 
 use tuile_atmosphere::gpu::{layout, AtmosphereGpu, AtmosphereUniform, SkyViewPass};
-use tuile_atmosphere::towns::{town_light, TownLook, TownPassage};
+use tuile_atmosphere::towns::{
+    town_light, town_on_ground, TownLook, TownPassage, TOWN_REFERENCE_REFLECTANCE,
+};
 
 const PROBE: &str = r"
 @group(1) @binding(0) var<storage, read> probes: array<vec4f>;
@@ -20,6 +22,12 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let p = probes[id.x];
     results[id.x] = vec4f(town_light(p.x, p.yzw), 0.0);
 }
+
+@compute @workgroup_size(1)
+fn probe_ground(@builtin(global_invocation_id) id: vec3u) {
+    let p = probes[id.x];
+    results[id.x] = vec4f(town_on_ground(p.xyz, vec3f(p.w)), 0.0);
+}
 ";
 
 struct Gpu {
@@ -27,6 +35,7 @@ struct Gpu {
     queue: wgpu::Queue,
     atmosphere: AtmosphereGpu,
     pipeline: wgpu::ComputePipeline,
+    ground_pipeline: wgpu::ComputePipeline,
     probe_layout: wgpu::BindGroupLayout,
 }
 
@@ -70,25 +79,40 @@ fn gpu() -> Option<Gpu> {
         bind_group_layouts: &[Some(&bgl), Some(&probe_layout)],
         immediate_size: 0,
     });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("towns probe"),
-        layout: Some(&pipeline_layout),
-        module: &module,
-        entry_point: Some("probe"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
+    let entry = |name| {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("towns probe"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some(name),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    };
+    let pipeline = entry("probe");
+    let ground_pipeline = entry("probe_ground");
     Some(Gpu {
         device,
         queue,
         atmosphere,
         pipeline,
+        ground_pipeline,
         probe_layout,
     })
 }
 
 /// `town_light` on the GPU for each `(lit, own light)`, under `uniform`.
 fn probe(gpu: &Gpu, uniform: &AtmosphereUniform, at: &[[f32; 4]]) -> Vec<[f32; 3]> {
+    run(gpu, &gpu.pipeline, uniform, at)
+}
+
+/// `pipeline`'s entry point on the GPU for each probe, under `uniform`.
+fn run(
+    gpu: &Gpu,
+    pipeline: &wgpu::ComputePipeline,
+    uniform: &AtmosphereUniform,
+    at: &[[f32; 4]],
+) -> Vec<[f32; 3]> {
     use wgpu::util::DeviceExt;
     let device = &gpu.device;
     gpu.queue
@@ -128,7 +152,7 @@ fn probe(gpu: &Gpu, uniform: &AtmosphereUniform, at: &[[f32; 4]]) -> Vec<[f32; 3
     let mut encoder = device.create_command_encoder(&Default::default());
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&gpu.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &gpu.atmosphere.bind, &[]);
         pass.set_bind_group(1, &bind, &[]);
         pass.dispatch_workgroups(at.len() as u32, 1, 1);
@@ -242,4 +266,90 @@ fn the_shader_draws_the_towns_as_their_cpu_twin_does() {
         }
     }
     assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// The illuminance and the ground's scale of the probes' frame: any two,
+/// as long as the shader converts the imagery's colour with them.
+const ILLUMINANCE: f32 = 7.5;
+const GROUND: f32 = 0.42;
+
+/// The imagery's colour, in the renderer's units, of ground of reflectance
+/// `r` (`seen.wgsl`: r · illuminance / (π · ground)).
+fn texel(r: f32) -> f32 {
+    r * ILLUMINANCE / (std::f32::consts::PI * GROUND)
+}
+
+/// Each `(town's light, reflectance)` drawn on the GPU.
+fn on_ground(gpu: &Gpu, at: &[([f32; 3], f32)]) -> Vec<[f32; 3]> {
+    let mut uniform = AtmosphereUniform::zeroed_off();
+    uniform.illuminance = [ILLUMINANCE; 4];
+    uniform.ground = [GROUND; 4];
+    let probes: Vec<[f32; 4]> = at
+        .iter()
+        .map(|(t, r)| [t[0], t[1], t[2], texel(*r)])
+        .collect();
+    run(gpu, &gpu.ground_pipeline, &uniform, &probes)
+}
+
+/// The towns light the ground, they are not laid over it: under the same
+/// town's light, ground of a twentieth's reflectance shows an eighth of
+/// what ground of four tenths' does, and ground of the reference
+/// reflectance shows exactly the town's light — the CPU twin's law, drawn
+/// by the shader the ground is drawn with. A colour laid over the ground
+/// (the law before) shows the same light on every reflectance.
+#[test]
+fn the_towns_light_the_ground_by_its_own_reflectance() {
+    let Some(gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    let town = [0.6f32, 0.46, 0.3];
+    let reflectances = [0.025f32, 0.05, TOWN_REFERENCE_REFLECTANCE, 0.2, 0.4];
+    let at: Vec<_> = reflectances.iter().map(|&r| (town, r)).collect();
+    let seen = on_ground(&gpu, &at);
+    for (&r, got) in reflectances.iter().zip(&seen) {
+        let want = town_on_ground(town, [r; 3]);
+        for c in 0..3 {
+            assert!(
+                (got[c] - want[c]).abs() <= SAME * want[c].abs() + 1e-9,
+                "reflectance {r}: {got:?} against {want:?}"
+            );
+        }
+    }
+    let at_reference = town_on_ground(town, [TOWN_REFERENCE_REFLECTANCE; 3]);
+    assert_eq!(
+        at_reference, town,
+        "the reference reflectance shows the town's light itself"
+    );
+    let (dark, bright) = (seen[1][1], seen[4][1]);
+    assert!(
+        (bright / dark - 8.0).abs() < 1e-3,
+        "four tenths against a twentieth: {bright} over {dark}"
+    );
+}
+
+/// A ground point's light from the towns is its own: the same point under
+/// the same town's light draws the same value, before exposure, alone or
+/// among the brightest and darkest ground a frame can hold.
+#[test]
+fn a_ground_point_keeps_its_towns_light_whatever_else_the_frame_holds() {
+    let Some(gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    let town = [0.6f32, 0.46, 0.3];
+    let point = (town, 0.12f32);
+    let alone = on_ground(&gpu, &[point])[0];
+    let crowd = [
+        ([40.0f32, 40.0, 40.0], 0.9f32),
+        point,
+        ([0.0; 3], 0.0),
+        ([1e-6; 3], 0.025),
+    ];
+    let among = on_ground(&gpu, &crowd)[1];
+    assert_eq!(alone, among);
+    assert_eq!(
+        alone.map(f32::to_bits),
+        on_ground(&gpu, &[point])[0].map(f32::to_bits)
+    );
 }
