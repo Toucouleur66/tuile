@@ -31,8 +31,8 @@ pub use compress::{
     DEFAULT_ENCODE_LEVEL, MAX_ENCODE_LEVEL,
 };
 pub use context::{
-    switchable_features, ContextError, GpuContext, ImageryTextures, DEPTH_FORMAT, SAMPLES,
-    TEXTURE_FORMAT,
+    adapter_summary, switchable_features, AdapterChoice, ContextError, GpuContext, ImageryTextures,
+    DEPTH_FORMAT, SAMPLES, TEXTURE_FORMAT,
 };
 pub use host::{view_proj_from_world, DepthDirection, HostFrame, HostPass, TargetLayout};
 pub use ops::UploadOps;

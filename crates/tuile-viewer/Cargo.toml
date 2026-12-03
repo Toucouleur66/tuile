@@ -234,10 +234,15 @@ current-location = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-core-locatio
 # On a phone: the message over the window, the clipboard, and the device's
 # memory and temperature. macOS and iOS; elsewhere it compiles to nothing.
 application = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:muda", "dep:objc2-ui-kit", "dep:objc2-core-foundation"]
+# The application on offscreen eyes (`offscreen`): each frame drawn into a
+# texture and read back, driven by the pointer, the wheel and the keys as a
+# window is — what a shell without a window (a terminal) draws through. No
+# socket and no commands: those are `control`'s.
+offscreen = []
 # The control API (`control`): the viewer headless — offscreen eyes read
 # back every frame, on the host's real sources, store and session — the
 # commands that drive it and a localhost socket that speaks them. For tests
 # and for debug builds a device is driven through; never in a build that
 # ships, and refused outright in an iOS release build. A build feature and
 # never a runtime switch: a binary either has it or does not.
-control = []
+control = ["offscreen"]

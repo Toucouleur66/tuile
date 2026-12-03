@@ -11,7 +11,8 @@ mod command;
 mod compression;
 mod credits;
 mod demand;
-#[cfg(feature = "control")]
+#[cfg(feature = "offscreen")]
+#[cfg_attr(not(feature = "control"), allow(dead_code))]
 mod driven;
 mod eyes;
 mod flight;
@@ -24,7 +25,8 @@ mod input;
 mod lifecycle;
 mod loading;
 mod messages;
-#[cfg(feature = "control")]
+#[cfg(feature = "offscreen")]
+#[cfg_attr(not(feature = "control"), allow(dead_code))]
 pub(crate) mod offscreen;
 mod pacing;
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,7 +48,8 @@ mod touch;
 mod warmup;
 
 pub(crate) use eyes::Rig;
-#[cfg(feature = "control")]
+#[cfg(feature = "offscreen")]
+#[cfg_attr(not(feature = "control"), allow(unused_imports))]
 pub(crate) use tape::Replayed;
 #[cfg(feature = "control")]
 pub(crate) use touch::Phase as Finger;
@@ -498,7 +501,7 @@ pub struct App {
     speaker: fn(&str, &str) -> bool,
     /// Frames that reached the screen, which a headless run counts its
     /// frames by.
-    #[cfg(feature = "control")]
+    #[cfg(feature = "offscreen")]
     presented: u64,
 }
 
@@ -664,7 +667,7 @@ impl App {
             imagery_plan: None,
             rig: Rig::MONO,
             speaker: crate::desktop::try_alert,
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             presented: 0,
         };
         app.retries = config.retries;

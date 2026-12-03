@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+#![doc = include_str!("../README.md")]
+
+pub mod encode;
+mod input;
+pub mod options;
+pub mod output;
+pub mod pace;
+pub mod probe;
+pub mod replay;
+pub mod screen;
+mod session;
+
+pub use session::main;

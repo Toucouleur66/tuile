@@ -27,7 +27,7 @@ pub(super) struct Windowed {
 /// Where the frame goes: see the module.
 pub(super) enum Screen {
     Window(Windowed),
-    #[cfg(feature = "control")]
+    #[cfg(feature = "offscreen")]
     Offscreen(super::offscreen::Offscreen),
 }
 
@@ -36,7 +36,7 @@ impl Screen {
     pub(super) fn request_redraw(&self) {
         match self {
             Self::Window(w) => w.window.request_redraw(),
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             Self::Offscreen(o) => o.request_redraw(),
         }
     }
@@ -45,7 +45,7 @@ impl Screen {
     pub(super) fn window_id(&self) -> Option<winit::window::WindowId> {
         match self {
             Self::Window(w) => Some(w.window.id()),
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             Self::Offscreen(_) => None,
         }
     }
@@ -53,7 +53,7 @@ impl Screen {
     pub(super) fn set_title(&self, title: &str) {
         match self {
             Self::Window(w) => w.window.set_title(title),
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             Self::Offscreen(_) => {}
         }
     }
@@ -63,7 +63,7 @@ impl Screen {
     pub(super) fn show(&self) {
         match self {
             Self::Window(w) => w.window.set_visible(true),
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             Self::Offscreen(_) => {}
         }
         self.request_redraw();
@@ -74,7 +74,7 @@ impl Screen {
     pub(super) fn is_released(&self) -> bool {
         match self {
             Self::Window(w) => w.surface.is_none(),
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             Self::Offscreen(o) => o.is_released(),
         }
     }
@@ -84,7 +84,7 @@ impl Screen {
     pub(super) fn safe_area(&self, size: (u32, u32)) -> (f64, f64, f64, f64) {
         match self {
             Self::Window(w) => super::setup::safe_area(&w.window, size),
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             Self::Offscreen(_) => (0.0, 0.0, f64::from(size.0), f64::from(size.1)),
         }
     }
@@ -102,7 +102,7 @@ impl Screen {
                     super::setup::configure(surface, gpu, format, size);
                 }
             }
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             Self::Offscreen(o) => o.resize(gpu, size),
         }
     }
@@ -111,7 +111,7 @@ impl Screen {
     pub(super) fn release(&mut self) {
         match self {
             Self::Window(w) => w.surface = None,
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             Self::Offscreen(o) => o.release(),
         }
     }
@@ -129,7 +129,7 @@ impl Screen {
                 w.surface = Some(surface);
                 Ok(())
             }
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             Self::Offscreen(o) => {
                 o.restore(gpu, size);
                 Ok(())

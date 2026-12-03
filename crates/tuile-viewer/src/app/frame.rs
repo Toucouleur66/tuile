@@ -94,7 +94,7 @@ impl App {
             }
             return;
         };
-        #[cfg(feature = "control")]
+        #[cfg(feature = "offscreen")]
         {
             self.presented += 1;
         }
@@ -897,7 +897,7 @@ impl App {
             }
             // Every eye, from the one resolved set of tiles, each with its own
             // view: what one eye sees, the other is not left without.
-            #[cfg(feature = "control")]
+            #[cfg(feature = "offscreen")]
             super::screen::Screen::Offscreen(offscreen) => {
                 let _ = trace;
                 let gpu = &active.gpu;
@@ -944,7 +944,7 @@ impl App {
     /// Reads a headless frame back, eye by eye, and scans it: see the
     /// `offscreen` module. A window's frame is on screen and is not.
     fn read_the_eyes(&mut self) {
-        #[cfg(feature = "control")]
+        #[cfg(feature = "offscreen")]
         {
             let eyes = self.eyes();
             let picture = self.picture();

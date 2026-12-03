@@ -85,82 +85,10 @@ pub use tuile_core::metrics::Snapshot;
 pub use tuile_wgpu::{compression_named, ImageryCompression};
 pub use verdict::{Obligations, Report, Verdict};
 
-use crate::app::{App, Rig, Turn, ViewerConfig};
+use crate::app::{App, Rig, Turn};
 use crate::embed::ViewerHost;
-use crate::steer::{Command, Goto, Request};
-
-/// Where the eye is and how it looks, as the command line and a steering URL
-/// say it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct View {
-    /// Degrees, east positive.
-    pub lon: f64,
-    /// Degrees, north positive.
-    pub lat: f64,
-    /// Metres above the ellipsoid.
-    pub altitude: f64,
-    /// Degrees clockwise from north.
-    pub heading: f64,
-    /// Degrees below the horizon; 90 looks straight down.
-    pub pitch: f64,
-}
-
-impl Default for View {
-    /// Straight down at France from 2 000 km: what the viewer opens on.
-    fn default() -> Self {
-        crate::start::StartView::default().into()
-    }
-}
-
-impl From<crate::start::StartView> for View {
-    fn from(v: crate::start::StartView) -> Self {
-        Self {
-            lon: v.lon,
-            lat: v.lat,
-            altitude: v.altitude,
-            heading: v.heading,
-            pitch: v.pitch,
-        }
-    }
-}
-
-impl From<View> for crate::start::StartView {
-    fn from(v: View) -> Self {
-        Self {
-            lon: v.lon,
-            lat: v.lat,
-            altitude: v.altitude,
-            heading: v.heading,
-            pitch: v.pitch,
-        }
-    }
-}
-
-impl View {
-    /// The steering command that puts the eye here: at once, or gliding over
-    /// `seconds`.
-    pub(crate) fn command(&self, seconds: Option<f64>) -> Command {
-        Command::Goto(Goto {
-            lon: Some(self.lon),
-            lat: Some(self.lat),
-            altitude: Some(self.altitude),
-            heading: Some(self.heading),
-            pitch: Some(self.pitch),
-            seconds,
-            time: None,
-        })
-    }
-
-    pub(crate) fn to_json(self) -> serde_json::Value {
-        serde_json::json!({
-            "lon": self.lon,
-            "lat": self.lat,
-            "altitude": self.altitude,
-            "heading": self.heading,
-            "pitch": self.pitch,
-        })
-    }
-}
+pub use crate::offscreen::{Refused, View};
+use crate::steer::Request;
 
 /// The eyes a frame is drawn for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -330,29 +258,6 @@ impl std::fmt::Debug for Start {
             .finish_non_exhaustive()
     }
 }
-
-/// Why a run did not start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refused {
-    /// There is no GPU to draw with.
-    NoGpu(String),
-    /// Another headless viewer is running in this process.
-    Busy,
-    /// The session could not be brought up: the host's own words.
-    Session(String),
-}
-
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoGpu(why) => write!(f, "no GPU to draw with: {why}"),
-            Self::Busy => f.write_str("another headless viewer runs in this process"),
-            Self::Session(why) => write!(f, "the session did not start: {why}"),
-        }
-    }
-}
-
-impl std::error::Error for Refused {}
 
 /// What one eye's scan found: ground pixels, and those left the clear colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -525,109 +430,40 @@ impl Headless {
 
     fn bring_up(start: Start, claim: Claim) -> Result<Self, Refused> {
         let launching = Instant::now();
-        // Able to hold every choice the adapter can: a script may switch it
-        // under the run, as the menu does.
-        let gpu = pollster::block_on(tuile_wgpu::GpuContext::headless_switchable(
-            start.imagery_compression,
-        ))
-        .map_err(|e| Refused::NoGpu(e.to_string()))?;
-        // The process's identity and layers, as `main` adopts the host's: the
-        // first host wins, and a test process has one.
-        crate::embed::adopt(start.host.identity(), start.host.imagery());
-        let layers = crate::embed::layers();
-        let profile = start.device.profile();
-        let mut budget = profile.budget();
-        // The GPU encoder's scratch, off the drapes' limits, as a window's
-        // session reserves it (CB4): nothing when the plan does not encode.
-        budget.reserved[tuile_core::budget::Class::Drape] =
-            tuile_wgpu::encode_reservation(gpu.imagery_plan(), 1);
-        let limits = Limits {
-            resident_bytes: profile.gpu_bytes,
-            pinned_level: budget.pinned_level,
-        };
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(profile.runtime_workers)
-            .max_blocking_threads(profile.blocking_threads)
-            .thread_name("tuile-runtime")
-            .enable_all()
-            .build()
-            .map_err(|e| Refused::Session(e.to_string()))?;
-        let handle = runtime.handle().clone();
-        let pinned = budget.pinned_level;
-        let plan = crate::native::launch::Plan {
-            host: Arc::clone(&start.host),
-            terrain: start.host.terrain(),
-            layers,
-            opening: 0,
-            store: start.store.clone(),
-            config: profile.traversal(),
-            budget,
-            profile: profile.clone(),
-            timeout: crate::launch::START_TIMEOUT,
-            imagery_plan: gpu.imagery_plan(),
-            // The same choice on the same adapter, for tiles stored compressed.
-            stored_imagery: pollster::block_on(tuile_wgpu::adapter_plan(
-                start.imagery_compression,
-                None,
-            ))
-            .1,
-        };
-        let launch = crate::native::launch::start(&handle, plan.clone());
-        let launch = if profile.hold_window_until_warm {
-            crate::launch::Launch::finished(Ok(launch.wait().map_err(Refused::Session)?))
-        } else {
-            launch
-        };
-        let retries = (!profile.hold_window_until_warm).then(|| {
-            let handle = handle.clone();
-            crate::launch::Retries::new(move || crate::native::launch::start(&handle, plan.clone()))
-        });
-        let (requests, queue) = std::sync::mpsc::channel();
-        let config = ViewerConfig {
-            // A scripted session drives through the control API's own
-            // commands, not through a frame host.
-            frame_host: None,
-            controller: tuile_camera::CameraController::new(
-                crate::start::StartView::from(start.view).camera(),
-            )
-            .with_min_altitude(1.0),
-            title: crate::embed::identity().name.clone(),
-            layers,
-            layer: 0,
-            here: None,
-            requests: queue,
-            remembers: false,
-            // A stated instant, held: two runs of a scenario are lit alike.
-            clock: tuile_atmosphere::ClockSettings {
-                start: tuile_atmosphere::Start::At(start.lit_at),
-                offset: 0.0,
-                rate: 0.0,
+        let brought = crate::offscreen::bring_up(crate::offscreen::Bringing {
+            start: crate::offscreen::OffscreenStart {
+                host: Arc::clone(&start.host),
+                store: start.store.clone(),
+                view: start.view,
+                size: start.size,
+                scale: start.scale,
+                adapter: tuile_wgpu::AdapterChoice::Preferred,
+                // Lit, always: a run's pictures and digests are the
+                // renderer's whole picture, and the viewers' default (off) is
+                // a person's choice, not a scenario's.
+                lighting: crate::lighting::Lighting::On,
+                // A stated instant, held: two runs of a scenario are lit
+                // alike.
+                clock: tuile_atmosphere::ClockSettings {
+                    start: tuile_atmosphere::Start::At(start.lit_at),
+                    offset: 0.0,
+                    rate: 0.0,
+                },
+                imagery_compression: start.imagery_compression,
+                controls: true,
             },
-            air: tuile_atmosphere::AirTuning::default(),
-            pinned_level: pinned,
-            profile,
-            retries,
-            window: winit::window::Window::default_attributes(),
-            controls: true,
-            backends: None,
-            imagery_compression: start.imagery_compression,
-            imagery_encode_level: tuile_wgpu::DEFAULT_ENCODE_LEVEL,
-            // Lit, always: a run's pictures and digests are the renderer's
-            // whole picture, and the viewers' default (off) is a person's
-            // choice, not a scenario's.
-            lighting: crate::lighting::Lighting::On,
-            // A headless run writes its own session log (`Start::log`).
-            record: Default::default(),
-            // The run's, all on, and a switch never kept: a run leaves the
-            // person's choice alone.
-            tilesets: Vec::new(),
+            rig: start.eyes.rig(),
+            profile: start.device.profile(),
             tilesets_on: start.tilesets.clone(),
-            tileset_filter: Default::default(),
-            keeps_choices: false,
+            // Able to hold every choice the adapter can: a script may switch
+            // it under the run, as the menu does.
+            switchable: true,
+        })?;
+        let limits = Limits {
+            resident_bytes: brought.resident_bytes,
+            pinned_level: brought.pinned_level,
         };
-        let mut app = App::new(config, launch);
-        app.speak_through(said);
-        app.start_offscreen(gpu, start.size, start.scale, start.eyes.rig());
+        let (app, requests, runtime) = (brought.app, brought.requests, brought.runtime);
         let log = match &start.log {
             Some(path) => Some(
                 log::SessionLog::open(path, start.pictures, start.eyes.count())
@@ -1065,11 +901,4 @@ impl Drop for Headless {
             runtime.shutdown_timeout(Duration::from_secs(10));
         }
     }
-}
-
-/// What a headless run says to the person: a line in the log, since there is
-/// nobody to dismiss an alert.
-fn said(title: &str, text: &str) -> bool {
-    tracing::warn!(title, text, "said to the person");
-    true
 }
