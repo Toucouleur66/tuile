@@ -98,6 +98,21 @@ try {
           asset: 3954,
           attribution: "Contains modified Copernicus Sentinel data",
         },
+        // France's open orthophotography, as the desktop's `--imagery
+        // ortho-fr` (examples/wgpu-viewer): fetched from its public template
+        // with no key, not through the catalog. Inside France only; elsewhere
+        // the coarse world mosaic, and white near the border.
+        {
+          key: "ortho-fr",
+          name: "Orthophoto France",
+          attribution: "© IGN – BD ORTHO, Etalab 2.0",
+          template:
+            "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0" +
+            "&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM" +
+            "&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
+          scheme: "webmercator",
+          maxLevel: 19,
+        },
       ],
     },
   });

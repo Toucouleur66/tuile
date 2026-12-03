@@ -816,6 +816,43 @@ mod tests {
         );
     }
 
+    /// A key-value tile service's template — its placeholders in the query
+    /// string, beside fixed parameters — listed with catalog layers resolves
+    /// as a template on its own grid, as deep as it says, and the catalog
+    /// layers keep their numbers: the web page's open French
+    /// orthophotography beside its catalog imagery.
+    #[test]
+    fn a_key_value_template_layer_resolves_beside_catalog_layers() {
+        const PAGE: &str = r#"{
+            "name": "Atlas",
+            "profile": "desktop",
+            "sources": {
+                "catalog": { "url": "https://tiles.test/catalog" },
+                "terrain": { "asset": 1 },
+                "imagery": [
+                    { "key": "aerial", "name": "Aerial", "attribution": "© survey", "asset": 2 },
+                    { "key": "ortho", "name": "Ortho", "attribution": "© open",
+                      "template": "https://tiles.test/wmts?SERVICE=WMTS&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
+                      "scheme": "webmercator", "maxLevel": 19 }
+                ]
+            }
+        }"#;
+        let o = options(PAGE).expect("valid");
+        let (_, layers) = o.sources.choices().expect("valid");
+        assert_eq!(layers[0].asset, 2);
+        assert!(layers[1].asset < 0, "a number the catalog never uses");
+        let ortho = o.sources.template_of(layers[1].asset).expect("a template");
+        assert_eq!(ortho.key, "ortho");
+        assert_eq!(ortho.tiling().maximum_level, 19);
+        assert_eq!(
+            ortho.tiling(),
+            tuile_core::raster::TilingScheme {
+                maximum_level: 19,
+                ..tuile_core::raster::TilingScheme::web_mercator()
+            }
+        );
+    }
+
     /// A layer names another of the list as its substitute — a catalog
     /// asset or a template alike — with the rule's numbers; a layer
     /// without one has none, and an unknown key is refused. The web reads

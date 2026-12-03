@@ -306,4 +306,42 @@ mod tests {
         // that covers it.
         assert_ne!(layers[0].key, "ortho-fr");
     }
+
+    /// The web page offers the same layer as the desktop — the same key,
+    /// name, attribution, template, grid and deepest level — read from the
+    /// page itself: a viewer feature is finished only when the web does the
+    /// same.
+    #[test]
+    fn the_web_page_offers_the_french_ortho_layer_as_the_desktop_does() {
+        let page = include_str!("../../web-viewer/main.js");
+        let at = page
+            .find(r#"key: "ortho-fr""#)
+            .expect("the web page offers ortho-fr");
+        let end = page[at..].find("},").expect("the layer's end");
+        let layer = &page[at..at + end];
+        // The template as the page writes it: string literals joined by `+`.
+        let template: String = layer
+            .split("template:")
+            .nth(1)
+            .and_then(|t| t.split("scheme:").next())
+            .expect("a template")
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .collect();
+        assert_eq!(template, ORTHO_FR_TEMPLATE);
+        let offered = Public.imagery();
+        let desktop = offered
+            .iter()
+            .find(|l| l.key == "ortho-fr")
+            .expect("offered");
+        for field in [
+            format!("name: \"{}\"", desktop.name),
+            format!("attribution: \"{ORTHO_FR_ATTRIBUTION}\""),
+            r#"scheme: "webmercator""#.to_owned(),
+            format!("maxLevel: {ORTHO_FR_DEEPEST}"),
+        ] {
+            assert!(layer.contains(&field), "the web layer lacks {field}");
+        }
+    }
 }

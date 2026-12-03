@@ -22,13 +22,20 @@ CESIUM_ION_TOKEN=... cargo run -p tuile-wgpu-viewer -- \
 ```
 
 One layer is not ion's: `--imagery ortho-fr` drapes France's open
-orthophotography, fetched from a public URL template with no key (see
-`ORTHO_FR_TEMPLATE`). The terrain under it is still ion's.
+orthophotography (about 20 cm, Etalab 2.0 licence, shown as
+"© IGN – BD ORTHO, Etalab 2.0"), fetched from a public URL template with no
+key (see `ORTHO_FR_TEMPLATE`). The terrain under it is still ion's. The web
+page (`examples/web-viewer`) offers the same layer under the same key.
 
 ```text
 CESIUM_ION_TOKEN=... cargo run -p tuile-wgpu-viewer -- --imagery ortho-fr \
-    --lon 0.59 --lat 42.79 --altitude 2500 --heading 180 --pitch 30
+    --lon 2.96 --lat 45.77 --altitude 2500 --heading 0 --pitch 30
 ```
+
+It covers France only. Outside France the layer is the service's coarse world
+mosaic (levels 0 to 12), so the ground there is soft. Near the border it shows
+white: the service fills the part of a tile outside France with white, and the
+finer tiles beyond stand on that white. This is a known defect of the layer.
 
 The access token is read from the environment, or — for a session started
 from an icon — from one file the person owns:
