@@ -801,7 +801,13 @@ pub async fn film(farm: &Farm, args: &FilmArgs, common: &CommonArgs, videos: &Pa
             println!("job:     {job}, run {run}");
             match farm
                 .jobs
-                .run_with_args(&job, &launch.env, Some(&produce), launch.tasks, common.dry_run)
+                .run_with_args(
+                    &job,
+                    &launch.env,
+                    Some(&produce),
+                    launch.tasks,
+                    common.dry_run,
+                )
                 .await?
             {
                 Some(name) => name,
@@ -874,7 +880,12 @@ mod film_tests {
     fn a_film_s_execution_carries_the_env_it_was_given() {
         let launch = film_launch(
             "tuile-film-oneoff",
-            &common(&["--env", "RUST_LOG=debug", "--env", "TUILE_LOOK_EXPOSURE_EV=1.5"]),
+            &common(&[
+                "--env",
+                "RUST_LOG=debug",
+                "--env",
+                "TUILE_LOOK_EXPOSURE_EV=1.5",
+            ]),
         )
         .expect("launch");
         assert_eq!(launch.job, "tuile-film-oneoff");
