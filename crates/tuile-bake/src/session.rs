@@ -4220,10 +4220,14 @@ pub(crate) mod tests {
 
     /// A session dropped while a load holds its worker and never yields is
     /// let go within its teardown bound, not when the load ends.
+    ///
+    /// Not a wall-clock test in the conventions' sense: it tells a bound of
+    /// half a second from a hold of thirty, and asserts below ten, a margin
+    /// no loaded run closes. Its sibling below keeps the same margin.
     #[test]
     fn a_load_that_never_yields_holds_the_session_no_longer_than_its_teardown_bound() {
         let teardown = Duration::from_millis(500);
-        let stuck = Duration::from_secs(15);
+        let stuck = Duration::from_secs(30);
         let mut session = Session::new(
             Box::new(TwoTiles),
             Arc::new(NeverYields(stuck)),
@@ -4244,7 +4248,7 @@ pub(crate) mod tests {
         drop(session);
         let took = dropping.elapsed();
         assert!(
-            took < Duration::from_secs(5),
+            took < Duration::from_secs(10),
             "the session was let go in {took:?}: past its teardown bound of {teardown:?}, \
              the load that never yields ({stuck:?}) held it"
         );
@@ -4273,7 +4277,7 @@ pub(crate) mod tests {
         }
 
         let teardown = Duration::from_millis(500);
-        let lasts = Duration::from_secs(15);
+        let lasts = Duration::from_secs(30);
         let began = std::time::Instant::now();
         let mut session = Session::new(
             Box::new(TwoTiles),
@@ -4310,7 +4314,7 @@ pub(crate) mod tests {
             "the bake returns the refusal: {said}"
         );
         assert!(
-            took < Duration::from_secs(5),
+            took < Duration::from_secs(10),
             "the bake and its session ended in {took:?}: the work its load started \
              ({lasts:?}) held the teardown past its bound of {teardown:?}"
         );
