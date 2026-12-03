@@ -463,11 +463,7 @@ pub(super) struct Cold {
     pub retry_at: Micros,
     pub deliver_after: Micros,
     pub failures: u32,
-    pub discards: u16,
-    /// How many times a class the scene needs took this optional
-    /// resource's room (`engine`'s `yield_optional`): its wait before it is
-    /// delivered again doubles with each ([`crate::YIELD_BACKOFF`]).
-    pub yields: u16,
+    pub discards: u32,
     pub presence: Option<Presence>,
     pub store_missed: bool,
     /// Which of `first_wanted`, `unneeded_since` hold a time.
