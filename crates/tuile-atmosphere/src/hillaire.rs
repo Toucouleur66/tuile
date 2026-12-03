@@ -741,7 +741,7 @@ impl LutAtmosphere {
     /// log-average over the sunlit part of the frame, so that a frame half
     /// in daylight is exposed for its day and not for its night, and a
     /// sunset for its sky as much as for its dim ground
-    /// ([`MeterSums::sunlit_log_average`]). None: for the light at `at`.
+    /// (`MeterSums::sunlit_log_average`, private). None: for the light at `at`.
     pub fn light(
         &self,
         reference: &LutAtmosphere,
