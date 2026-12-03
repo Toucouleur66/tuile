@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tuile_budget::{
-    Budget, BudgetConfig, BudgetStats, Bytes, Class, Decisions, FrameDeadline, FrameInput,
-    Generation, LayerId, Micros, NeedDelta, NeedSet, Policy, Pressure, ResourceId, Role, Source,
-    Thermal, TileId,
+    Budget, BudgetConfig, BudgetStats, Bytes, Class, Decisions, FadeDriver, FrameDeadline,
+    FrameInput, Generation, LayerId, Micros, NeedDelta, NeedSet, Policy, Pressure, ResourceId,
+    Role, Source, Thermal, TileId,
 };
 
 use super::gpu::SimGpu;
@@ -241,6 +241,13 @@ impl Profile {
         p.budget.upload_bytes_per_frame = Bytes::mib(8);
         p.deadline = FrameDeadline::from_refresh(hz, 250, 1 << 20);
         p
+    }
+
+    /// `self`, its imagery crossfade driven by `driver`
+    /// (`BudgetConfig::imagery_fade_driver`: the clock by default).
+    pub fn fading_by(mut self, driver: FadeDriver) -> Self {
+        self.budget.imagery_fade_driver = driver;
+        self
     }
 
     /// `self`, its imagery held as `plan` says, named `name`; a GPU plan's
@@ -1011,10 +1018,11 @@ impl Sim {
                 && d.stats.in_flight.iter().all(|(_, n)| n == 0)
                 && d.stats.local_reads == 0
                 && d.stats.in_transit == Bytes::ZERO
-                // A landing's ramp still running is work left: its
-                // underlays go at the end of the hold, and the draw set
-                // with them. A blend the scene holds is not: it stays for
-                // as long as the camera does (law S2).
+                // A ramp still running — any fade by the clock, a
+                // landing's by the camera — is work left: its underlays
+                // go at the end of the hold, and the draw set with them. A
+                // blend the scene holds is not: it stays for as long as
+                // the camera does (law S2).
                 && d.stats.fades_ramping == 0,
             held: self
                 .gpu
