@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use glam::DVec3;
 use tuile_atmosphere::gpu::AtmosphereUniform;
 use tuile_atmosphere::hillaire::{LUT_RADIUS, SUN_ANGULAR_RADIUS};
+use tuile_atmosphere::moon_light::MoonDisc;
 use tuile_atmosphere::LutAtmosphere;
 use tuile_film::FrameCamera;
 
@@ -183,8 +184,9 @@ fn below_horizon(n: DVec3, up: DVec3, height: f64) -> bool {
 /// square, in f64 over the model's tables.
 ///
 /// The sun's law is the linear limb darkening `1 − 0.6 (1 − μ)` over its
-/// mean `0.8`; the Moon's, Lommel-Seeliger `μ₀/(μ₀ + μ)` with its earthshine,
-/// over the mean the uniform carries — the laws the shader draws them by.
+/// mean `0.8`; the Moon's, Akimov's in its phase with its earthshine, over
+/// the mean the uniform carries ([`MoonDisc::law`]) — the laws the shader
+/// draws them by.
 pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usize) -> [f64; 3] {
     let Some((c, rho, true_rho)) = disc_of(u, body) else {
         return [0.0; 3];
@@ -196,7 +198,15 @@ pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usi
     let solid = 2.0 * std::f64::consts::PI * (1.0 - true_rho.cos());
     let a = c.any_orthonormal_vector();
     let b = c.cross(a);
-    let lit = v(u.moon_disc);
+    let side = v(u.moon_disc);
+    let across = c.cross(side);
+    let moon = MoonDisc {
+        alpha: f64::from(u.moon_shade[3]),
+        mean: f64::from(u.moon_shade[0]),
+        earthshine: f64::from(u.moon_shade[1]) * f64::from(u.moon_shade[0]),
+        centroid: f64::from(u.moon_light[0]),
+        variance: [f64::from(u.moon_light[1]), f64::from(u.moon_light[2])],
+    };
     let step = 2.0 / n as f64;
     let mut sum = [0.0; 3];
     for j in 0..n {
@@ -215,14 +225,8 @@ pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usi
             let law = match body {
                 Body::Sun => (1.0 - 0.6 * (1.0 - mu)) / 0.8,
                 Body::Moon => {
-                    // The surface's normal, towards the eye's side.
-                    let normal = a * x + b * y - c * mu;
-                    let mu0 = normal.dot(lit);
-                    let mut shade = f64::from(u.moon_shade[1]);
-                    if mu0 > 0.0 {
-                        shade += mu0 / (mu0 + mu);
-                    }
-                    shade / f64::from(u.moon_shade[0]) * f64::from(u.moon[3])
+                    let p = a * x + b * y;
+                    moon.law(p.dot(side), p.dot(across)) * f64::from(u.moon[3])
                 }
             };
             let t = model.transmittance(r, dir.dot(up));

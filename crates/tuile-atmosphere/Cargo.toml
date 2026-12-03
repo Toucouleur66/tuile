@@ -30,3 +30,5 @@ wgpu = ["dep:wgpu"]
 
 [dev-dependencies]
 pollster.workspace = true
+# The Moon's pictures the tests write (`tests/moon_seen.rs`).
+image.workspace = true

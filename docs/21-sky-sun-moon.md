@@ -83,6 +83,16 @@ the Moon from the frame's own eye.
   the Moon's discs that many times their size, each keeping its own
   radiance, limb and phase. 1 is the sky as it is (half a degree); the
   time-lapse films use 3 and 5.
+- **The Moon's disc.** Lit by Akimov's disk function in its phase (no
+  limb darkening at full, a wide fade into the terminator), its light the
+  published magnitude law spread by it; earthshine on its night side from
+  the Earth's geometric albedo and phase (`moon_light.rs`). Its
+  orientation is the IAU rotation model's (`ecef_to_moon`): the bright
+  limb's and the pole's position angles and the librations agree with JPL
+  Horizons. A disc a few pixels across is drawn as an image about the
+  centre of its light, as long and as wide as that light — a crescent's
+  on its sunward limb — cut at two and a half deviations, so that a disc
+  thousands of times white does not spread into a plate.
 - **Glare.** `Look::glare` (1 by default; 0 for none) spreads a disc's
   light by a camera point-spread function: two normalised Lorentzian rings
   (4 % of the light in a 1.5° core, 1 % in an 8° halo) and a faint
@@ -200,7 +210,8 @@ the limb want a camera held to the Earth.
 ## Not done
 
 - Refraction (the sun and Moon are geometric).
-- Lunar libration and the Moon's albedo map: the disc is uniform
-  Lommel-Seeliger, with earthshine on its night side.
+- The Moon's albedo and relief maps: the disc's albedo is uniform.
+- The Moon's colour: its light is the sun's colour, a little too blue
+  (the Moon's B−V is 0.92, the sun's 0.65).
 - A real star catalogue; planets.
 - The aerial perspective's shadowing by terrain (no crepuscular rays).

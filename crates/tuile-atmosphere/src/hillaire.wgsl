@@ -72,12 +72,12 @@ struct Atmosphere {
     // xyz: towards the Moon; w: its irradiance outside the air over the
     // sun's — 0 when there is no Moon.
     moon: vec4f,
-    // xyz: from the Moon towards the sun, as its phase has it; w: the
-    // disc's angular radius.
+    // xyz: across the sky from the Moon's centre towards the sun — the
+    // axis of its phase on the disc; w: the disc's angular radius.
     moon_disc: vec4f,
-    // x: what the disc's shading is divided by (its mean over the disc);
-    // y: earthshine, against the full disc's light; z: the disc's true
-    // solid angle; w: nothing.
+    // x: what the disc's law is divided by (its sunlit mean over the
+    // disc); y: the earthshine over that mean; z: the disc's true
+    // solid angle; w: the phase angle, radians (`moon_light.rs`).
     moon_shade: vec4f,
     // xyz: one unit of the model's irradiance on the ground, in the
     // renderer's units.
@@ -146,6 +146,10 @@ struct Atmosphere {
     // its weight.
     baked: vec4f,
     baked_stated: vec4f,
+    // The Moon's light on its disc, in units of its radius: x its centre
+    // along `moon_disc.xyz`, y and z its variance along it and across it;
+    // w: nothing.
+    moon_light: vec4f,
 }
 
 const ATMOSPHERE_PI: f32 = 3.14159265358979;
