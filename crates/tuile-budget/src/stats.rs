@@ -496,6 +496,16 @@ pub struct BudgetStats {
     /// pressed or the drape replaced was no longer on the GPU. Not in
     /// [`BudgetStats::digest`].
     pub fades_refused: u32,
+    /// Changes of picture made at once because the crossfade's start rule
+    /// asked no fade for them ([`FadeStart`](crate::FadeStart): the camera
+    /// moving, a change the camera made, a picture no sharper, a fade just
+    /// ended): a drape replaced on a mesh, or a mesh's picture not handed
+    /// to the one that took its ground. Not in [`BudgetStats::digest`].
+    pub fades_spared: u32,
+    /// Pictures that arrived on a stack already fading and started no fade
+    /// of their own: they took the running fade's place, or ended it
+    /// ([`FadeDuring`](crate::FadeDuring)). Not in [`BudgetStats::digest`].
+    pub fades_joined: u32,
     /// Meshes that took the ground of a mesh that left the draw set and
     /// wear that mesh's picture over their own while it fades out. Not in
     /// [`BudgetStats::digest`].

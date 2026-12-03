@@ -28,6 +28,13 @@ where it is, for as long as it stays; a camera that goes back plays it
 backwards. One clock is left, isolated and named: the ramp that brings in a
 picture that was waiting for its load and lands (law S3, Laurent's ruling).
 
+Which changes of picture start a fade at all is a configuration value too
+(amended 2026-12-03, laws 13 and 14, "When a fade starts" below): by
+default only a sharper picture that lands late on a camera at rest, one
+fade per mesh at a time. Laws 1, 5 and 11 say what a fade is once the rule
+has asked for it; `FadeStart::EVERY_CHANGE` asks for one at every change,
+as they were first written.
+
 Under either, neither the core nor the shader ever reads a wall clock: the
 ramp runs on the host's time (laws 9 and 12), and the budget's releases on
 the budget's. There is one code path for every mode; the driver is a value
@@ -48,7 +55,8 @@ the draw set carries, not a mode of the renderer.
 
 ## Laws
 
-1. **When a fade starts.** At the budget step where a drawn mesh's chosen
+1. **When a fade starts.** Where the start rule asks for one (law 13): at
+   the budget step where a drawn mesh's chosen
    drape for a layer changes (finer, coarser, the tile's own replacing an
    ancestor's, or the other way round), and the drape it wore is still
    drawable, the old drape becomes the bottom of a stack and the new one goes
@@ -82,7 +90,9 @@ the draw set carries, not a mode of the renderer.
    Once out of the stack, the old drape is an ordinary resident drape that is
    no longer drawn. The eviction pass frees it, or keeps it cached, as it
    would any other.
-5. **A third drape during a fade.** It goes on top of the stack as it is, with
+5. **A third drape during a fade.** Where the start rule piles fades
+   (`FadeDuring::Stack`; by default it does not, law 14): it goes on top of
+   the stack as it is, with
    its own `t₀`. The picture at that instant is what it was, so the change is
    continuous. From then on it is `mix(mix(A, B, w_B), C, w_C)`, which moves
    only towards C: there is never a return to an older picture. A stack holds
@@ -173,6 +183,202 @@ the draw set carries, not a mode of the renderer.
     `w = smoothstep(clamp((t − t₀) / D, 0, 1))` of that `t₀`. A picture
     handed to another mesh carries its budget time with it, so it keeps its
     `t₀` and its fade goes on, rather than starting again on the new mesh.
+13. **Only a change that needs a fade starts one** (added 2026-12-03,
+    `BudgetConfig::imagery_fade_start`, a `FadeStart`). A fade hides a
+    pop: a picture that replaces another on ground the eye is resting on.
+    It costs what it hides it with: for `D` the ground is a mix of two
+    pictures, less sharp than the one the budget chose. So a change of
+    picture starts a fade only when all of these hold, and is made at once
+    otherwise — the picture the step chose, whole, as before the
+    crossfade:
+
+    - **The camera is at rest** (`FadeStart::rest`, 100 ms by default).
+      Under a moving camera every pixel moves, and the level each tile
+      asks follows the camera: a hand that tilts or turns changes the
+      picture of some tile at nearly every step, and a fade on each keeps
+      the ground between two pictures for as long as the hand moves
+      (measured below). The budget reads the camera from the need, as it
+      reads everything: the view moved at a step where a tile wanted on
+      screen before and after is seen from elsewhere — its distance, its
+      place off the view's axis or its imagery's texel footprint changed
+      (`NeedState::view_moved`). A camera at rest whose tiles arrive
+      changes the need too, as the traversal refines over them, but only
+      by tiles that enter, leave or change list: it is at rest. The
+      relaxation's scale moves every tile's screen-space error without the
+      camera, so that float is not read. The rest is counted in the
+      budget's time and must outlast the time between two poses of a
+      moving camera as the host sends them: the budget also steps between
+      them, when a load arrives, and that step's need moves nothing.
+    - **The picture was waiting for its load** (`FadeStart::landings_only`,
+      on by default): the camera did not move at this step, or the change
+      is a landing as law S3 classes it. A change the moving camera made
+      among resident pictures is the camera's own. With the rest above this
+      adds nothing; it is what a host that asks no rest keeps.
+    - **The new picture is sharper** (`FadeStart::finer_by`, 1 level by
+      default; 0 for any direction, 2 and more for a stand-in that far
+      short). A coarser picture of the same layer, or the same level in
+      another mosaic, shows the same ground at the screen's own
+      resolution: nothing pops. A layer and its substitute are two
+      pictures whatever their levels, and always pass.
+    - **The mesh is not in a fade, nor just out of one** (law 14).
+
+    A zoom's swap (law 11) is a change from the picture of the mesh
+    replaced to the taker's own, and is read the same: under a moving
+    camera nothing is handed over, and a coarser picture is never put over
+    a tile that has a sharper one of its own. At rest, children that land
+    wear their parent's picture over theirs, fading out; a parent that
+    lands in place of sharper children takes nothing.
+
+    The rule never changes which drape is worn or when: only whether the
+    one before stays beside it. So a run under the default rule decides
+    the drapes of a run with the fade off, and holds nothing apart for a
+    fade while the camera moves.
+14. **One fade per mesh at a time, and not one after another** (added
+    2026-12-03). A picture that arrives on a stack already fading starts
+    no fade of its own (`FadeStart::during`): by default it takes the
+    place of the picture the running fade was bringing in
+    (`FadeDuring::Retarget`) — the same ramp, from the same picture under
+    it, with the same `t₀` (law 12), to the newest picture; the one it
+    replaces is let go at that step. The picture jumps by what the two
+    differ, times the weight the ramp had reached, and the fade ends when
+    it would have. `FadeDuring::Cut` ends the fade there instead, the
+    newest picture whole; `FadeDuring::Stack` is law 5. Where fades do not
+    pile, a zoom's swap hands over the replaced mesh's top alone, not what
+    was under or over it, and a taker already in a fade takes none. And
+    for `FadeStart::quiet` (1 s by default, zero for none) after a mesh's
+    last drape beside its top was let go for a layer, the next change of
+    that mesh and layer is made at once: a tile still refining after its
+    stand-in faded out sharpens as it did before the crossfade, rather
+    than go soft again for each level that lands.
+
+## When a fade starts (2026-12-03)
+
+`BudgetConfig::imagery_fade_start`, beside the three other values:
+
+| | `rest` | `landings_only` | `finer_by` | `during` | `quiet` |
+|---|---|---|---|---|---|
+| `FadeStart::DEFAULT` | 100 ms | yes | 1 | `Retarget` | 1 s |
+| `FadeStart::EVERY_CHANGE` | none | no | 0 | `Stack` | 0 |
+
+`EVERY_CHANGE` is laws 1, 5 and 11 as they were written; the tests of laws
+1–12 and S1–S5 run under it. Each field is public and can be set alone.
+The rule is the budget's: the draw set carries the fades it started, so no
+consumer and no wire changes. `FadeDriver::Scene` works under either; its
+blends held by the camera (S1, S2) are fades of the camera's own changes,
+so a host that wants them sets `EVERY_CHANGE` with it. Under the default
+rule the scene's driver is left with landings at rest (S3).
+
+**Why** (issue #449). A host filmed its screen on a replayed 15 s gesture,
+a hand that tilts and turns at a constant distance, and measured the
+sharpness of each still as its edge energy: 17.0 mean and 14.6 for the
+worst tenth before the crossfade (11041874), 16.3 and 12.2 with it, 17.3
+and 14.7 with `imagery_fade = 0`. Its draw set showed up to 127 drapes
+beside a worn one for 133 drawn meshes, every item wearing the level it
+asked.
+
+**Measured in the budget's simulation** (`budget_sim`,
+`fade_start::fade_start_report`: a phone as the viewer sizes it, on
+cellular, seed 7; 60 steps a second). Counted from the draw set: a fade
+*started* is a mesh and layer showing a drape beside its worn one with a
+start not seen the step before; *from* is whether that drape is coarser,
+as sharp or finer than the worn one; *coarser over* the starts that put a
+coarser picture over a mesh's own; *beside* the drapes beside a worn one
+in a step, the most and the mean; *inside* the share of drawn meshes, over
+all steps, with one.
+
+A hand that tilts (25° to 65°) and turns (±50°) about a point, at a constant distance, 30 s:
+
+| rule | started | from coarser / as sharp / finer | coarser over | beside, most | beside, mean | inside | most fades on a mesh |
+|---|---|---|---|---|---|---|---|
+| `EVERY_CHANGE` (before) | 4188 | 479 / 2729 / 980 | 465 | 359 | 36.6 | 13.8 % | 7 |
+| `imagery_fade = 0` | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+| **`DEFAULT`** | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+| rest alone | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+| landings alone | 116 | 13 / 90 / 13 | 8 | 16 | 1.0 | 0.9 % | 2 |
+| `finer_by = 1` alone | 279 | 279 / 0 / 0 | 270 | 133 | 2.8 | 1.9 % | 3 |
+| `finer_by = 2` alone | 31 | 31 / 0 / 0 | 28 | 15 | 0.2 | 0.2 % | 2 |
+| `Retarget` and quiet alone | 1568 | 196 / 991 / 381 | 184 | 62 | 12.1 | 13.1 % | 1 |
+| default, `quiet = 0` | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+| default, `finer_by = 0` | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+
+A pinch in and out, half to twice the distance, 30 s:
+
+| rule | started | from coarser / as sharp / finer | coarser over | beside, most | beside, mean | inside | most fades on a mesh |
+|---|---|---|---|---|---|---|---|
+| `EVERY_CHANGE` (before) | 1044 | 181 / 558 / 305 | 121 | 229 | 12.2 | 6.2 % | 5 |
+| `imagery_fade = 0` | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+| **`DEFAULT`** | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+| rest alone | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+| landings alone | 99 | 30 / 62 / 7 | 6 | 15 | 1.2 | 0.8 % | 2 |
+| `finer_by = 1` alone | 157 | 157 / 0 / 0 | 99 | 35 | 1.7 | 1.0 % | 2 |
+| `finer_by = 2` alone | 12 | 12 / 0 / 0 | 10 | 4 | 0.1 | 0.1 % | 1 |
+| `Retarget` and quiet alone | 702 | 121 / 396 / 185 | 74 | 59 | 8.4 | 5.7 % | 1 |
+| default, `quiet = 0` | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+| default, `finer_by = 0` | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+
+The 10 s after that hand stops:
+
+| rule | started | from coarser / as sharp / finer | coarser over | beside, most | beside, mean | inside | most fades on a mesh |
+|---|---|---|---|---|---|---|---|
+| `EVERY_CHANGE` (before) | 20 | 6 / 13 / 1 | 4 | 18 | 0.4 | 0.3 % | 1 |
+| `imagery_fade = 0` | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+| **`DEFAULT`** | 4 | 4 / 0 / 0 | 0 | 4 | 0.1 | 0.1 % | 1 |
+| rest alone | 14 | 1 / 9 / 4 | 0 | 9 | 0.5 | 0.4 % | 1 |
+| landings alone | 17 | 1 / 10 / 6 | 0 | 8 | 0.6 | 0.5 % | 1 |
+| `finer_by = 1` alone | 10 | 10 / 0 / 0 | 6 | 6 | 0.3 | 0.3 % | 1 |
+| `finer_by = 2` alone | 1 | 1 / 0 / 0 | 1 | 1 | 0.0 | 0.0 % | 1 |
+| `Retarget` and quiet alone | 32 | 6 / 23 / 3 | 4 | 15 | 0.8 | 0.7 % | 1 |
+| default, `quiet = 0` | 4 | 4 / 0 / 0 | 0 | 4 | 0.1 | 0.1 % | 1 |
+| default, `finer_by = 0` | 14 | 1 / 9 / 4 | 0 | 9 | 0.5 | 0.4 % | 1 |
+
+A jump to ground never seen, then 10 s still:
+
+| rule | started | from coarser / as sharp / finer | coarser over | beside, most | beside, mean | inside | most fades on a mesh |
+|---|---|---|---|---|---|---|---|
+| `EVERY_CHANGE` (before) | 170 | 48 / 78 / 44 | 38 | 24 | 4.8 | 4.9 % | 2 |
+| `imagery_fade = 0` | 0 | 0 / 0 / 0 | 0 | 0 | 0.0 | 0.0 % | 0 |
+| **`DEFAULT`** | 15 | 15 / 0 / 0 | 9 | 5 | 0.4 | 0.5 % | 1 |
+| rest alone | 173 | 49 / 80 / 44 | 41 | 25 | 4.9 | 4.9 % | 2 |
+| landings alone | 173 | 49 / 80 / 44 | 41 | 25 | 4.9 | 4.9 % | 2 |
+| `finer_by = 1` alone | 26 | 26 / 0 / 0 | 19 | 10 | 0.6 | 0.5 % | 3 |
+| `finer_by = 2` alone | 2 | 2 / 0 / 0 | 0 | 2 | 0.1 | 0.1 % | 1 |
+| `Retarget` and quiet alone | 141 | 26 / 82 / 33 | 23 | 21 | 4.8 | 5.8 % | 1 |
+| default, `quiet = 0` | 15 | 15 / 0 / 0 | 9 | 5 | 0.4 | 0.5 % | 1 |
+| default, `finer_by = 0` | 131 | 27 / 72 / 32 | 21 | 24 | 4.5 | 4.8 % | 1 |
+
+The loads of the simulation are not instantaneous (120 ms and more, a
+tenth of a second of jitter): pictures do land late, during the hands and
+after them. What the table says:
+
+- The fault is there before: under the tilt and turn nearly every change
+  fades, most of them between two pictures as sharp as each other (the
+  same level in another mosaic, or handed from mesh to mesh) or from a
+  finer one, and a mesh carries up to seven fades at once.
+- Under the default rule a moving hand starts none and holds no drape
+  apart: every step draws the items of a run with the fade off (held by
+  the test below over ten seconds of the hand).
+- The rest alone is what keeps the hand free of fades. The other
+  conditions alone do not: landings only, or sharper only, still fade
+  under it, and one fade at a time alone leaves as many meshes inside
+  one.
+- At rest the default keeps the fades from a coarser picture — the pops —
+  and drops those between pictures as sharp as each other or from a finer
+  one, which the rest alone keeps (14 against 4 after the stop, 173
+  against 15 after the jump). It counts fewer than `finer_by = 1` alone
+  after the jump (15 against 26): there the swaps of the jump's own step
+  fade too, and a stack handed over counts once for each fade in it.
+- The quiet changed nothing on these hands: no mesh had a second landing
+  within a second of its fade. It is there for the tile that refines
+  level by level at rest.
+
+`fade_start::a_moving_hand_starts_no_fade_and_a_landing_at_rest_still_fades`
+holds the default to it.
+
+**Not measured here**: the picture. The simulation counts fades; whether
+the ground is as sharp as with the fade off under the hand, and whether a
+landing at rest is as smooth as before, is the host's film to say. And two
+numbers are first proposals: the rest (a host whose moving camera sends
+fewer than ten poses a second needs a longer one) and the quiet.
 
 ## The two drivers (2026-12-03)
 
@@ -486,7 +692,12 @@ drives them, not the clock.
   mask by it, on the GPU. At opacity 1 the arithmetic is the same as before,
   operation for operation.
 - `tuile-budget`: `fade.rs` keeps the stacks, starts and ends fades, and
-  protects their drapes. It runs between the draw set and the marks of each
+  protects their drapes. Whether a change starts one is
+  `FadeStart::admits` (`config.rs`), asked in `Fades::step` for a drape
+  replaced and in `Fades::hand_over` for a swap; the camera's rest comes
+  from `NeedState::view_moved` through the step's `Clock`. The step counts
+  what the rule spared and what joined a running fade
+  (`BudgetStats::fades_spared`, `fades_joined`). It runs between the draw set and the marks of each
   step. The draw set carries `DrawSet::under`, `DrawSet::fade` (`D`) and
   `DrawSet::fade_driver`.
   Digests feed `under` only when it is not empty, so a run without any

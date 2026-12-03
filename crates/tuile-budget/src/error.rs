@@ -38,6 +38,10 @@ pub enum ConfigError {
     /// ceiling, or more doublings than a 64-bit wait holds.
     #[error("sea yield backoff is incoherent")]
     SeaYield,
+    /// A crossfade's rest or quiet that never ends, or a gap in levels no
+    /// pyramid has.
+    #[error("the crossfade's start rule is incoherent")]
+    FadeStart,
     /// Batch never retries: a film never ships a hole.
     #[error("a batch budget must end the session on failure")]
     BatchMustEndOnFailure,

@@ -16,6 +16,12 @@
 //! a picture that landed late its ramp too (law S3). Each test says which
 //! driver it is about; the ones about both run under each.
 //!
+//! Which changes start a fade is the configuration's too
+//! (`BudgetConfig::imagery_fade_start`, laws 13 and 14). The tests of laws
+//! 1–12 and S1–S5 ask a fade of every change (`FadeStart::EVERY_CHANGE`):
+//! they are about what a fade is once started. The tests of the default
+//! rule are at the end.
+//!
 //! The rig's footprint for a level `L` sits at `λ = L − 0.15`
 //! (`budget_common::footprint`): a tile that went from level 3 to level 4
 //! is a third of the way through the band of level 4 (`λ` from 3.5 to
@@ -28,8 +34,8 @@ mod budget_common;
 
 use budget_common::*;
 use tuile_budget::{
-    Bytes, Class, Decisions, FadeDriver, LayerId, Micros, NeedSet, Pressure, Protection,
-    ResourceId, TileId,
+    Bytes, Class, Decisions, FadeDriver, FadeDuring, FadeStart, LayerId, Micros, NeedSet, Pressure,
+    Protection, ResourceId, TileId,
 };
 
 const RED: &str = "the imagery crossfade regressed";
@@ -37,10 +43,12 @@ const RED: &str = "the imagery crossfade regressed";
 /// Both drivers, for what holds under either.
 const DRIVERS: [FadeDriver; 2] = [FadeDriver::Time, FadeDriver::Scene];
 
-/// The viewer's configuration, its crossfade driven by `driver`.
+/// The viewer's configuration, its crossfade driven by `driver`, a fade
+/// asked of every change.
 fn config(driver: FadeDriver) -> tuile_budget::BudgetConfig {
     let mut cfg = Rig::interactive_config();
     cfg.imagery_fade_driver = driver;
+    cfg.imagery_fade_start = FadeStart::EVERY_CHANGE;
     cfg
 }
 
@@ -59,7 +67,7 @@ fn the_clock_drives_the_crossfade_unless_the_host_says_otherwise() {
         tuile_budget::BudgetConfig::batch().imagery_fade_driver,
         FadeDriver::Time
     );
-    let mut r = Rig::interactive();
+    let mut r = viewer(FadeDriver::Time);
     let k = t(5, 3, 3);
     let d = swap(&mut r, k);
     assert_eq!(d.draw.fade_driver, FadeDriver::Time, "it goes with the set");
@@ -328,6 +336,7 @@ fn a_film_fades_as_the_viewer_does() {
     for driver in DRIVERS {
         let mut cfg = tuile_budget::BudgetConfig::batch();
         cfg.imagery_fade_driver = driver;
+        cfg.imagery_fade_start = FadeStart::EVERY_CHANGE;
         cfg.pinned_level = None;
         let mut r = Rig::new(cfg);
         let k = t(5, 3, 3);
@@ -659,4 +668,219 @@ fn held_tiles_and_a_stand_in(driver: FadeDriver) {
             "{RED}: the stand-in's picture is painted over {k:?}'s: {painted:?}"
         );
     }
+}
+
+// The start rule (laws 13 and 14), as a host that sets nothing gets it.
+
+/// Steps on `n` with nothing landing for `wait` — the camera at rest, its
+/// pictures on their way — then lets every load and upload through until
+/// `done` holds: the decisions of that step.
+fn land_after(
+    r: &mut Rig,
+    n: &NeedSet,
+    wait: Micros,
+    done: impl Fn(&Decisions) -> bool,
+) -> Decisions {
+    let mut d = r.step(n);
+    let end = r.now.plus(wait);
+    while r.now < end {
+        assert!(!done(&d), "nothing was to land yet");
+        d = r.step(n);
+    }
+    r.load_where(|_| true);
+    until(r, n, done)
+}
+
+#[test]
+fn the_default_rule_goes_with_every_configuration() {
+    for cfg in [
+        Rig::interactive_config(),
+        tuile_budget::BudgetConfig::batch(),
+    ] {
+        assert_eq!(cfg.imagery_fade_start, FadeStart::DEFAULT);
+        assert_eq!(cfg.imagery_fade_start.during, FadeDuring::Retarget);
+    }
+}
+
+#[test]
+fn by_default_a_sharper_picture_landing_on_a_camera_at_rest_fades_in() {
+    let mut r = Rig::interactive();
+    let k = t(5, 3, 3);
+    let d = r.settle(&need(k, 1), 60);
+    assert_eq!(worn(&d, k), Some(dr(k, 1)));
+    let rest = FadeStart::DEFAULT.rest.unwrap();
+    let d = land_after(&mut r, &need(k, 4), Micros(2 * rest.0), |d| {
+        worn(d, k) == Some(dr(k, 4))
+    });
+    assert_eq!(under(&d, k), [dr(k, 1)], "{RED}: a late landing pops");
+    assert_eq!(
+        (d.stats.fades_started, d.stats.fades_landed),
+        (1, 1),
+        "{RED}"
+    );
+    assert_eq!(d.stats.fades_spared, 0);
+    assert_eq!(protection(&r, dr(k, 1)), Some(Protection::Fading));
+}
+
+#[test]
+fn by_default_a_picture_landing_before_the_camera_is_at_rest_is_worn_at_once() {
+    let mut r = Rig::interactive();
+    let k = t(5, 3, 3);
+    r.settle(&need(k, 1), 60);
+    // It lands two steps after the need moved: no rest yet.
+    let d = swap_from(&mut r, k, 1);
+    assert_eq!(worn(&d, k), Some(dr(k, 4)), "never delayed");
+    assert!(
+        under(&d, k).is_empty(),
+        "{RED}: a fade under a moving camera"
+    );
+    assert_eq!((d.stats.fades_started, d.stats.fades_spared), (0, 1));
+    assert_eq!(d.stats.fading, 0);
+    assert_ne!(protection(&r, dr(k, 1)), Some(Protection::Fading));
+}
+
+#[test]
+fn by_default_a_level_that_follows_the_camera_never_fades() {
+    // A tile whose level goes up and down with a hand that tilts: every
+    // picture resident, the need moving at each step. Two levels apart,
+    // past the level's own hysteresis.
+    let mut r = Rig::interactive();
+    let k = t(5, 3, 3);
+    r.settle(&need(k, 5), 60);
+    r.settle(&need(k, 3), 60);
+    let (mut changed, mut most) = (0, 0);
+    for i in 0..120 {
+        let n = need(k, if i % 2 == 0 { 5 } else { 3 });
+        let d = r.step(&n);
+        r.complete(&d);
+        changed += d.stats.drapes_changed;
+        most = most.max(d.stats.fading);
+        assert_eq!(d.stats.fades_started, 0, "{RED}: step {i}");
+        assert!(d.draw.under.is_empty(), "{RED}: step {i}");
+    }
+    assert!(changed > 50, "the tile did change picture: {changed}");
+    assert_eq!(most, 0);
+    // Asked a fade of every change, the same hand keeps the tile in one.
+    let mut r = viewer(FadeDriver::Time);
+    r.settle(&need(k, 5), 60);
+    r.settle(&need(k, 3), 60);
+    let mut inside = 0;
+    for i in 0..120 {
+        let d = r.step(&need(k, if i % 2 == 0 { 5 } else { 3 }));
+        r.complete(&d);
+        inside += u32::from(!d.draw.under.is_empty());
+    }
+    assert!(inside > 100, "the measure sees the fades: {inside}");
+}
+
+#[test]
+fn by_default_a_tile_is_in_one_fade_at_a_time() {
+    let mut r = Rig::interactive();
+    let k = t(5, 3, 3);
+    r.settle(&need(k, 1), 60);
+    let rest = FadeStart::DEFAULT.rest.unwrap();
+    let d = land_after(&mut r, &need(k, 3), Micros(2 * rest.0), |d| {
+        worn(d, k) == Some(dr(k, 3))
+    });
+    assert_eq!(under(&d, k), [dr(k, 1)]);
+    let since = d.draw.under[0].since;
+    // A sharper one still lands inside that fade: it takes its place.
+    let d = until(&mut r, &need(k, 4), |d| worn(d, k) == Some(dr(k, 4)));
+    assert_eq!(under(&d, k), [dr(k, 1)], "{RED}: a second fade on the tile");
+    assert_eq!((d.stats.fades_started, d.stats.fades_joined), (0, 1));
+    assert_eq!(d.draw.under[0].since, since, "the same ramp");
+    assert_ne!(
+        protection(&r, dr(k, 3)),
+        Some(Protection::Fading),
+        "the picture it replaced is let go"
+    );
+}
+
+#[test]
+fn by_default_a_zoom_hands_a_picture_over_only_at_rest() {
+    let p = t(5, 3, 3);
+    let kids = children(p);
+    let n = drawn_draped(&kids, 4);
+    // The children land as the need moves: their own pictures at once.
+    let mut r = Rig::interactive();
+    r.settle(&need(p, 3), 60);
+    let d = until(&mut r, &n, |d| !d.draw.draws(p));
+    assert!(
+        kids.iter().all(|k| over(&d, *k).is_empty()),
+        "{RED}: a coarser picture over a tile under a moving camera"
+    );
+    assert_eq!(d.stats.fades_inherited, 0);
+    assert!(d.stats.fades_spared > 0);
+    // They land on a camera at rest: over each, its parent's picture.
+    let mut r = Rig::interactive();
+    r.settle(&need(p, 3), 60);
+    let rest = FadeStart::DEFAULT.rest.unwrap();
+    let d = land_after(&mut r, &n, Micros(2 * rest.0), |d| !d.draw.draws(p));
+    let handed = kids
+        .iter()
+        .filter(|k| over(&d, **k).iter().any(|(o, _)| *o == dr(p, 3)))
+        .count();
+    assert!(handed > 0, "{RED}: no picture handed over at rest");
+    assert_eq!(d.stats.fades_inherited as usize, handed);
+}
+
+/// Steps `k` from level 1 to level 4 under needs `at(i)`, nothing landing
+/// for twice the default rest, then everything: the decisions of the step
+/// where `k` wears level 4.
+fn land_under(r: &mut Rig, k: TileId, at: impl Fn(usize) -> NeedSet) -> Decisions {
+    r.settle(&need(k, 1), 60);
+    let rest = FadeStart::DEFAULT.rest.unwrap();
+    let end = r.now.plus(Micros(2 * rest.0));
+    let mut i = 0;
+    let mut d = r.step(&at(i));
+    while r.now < end {
+        i += 1;
+        d = r.step(&at(i));
+    }
+    r.load_where(|_| true);
+    for _ in 0..120 {
+        if worn(&d, k) == Some(dr(k, 4)) {
+            return d;
+        }
+        r.complete(&d);
+        i += 1;
+        d = r.step(&at(i));
+    }
+    panic!("the tile never wore level 4");
+}
+
+#[test]
+fn by_default_a_need_that_changes_without_the_camera_is_a_camera_at_rest() {
+    // Another tile enters and leaves the need at every step, as when the
+    // traversal refines over what arrives: the tile on screen is seen
+    // from where it was.
+    let mut r = Rig::interactive();
+    let (k, j) = (t(5, 3, 3), t(5, 9, 9));
+    let d = land_under(&mut r, k, |i| {
+        let mut n = need(k, 4);
+        if i % 2 == 0 {
+            n.drawn.push((j, draped(j, 2)));
+        }
+        n
+    });
+    assert_eq!(under(&d, k), [dr(k, 1)], "{RED}: a landing at rest pops");
+    assert_eq!(d.stats.fades_started, 1);
+}
+
+#[test]
+fn by_default_a_tile_seen_from_elsewhere_is_a_camera_that_moves() {
+    // The same level asked all along, the tile a metre further at every
+    // step: the camera moves.
+    let mut r = Rig::interactive();
+    let k = t(5, 3, 3);
+    let d = land_under(&mut r, k, |i| {
+        let mut n = need(k, 4);
+        n.drawn[0].1.distance += i as f32;
+        n
+    });
+    assert!(
+        under(&d, k).is_empty(),
+        "{RED}: a fade under a moving camera"
+    );
+    assert_eq!((d.stats.fades_started, d.stats.fades_spared), (0, 1));
 }

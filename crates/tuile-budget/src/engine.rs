@@ -1115,7 +1115,14 @@ impl Budget {
         // 3b. The crossfade: the drapes the draw set stopped wearing stay
         // under the ones it wears, kept, while those fade in — before the
         // marks, so the eviction never takes what a stack holds.
-        self.fade_step(now, &eff, (tiles, &landed), &mut st);
+        // The camera at rest: since when no tile on screen is seen from
+        // elsewhere.
+        let view_moved = need.view_moved();
+        if view_moved {
+            self.view_moved = now;
+        }
+        let rested = (!view_moved).then(|| now.since(self.view_moved));
+        self.fade_step((now, rested), &eff, (tiles, &landed), &mut st);
 
         // 4. Mark: needed now, or unneeded since when; the swap and chain
         // sets; the eviction order's newest group.
@@ -1348,7 +1355,7 @@ impl Budget {
     /// (its pool's share, as the view sets it) — and their statistics.
     fn fade_step(
         &mut self,
-        now: Micros,
+        (now, rested): (Micros, Option<Micros>),
         eff: &Eff,
         (needs, landed): (&SortedMap<TileId, TileNeed>, &[ResourceId]),
         st: &mut BudgetStats,
@@ -1360,6 +1367,8 @@ impl Budget {
             now,
             hold: self.cfg.imagery_fade.plus(self.cfg.imagery_fade_lag),
             driver: self.cfg.imagery_fade_driver,
+            start: self.cfg.imagery_fade_start,
+            rested,
         };
         let down = &self.down;
         let arena = &self.arena;
@@ -1407,6 +1416,8 @@ impl Budget {
         st.meshes_swapped = done.swapped;
         st.fades_inherited = done.inherited;
         st.fades_landed = done.landed;
+        st.fades_spared = done.spared;
+        st.fades_joined = done.joined;
         st.fades_ramping = sat_u32(self.fades.ramping());
         st.fading = sat_u32(self.fades.fading());
         let a = &self.arena;
