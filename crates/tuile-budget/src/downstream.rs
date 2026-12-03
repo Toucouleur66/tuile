@@ -3643,7 +3643,9 @@ impl Budget {
                 );
                 assert_eq!(
                     self.imagery_short.get(&(*t, layer)).copied(),
-                    (full > level).then_some(full - level),
+                    // Saturating, as the step counts it: a stand-in taken
+                    // under a relaxation may sit a level over the need.
+                    Some(full.saturating_sub(level)).filter(|gap| *gap > 0),
                     "the need {t:?}'s layer {layer:?} is short of is the one a reading gives"
                 );
             }
