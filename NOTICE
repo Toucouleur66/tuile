@@ -31,6 +31,37 @@ given in its ReadMe; the ReadMe of V/50 states no copyright. The catalogue is
 a work of NASA's National Space Science Data Center (Astronomical Data
 Center). Its authors and the CDS are acknowledged here as the CDS asks.
 
+The Moon's surface table (crates/tuile-atmosphere/src/moon.surface) is
+reduced by scripts/moon-surface.py, which names every input by its product
+id and SHA-256, from two products of NASA's Lunar Reconnaissance Orbiter,
+archived in NASA's Planetary Data System:
+
+  LROC WAC Hapke-normalised mosaic, 566 nm band, the eight tiles
+  WAC_HAPKE_566NM_E350{N,S}{0450,1350,2250,3150}.IMG (product v1.2),
+  data set LRO-L-LROC-5-RDR-V1.0, volume LROLRC_2001, DATA/MDR/WAC_HAPKE.
+  Credit: NASA/GSFC/Arizona State University.
+  Sato, H., Robinson, M.S., Hapke, B., Denevi, B.W., Boyd, A.K. (2014),
+  Resolved Hapke parameter maps of the Moon, JGR Planets 119, 1775-1805,
+  doi:10.1002/2013JE004580; Sato, H. et al. (2017), Lunar mare TiO2
+  abundances estimated from UV/Vis reflectance, Icarus 296, 216-238,
+  doi:10.1016/j.icarus.2017.06.013.
+  Source: https://pds.mcp.nasa.gov/data/store/img/lunar_reconnaissance_orbiter/pds4/lroc/lro-l-lroc-5-rdr/LROLRC_2001/DATA/MDR/WAC_HAPKE/
+  Fetched 2026-12-03.
+
+  LOLA gridded data records LDEM_4 (shape, 4 px/deg, ldem_4.img) and
+  LDAM_4 (albedo at 1064 nm, 4 px/deg, ldam_4.jp2), with their labels,
+  data set LRO-L-LOLA-4-GDR-V1.0. Credit: NASA/GSFC, the LOLA science
+  team (D.E. Smith, principal investigator). The albedo: Lemelin, M., Lucey,
+  P.G., Neumann, G.A. et al. (2016), Improved calibration of reflectance
+  data from the LRO Lunar Orbiter Laser Altimeter (LOLA) and implications
+  for space weathering, Icarus 273, 315-328.
+  Source: https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/
+  Fetched 2026-12-03.
+
+These are works of NASA and its instrument teams, distributed by the PDS
+without copyright restriction; the credit lines above are the ones the
+teams ask for.
+
 Bundled font
 ------------
 

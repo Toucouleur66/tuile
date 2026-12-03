@@ -520,6 +520,7 @@ fn a_disc_leaving_the_frame_takes_its_glare_with_it(disc: Disc, scale: f32) {
                 phase_angle: 0.0,
                 angular_radius: MOON_RADIUS_RAD as f32,
                 moon_rgb: [0.0; 3],
+                ecef_to_moon: None,
             });
             film.set_light(light);
         }

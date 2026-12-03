@@ -182,23 +182,72 @@ fn akimov(alpha: f32, x1: f32, x2: f32, mu: f32) -> f32 {
     return cos(0.5 * alpha) * ratio * latitude;
 }
 
+// The Moon's ground at a point of its surface: its albedo over the near
+// side's mean, and its normal, the relief's slopes tilting it.
+struct MoonGround {
+    ratio: f32,
+    normal: vec3f,
+}
+
+// The Moon's surface (`moon_surface.rs`, whose `law_at` is this function's
+// twin) at the point whose normal is `n` (the Earth's frame, before the
+// relief), read at the table's mip level `level`: the albedo, and the
+// heights a texel of that level either side, whose differences are the
+// slopes. The table's `r` is the albedo, its `g` the height in units of the
+// Moon's radius; its columns run from 180° west, a meridian no eye on the
+// Earth sees. A uniform, smooth Moon when the frame says none is laid on.
+fn moon_ground(n: vec3f, level: f32) -> MoonGround {
+    var g: MoonGround;
+    g.ratio = 1.0;
+    g.normal = n;
+    let rows = atmosphere.moon_body;
+    if (rows[0].w <= 0.0) { return g; }
+    let q = normalize(vec3f(dot(rows[0].xyz, n), dot(rows[1].xyz, n), dot(rows[2].xyz, n)));
+    let lat = asin(clamp(q.z, -1.0, 1.0));
+    let lon = atan2(q.y, q.x);
+    // A texel of the level, radians of the Moon's arc.
+    let d = ATMOSPHERE_PI / f32(textureDimensions(moon_surface).y) * exp2(level);
+    let here = moon_surface_at(lat, lon, level);
+    let east_slope = (moon_surface_at(lat, lon + d, level).g - moon_surface_at(lat, lon - d, level).g)
+        / (2.0 * d * max(cos(lat), d));
+    let north_slope = (moon_surface_at(lat + d, lon, level).g - moon_surface_at(lat - d, lon, level).g)
+        / (2.0 * d);
+    let east = vec3f(-sin(lon), cos(lon), 0.0);
+    let north = vec3f(-sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat));
+    let tilted = normalize(q - east * east_slope - north * north_slope);
+    g.normal = rows[0].xyz * tilted.x + rows[1].xyz * tilted.y + rows[2].xyz * tilted.z;
+    g.ratio = here.r * rows[1].w;
+    return g;
+}
+
+// The Moon's table at latitude `lat`, east longitude `lon` (radians).
+fn moon_surface_at(lat: f32, lon: f32, level: f32) -> vec4f {
+    let uv = vec2f((lon + ATMOSPHERE_PI) / (2.0 * ATMOSPHERE_PI), (0.5 * ATMOSPHERE_PI - lat) / ATMOSPHERE_PI);
+    return textureSampleLevel(moon_surface, lut_sampler, uv, level);
+}
+
 // The body's law at the point `p` of its disc (a unit vector's share of
 // the disc's radius, from its centre, `mu` the cosine of its surface's
 // slope to the eye there), divided by its mean over the disc, so that the
 // disc carries its light: an emitter's limb darkening; a reflector's
-// Akimov law in its phase and its night side's earthshine. And the law's
-// sum over the disc, per unit of its light: 1, and for a reflector with
-// its earthshine a little more.
-fn disc_law(b: Body, p: vec3f, mu: f32) -> vec2f {
+// Akimov law in its phase at its ground's own facing, times the ground's
+// albedo, and its night side's earthshine, the albedo's too — the Moon's
+// ground read at `level` of its table. And the law's sum over the disc, per
+// unit of its light: 1, and for a reflector with its earthshine a little
+// more.
+fn disc_law(b: Body, p: vec3f, mu: f32, level: f32) -> vec2f {
     if (!b.reflector) {
         let u = atmosphere.sun_disc.z;
         return vec2f((1.0 - u * (1.0 - mu)) / atmosphere.sun_disc.w, 1.0);
     }
-    let x1 = dot(p, b.axis);
-    let x2 = dot(p, cross(b.towards, b.axis));
-    let lit = akimov(atmosphere.moon_shade.w, x1, x2, mu) / atmosphere.moon_shade.x;
+    let ground = moon_ground(p - b.towards * mu, level);
+    let n = ground.normal;
+    let x1 = dot(n, b.axis);
+    let x2 = dot(n, cross(b.towards, b.axis));
+    let lit = ground.ratio * akimov(atmosphere.moon_shade.w, x1, x2, -dot(n, b.towards))
+        / atmosphere.moon_shade.x;
     let earth = atmosphere.moon_shade.y;
-    return vec2f(lit + earth, 1.0 + earth);
+    return vec2f(lit + earth * ground.ratio, 1.0 + earth);
 }
 
 // How far, in its own standard deviations, the image of a disc too small
@@ -254,7 +303,12 @@ fn disc_seen(n: vec3f, pixel: f32, b: Body) -> DiscSeen {
     let x = clamp(min(apart, 2.0 * b.rho - apart) / b.rho, 0.0, 1.0);
     let p = off / max(apart, 1e-30) * x;
     let mu = sqrt(max(1.0 - x * x, 0.0));
-    let law = disc_law(b, p, mu);
+    // The Moon's table read at the level whose texel is the pixel's
+    // footprint on its ground at the disc's centre: no finer, which would
+    // alias, and no coarser.
+    let texels = pixel / b.rho * f32(textureDimensions(moon_surface).y) / ATMOSPHERE_PI;
+    let level = round(clamp(log2(max(texels, 1e-6)), 0.0, atmosphere.moon_body[2].w));
+    let law = disc_law(b, p, mu, level);
     let through = transmittance(atmosphere.sun.w, dot(atmosphere.up.xyz, n));
     let cover = clamp((b.rho - apart) / pixel + 0.5, 0.0, 1.0);
     // ∫ cover = π ρ² + π p²/12 for a disc wider than half a pixel.

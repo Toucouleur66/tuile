@@ -23,10 +23,11 @@
 use std::f64::consts::PI;
 use std::path::PathBuf;
 
-use glam::DVec3;
+use glam::{DMat3, DVec3};
 use tuile_atmosphere::gpu::{layout, AtmosphereGpu, AtmosphereUniform, SkyViewPass};
 use tuile_atmosphere::hillaire::{metering, Moment};
 use tuile_atmosphere::moon_light::MoonDisc;
+use tuile_atmosphere::moon_surface::{moon_surface, MoonSurface};
 use tuile_atmosphere::{
     AtmosphereFrame, AtmosphereParams, LutAtmosphere, Moon, Moonlight, SkyLook, Sun,
 };
@@ -137,6 +138,8 @@ struct Sky {
     to_moon: DVec3,
     /// The Moon's disc as the uniform carries it.
     disc: MoonDisc,
+    /// The turn into the Moon's frame, when its surface is laid on.
+    frame: Option<DMat3>,
 }
 
 fn sky(moment: Moment) -> Sky {
@@ -161,6 +164,7 @@ fn sky(moment: Moment) -> Sky {
     let model = LutAtmosphere::of(AtmosphereParams::default());
     let look = SkyLook::default();
     let to_moon = moment.moon.expect("a Moon").to_moon_ecef;
+    let frame = moment.moon.and_then(|m| m.ecef_to_moon);
     let light = model.light(&model, at, moment, &metered, look.calibration);
     let uniform = AtmosphereUniform::new(
         &AtmosphereParams::default(),
@@ -184,15 +188,20 @@ fn sky(moment: Moment) -> Sky {
         uniform,
         to_moon,
         disc,
+        frame,
     }
 }
 
-/// The real dusk.
+/// The real dusk, the Moon uniform and smooth: what its phase's law alone
+/// draws (its surface's tests lay the surface on).
 fn dusk() -> (Sky, tuile_atmosphere::MoonSeen) {
     let seen = Moon::seen_from(DUSK, pyla()).expect("the Moon");
     let sky = sky(Moment {
         to_sun_ecef: Sun::at_unix_seconds(DUSK).direction_ecef,
-        moon: Some(Moonlight::of(&seen)),
+        moon: Some(Moonlight {
+            ecef_to_moon: None,
+            ..Moonlight::of(&seen)
+        }),
         compensation_ev: 0.0,
     });
     (sky, seen)
@@ -200,8 +209,14 @@ fn dusk() -> (Sky, tuile_atmosphere::MoonSeen) {
 
 /// The dusk's Moon where it is, in another phase: the sun put `π − alpha`
 /// from it, straight under it across the sky — the crescent's light then
-/// on its lower limb.
+/// on its lower limb. Uniform and smooth.
 fn phase(alpha: f64) -> Sky {
+    phase_of(alpha, false)
+}
+
+/// [`phase`], with the Moon's surface laid on as it faced Pyla at the dusk
+/// when `surface` says so.
+fn phase_of(alpha: f64, surface: bool) -> Sky {
     let seen = Moon::seen_from(DUSK, pyla()).expect("the Moon");
     let m = seen.direction_ecef;
     let up = enu_frame(pyla()).z_axis;
@@ -211,6 +226,7 @@ fn phase(alpha: f64) -> Sky {
         to_sun_ecef: m * psi.cos() + down * psi.sin(),
         moon: Some(Moonlight {
             phase_angle: alpha as f32,
+            ecef_to_moon: surface.then_some(seen.ecef_to_moon),
             ..Moonlight::of(&seen)
         }),
         compensation_ev: 0.0,
@@ -274,10 +290,17 @@ fn luma(c: [f32; 3]) -> f64 {
 }
 
 fn draw(gpu: &mut Gpu, sky: &Sky, view: &View) -> Vec<Seen> {
+    draw_for(gpu, sky, view, view.pixel)
+}
+
+/// [`draw`], each line of sight drawn as if its pixel were `drawn` radians
+/// wide: what the shader spreads a disc's edge over and reads the Moon's
+/// table at the level of.
+fn draw_for(gpu: &mut Gpu, sky: &Sky, view: &View, drawn: f64) -> Vec<Seen> {
     let lines: Vec<[f32; 4]> = (0..view.size * view.size)
         .map(|k| {
             let d = view.line(k % view.size, k / view.size).as_vec3();
-            [d.x, d.y, d.z, view.pixel as f32]
+            [d.x, d.y, d.z, drawn as f32]
         })
         .collect();
     lines
@@ -932,4 +955,272 @@ fn the_dusk_in_candela() {
             d[0], d[1], d[2]
         );
     }
+}
+
+/// What the surface's law (`MoonSurface::law_at`, the CPU twin of
+/// `moon_ground`) says the disc sends along the line of sight to the point
+/// of the Moon whose unit is `q` in its own frame, before the air, in the
+/// model's units; with that line, Akimov's law there and the albedo's
+/// ratio. `None` where the point is turned from the eye.
+struct Expected {
+    line: DVec3,
+    radiance: f64,
+    akimov: f64,
+    ratio: f64,
+    /// The sine of the point's angle from the smooth sphere's terminator.
+    from_terminator: f64,
+}
+
+fn expected(sky: &Sky, q: DVec3, pixel: f64) -> Option<Expected> {
+    let u = &sky.uniform;
+    let body = sky.frame.expect("a Moon with its surface");
+    let to_moon = sky.to_moon;
+    let n = body.transpose() * q;
+    if n.dot(-to_moon) < 0.3 {
+        return None;
+    }
+    let sunward = DVec3::new(
+        f64::from(u.moon_disc[0]),
+        f64::from(u.moon_disc[1]),
+        f64::from(u.moon_disc[2]),
+    );
+    let rho = rho(sky) * f64::from(u.discs[1]);
+    let line = (to_moon + (n - to_moon * n.dot(to_moon)) * rho).normalize();
+    let (lit, ratio) = moon_surface().law_at(
+        n,
+        f64::from(u.moon_shade[3]),
+        sunward,
+        -to_moon,
+        body,
+        MoonSurface::embedded_near_side_mean(),
+    );
+    let alpha = f64::from(u.moon_shade[3]);
+    let to_sun = -to_moon * alpha.cos() + sunward * alpha.sin();
+    let law = lit / f64::from(u.moon_shade[0]) + f64::from(u.moon_shade[1]) * ratio;
+    let radiance = f64::from(u.moon[3]) * law
+        / f64::from(u.moon_shade[2])
+        / (1.0 + pixel * pixel / (12.0 * rho * rho));
+    Some(Expected {
+        line,
+        radiance,
+        akimov: lit / ratio,
+        ratio,
+        from_terminator: n.dot(to_sun),
+    })
+}
+
+/// The Moon's surface laid on its disc — the maria dark, the highlands and
+/// the rays bright, by the table's albedo; every point at its own facing,
+/// tilted by the relief — in sunlight at a quarter and at full, and on the
+/// night side of a crescent under the earthshine: the shader draws what
+/// the table and the law say, point by point, within 3 %, and the maria
+/// show as the albedo has them, by day and by earthshine. Each line of
+/// sight is drawn for a pixel a two-thousandth of the disc's radius, so
+/// that the shader reads the table's finest level, as the CPU does.
+///
+/// Points within 5° of the smooth terminator are left out, and sunlit
+/// points where the law is under a quarter of its brightest: there it
+/// falls to nought so steeply, and the relief lights or darkens ground
+/// either side of the terminator, that a texel's filtering is all the
+/// difference. The
+/// terminator is held by two other tests: `the_relief_makes_the_terminator_ragged`
+/// counts the pixels the relief lights past it against the CPU twin's
+/// count, and `the_surface_moves_the_light_about_and_keeps_it` sums the
+/// light of a quarter and a crescent at 90° and 160°, terminator and all.
+#[test]
+fn the_disc_is_the_surface_tables_in_sunlight_and_in_earthshine() {
+    let Some(mut gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    for alpha_deg in [90.0f64, 150.0, 4.0] {
+        let sky = phase_of(alpha_deg.to_radians(), true);
+        let pixel = rho(&sky) / 2000.0;
+        let mut points = Vec::new();
+        for lat in (-60..=60).step_by(5) {
+            for lon in (-85..=85).step_by(5) {
+                let (lat, lon) = (f64::from(lat).to_radians(), f64::from(lon).to_radians());
+                let q = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+                // Not within 5° of the smooth terminator, where the relief
+                // lights or darkens ground either side of it.
+                let clear = |e: &Expected| e.from_terminator.abs() > 5f64.to_radians().sin();
+                if let Some(e) = expected(&sky, q, pixel).filter(clear) {
+                    points.push(e);
+                }
+            }
+        }
+        // Sunlit, only where the law is a quarter of its brightest at the
+        // phase or more: below, at the crescent's inner edge and on slopes
+        // turned from the sun, it falls to nought as sin(k u)/sin u (k =
+        // π/(π − α), six at 150°), so steeply that the half floats the GPU
+        // holds the heights in — a normal a few ten-thousandths of a
+        // radian off — move it by percents.
+        let peak = points.iter().map(|e| e.akimov).fold(0.0, f64::max);
+        points.retain(|e| e.akimov == 0.0 || e.akimov >= 0.25 * peak);
+        let lines: Vec<[f32; 4]> = points
+            .iter()
+            .map(|e| {
+                let d = e.line.as_vec3();
+                [d.x, d.y, d.z, pixel as f32]
+            })
+            .collect();
+        let drawn = probe(&mut gpu, &sky, &lines);
+        let (mut worst, mut lit, mut night) = (0.0f64, Vec::new(), Vec::new());
+        for (e, s) in points.iter().zip(&drawn) {
+            let got = f64::from(s.moon[1]);
+            worst = worst.max((got / e.radiance - 1.0).abs());
+            if e.akimov == 0.0 {
+                night.push((got, e.ratio));
+            } else if e.akimov > 0.5 {
+                lit.push((got / e.akimov, e.ratio));
+            }
+        }
+        // The darkest and brightest ground the shader drew, against the
+        // albedo's: a point's radiance over its law, by day; its radiance
+        // by earthshine.
+        let span = |v: &[(f64, f64)]| {
+            let lo = v
+                .iter()
+                .copied()
+                .fold((f64::MAX, 0.0), |a, b| if b.0 < a.0 { b } else { a });
+            let hi = v
+                .iter()
+                .copied()
+                .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a });
+            (hi.0 / lo.0, hi.1 / lo.1)
+        };
+        println!(
+            "{alpha_deg}°: {} points, worst {:.2} %; lit {} (drawn, albedo span {:?}); night {} ({:?})",
+            points.len(),
+            100.0 * worst,
+            lit.len(),
+            (lit.len() > 1).then(|| span(&lit)),
+            night.len(),
+            (night.len() > 1).then(|| span(&night)),
+        );
+        assert!(
+            worst < 0.03,
+            "{alpha_deg}°: a point {worst} off the table's law"
+        );
+        for (kind, v) in [("sunlit", &lit), ("night", &night)] {
+            if v.len() > 20 {
+                let (drawn, albedo) = span(v);
+                assert!(
+                    drawn > 1.8 && (drawn / albedo - 1.0).abs() < 0.07,
+                    "{alpha_deg}°, {kind}: the ground spans {drawn}, its albedo {albedo}"
+                );
+            }
+        }
+    }
+}
+
+/// The surface moves the light about the disc and adds none: a crescent,
+/// a quarter and a full Moon carry the light of the Moon's law, as the
+/// smooth, uniform disc does.
+#[test]
+fn the_surface_moves_the_light_about_and_keeps_it() {
+    let Some(mut gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    for alpha_deg in [160.0f64, 90.0, 4.0] {
+        let sky = phase_of(alpha_deg.to_radians(), true);
+        let pixel = long_lens();
+        let rho_px = rho(&sky) / pixel;
+        let view = View::about(sky.to_moon, pixel, (2.0 * rho_px) as usize + 24);
+        let m = measure(&sky, &view, &draw(&mut gpu, &sky, &view));
+        println!(
+            "{alpha_deg}°: the disc carries {:.4} of its light",
+            m.light / moon_light(&sky)
+        );
+        assert!(
+            (m.light / moon_light(&sky) - 1.0).abs() < 0.01,
+            "{alpha_deg}°: the disc carries {} of its light",
+            m.light / moon_light(&sky)
+        );
+    }
+}
+
+/// At a quarter the relief lights ground the smooth Moon has dark: slopes
+/// towards the sun past the terminator — crater walls and basin rims —
+/// catch light the sphere's law gives none there. The albedo alone cannot:
+/// on the night side it scales the earthshine by under 2.5, and a pixel is
+/// counted lit past the terminator at four times the smooth earthshine.
+///
+/// The Moon of the dusk at 90°, ρ 104 px through the long lens, every line
+/// drawn for a fine pixel so that the shader reads the table's finest
+/// level. The count is the CPU twin's (`MoonSurface::law_at`, the same
+/// table, the same criterion, at each pixel's centre) within a quarter of
+/// it and two pixels: pixels on the criterion's edge flip with the half
+/// floats the GPU holds the heights in and its filter's weights. Without
+/// the relief the shader lights none.
+#[test]
+fn the_relief_makes_the_terminator_ragged() {
+    let Some(mut gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    let alpha = 90f64.to_radians();
+    let (smooth, rough) = (phase_of(alpha, false), phase_of(alpha, true));
+    let pixel = long_lens();
+    let rho = rho(&rough) * f64::from(rough.uniform.discs[1]);
+    let rho_px = rho / pixel;
+    let view = View::about(smooth.to_moon, pixel, (2.0 * rho_px) as usize + 24);
+    let fine = rho / 2000.0;
+    let flat = draw_for(&mut gpu, &smooth, &view, fine);
+    let relief = draw_for(&mut gpu, &rough, &view, fine);
+    let (a, b) = sunward(&smooth, &view);
+    let h = view.size as f64 / 2.0;
+    // The smooth night side's earthshine, half a radius from the centre.
+    let (nx, ny) = (h - 0.5 * rho_px * a, h + 0.5 * rho_px * b);
+    let night = luma(flat[ny as usize * view.size + nx as usize].moon);
+    // The CPU twin: the law at each pixel's point of the surface.
+    let u = &rough.uniform;
+    let body = rough.frame.expect("the surface");
+    let to_moon = rough.to_moon;
+    let sunward_ecef = DVec3::new(
+        f64::from(u.moon_disc[0]),
+        f64::from(u.moon_disc[1]),
+        f64::from(u.moon_disc[2]),
+    );
+    let (mean, earth) = (f64::from(u.moon_shade[0]), f64::from(u.moon_shade[1]));
+    let near = MoonSurface::embedded_near_side_mean();
+    let (mut drawn, mut twin) = (0usize, 0usize);
+    for (k, (f, r)) in flat.iter().zip(&relief).enumerate() {
+        let (i, j) = (k % view.size, k / view.size);
+        let (x, y) = (i as f64 + 0.5 - h, h - j as f64 - 0.5);
+        // On the night side, two pixels or more past the terminator, inside
+        // the disc.
+        let past = -(x * a + y * b);
+        if x.hypot(y) >= rho_px - 2.0 || past <= 2.0 {
+            continue;
+        }
+        if luma(f.moon) <= 1.01 * night && luma(r.moon) > 4.0 * night {
+            drawn += 1;
+        }
+        let line = view.line(i, j);
+        let p = (line - to_moon * line.dot(to_moon)) / rho;
+        let n = p - to_moon * (1.0 - p.length_squared()).max(0.0).sqrt();
+        let (lit, ratio) = moon_surface().law_at(
+            n,
+            f64::from(u.moon_shade[3]),
+            sunward_ecef,
+            -to_moon,
+            body,
+            near,
+        );
+        if lit / mean + earth * ratio > 4.0 * earth {
+            twin += 1;
+        }
+    }
+    println!("{drawn} px lit past the smooth terminator, the CPU twin {twin}; ρ {rho_px:.1} px");
+    assert!(
+        twin >= 5,
+        "the table's relief lights {twin} px past the terminator"
+    );
+    let tolerance = (twin as f64 / 4.0).max(2.0);
+    assert!(
+        (drawn as f64 - twin as f64).abs() <= tolerance,
+        "{drawn} px lit past the terminator, the CPU twin {twin}"
+    );
 }

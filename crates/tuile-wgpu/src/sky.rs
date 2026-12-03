@@ -97,6 +97,10 @@ impl Bodies {
                         / tuile_atmosphere::moon::MOON_MEAN_DISTANCE)
                         .asin() as f32,
                     moon_rgb: [0.0; 3],
+                    ecef_to_moon: Some(tuile_atmosphere::moon::facing(
+                        m,
+                        tuile_atmosphere::stars::J2000_UNIX,
+                    )),
                 }
             }),
             stars: tuile_atmosphere::stars::j2000_to_ecef(tuile_atmosphere::stars::J2000_UNIX),

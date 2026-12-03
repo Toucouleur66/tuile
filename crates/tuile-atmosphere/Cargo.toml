@@ -24,9 +24,12 @@ astro.workspace = true
 # renderer that draws this air — the film's and the viewer's — so that they
 # hold one implementation and not two. Optional: the physics needs no GPU.
 wgpu = { workspace = true, optional = true }
+# The Moon's surface uploaded in half floats, a filterable format on every
+# device: the GPU side only.
+half = { workspace = true, optional = true }
 
 [features]
-wgpu = ["dep:wgpu"]
+wgpu = ["dep:wgpu", "dep:half"]
 
 [dev-dependencies]
 pollster.workspace = true

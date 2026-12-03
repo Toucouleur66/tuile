@@ -64,10 +64,32 @@ struct Lens {
     crop: u32,
 }
 
-/// The film's picture through `lens`, sRGB, row by row.
+/// The film's picture through `lens`, sRGB, row by row: the dusk's.
 fn shoot(lens: &Lens, glare: f32) -> Option<Vec<[u8; 4]>> {
+    shoot_at(lens, glare, DUSK, eye())
+}
+
+/// The film's picture through `lens` at the instant `utc` from `at`.
+fn shoot_at(lens: &Lens, glare: f32, utc: f64, at: Geodetic) -> Option<Vec<[u8; 4]>> {
+    shoot_exposed(lens, glare, utc, at, 0.0).map(|(picture, _)| picture)
+}
+
+/// [`shoot_at`] with the look's exposure `stops` over the default look's,
+/// the frame's meter working as ever; and how many stops more would put
+/// the Moon's sunlit side at middle grey in that frame: its mean radiance
+/// there — the Moon's light over its disc's solid angle and its lit share,
+/// through the air along its line of sight — pre-exposed and balanced as
+/// the frame draws it, against 0.18.
+fn shoot_exposed(
+    lens: &Lens,
+    glare: f32,
+    utc: f64,
+    at: Geodetic,
+    stops: f32,
+) -> Option<(Vec<[u8; 4]>, f64)> {
     let (device, queue) = device()?;
-    let look = look(glare);
+    let mut look = look(glare);
+    look.exposure_ev += stops;
     let mut film = FilmGpu::new(
         device,
         queue,
@@ -79,10 +101,10 @@ fn shoot(lens: &Lens, glare: f32) -> Option<Vec<[u8; 4]>> {
         },
     );
     let mut light = FrameLight::of(&look);
-    light.illumination.to_sun_ecef = Sun::at_unix_seconds(DUSK).direction_ecef;
-    film.set_light(light.with_instant(DUSK));
-    let position = geodetic_to_ecef(eye());
-    let zenith = enu_frame(eye()).z_axis;
+    light.illumination.to_sun_ecef = Sun::at_unix_seconds(utc).direction_ecef;
+    film.set_light(light.with_instant(utc));
+    let position = geodetic_to_ecef(at);
+    let zenith = enu_frame(at).z_axis;
     let up = (zenith - lens.direction * lens.direction.dot(zenith)).normalize();
     let view = BakedView {
         position: position.to_array(),
@@ -94,7 +116,28 @@ fn shoot(lens: &Lens, glare: f32) -> Option<Vec<[u8; 4]>> {
     let camera = FrameCamera::of(&view, lens.width as f32 / lens.height as f32);
     let encoder = film.render(&camera, &[]).expect("render");
     film.queue().submit([encoder.finish()]);
-    Some(read_rgba(&film))
+    let picture = read_rgba(&film);
+    let to_moon_stops = film.sky_seen().map_or(0.0, |(u, model)| {
+        let moon = Moon::seen_from(utc, at).expect("the Moon");
+        let up = DVec3::new(f64::from(u.up[0]), f64::from(u.up[1]), f64::from(u.up[2]));
+        let through = model.transmittance(
+            tuile_atmosphere::hillaire::LUT_RADIUS + f64::from(u.sun[3]),
+            up.dot(moon.direction_ecef),
+        );
+        let g = u.grade;
+        let lit = f64::from(u.moon[3]) / f64::from(u.moon_shade[2]) / moon.illuminated_fraction;
+        let shown = (0..3)
+            .map(|c| {
+                [0.2126, 0.7152, 0.0722][c]
+                    * lit
+                    * through[c]
+                    * f64::from(u.illuminance[c])
+                    * f64::from(g[c])
+            })
+            .sum::<f64>();
+        (0.18 / shown).log2()
+    });
+    Some((picture, to_moon_stops))
 }
 
 fn read_rgba(film: &FilmGpu) -> Vec<[u8; 4]> {
@@ -136,7 +179,12 @@ fn read_rgba(film: &FilmGpu) -> Vec<[u8; 4]> {
 
 /// Where `d` falls on `lens`'s picture, in pixels from its top left.
 fn pixel_of(lens: &Lens, d: DVec3) -> (f64, f64) {
-    let zenith = enu_frame(eye()).z_axis;
+    pixel_from(lens, d, eye())
+}
+
+/// [`pixel_of`] for a picture taken from `at`.
+fn pixel_from(lens: &Lens, d: DVec3, at: Geodetic) -> (f64, f64) {
+    let zenith = enu_frame(at).z_axis;
     let f = lens.direction;
     let up = (zenith - f * f.dot(zenith)).normalize();
     let right = f.cross(up);
@@ -280,5 +328,102 @@ fn the_dusk_moon_through_the_film() {
         );
         save(lens, &with, centre, "glare");
         save(lens, &without, centre, "no-glare");
+    }
+}
+
+/// The dune over the Cap Ferret spit, where the young Moon of 16 June 2026
+/// set over the sea.
+fn dune() -> Geodetic {
+    Geodetic {
+        lon: (-1.2070f64).to_radians(),
+        lat: 44.5975f64.to_radians(),
+        height: 143.0,
+    }
+}
+
+/// The Moon with its surface laid on (`tuile_atmosphere::moon_surface`),
+/// through the film: the young Moon of 16 June 2026 setting over the spit
+/// at 21:23, 21:35 and 21:39 UTC through the 5.9° lens it was measured
+/// with (heading 307°, pitch −0.6°, 2160 rows; at 21:23 raised to +1°, the
+/// Moon some 2.5° up then and whole in the frame) — whether the maria show
+/// under the earthshine — and close views, the Moon centred in a 2° field
+/// on 2160 rows: a first quarter (22 June 2026, 21:00 UTC) and a full Moon
+/// (30 June 2026, 00:00 UTC) from the same dune. The lens's glare as the
+/// film draws it. Each as the film's meter exposes it — what a film gets
+/// today, the sky's exposure, the sunlit Moon clipped white — and the two
+/// close views again with the look's exposure raised (lowered) by the
+/// stops that put the sunlit Moon at middle grey, printed. Prints each
+/// Moon's phase, height and size. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "pictures only: five frames at 4K"]
+fn the_moons_surface_through_the_film() {
+    let at = dune();
+    let enu = enu_frame(at);
+    let heading = 307f64.to_radians();
+    let toward = |pitch_deg: f64| {
+        let pitch = pitch_deg.to_radians();
+        enu.x_axis * heading.sin() * pitch.cos()
+            + enu.y_axis * heading.cos() * pitch.cos()
+            + enu.z_axis * pitch.sin()
+    };
+    let spit = toward(-0.6);
+    let shots = [
+        (
+            "spit-2123",
+            1_781_644_980.0,
+            Some(toward(1.0)),
+            5.9f64,
+            480u32,
+        ),
+        ("spit-2135", 1_781_645_700.0, Some(spit), 5.9, 480),
+        ("spit-2139", 1_781_645_940.0, Some(spit), 5.9, 480),
+        ("first-quarter-2deg", 1_782_162_000.0, None, 2.0, 1440),
+        ("full-2deg", 1_782_777_600.0, None, 2.0, 1440),
+    ];
+    for (name, utc, direction, fovy_deg, crop) in shots {
+        let moon = Moon::seen_from(utc, at).expect("the Moon");
+        let lens = Lens {
+            name,
+            direction: direction.unwrap_or(moon.direction_ecef),
+            fovy: fovy_deg.to_radians(),
+            width: 3840,
+            height: 2160,
+            supersample: 1,
+            crop,
+        };
+        let Some((picture, to_moon)) = shoot_exposed(&lens, 1.0, utc, at, 0.0) else {
+            eprintln!("skipping GPU test: no usable adapter");
+            return;
+        };
+        let centre = pixel_from(&lens, moon.direction_ecef, at);
+        let rho_px = moon.angular_radius / (lens.fovy / f64::from(lens.height));
+        println!(
+            "{name}: phase {:.1}°, lit {:.3}, {:.2}° up, sub-Earth point {:.2}° {:.2}°; Moon at ({:.1}, {:.1}), radius {:.1} px; the sunlit Moon at middle grey {to_moon:+.2} stops from the metered exposure",
+            moon.phase_angle.to_degrees(),
+            moon.illuminated_fraction,
+            moon.elevation_deg,
+            moon.sub_observer[0].to_degrees(),
+            moon.sub_observer[1].to_degrees(),
+            centre.0,
+            centre.1,
+            rho_px,
+        );
+        save(&lens, &picture, centre, "surface");
+        save(
+            &Lens {
+                crop: lens.height,
+                ..lens
+            },
+            &picture,
+            (f64::from(lens.width) / 2.0, f64::from(lens.height) / 2.0),
+            "surface-frame",
+        );
+        if direction.is_none() {
+            let Some((exposed, left)) = shoot_exposed(&lens, 1.0, utc, at, to_moon as f32) else {
+                return;
+            };
+            println!("{name}: exposed {to_moon:+.2} stops for the Moon ({left:+.2} left)");
+            save(&lens, &exposed, centre, "surface-for-the-moon");
+        }
     }
 }

@@ -197,6 +197,20 @@ pub fn ecef_to_moon(utc: f64) -> DMat3 {
     j2000_to_moon(jde - 2_451_545.0) * crate::stars::j2000_to_ecef(utc).transpose()
 }
 
+/// A Moon's frame for a Moon placed by hand along `to_moon` (ECEF, from the
+/// eye), with no instant to librate it: its axis where it stood at `utc`
+/// ([`ecef_to_moon`]), and its prime meridian — the middle of its near
+/// side — turned straight at the eye.
+pub fn facing(to_moon: DVec3, utc: f64) -> DMat3 {
+    let pole = ecef_to_moon(utc).transpose() * DVec3::Z;
+    let towards_eye = -to_moon.normalize();
+    let x = (towards_eye - pole * pole.dot(towards_eye))
+        .try_normalize()
+        .unwrap_or_else(|| pole.any_orthonormal_vector());
+    let y = pole.cross(x);
+    DMat3::from_cols(x, y, pole).transpose()
+}
+
 /// The rotation from ICRF axes to the Moon's body frame, `d` days (TDB)
 /// from J2000: `R3(W) R1(90° − δ₀) R3(90° + α₀)` (Archinal et al. 2011,
 /// eq. 1 and table 2).
