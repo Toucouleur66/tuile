@@ -662,3 +662,215 @@ fn the_white_earth_imagery_against_meter() {
         }
     }
 }
+
+/// The film's low-sun shots under the plain meter (what the meter was),
+/// beam only (the first sunlit form, which earlier films were rendered
+/// with) and the meter's law (beam and sky): the exposure in stops over
+/// daylight's, and the weights split into the ground's beam, the sky's sun
+/// share and the floor's share of every node. The meter's CPU twin, on the
+/// smooth ellipsoid: no relief, no tiles, not the GPU's frame path.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn the_film_shots_under_three_laws() {
+    // 2026-12-21T08:15Z, 15:50Z; 2026-06-17T17:48Z, 20:56Z; 2026-06-21T17:30Z.
+    let (dec_dawn, dec_dusk) = (1_797_840_900.0, 1_797_868_200.0);
+    let (june_start, june_dusk) = (1_781_718_480.0, 1_781_729_760.0);
+    let june_evening = 1_782_063_000.0;
+    let film = |name: &str, at: Geodetic, heading: f64, pitch: f64, fovy: f64, t: f64| Shot {
+        fovy,
+        aspect: 16.0 / 9.0,
+        ..Shot::new(name, at, heading, pitch, t)
+    };
+    let pic = geodetic(0.0478, 42.8945, 3_200.0);
+    let dune = geodetic(-1.2130, 44.6000, 220.0);
+    let arguin = geodetic(-1.214, 44.586, 143.0);
+    let mut shots = vec![
+        film(
+            "P01 first frame (Pic du Midi, dawn)",
+            pic,
+            58.8,
+            0.0,
+            30.0,
+            dec_dawn,
+        ),
+        film("P01 last frame", pic, 58.8, 0.0, 30.0, dec_dawn + 835.0),
+        film(
+            "P14 first frame (Pilat, December sunset)",
+            dune,
+            221.0,
+            -10.0,
+            55.0,
+            dec_dusk,
+        ),
+        film(
+            "P14 middle frame",
+            dune,
+            216.5,
+            -10.0,
+            55.0,
+            dec_dusk + 1_350.0,
+        ),
+        film(
+            "P14 last frame",
+            dune,
+            212.0,
+            -10.0,
+            55.0,
+            dec_dusk + 2_700.0,
+        ),
+        film(
+            "P11 first frame (Pilat, June)",
+            arguin,
+            307.0,
+            -5.0,
+            24.0,
+            june_start,
+        ),
+        film("P11 dusk, wide", arguin, 307.0, -3.0, 24.0, june_dusk),
+        film(
+            "P11 dusk, end framing",
+            arguin,
+            307.0,
+            -2.65,
+            5.9,
+            june_dusk,
+        ),
+        film(
+            "P13 (Pyrenees, mid sun)",
+            geodetic(1.0, 42.8, 9_000.0),
+            191.5,
+            -10.0,
+            60.0,
+            june_evening,
+        ),
+    ];
+    shots.extend(shots_far());
+    eprintln!(
+        "| frame | sun | plain EV | beam only EV | meter EV | meter − beam only | beam only weights: beam / floor | meter weights: beam / sky / floor |"
+    );
+    eprintln!("|---|---|---|---|---|---|---|---|");
+    for shot in &shots {
+        let (eye, forward, right, up) = shot.axes();
+        let half = (shot.fovy.to_radians() / 2.0).tan();
+        let ground = Geodetic {
+            height: 0.0,
+            ..shot.at
+        };
+        let rays = metering(
+            eye,
+            forward,
+            right * half * shot.aspect,
+            up * half,
+            &AtmosphereFrame::at(ground),
+            0.0,
+        );
+        let model = model();
+        let (_, read) = model.light_metered(model, ground, shot.moment(), &rays, FILM);
+        let read = read.expect("metered");
+        let main = exposed(&read, plain(&read));
+        let old = exposed(&read, beam_only(&read));
+        let w = exposed(&read, beam_and_sky(&read));
+        let s = &read.sums;
+        let most = s.most_beam + read.epsilon;
+        let (beam, sky, floor) = (
+            s.beam_weight / most,
+            s.sky_weight,
+            read.epsilon / most * s.weight,
+        );
+        let sun = Sun::seen_from(shot.instant, shot.at).map_or(f64::NAN, |s| s.elevation_deg);
+        eprintln!(
+            "| {} | {sun:+.1}° | {:+.2} | {:+.2} | {:+.2} | {:+.2} | {:.1} / {:.1} | {:.1} / {:.1} / {:.1} |",
+            shot.name,
+            main.gain,
+            old.gain,
+            w.gain,
+            w.gain - old.gain,
+            beam,
+            floor,
+            beam,
+            sky,
+            floor
+        );
+    }
+}
+
+/// The whole Earth from 30 000 km: the shots the meter was written for.
+fn shots_far() -> Vec<Shot> {
+    shots()
+        .into_iter()
+        .filter(|s| s.name.starts_with("space:"))
+        .collect()
+}
+
+/// A December sunset over the Pilat dune from 220 m, the sun 4.5° up in the
+/// frame: the glow about it takes most of a stop from the sunlit ground. The
+/// sky weighs by the sun's share of its light, as much as a third of the
+/// ground's weight, and the frame is exposed 0.82 stop under its ground
+/// alone (measured; the beam-only form exposes it as its ground). A
+/// statement of the law, not a bound on the picture: a change of law shows
+/// here first.
+#[test]
+#[ignore = "slow: the meter at a low sun over sunlit ground, ~10 s in debug"]
+fn the_glow_about_a_low_sun_takes_most_of_a_stop_from_the_sunlit_ground() {
+    let shot = Shot {
+        fovy: 55.0,
+        aspect: 16.0 / 9.0,
+        ..Shot::new(
+            "Pilat, December sunset",
+            geodetic(-1.2130, 44.6000, 220.0),
+            221.0,
+            -10.0,
+            1_797_868_200.0,
+        )
+    };
+    let (eye, forward, right, up) = shot.axes();
+    let half = (shot.fovy.to_radians() / 2.0).tan();
+    let ground = Geodetic {
+        height: 0.0,
+        ..shot.at
+    };
+    // The frame's lines of sight on a grid, each a ground point where it
+    // meets the planet (a sphere through the place's ground) or the sky
+    // along it: the meter's nodes, without its cells' averaging.
+    let radius = geodetic_to_ecef(ground).length();
+    let (across, down) = (32, 18);
+    let mut rays = Vec::new();
+    for i in 0..across {
+        for j in 0..down {
+            let x = (f64::from(i) + 0.5) / f64::from(across) * 2.0 - 1.0;
+            let y = (f64::from(j) + 0.5) / f64::from(down) * 2.0 - 1.0;
+            let d = (forward + right * (half * shot.aspect * x) + up * (half * y)).normalize();
+            let b = eye.dot(d);
+            let disc = b * b - (eye.length_squared() - radius * radius);
+            let t = -b - disc.max(0.0).sqrt();
+            rays.push(if disc >= 0.0 && t > 0.0 {
+                Metered::Ground {
+                    eye,
+                    point: eye + d * t,
+                }
+            } else {
+                Metered::Sky { eye, direction: d }
+            });
+        }
+    }
+    let on_ground: Vec<Metered> = rays
+        .iter()
+        .copied()
+        .filter(|m| matches!(m, Metered::Ground { .. }))
+        .collect();
+    assert!(
+        !on_ground.is_empty() && on_ground.len() < rays.len(),
+        "the frame holds ground and sky"
+    );
+    let model = model();
+    let exposure = |metered: &[Metered]| {
+        let (light, _) = model.light_metered(model, ground, shot.moment(), metered, FILM);
+        f64::from(light.illumination.exposure_offset_ev_under(&FILM.camera))
+    };
+    let (frame, ground_alone) = (exposure(&rays), exposure(&on_ground));
+    let taken = frame - ground_alone;
+    assert!(
+        (taken + 0.82).abs() < 0.1,
+        "the glow takes {taken:+.2} EV: the frame {frame:+.2} EV, its ground alone {ground_alone:+.2} EV"
+    );
+}
