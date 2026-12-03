@@ -10,6 +10,16 @@
 //!     track=sun-moon pitch=-4 fov=70
 //! ```
 //!
+//! `heading`, `pitch` and `fov` also take a range, moved over the whole
+//! shot or over a window of it, at rest at both ends — here a zoom and a
+//! tilt between 4 s and 20.5 s of film, held before and after:
+//!
+//! ```text
+//! tuile-film-timelapse shot.mcap place=0.14,42.94 height=3200 \
+//!     start=2026-06-21T18:00Z hours=1 length=30 fps=30 heading=300 \
+//!     pitch=-5..-2.5@4..20.5 fov=24..6@4..20.5
+//! ```
+//!
 //! The tape then goes through the film's stages like any other: baked by
 //! `tuile-film-produce`, which reads the instants from it.
 
