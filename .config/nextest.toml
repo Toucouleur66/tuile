@@ -24,6 +24,19 @@ filter = '''
 '''
 priority = 100
 
+# The wall-clock tests: each bounds a time it measures on its own thread. Run
+# beside the rest of the workspace, such a test measures the scheduler: on
+# 2026-12-03 `recording_a_frame_costs_the_frame_little` failed two whole-
+# workspace runs with a 95th percentile of 26.1 ms and 14.950 ms against its
+# 5 ms bound (median 0.074 ms), and passed alone on the same trees. It takes
+# every slot of the run, which is how nextest runs a test with nothing beside
+# it, and its measure is printed in every run, passed or failed. The default
+# profile's overrides apply to the other profiles too.
+[[profile.default.overrides]]
+filter = 'binary_id(tuile-wgpu::readback_ring) & test(=recording_a_frame_costs_the_frame_little)'
+threads-required = "num-test-threads"
+success-output = "final"
+
 [profile.ci]
 # Every failure of a run, not the first one only.
 fail-fast = false
