@@ -46,6 +46,24 @@ pub struct Seen {
     pub untokened: AtomicUsize,
     /// Tokens handed out.
     pub issued: AtomicUsize,
+    /// Every request answered, in order: its path and the status given —
+    /// never a token. What a test that ran out of time says it saw.
+    pub answered: Mutex<Vec<String>>,
+}
+
+impl Seen {
+    /// What was asked and answered, the last `n` requests in full.
+    pub fn told(&self, n: usize) -> String {
+        let answered = self.answered.lock().expect("lock");
+        let from = answered.len().saturating_sub(n);
+        format!(
+            "{} request(s), {} token(s) issued, {} untokened; the last: {:?}",
+            answered.len(),
+            self.issued.load(Ordering::Relaxed),
+            self.untokened.load(Ordering::Relaxed),
+            &answered[from..]
+        )
+    }
 }
 
 /// The server, running until it is dropped.
@@ -134,6 +152,10 @@ async fn answer(mut socket: tokio::net::TcpStream, mode: Mode, seen: Arc<Seen>) 
                 .then(|| value.trim().to_owned())
         });
         let (status, headers, body) = respond(&path, token.as_deref(), mode, &seen);
+        seen.answered
+            .lock()
+            .expect("lock")
+            .push(format!("{path} {status}"));
         let reply = format!(
             "HTTP/1.1 {status}\r\ncontent-length: {}\r\n{headers}\r\n",
             body.len()

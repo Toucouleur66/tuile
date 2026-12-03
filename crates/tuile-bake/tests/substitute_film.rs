@@ -36,6 +36,7 @@ mod support;
 mod template_server;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use flight::{pose, MadeUp};
 use template_server::{Mode, Server, TOKEN};
@@ -46,6 +47,12 @@ use tuile_native_fetchers::template::{TemplateLayer, TokenIssuer};
 use tuile_native_fetchers::IssuedAs;
 
 const FRAMES: u32 = 4;
+
+/// The longest one bake of this file may take. Four frames of the made-up
+/// globe bake in about a second, and under five on a builder running the
+/// whole suite: a bake that has not ended by this has stopped, and the test
+/// says so — with what the server saw — instead of holding the run.
+const BOUND: Duration = Duration::from_secs(20);
 const VIEWPORT: (f64, f64) = (960.0, 540.0);
 
 /// The server's layer, as a film's file names it.
@@ -65,9 +72,34 @@ fn layer_of(server: &Server) -> TemplateLayer {
 }
 
 /// The flight baked by reference into `out`, its far tiles from the
-/// server: the pack, or why the bake failed.
+/// server: the pack, or why the bake failed — within [`BOUND`], or the test
+/// fails with what the server saw.
 fn baked(server: &Server, out: &std::path::Path) -> Result<Vec<u8>, String> {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .with_test_writer()
+        .try_init();
     let layer = layer_of(server);
+    let out = out.to_path_buf();
+    let (tell, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(bake_into(layer, &out));
+    });
+    match answer.recv_timeout(BOUND) {
+        Ok(baked) => baked,
+        Err(_) => panic!(
+            "the bake did not end within {BOUND:?}; the server saw {}; the bake was at {:?}",
+            server.seen.told(12),
+            tuile_bake::progress::snapshot()
+        ),
+    }
+}
+
+/// [`baked`], unbounded: the bake itself.
+fn bake_into(layer: TemplateLayer, out: &std::path::Path) -> Result<Vec<u8>, String> {
     let namespace = layer.namespace();
     let packed = PackedMirror::new();
     let cache = tempfile::tempdir().expect("the transport's cache");
