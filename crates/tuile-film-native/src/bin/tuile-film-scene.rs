@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use tuile_atmosphere::clock::format_rfc3339;
 use tuile_atmosphere::scenes::{disc_scene, disc_scenes, DiscScene};
-use tuile_tape::timelapse::{CameraFrame, Motion, TimeLapse};
+use tuile_tape::timelapse::{CameraFrame, Ends, Motion, TimeLapse};
 
 fn lapse(scene: &DiscScene) -> TimeLapse {
     let frames = scene.instants.max(1);
@@ -43,6 +43,7 @@ fn lapse(scene: &DiscScene) -> TimeLapse {
         pitch_swing_deg: 0.0,
         pitch_period_s: 0.0,
         fovy_deg: scene.fovy_deg,
+        ends: Ends::default(),
     }
 }
 

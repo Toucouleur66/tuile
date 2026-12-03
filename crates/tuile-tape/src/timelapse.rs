@@ -22,7 +22,9 @@
 //!
 //! The camera's aim is a heading and a pitch over the place's horizon at
 //! the first frame; it can turn on itself ([`Motion::Spin`]) and nod
-//! ([`TimeLapse::pitch_swing_deg`]).
+//! ([`TimeLapse::pitch_swing_deg`]). Its heading, its pitch and its field
+//! can also move over the shot from one value to another ([`Ends`]): a pan,
+//! a tilt, a zoom, at rest at the first frame and at the last.
 //!
 //! Time is not on the tape — a tape is cameras — but in [`TimeLapse::clock`]:
 //! the first frame's instant and the seconds of sky between two frames,
@@ -79,6 +81,53 @@ pub enum Motion {
 /// new aim.
 pub const TRACK_EASE_S: f64 = 0.15;
 
+/// Where the heading, the pitch and the field end when they move over the
+/// shot (`heading=a..b`, `pitch=a..b`, `fov=a..b`, each with an optional
+/// window `@t0..t1`): `None`, the value held.
+///
+/// Each moves from the [`TimeLapse`]'s value to its [`Ramp::end`] along one
+/// law, [`TimeLapse::ramp`]: the smooth step `3u² − 2u³` of the progress
+/// `u` through the ramp's window, which starts and ends at rest (its speed
+/// `6u(1 − u)` is zero at both ends) and is fastest halfway. Before the
+/// window the value is exactly `a`, after it exactly `b`; with no window
+/// the window is the whole shot, from the first frame to the last.
+///
+/// The window belongs to its ramp (`fov=24..5.9@4..20.5`), not to the tape:
+/// one ramp reads whole without a second key, and the moves of one shot
+/// need not share their seconds — a pan can end before a zoom starts.
+///
+/// - The heading and the pitch move by that step in degrees. The heading
+///   moves as written: `350..370` turns twenty degrees clockwise,
+///   `350..10` three hundred and forty anticlockwise.
+/// - The field moves by that step in focal length, geometrically: the
+///   magnification `1 / tan(fov / 2)` is multiplied by the same factor for
+///   each equal step of the law. What the eye reads of a zoom is how much
+///   bigger the subject grows, a ratio; a field moved linearly in degrees
+///   would magnify slowly at the wide end and race at the long end, the
+///   last few degrees of a close-up quadrupling the subject.
+///
+/// A range does not share its axis with another motion: `heading=a..b`
+/// with `spin`, `pitch=a..b` with `swing`, and any range with
+/// `track=sun-moon` (which aims the camera and sizes its pitch by the
+/// field) are refused by [`TimeLapse::parse`], rather than one of the two
+/// silently winning or the two being summed.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Ends {
+    pub heading_deg: Option<Ramp>,
+    pub pitch_deg: Option<Ramp>,
+    pub fovy_deg: Option<Ramp>,
+}
+
+/// Where one value ends, and the seconds of film it moves in ([`Ends`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ramp {
+    /// The value at the window's end and after it.
+    pub end: f64,
+    /// From and to, seconds of film from the first frame; `None`: the whole
+    /// shot.
+    pub window_s: Option<(f64, f64)>,
+}
+
 /// A time-lapse of the sky. See the module.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimeLapse {
@@ -105,8 +154,11 @@ pub struct TimeLapse {
     /// seconds of film. Zero: none.
     pub pitch_swing_deg: f64,
     pub pitch_period_s: f64,
-    /// The vertical field of view, degrees.
+    /// The vertical field of view, degrees (at the first frame, when it
+    /// moves).
     pub fovy_deg: f64,
+    /// Where the heading, the pitch and the field end, when they move.
+    pub ends: Ends,
 }
 
 pub use crate::Clock;
@@ -122,6 +174,63 @@ impl TimeLapse {
             start_utc: self.start_utc,
             seconds_per_frame: self.duration_s / f64::from(self.frames()),
         }
+    }
+
+    /// How far along a ramp moving in `window_s` (seconds of film; `None`:
+    /// the whole shot) frame `frame` (from 1) is: 0 up to the window's
+    /// start, 1 from its end, and between them the smooth step `3u² − 2u³`
+    /// of the progress `u` through it — at rest at both ends ([`Ends`]).
+    pub fn ramp(&self, frame: u32, window_s: Option<(f64, f64)>) -> f64 {
+        let fps = f64::from(self.fps.max(1));
+        let (from, to) =
+            window_s.unwrap_or((0.0, f64::from(self.frames().saturating_sub(1)) / fps));
+        if to <= from {
+            return 0.0;
+        }
+        let seconds = f64::from(frame.saturating_sub(1)) / fps;
+        let u = ((seconds - from) / (to - from)).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    }
+
+    /// Frame `frame`'s value of a quantity at `start` that moves along
+    /// `ramp`, mixed by `mix(start, end, s)` for the law's `s` in (0, 1):
+    /// exactly `start` before the window, exactly the end after it.
+    fn ramped(
+        &self,
+        frame: u32,
+        start: f64,
+        ramp: Option<Ramp>,
+        mix: fn(f64, f64, f64) -> f64,
+    ) -> f64 {
+        let Some(ramp) = ramp else {
+            return start;
+        };
+        match self.ramp(frame, ramp.window_s) {
+            s if s <= 0.0 => start,
+            s if s >= 1.0 => ramp.end,
+            s => mix(start, ramp.end, s),
+        }
+    }
+
+    /// Frame `frame`'s heading before any spin, degrees.
+    pub fn heading_at(&self, frame: u32) -> f64 {
+        self.ramped(frame, self.heading_deg, self.ends.heading_deg, lerp)
+    }
+
+    /// Frame `frame`'s pitch before any swing, degrees.
+    pub fn pitch_at(&self, frame: u32) -> f64 {
+        self.ramped(frame, self.pitch_deg, self.ends.pitch_deg, lerp)
+    }
+
+    /// Frame `frame`'s vertical field of view, degrees: its magnification
+    /// moved geometrically ([`Ends`]).
+    pub fn fovy_at(&self, frame: u32) -> f64 {
+        self.ramped(frame, self.fovy_deg, self.ends.fovy_deg, |a, b, s| {
+            let half = |deg: f64| (deg.to_radians() / 2.0).tan();
+            2.0 * (half(a).powf(1.0 - s) * half(b).powf(s))
+                .atan()
+                .to_degrees()
+        })
     }
 
     /// The camera of frame `frame`, from 1, for a camera that is not
@@ -172,21 +281,16 @@ impl TimeLapse {
         } else {
             0.0
         };
+        let (heading, pitch) = (self.heading_at(frame), self.pitch_at(frame));
         match self.motion {
-            Motion::Held => (
-                self.heading_deg.to_radians(),
-                (self.pitch_deg + swing).to_radians(),
-            ),
+            Motion::Held => (heading.to_radians(), (pitch + swing).to_radians()),
             Motion::Spin { turns } => (
-                self.heading_deg.to_radians() + std::f64::consts::TAU * turns * along,
-                (self.pitch_deg + swing).to_radians(),
+                heading.to_radians() + std::f64::consts::TAU * turns * along,
+                (pitch + swing).to_radians(),
             ),
             Motion::Track => match sky {
                 Some(sky) => self.tracked(frame, swing, sky),
-                None => (
-                    self.heading_deg.to_radians(),
-                    (self.pitch_deg + swing).to_radians(),
-                ),
+                None => (heading.to_radians(), (pitch + swing).to_radians()),
             },
         }
     }
@@ -242,7 +346,7 @@ impl TimeLapse {
             self.height_m,
             heading,
             -pitch,
-            self.fovy_deg.to_radians(),
+            self.fovy_at(frame).to_radians(),
         );
         let n = f64::from(frame.saturating_sub(1));
         // Held to the stars: everything turned back by as much as the Earth
@@ -266,7 +370,11 @@ impl TimeLapse {
     /// `fps=<n>`, `frame=earth|inertial`, `spin=<turns>` or `track=sun-moon`
     /// (none: held),
     /// `heading=<deg>`, `pitch=<deg>`, `swing=<deg>,<period s>`,
-    /// `fov=<deg>` (vertical). What is not given is [`TimeLapse::default`]'s.
+    /// `fov=<deg>` (vertical). `heading`, `pitch` and `fov` also take a
+    /// range `<a>..<b>`: the value moves from `a` at the first frame to `b`
+    /// at the last, or, with a window `<a>..<b>@<t0>..<t1>`, from `t0` to
+    /// `t1` seconds of film, held before and after ([`Ends`]). What is not
+    /// given is [`TimeLapse::default`]'s.
     pub fn parse(words: &[String]) -> Result<Self, String> {
         let mut t = Self::default();
         for word in words {
@@ -284,6 +392,35 @@ impl TimeLapse {
                     .split_once(',')
                     .ok_or_else(|| format!("{key}: two numbers, a comma between"))?;
                 Ok((number(a)?, number(b)?))
+            };
+            // A value, or a range `a..b[@t0..t1]`: its start and its ramp.
+            let value_or_range = |v: &str| -> Result<(f64, Option<Ramp>), String> {
+                let range = || format!("{key}: a value or a range a..b[@t0..t1], not {v}");
+                let two = |text: &str| -> Result<(f64, f64), String> {
+                    let (a, b) = text.split_once("..").ok_or_else(range)?;
+                    Ok((
+                        number(a).map_err(|_| range())?,
+                        number(b).map_err(|_| range())?,
+                    ))
+                };
+                let (values, window) = match v.split_once('@') {
+                    None => (v, None),
+                    Some((values, window)) => (values, Some(two(window)?)),
+                };
+                if !values.contains("..") {
+                    return match window {
+                        None => Ok((number(values)?, None)),
+                        Some(_) => Err(range()),
+                    };
+                }
+                let (a, end) = two(values)?;
+                Ok((
+                    a,
+                    Some(Ramp {
+                        end,
+                        window_s: window,
+                    }),
+                ))
             };
             match key {
                 "place" => (t.lon_deg, t.lat_deg) = pair(value)?,
@@ -312,20 +449,85 @@ impl TimeLapse {
                     "sun-moon" => t.motion = Motion::Track,
                     _ => return Err(format!("track: sun-moon, not {value}")),
                 },
-                "heading" => t.heading_deg = number(value)?,
-                "pitch" => t.pitch_deg = number(value)?,
+                "heading" => (t.heading_deg, t.ends.heading_deg) = value_or_range(value)?,
+                "pitch" => (t.pitch_deg, t.ends.pitch_deg) = value_or_range(value)?,
                 "swing" => (t.pitch_swing_deg, t.pitch_period_s) = pair(value)?,
-                "fov" => t.fovy_deg = number(value)?,
+                "fov" => (t.fovy_deg, t.ends.fovy_deg) = value_or_range(value)?,
                 _ => return Err(format!("{key}: not a time-lapse parameter")),
             }
         }
         if t.fps == 0 || t.length_s <= 0.0 || t.duration_s <= 0.0 {
             return Err("a time-lapse wants fps, length and a duration over zero".into());
         }
-        if !(1.0..=170.0).contains(&t.fovy_deg) {
-            return Err(format!("fov: {} is not a field of view", t.fovy_deg));
+        for fov in std::iter::once(t.fovy_deg).chain(t.ends.fovy_deg.map(|r| r.end)) {
+            if !(1.0..=170.0).contains(&fov) {
+                return Err(format!("fov: {fov} is not a field of view"));
+            }
         }
+        t.refuse_shared_axes()?;
+        t.refuse_windows_outside_the_shot()?;
         Ok(t)
+    }
+}
+
+/// `a + (b − a)·s`, from `a` at 0 to `b` at 1.
+fn lerp(a: f64, b: f64, s: f64) -> f64 {
+    a + (b - a) * s
+}
+
+impl TimeLapse {
+    /// A window reversed, empty, or reaching outside the shot's seconds is
+    /// refused, its key named.
+    fn refuse_windows_outside_the_shot(&self) -> Result<(), String> {
+        let ramps = [
+            ("heading", self.ends.heading_deg),
+            ("pitch", self.ends.pitch_deg),
+            ("fov", self.ends.fovy_deg),
+        ];
+        for (key, ramp) in ramps {
+            let Some((from, to)) = ramp.and_then(|r| r.window_s) else {
+                continue;
+            };
+            if from >= to {
+                return Err(format!(
+                    "{key}: the window {from}..{to} s is reversed or empty"
+                ));
+            }
+            if from < 0.0 || to > self.length_s {
+                return Err(format!(
+                    "{key}: the window {from}..{to} s is outside the shot's 0..{} s",
+                    self.length_s
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A range that would share its axis with another motion is refused
+    /// ([`Ends`]).
+    fn refuse_shared_axes(&self) -> Result<(), String> {
+        let ends = self.ends;
+        if ends.heading_deg.is_some() && matches!(self.motion, Motion::Spin { .. }) {
+            return Err(
+                "heading: a range a..b turns the heading, and so does spin; give one".into(),
+            );
+        }
+        if ends.pitch_deg.is_some() && self.pitch_swing_deg != 0.0 {
+            return Err("pitch: a range a..b moves the pitch, and so does swing; give one".into());
+        }
+        if self.motion == Motion::Track {
+            let ranged = [
+                ("heading", ends.heading_deg),
+                ("pitch", ends.pitch_deg),
+                ("fov", ends.fovy_deg),
+            ];
+            if let Some((key, _)) = ranged.iter().find(|(_, end)| end.is_some()) {
+                return Err(format!(
+                    "{key}: track=sun-moon aims the camera by itself; a range a..b is refused with it"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -349,6 +551,7 @@ impl Default for TimeLapse {
             pitch_swing_deg: 0.0,
             pitch_period_s: 0.0,
             fovy_deg: 60.0,
+            ends: Ends::default(),
         }
     }
 }
@@ -462,4 +665,217 @@ mod tests {
         let back = eye(&t.camera(1 + frames));
         assert!(back.distance(a) < 0.02 * sidereal / 84.0 * 7.0e3);
     }
+
+    #[test]
+    fn heading_pitch_and_field_take_a_range() {
+        let t = TimeLapse::parse(&words("heading=200..230 pitch=-5..-12 fov=60..20")).unwrap();
+        assert_eq!(
+            (t.heading_deg, t.pitch_deg, t.fovy_deg),
+            (200.0, -5.0, 60.0)
+        );
+        assert_eq!(
+            t.ends,
+            Ends {
+                heading_deg: Some(Ramp {
+                    end: 230.0,
+                    window_s: None
+                }),
+                pitch_deg: Some(Ramp {
+                    end: -12.0,
+                    window_s: None
+                }),
+                fovy_deg: Some(Ramp {
+                    end: 20.0,
+                    window_s: None
+                }),
+            }
+        );
+        // One value means what it always meant: held.
+        let held = TimeLapse::parse(&words("heading=200 pitch=-5 fov=60")).unwrap();
+        assert_eq!(held.ends, Ends::default());
+        // A bad range is refused, its key named.
+        for (text, key) in [
+            ("fov=60..x", "fov:"),
+            ("pitch=1..2..3", "pitch:"),
+            ("heading=..30", "heading:"),
+            ("fov=60..200", "fov:"),
+            ("fov=0.5..30", "fov:"),
+            ("fov=24..5.9@4", "fov:"),
+            ("fov=24@4..20", "fov:"),
+            ("pitch=-5..-2@a..3", "pitch:"),
+            ("length=10 fov=24..5.9@6..4", "fov:"),
+            ("length=10 fov=24..5.9@4..4", "fov:"),
+            ("length=10 pitch=-5..-2@4..10.5", "pitch:"),
+            ("length=10 heading=1..2@-1..3", "heading:"),
+        ] {
+            let e = TimeLapse::parse(&words(text)).expect_err(text);
+            assert!(e.starts_with(key), "{text}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_range_never_shares_its_axis_with_another_motion() {
+        for (text, key, other) in [
+            ("heading=10..40 spin=0.1", "heading:", "spin"),
+            ("pitch=-2..-9 swing=5,10", "pitch:", "swing"),
+            ("track=sun-moon heading=10..40", "heading:", "track"),
+            ("track=sun-moon pitch=-2..-9", "pitch:", "track"),
+            ("fov=50..30 track=sun-moon", "fov:", "track"),
+        ] {
+            let e = TimeLapse::parse(&words(text)).expect_err(text);
+            assert!(e.starts_with(key) && e.contains(other), "{text}: {e}");
+        }
+        // On other axes they go together.
+        TimeLapse::parse(&words("pitch=-2..-9 spin=0.1 fov=50..30")).unwrap();
+        TimeLapse::parse(&words("heading=10..40 swing=5,10")).unwrap();
+    }
+
+    /// Heading and pitch, degrees, of a camera over its place.
+    fn aim_of(c: &Frame) -> (f64, f64) {
+        let enu = enu_frame(ecef_to_geodetic(eye(c)));
+        let d = DVec3::from_array(c.direction);
+        (
+            d.dot(enu.x_axis)
+                .atan2(d.dot(enu.y_axis))
+                .to_degrees()
+                .rem_euclid(360.0),
+            d.dot(enu.z_axis).asin().to_degrees(),
+        )
+    }
+
+    #[test]
+    fn a_range_moves_from_its_start_to_its_end_at_rest_at_both() {
+        // 61 frames: the 31st is halfway.
+        let t = TimeLapse::parse(&words(
+            "hours=1 length=6.1 fps=10 heading=200..230 pitch=-5..-12 fov=60..20",
+        ))
+        .unwrap();
+        assert_eq!(t.frames(), 61);
+        let cameras = t.cameras(None).unwrap();
+        let heading: Vec<f64> = cameras.iter().map(|c| aim_of(c).0).collect();
+        let pitch: Vec<f64> = cameras.iter().map(|c| aim_of(c).1).collect();
+        let fov: Vec<f64> = cameras.iter().map(|c| c.fovy.to_degrees()).collect();
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(close(heading[0], 200.0) && close(heading[30], 215.0) && close(heading[60], 230.0));
+        assert!(close(pitch[0], -5.0) && close(pitch[30], -8.5) && close(pitch[60], -12.0));
+        // The field halfway in magnification: the focal length's geometric
+        // mean, not the mean of the degrees (40).
+        let half = |deg: f64| (deg.to_radians() / 2.0).tan();
+        let middle = 2.0 * (half(60.0) * half(20.0)).sqrt().atan().to_degrees();
+        assert!(close(fov[0], 60.0) && close(fov[30], middle) && close(fov[60], 20.0));
+        assert!((middle - 40.0).abs() > 4.0, "{middle}");
+        // Magnification, steps of its logarithm; heading and pitch, steps
+        // in degrees. Each one way, at rest at both ends, fastest halfway.
+        let zoom: Vec<f64> = fov.iter().map(|&f| -half(f).ln()).collect();
+        for (name, values) in [("heading", &heading), ("pitch", &pitch), ("fov", &zoom)] {
+            let steps: Vec<f64> = values.windows(2).map(|w| w[1] - w[0]).collect();
+            let sign = (values[60] - values[0]).signum();
+            assert!(steps.iter().all(|s| s * sign > 0.0), "{name}: not one way");
+            let mean = (values[60] - values[0]).abs() / 60.0;
+            let (first, last) = (steps[0].abs(), steps[59].abs());
+            assert!(
+                first < 0.1 * mean && last < 0.1 * mean,
+                "{name}: {first} {last} {mean}"
+            );
+            let fastest = steps.iter().map(|s| s.abs()).fold(0.0, f64::max);
+            assert!(
+                (fastest - 1.5 * mean).abs() < 0.01 * mean,
+                "{name}: {fastest} {mean}"
+            );
+        }
+        // The magnification at a steady rate: equal steps of the law, equal
+        // ratios of focal length.
+        for f in 1..=61 {
+            let s = t.ramp(f, None);
+            assert!((zoom[f as usize - 1] - (zoom[0] + (zoom[60] - zoom[0]) * s)).abs() < 1e-9);
+        }
+    }
+
+    /// The Pilat shot's line: wide for 4 s, the move from 4 s to 20.5 s,
+    /// the end framing held to the last frame.
+    const PILAT: &str = "place=-1.2070,44.5975 height=143 start=2026-06-16T17:48Z hours=3.85 length=39.8 fps=30 heading=307 pitch=-5..-2.65@4..20.5 fov=24..5.9@4..20.5";
+
+    #[test]
+    fn a_window_holds_the_start_before_it_and_the_end_after_it() {
+        let t = TimeLapse::parse(&words(PILAT)).unwrap();
+        let window = Some((4.0, 20.5));
+        assert_eq!(t.ends.pitch_deg.unwrap().window_s, window);
+        assert_eq!(t.ends.fovy_deg.unwrap().window_s, window);
+        assert_eq!(t.frames(), 1194);
+        // Frame f is (f − 1) / 30 s in: 4 s is frame 121, 20.5 s frame 616.
+        let (start, end) = (121, 616);
+        for f in (1..=start).chain(end..=t.frames()) {
+            let (pitch, fov) = (t.pitch_at(f), t.fovy_at(f));
+            if f <= start {
+                assert_eq!((pitch, fov), (-5.0, 24.0), "frame {f}");
+            } else {
+                assert_eq!((pitch, fov), (-2.65, 5.9), "frame {f}");
+            }
+        }
+        // Within it: one way, at rest at both ends, fastest halfway.
+        let zoom = |f: u32| -(t.fovy_at(f).to_radians() / 2.0).tan().ln();
+        let pitch = |f: u32| t.pitch_at(f);
+        let series: [(&str, &dyn Fn(u32) -> f64); 2] = [("pitch", &pitch), ("fov", &zoom)];
+        for (name, value) in series {
+            let steps: Vec<f64> = (start..end).map(|f| value(f + 1) - value(f)).collect();
+            let sign = (value(end) - value(start)).signum();
+            assert!(steps.iter().all(|s| s * sign > 0.0), "{name}: not one way");
+            let mean = (value(end) - value(start)).abs() / steps.len() as f64;
+            let (first, last) = (steps[0].abs(), steps[steps.len() - 1].abs());
+            assert!(
+                first < 0.01 * mean && last < 0.01 * mean,
+                "{name}: {first} {last} {mean}"
+            );
+        }
+        // The cameras carry it: the field of frame 1 and of the last.
+        let cameras = t.cameras(None).unwrap();
+        assert!((cameras[0].fovy.to_degrees() - 24.0).abs() < 1e-9);
+        assert!((cameras[1193].fovy.to_degrees() - 5.9).abs() < 1e-9);
+        let (heading, pitch) = aim_of(&cameras[1193]);
+        assert!((heading - 307.0).abs() < 1e-6 && (pitch + 2.65).abs() < 1e-6);
+    }
+
+    /// The tapes of today's arguments, written as before ranges existed
+    /// (by main's `tuile-film-timelapse`, at 13443525, whose tape crate and
+    /// its dependencies are main's at 0a4a37a3): a tape written from them
+    /// now carries the same messages, byte for byte — every topic, instant
+    /// and payload. Compared as tapes are ([`crate::messages`]), not as
+    /// files: the container writes its summary in a hash map's order, which
+    /// changes from one run of the same program to the next.
+    #[test]
+    fn a_tape_of_todays_arguments_is_byte_for_byte_the_same() {
+        for (name, text) in GOLDEN_TAPES {
+            let t = TimeLapse::parse(&words(text)).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.mcap");
+            let mut tape = crate::Tape::recording(&path).unwrap();
+            tape.set_clock(t.clock()).unwrap();
+            for camera in t.cameras(None).unwrap() {
+                tape.push(camera);
+            }
+            tape.finish().unwrap();
+            let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/timelapse")
+                .join(format!("{name}.mcap"));
+            let written = crate::messages(&path).unwrap();
+            let golden = crate::messages(&fixture).unwrap_or_else(|e| panic!("{fixture:?}: {e}"));
+            assert!(!golden.is_empty(), "{name}: an empty fixture");
+            assert!(written == golden, "{name}: the tape of `{text}` moved");
+        }
+    }
+
+    const GOLDEN_TAPES: [(&str, &str); 3] = [
+        (
+            "held",
+            "place=0.0478,42.8945 height=3200 start=2026-12-21T08:15Z hours=0.232 length=8.7 fps=30 heading=58.8 pitch=0 fov=30",
+        ),
+        (
+            "spin",
+            "place=1.00,42.80 height=9000 start=2026-06-21T17:30Z hours=0.972 length=24.3 fps=30 heading=191.5 pitch=-10 spin=0.01944 fov=60",
+        ),
+        (
+            "swing-inertial",
+            "height=70000 start=2026-10-19T00:00Z days=1 length=4 fps=30 pitch=8 swing=10,3 fov=70 frame=inertial",
+        ),
+    ];
 }
