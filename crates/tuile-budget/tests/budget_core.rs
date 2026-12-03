@@ -16,8 +16,8 @@ use budget_common::*;
 use tuile_budget::cost::Cost;
 use tuile_budget::{
     Budget, BudgetConfig, Bytes, Class, ConfigError, Decisions, Failure, FailurePolicy, LayerId,
-    Micros, NeedSet, PerClass, Pressure, Protection, ResourceId, ResourceState, Role, SessionError,
-    Source, Thermal, Tier, Urgency,
+    Micros, NeedSet, PerClass, Pressure, Protection, ResourceId, ResourceState, Role, SeaYield,
+    SessionError, Source, Thermal, Tier, Urgency,
 };
 
 const RED: &str = "the budget core regressed";
@@ -156,6 +156,56 @@ mod config {
         let mut c = BudgetConfig::interactive(Bytes::mib(256));
         c.pool.floor_percent[Class::Drape] = 90;
         assert_eq!(Budget::new(c).err(), Some(ConfigError::Pool));
+    }
+
+    /// The sea's yield backoff: 1 s the first time, doubling to 16 s, in
+    /// either mode by default; the wait doubles at most `max_doublings`
+    /// times and never passes `max`.
+    #[test]
+    fn the_sea_yield_doubles_to_its_ceiling() {
+        let d = SeaYield::DEFAULT;
+        assert_eq!(BudgetConfig::interactive(Bytes::mib(256)).sea_yield, d);
+        assert_eq!(BudgetConfig::batch().sea_yield, d);
+        let waits: Vec<u64> = (0..7).map(|n| d.wait(n).0 / 1_000_000).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 16, 16]);
+        assert_eq!(d.wait(u32::MAX), Micros::from_secs(16));
+        let few = SeaYield {
+            first: Micros::from_millis(10),
+            max: Micros::from_secs(60),
+            max_doublings: 2,
+        };
+        assert_eq!(few.wait(5), Micros::from_millis(40));
+        let all = SeaYield {
+            first: Micros(u64::MAX / 2),
+            max: Micros::NEVER,
+            max_doublings: 63,
+        };
+        assert_eq!(all.wait(63), Micros::NEVER, "saturates");
+    }
+
+    /// Engineering bar: an incoherent sea yield backoff is refused.
+    #[test]
+    fn an_incoherent_sea_yield_is_refused() {
+        let bad = [
+            SeaYield {
+                first: Micros::ZERO,
+                ..SeaYield::DEFAULT
+            },
+            SeaYield {
+                first: Micros::from_secs(2),
+                max: Micros::from_secs(1),
+                ..SeaYield::DEFAULT
+            },
+            SeaYield {
+                max_doublings: 64,
+                ..SeaYield::DEFAULT
+            },
+        ];
+        for y in bad {
+            let mut c = BudgetConfig::interactive(Bytes::mib(256));
+            c.sea_yield = y;
+            assert_eq!(Budget::new(c).err(), Some(ConfigError::SeaYield), "{y:?}");
+        }
     }
 }
 

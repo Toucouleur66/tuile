@@ -153,7 +153,7 @@ fn backward(t: f64) -> Camera {
 /// an order waiting decoded for its room is never swept before it is
 /// derived and ordered again (the order holds no decoded bytes), and a sea
 /// whose room was taken waits before it is delivered again
-/// (`YIELD_BACKOFF`), rather than filling the room the next step to be
+/// (`BudgetConfig::sea_yield`), rather than filling the room the next step to be
 /// taken again. Each sea is ordered about once and derived at most once a
 /// pass, about once on the whole; nothing is shed. And no sea waits for
 /// that: from its order to its first copy drawable, the seas are ready no

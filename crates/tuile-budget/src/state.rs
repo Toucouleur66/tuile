@@ -466,7 +466,7 @@ pub(super) struct Cold {
     pub discards: u16,
     /// How many times a class the scene needs took this optional
     /// resource's room (`engine`'s `yield_optional`): its wait before it is
-    /// delivered again doubles with each ([`crate::YIELD_BACKOFF`]).
+    /// delivered again doubles with each ([`crate::SeaYield`]).
     pub yields: u16,
     pub presence: Option<Presence>,
     pub store_missed: bool,

@@ -54,6 +54,46 @@ impl OriginBackoff {
     }
 }
 
+/// How long an optional resource ([`Class::is_optional`]: the procedural
+/// sea) waits before it is delivered again once another's room took it —
+/// a class the scene needs, or another of its own class. Given back at
+/// once, the room was filled again the next step and taken again by the
+/// next delivery: during a fast move, a sea was derived over and over.
+/// Only the resource taken waits; the others are delivered as soon as they
+/// fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SeaYield {
+    /// The wait, in budget time, the first time its room is taken.
+    pub first: Micros,
+    /// The ceiling of the doubling.
+    pub max: Micros,
+    /// The most times the wait doubles from `first`, whatever `max`: each
+    /// time the room is taken again, twice as long as the time before.
+    pub max_doublings: u32,
+}
+
+impl SeaYield {
+    /// 1 s the first time, doubling to 16 s; eight doublings at most.
+    pub const DEFAULT: Self = SeaYield {
+        first: Micros::from_secs(1),
+        max: Micros::from_secs(16),
+        max_doublings: 8,
+    };
+
+    /// Whether the numbers can run: a first wait, no more than the
+    /// ceiling, and fewer doublings than a 64-bit wait holds.
+    pub fn is_valid(&self) -> bool {
+        self.first > Micros::ZERO && self.first <= self.max && self.max_doublings < u64::BITS
+    }
+
+    /// The wait after the room was taken `yields` times before: `first`,
+    /// doubled once per earlier time up to `max_doublings`, held to `max`.
+    pub fn wait(&self, yields: u32) -> Micros {
+        let doublings = yields.min(self.max_doublings);
+        Micros(self.first.0.saturating_mul(1 << doublings)).min(self.max)
+    }
+}
+
 /// Time-based LOD relaxation (`sse_scale`), in thousandths per second, so it
 /// behaves the same at 30 and at 120 frames per second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -212,6 +252,10 @@ pub struct BudgetConfig {
     /// When an origin is down, and how it is probed until it answers.
     /// Interactive only: a batch ends on its first failure.
     pub origin: OriginBackoff,
+    /// How long a sea whose room another's took waits before it is
+    /// delivered again. Interactive only: a batch wants no optional
+    /// resource.
+    pub sea_yield: SeaYield,
     /// A load that has waited this long gets the full age bonus.
     pub age_full: Micros,
     /// The pooled ledger (D-A3): the ground's terrain and imagery, in a
@@ -320,6 +364,7 @@ impl BudgetConfig {
                 max: Micros::from_secs(30),
             },
             origin: OriginBackoff::DEFAULT,
+            sea_yield: SeaYield::DEFAULT,
             age_full: Micros::from_secs(2),
             pool,
             reserved: PerClass::splat(Bytes::ZERO),
@@ -363,6 +408,7 @@ impl BudgetConfig {
             imagery_tile_px: 256,
             failure: FailurePolicy::EndSession,
             origin: OriginBackoff::DEFAULT,
+            sea_yield: SeaYield::DEFAULT,
             age_full: Micros::from_secs(2),
             pool: Pool::NONE,
             reserved: PerClass::splat(Bytes::ZERO),
@@ -416,6 +462,9 @@ impl BudgetConfig {
         }
         if !self.origin.is_valid() {
             return Err(ConfigError::OriginBackoff);
+        }
+        if !self.sea_yield.is_valid() {
+            return Err(ConfigError::SeaYield);
         }
         if self.policy == Policy::Batch && self.failure != FailurePolicy::EndSession {
             return Err(ConfigError::BatchMustEndOnFailure);

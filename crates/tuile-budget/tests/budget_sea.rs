@@ -607,9 +607,10 @@ mod dependent {
     use super::budget_common::*;
     use tuile_budget::config::Pool;
     use tuile_budget::cost::{sea_cost, SEA_SIDE};
+    use tuile_budget::score::{Reason, Side};
     use tuile_budget::{
-        check, Bytes, Class, NeedSet, Pressure, ResourceId, ResourceState, StepRecord, TileId,
-        Violations, Water,
+        check, Bytes, Class, Micros, NeedSet, Pressure, ResourceId, ResourceState, SeaYield,
+        StepRecord, TileId, Violations, Water,
     };
 
     fn watery(tiles: &[TileId]) -> NeedSet {
@@ -809,6 +810,81 @@ mod dependent {
         let mut w = Violations::default();
         check(&rec, &cfg, &mut w);
         assert_eq!(w.of(tuile_budget::observe::IS1 + 1), 1);
+    }
+
+    /// A pan over a sea class with room for two seas, the yield backoff as
+    /// `sea_yield` says, until a sea is evicted for the next one's room;
+    /// then the view goes back to that sea's tile alone, where it has all
+    /// the room. The wait its eviction set, and how long after it the sea
+    /// is delivered again.
+    fn yielded_and_back(sea_yield: SeaYield) -> (Micros, Micros) {
+        let mut c = Rig::interactive_config();
+        c.pool = Pool::NONE;
+        let two = sea_cost(SEA_SIDE).gpu.scaled(2, 1);
+        c.hard_limit[Class::Sea] = two;
+        c.target[Class::Sea] = two;
+        c.overflow[Class::Sea] = Bytes::ZERO;
+        c.sea_yield = sea_yield;
+        let mut r = Rig::new(c);
+        let mut taken = None;
+        for i in 0..120u64 {
+            let x = i / 10;
+            let need = watery(&[t(4, x, 3), t(4, x + 1, 3), t(4, x + 2, 3)]);
+            let now = r.now;
+            let d = r.step(&need);
+            r.complete(&d);
+            taken = d
+                .scores
+                .iter()
+                .find(|e| {
+                    e.class == Class::Sea && e.side == Side::Evict && e.reason == Reason::Admission
+                })
+                .map(|e| (e.resource, now));
+            if taken.is_some() {
+                break;
+            }
+        }
+        let (sea, at) = taken.expect("a sea evicted for another's room");
+        let wait =
+            r.b.snapshot()
+                .resources
+                .iter()
+                .find(|x| x.id == sea)
+                .map(|x| Micros(x.deliver_after.0 - at.0))
+                .unwrap();
+        let ResourceId::Sea { tile, .. } = sea else {
+            unreachable!()
+        };
+        let need = watery(&[tile]);
+        for _ in 0..240 {
+            let now = r.now;
+            let d = r.step(&need);
+            r.complete(&d);
+            if d.deliver.iter().any(|(x, _)| *x == sea) {
+                return (wait, Micros(now.0 - at.0));
+            }
+        }
+        panic!("{sea:?} never delivered again");
+    }
+
+    /// **A sea's yield backoff is the config's**: a sea evicted for another
+    /// sea's room waits [`SeaYield::first`] before it is delivered again —
+    /// a second by default — and a shorter first wait brings it back
+    /// sooner, its room free.
+    #[test]
+    fn a_shorter_yield_brings_the_sea_back_sooner() {
+        let short = SeaYield {
+            first: Micros::from_millis(50),
+            max: Micros::from_millis(200),
+            max_doublings: 2,
+        };
+        let (wait, back) = yielded_and_back(SeaYield::DEFAULT);
+        let (short_wait, short_back) = yielded_and_back(short);
+        assert_eq!(wait, SeaYield::DEFAULT.first);
+        assert_eq!(short_wait, short.first);
+        assert!(back >= SeaYield::DEFAULT.first, "{back:?}");
+        assert!(short_back >= short.first, "{short_back:?}");
+        assert!(short_back < SeaYield::DEFAULT.first, "{short_back:?}");
     }
 
     /// **The pool's hard limit holds with seas in it, and no sea takes the

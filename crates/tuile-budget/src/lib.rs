@@ -54,7 +54,9 @@ pub mod view;
 pub mod waits;
 
 pub use blocked::{Blocked, BLOCKED, BLOCKED_LABELS, REASONS as BLOCKED_REASONS};
-pub use config::{BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation};
+pub use config::{
+    BudgetConfig, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation, SeaYield,
+};
 pub use deadline::{swap_unit, EncodeBucket, FrameDeadline};
 pub use decisions::{
     Decisions, DrapeChoice, Drapes, DrawItem, DrawSet, Role, Serves, Start, SwapGroup, Underlay,
@@ -209,17 +211,6 @@ enum Event {
 const RECENT_CAP: usize = 4_096;
 /// The thrash window.
 const THRASH_WINDOW: Micros = Micros::from_secs(10);
-/// How long an optional resource whose room a class the scene needs took
-/// (`engine`'s `yield_optional`) waits before it is delivered again, in
-/// budget time, the first time; each time it is taken again, twice as long
-/// as the time before, up to [`YIELD_BACKOFF_MAX`]. Given back at once, the
-/// room was filled again the next step and taken again by the next delivery
-/// the scene needed: during a fast move, a sea was derived over and over.
-/// Only the resource taken waits; the other seas are delivered as soon as
-/// they fit.
-pub const YIELD_BACKOFF: Micros = Micros::from_secs(1);
-/// The longest wait of [`YIELD_BACKOFF`].
-pub const YIELD_BACKOFF_MAX: Micros = Micros::from_secs(16);
 /// The most expired evictions a step takes out of `recent`. Whatever P6.4's
 /// bound allows a step that changes nothing (256) less what such a step
 /// walks besides; a burst of 2 800 evictions (the app sent to the
