@@ -1092,6 +1092,7 @@ fn bake_tape(token: String, args: &Args, tiles: Option<&tiles::Tiles>) -> Result
         content: args.content,
         ground: tuile_bake::open::Ground::Ion,
         night_lights: None,
+        night: Default::default(),
     };
     let layers = bake.layers();
     println!(

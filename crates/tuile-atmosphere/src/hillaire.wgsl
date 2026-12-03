@@ -114,6 +114,13 @@ struct Atmosphere {
     // what orders the discs near to far; z: the share of the air's grade
     // the veil over the ground takes (`SkyLook::air_veil`); w: nothing.
     bodies: vec4f,
+    // The night lights' fine window, radians: x its west edge, y its north
+    // edge, z and w the longitudes and latitudes it spans (z 0: none).
+    night_window: vec4f,
+    // The share of the night lights' texture the whole Earth's coarse
+    // picture takes (x, y: at its top left), then the window's (z, w:
+    // under it).
+    night_atlas: vec4f,
 }
 
 const ATMOSPHERE_PI: f32 = 3.14159265358979;
@@ -674,6 +681,43 @@ fn stars_seen(n: vec3f, sigma: f32) -> vec3f {
     return sum * (k / ATMOSPHERE_PI) * transmittance(atmosphere.sun.w, mu);
 }
 
+// The night lights' luminance at a geodetic longitude and latitude
+// (radians): the whole Earth's coarse picture, and inside the fine window
+// the window's, blended into the coarse over the coarse picture's last
+// texel inside the window's edge — one continuous picture, no seam. Each
+// part is sampled no nearer its edge than half a texel, so that the
+// filtering never reaches into the other.
+fn night_lit(lon: f32, lat: f32) -> f32 {
+    let size = vec2f(textureDimensions(night_lights_lut));
+    let half = 0.5 / size;
+    let atlas = atmosphere.night_atlas;
+    let u = lon / (2.0 * ATMOSPHERE_PI) + 0.5;
+    let v = 0.5 - lat / ATMOSPHERE_PI;
+    let coarse = textureSampleLevel(
+        night_lights_lut, lut_sampler,
+        clamp(vec2f(u, v) * atlas.xy, half, atlas.xy - half), 0.0,
+    ).r;
+    let window = atmosphere.night_window;
+    if (window.z <= 0.0) { return coarse; }
+    let east = lon - window.x;
+    let s = (east - floor(east / (2.0 * ATMOSPHERE_PI)) * 2.0 * ATMOSPHERE_PI) / window.z;
+    let t = (window.y - lat) / window.w;
+    if (s < 0.0 || s > 1.0 || t < 0.0 || t > 1.0) { return coarse; }
+    let fine = textureSampleLevel(
+        night_lights_lut, lut_sampler,
+        vec2f(
+            clamp(s * atlas.z, half.x, atlas.z - half.x),
+            clamp(atlas.y + t * atlas.w, atlas.y + half.y, atlas.y + atlas.w - half.y),
+        ), 0.0,
+    ).r;
+    // How far inside the window's edge, in the coarse picture's texels; a
+    // window all the way round has no east or west edge.
+    let coarse_texel = ATMOSPHERE_PI / (atlas.y * size.y);
+    let across = select(min(s, 1.0 - s) * window.z, 1e9, window.z >= 2.0 * ATMOSPHERE_PI - 1e-6);
+    let inside = min(across, min(t, 1.0 - t) * window.w) / coarse_texel;
+    return mix(coarse, fine, smoothstep(0.0, 1.0, inside));
+}
+
 // The light of towns at night at `p` (eye-relative), in the renderer's
 // units, from the night-lights map (a geographic grid, row 0 at the north
 // pole). Towns light up as the ground's own light falls: shown at a few
@@ -685,8 +729,7 @@ fn city_light(p: vec3f, ground: vec3f) -> vec3f {
     let lon = atan2(x.y, x.x);
     // Geocentric to geodetic: the tangent over 1 − e².
     let lat = atan(x.z / (length(x.xy) * (1.0 - 0.00669438)));
-    let uv = vec2f(lon / (2.0 * ATMOSPHERE_PI) + 0.5, 0.5 - lat / ATMOSPHERE_PI);
-    let lit = textureSampleLevel(night_lights_lut, lut_sampler, uv, 0.0).r;
+    let lit = night_lit(lon, lat);
     let luma = vec3f(0.2126, 0.7152, 0.0722);
     let floor = max(dot(atmosphere.least.xyz, luma), 1e-30);
     let fade = 1.0 - smoothstep(2.0 * floor, 40.0 * floor, dot(ground, luma));

@@ -44,6 +44,9 @@ pub struct TapeBake {
     /// as its layer over the film's footprint, and named by the pack
     /// ([`crate::open::BlackMarble`]).
     pub night_lights: Option<crate::open::NightLightsSource>,
+    /// What the night lights may cost: the finest level the film's cameras
+    /// resolve that fits it is the one written ([`crate::open::night_plan`]).
+    pub night: crate::open::NightSpec,
 }
 
 impl TapeBake {
@@ -156,9 +159,18 @@ impl TapeBake {
     fn settings(&self, config: &GlobeConfig, resolved: &tuile_core::traversal::Config) -> String {
         let settings = bake_settings(config, resolved);
         match self.night_layer() {
-            Some(layer) => format!("{settings}\nnight={layer}"),
+            Some(layer) => format!("{settings}\nnight={layer} texels={}", self.night.texels),
             None => settings,
         }
+    }
+
+    /// The night lights' plan of the whole tape, when the bake writes them:
+    /// one for every part of the film, whichever frames a part bakes or
+    /// renders, so that no two parts read them at different levels.
+    pub fn night_plan(&self) -> Option<crate::open::NightPlan> {
+        self.night_lights
+            .as_ref()
+            .map(|_| crate::open::night_plan(&self.poses, self.viewport, &self.night))
     }
 
     /// The store's layer of the night lights, when the bake writes them.
@@ -230,15 +242,9 @@ impl TapeBake {
             if self.content == tuile_pack::Content::Embedded {
                 return Err("night lights are named by a pack of references only".into());
             }
-            let footprint = crate::open::night_footprint(&self.poses);
-            let source = match night {
-                crate::open::NightLightsSource::Gibs => {
-                    crate::open::BlackMarble::from_gibs(self.cache_dir.clone())
-                }
-                crate::open::NightLightsSource::Given(mosaic) => {
-                    crate::open::BlackMarble::of(mosaic.as_ref().clone())
-                }
-            };
+            let plan = crate::open::night_plan(&self.poses, self.viewport, &self.night);
+            debug_assert_eq!(self.night_plan().as_ref(), Some(&plan));
+            let source = crate::open::BlackMarble::from_source(night, self.cache_dir.clone());
             let kept = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -246,9 +252,17 @@ impl TapeBake {
                 .block_on(crate::open::publish_night_layer(
                     tiles.cache().0,
                     source,
-                    &footprint,
+                    &plan,
                 ))?;
-            tracing::info!(tiles = kept, "NIGHT-LAYER");
+            let window = plan.window.map(|w| {
+                let (width, height) = w.size();
+                format!("level {} {width}x{height}", w.level)
+            });
+            tracing::info!(
+                tiles = kept,
+                window = window.as_deref().unwrap_or("none"),
+                "NIGHT-LAYER"
+            );
         }
         // What the pack already holds, mirrored for the loader so it never
         // fetches a drape twice.
@@ -318,6 +332,7 @@ mod tests {
             content: tuile_pack::Content::References,
             ground: crate::open::Ground::Ion,
             night_lights: None,
+            night: Default::default(),
         }
     }
 

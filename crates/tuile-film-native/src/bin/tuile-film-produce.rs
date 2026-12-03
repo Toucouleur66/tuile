@@ -167,6 +167,12 @@ struct Args {
     /// footprint by the bake, and named by its packs (of references).
     #[arg(long)]
     night_lights: bool,
+    /// The most texels the night lights' window over the film's ground may
+    /// hold, under --night-lights: the finest level the film's cameras
+    /// resolve whose window fits is the one read (default 16 Mi texels,
+    /// 16 MiB of texture).
+    #[arg(long)]
+    night_texels: Option<u64>,
     /// The sun's disc drawn this many times its size (1: as it is).
     #[arg(long)]
     sun_scale: Option<f32>,
@@ -374,6 +380,7 @@ fn rendering(args: &Args, tape_clock: Option<tuile_tape::Clock>) -> Result<Rende
         read_ahead_bytes: args.read_ahead_mib.map(|mib| mib << 20),
         tileset: args.tileset.clone(),
         tileset_sse: args.tileset_sse,
+        night_texels: args.night_texels,
         stereo: args.stereo.as_deref().map(|packing| StereoSpec {
             packing: if packing == "top-bottom" {
                 StereoPacking::TopBottom
@@ -455,6 +462,11 @@ async fn run(args: Args) -> Result<Ended, Error> {
         night_lights: args
             .night_lights
             .then_some(tuile_bake::open::NightLightsSource::Gibs),
+        night: tuile_bake::open::NightSpec {
+            texels: args
+                .night_texels
+                .unwrap_or(tuile_bake::open::NightSpec::default().texels),
+        },
     };
 
     let cache = args
