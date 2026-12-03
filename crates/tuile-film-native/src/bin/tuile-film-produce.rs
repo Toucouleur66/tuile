@@ -173,6 +173,15 @@ struct Args {
     /// 16 MiB of texture).
     #[arg(long)]
     night_texels: Option<u64>,
+    /// A file naming the imagery's substitute for its far tiles: a
+    /// viewer's `[[<section>.imagery]]` layers, the film's imagery layer
+    /// naming its `substitute` and the rule (`substitute_gap`,
+    /// `substitute_hysteresis`). The bake fetches its tiles into the tile
+    /// store as a layer of their own, the packs name them, and the render
+    /// reads them there. No token is read from it: a layer that takes one
+    /// names its issuer (`token_url`).
+    #[arg(long)]
+    substitute: Option<std::path::PathBuf>,
     /// How towns are drawn under --night-lights, each unset flag the look's
     /// default (`tuile_atmosphere::towns`, `DEFAULT_TOWN_*`). The display
     /// level the brightest town is raised to where the frame's least light
@@ -518,6 +527,11 @@ async fn run(args: Args) -> Result<Ended, Error> {
                 .night_texels
                 .unwrap_or(tuile_bake::open::NightSpec::default().texels),
         },
+        substitute: None,
+    };
+    let bake = match &args.substitute {
+        Some(path) => bake.with_substitute_file(path)?,
+        None => bake,
     };
 
     let cache = args

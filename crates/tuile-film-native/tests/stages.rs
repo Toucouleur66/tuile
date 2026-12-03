@@ -105,6 +105,7 @@ async fn a_time_lapse_is_baked_rendered_and_joined_lit_by_its_instants() {
         ground: Ground::Empty,
         night_lights: Some(tuile_bake::open::NightLightsSource::Given(given)),
         night: Default::default(),
+        substitute: None,
     };
     // The tile store on a disk: the bake writes it, the render reads it.
     // This file's one test, so the environment is its own.

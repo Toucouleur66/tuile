@@ -341,9 +341,65 @@ impl Store {
         }
     }
 
+    /// Where the imagery tiles of `pack` are read, each by its level's
+    /// bits: `None` for a pack that carries its tiles.
+    pub fn imagery_stores(&self, pack: &Pack<'_>) -> Option<ImageryStores> {
+        let (_, imagery) = pack.store_layers()?;
+        let layers = std::iter::once(imagery)
+            .chain(pack.substitute_layers())
+            .map(|layer| (layer.to_string(), self.scheme_of(layer)))
+            .collect();
+        Some(ImageryStores { layers })
+    }
+
     /// Whether an imagery layer is graded at all: its store says.
     pub async fn is_graded(&self, layer: &str) -> Result<bool, Error> {
         Ok(layer_is_graded(self.live.as_ref(), layer).await?)
+    }
+}
+
+/// The store layers a pack's imagery tiles are read from, and the grid of
+/// each: its imagery's, then its substitutes' in the order the pack names
+/// them ([`tuile_pack::StoreTile::substitute_index`]).
+#[derive(Debug, Clone)]
+pub struct ImageryStores {
+    layers: Vec<(String, TilingScheme)>,
+}
+
+impl ImageryStores {
+    /// The layer `tile` is read from, its address there, and that layer's
+    /// grid. A tile of a substitute its pack does not name is a pack no
+    /// render can read, and is said so.
+    pub fn of(
+        &self,
+        tile: &tuile_pack::StoreTile,
+    ) -> Result<(&str, tuile_film::StoreAt, &TilingScheme), String> {
+        let index = tile.substitute_index().map_or(0, |i| i + 1);
+        let (layer, scheme) = self.layers.get(index).ok_or_else(|| {
+            format!(
+                "imagery {}/{}/{} is of substitute {} and the pack names {} substitute layer(s)",
+                tile.store_level(),
+                tile.x,
+                tile.y,
+                index - 1,
+                self.layers.len() - 1
+            )
+        })?;
+        Ok((layer, (tile.store_level(), tile.x, tile.y), scheme))
+    }
+
+    /// [`ImageryStores::of`] the tile named by its address in the pack,
+    /// its level with its bits, as a drape's keys are.
+    pub fn of_at(
+        &self,
+        at: tuile_film::StoreAt,
+    ) -> Result<(&str, tuile_film::StoreAt, &TilingScheme), String> {
+        self.of(&tuile_pack::StoreTile {
+            level: at.0,
+            x: at.1,
+            y: at.2,
+            digest: 0,
+        })
     }
 }
 
@@ -571,5 +627,43 @@ mod tests {
         // The first reader is still told what it was told.
         assert_eq!(read(&first, b).await, "absent");
         assert_eq!(read(&first, c).await, "absent");
+    }
+
+    /// **A render reads a substitute's tile from the substitute's layer**,
+    /// at its level there and on that layer's grid; the imagery's own from
+    /// the imagery's; and refuses one of a substitute its pack names no
+    /// layer for rather than read it from another.
+    #[test]
+    fn a_substitutes_tile_is_read_from_its_own_layer() {
+        use tuile_pack::StoreTile;
+        let stores = ImageryStores {
+            layers: vec![
+                ("asset-2".into(), TilingScheme::web_mercator()),
+                ("imagery-template-far".into(), TilingScheme::geographic()),
+            ],
+        };
+        let tile = |level| StoreTile {
+            level,
+            x: 5,
+            y: 6,
+            digest: 0,
+        };
+        let (layer, at, scheme) = stores.of(&tile(14)).expect("the imagery's");
+        assert_eq!((layer, at), ("asset-2", (14, 5, 6)));
+        assert_eq!(*scheme, TilingScheme::web_mercator());
+        let far = StoreTile::substitute_level(9, 0);
+        let (layer, at, scheme) = stores.of(&tile(far)).expect("the substitute's");
+        assert_eq!((layer, at), ("imagery-template-far", (9, 5, 6)));
+        assert_eq!(*scheme, TilingScheme::geographic());
+        assert_eq!(
+            stores.of_at((far, 5, 6)).map(|(l, a, _)| (l, a)),
+            Ok(("imagery-template-far", (9, 5, 6)))
+        );
+        let unnamed = StoreTile::substitute_level(9, 1);
+        assert!(stores.of(&tile(unnamed)).is_err());
+        let alone = ImageryStores {
+            layers: stores.layers[..1].to_vec(),
+        };
+        assert!(alone.of(&tile(far)).is_err());
     }
 }
