@@ -457,7 +457,8 @@ impl App {
             reported = gpu.device.limits().max_sampled_textures_per_shader_stage,
             "imagery layers a drape may bind"
         );
-        let renderer = TileRenderer::new(&gpu, surface_format);
+        let mut renderer = TileRenderer::new(&gpu, surface_format);
+        renderer.set_baked_filter(self.tileset_filter);
         // The viewer's pass carries depth, so the overlay must declare it too.
         let overlay = OverlayRenderer::new(&gpu, surface_format, Some(DEPTH_FORMAT));
         let overlay_on_top = OverlayRenderer::new(&gpu, surface_format, Some(DEPTH_FORMAT));

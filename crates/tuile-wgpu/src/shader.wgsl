@@ -517,9 +517,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         let water = sea_here(in.uv, in.world, albedo.rgb, atmosphere.eye.xyz, atmosphere.sun.xyz, fp);
         // Composed for the display; the air lights linear reflectance.
         let base = mix(albedo.rgb, sea_srgb_to_linear(water.rgb), water.a);
-        var seen = graded(ground_seen_through(
-            base, p, ground, facing, ambient, 1.0, veil_graded(air.veil), air.through,
-        ));
+        // A material whose colour carries its light is its photograph moved
+        // by the light there (`baked_seen_through`, the film's filter), never
+        // lit as a reflectance: lit so, it is lit twice.
+        var radiance: vec3f;
+        if (material.flags.y > 0.5) {
+            radiance = baked_seen_through(base, ground, ambient, veil_graded(air.veil), air.through);
+        } else {
+            radiance = ground_seen_through(
+                base, p, ground, facing, ambient, 1.0, veil_graded(air.veil), air.through,
+            );
+        }
+        var seen = graded(radiance);
         if (outlines) { seen = outlined(seen, in.uv, uv_d); }
         return vec4f(seen, albedo.a);
     }

@@ -101,6 +101,11 @@ SOURCES BY ADDRESS (no catalog, no token; each replaces the host's own):
                                  the globe shows. Without the flag, the
                                  `tilesets` setting, else TUILE_TILESETS. Their
                                  credits are kept on screen while they are drawn
+    --tileset-filter <k>=<v>[,…] what the tilesets state of the filter on a
+                                 surface whose material carries its light:
+                                 brightness, contrast and pivot, each a number
+                                 above zero, the law's where left out — the
+                                 film's filter (`brightness=0.8,contrast=1.1`)
     -h, --help         print this and exit
 ";
 
@@ -323,6 +328,9 @@ pub(crate) enum Invocation {
         /// `--lighting`: whether the ground is lit, when the flag was given
         /// (`crate::lighting`).
         lighting: Option<crate::lighting::Lighting>,
+        /// `--tileset-filter`: what the tilesets state of the filter on a
+        /// surface whose material carries its light, the law's for the rest.
+        tileset_filter: tuile_atmosphere::baked::BakedFilter,
     },
     /// Print [`usage`] and leave.
     Help,
@@ -509,7 +517,7 @@ where
     let mut here = false;
     let mut imagery: Option<String> = None;
     // The flags that take text: each at most once.
-    let mut texts: [(&str, Option<String>); 16] = [
+    let mut texts: [(&str, Option<String>); 17] = [
         ("--terrain-url", None),
         ("--imagery-template", None),
         ("--imagery-scheme", None),
@@ -526,6 +534,7 @@ where
         ("--tileset", None),
         ("--imagery-encode-level", None),
         ("--lighting", None),
+        ("--tileset-filter", None),
     ];
     let mut compression: Option<tuile_wgpu::ImageryCompression> = None;
     let mut seen = [false; FLAGS.len()];
@@ -612,8 +621,12 @@ where
     if here && (seen[0] || seen[1]) {
         return Err("--here and --lon/--lat both say where to start; give one".to_owned());
     }
-    let [(_, terrain), (_, template), (_, scheme), (_, max_level), (_, time), (_, offset), (_, rate), (_, ceiling), (_, record), (_, record_fps), (_, record_scale), (_, record_codec), (_, config), (_, tileset), (_, encode_level), (_, lighting)] =
+    let [(_, terrain), (_, template), (_, scheme), (_, max_level), (_, time), (_, offset), (_, rate), (_, ceiling), (_, record), (_, record_fps), (_, record_scale), (_, record_codec), (_, config), (_, tileset), (_, encode_level), (_, lighting), (_, tileset_filter)] =
         texts;
+    let tileset_filter = tileset_filter
+        .map(|text| tileset_filter_named(&text))
+        .transpose()?
+        .unwrap_or_default();
     let lighting = lighting
         .map(|text| crate::lighting::Lighting::named(&text).map_err(|why| format!("--{why}")))
         .transpose()?;
@@ -655,6 +668,7 @@ where
         max_altitude,
         tilesets,
         lighting,
+        tileset_filter,
         record: crate::recording::RecordSettings {
             path: record.map(std::path::PathBuf::from),
             pictures: crate::recording::PictureSettings::parse(
@@ -664,6 +678,64 @@ where
             )?,
         },
         config: config.map(std::path::PathBuf::from),
+    })
+}
+
+/// `--tileset-filter`'s text, `brightness=0.8,contrast=1.1,pivot=0.18`:
+/// each key at most once, any left out the law's.
+#[cfg(not(target_arch = "wasm32"))]
+fn tileset_filter_named(text: &str) -> Result<tuile_atmosphere::baked::BakedFilter, String> {
+    let (mut brightness, mut contrast, mut pivot) = (None, None, None);
+    for pair in text.split(',') {
+        let (key, value) = pair.split_once('=').ok_or_else(|| {
+            format!("--tileset-filter wants key=value pairs, comma-separated; got {text:?}")
+        })?;
+        let slot = match key.trim() {
+            "brightness" => &mut brightness,
+            "contrast" => &mut contrast,
+            "pivot" => &mut pivot,
+            other => {
+                return Err(format!(
+                    "--tileset-filter knows brightness, contrast and pivot, not {other:?}"
+                ))
+            }
+        };
+        if slot.is_some() {
+            return Err(format!("--tileset-filter names {} twice", key.trim()));
+        }
+        *slot = Some(value.trim().parse::<f32>().map_err(|_| {
+            format!(
+                "--tileset-filter's {} is a number, not {value:?}",
+                key.trim()
+            )
+        })?);
+    }
+    tileset_filter_of(brightness, contrast, pivot)
+}
+
+/// A tilesets' filter from the numbers stated: each above zero.
+pub(crate) fn tileset_filter_of(
+    brightness: Option<f32>,
+    contrast: Option<f32>,
+    pivot: Option<f32>,
+) -> Result<tuile_atmosphere::baked::BakedFilter, String> {
+    for (what, value) in [
+        ("brightness", brightness),
+        ("contrast", contrast),
+        ("pivot", pivot),
+    ] {
+        if let Some(v) = value {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(format!(
+                    "--tileset-filter's {what} is a number above zero, not {v}"
+                ));
+            }
+        }
+    }
+    Ok(tuile_atmosphere::baked::BakedFilter {
+        brightness,
+        contrast,
+        pivot,
     })
 }
 
@@ -752,6 +824,7 @@ mod tests {
             config: None,
             tilesets: None,
             lighting: None,
+            tileset_filter: _,
         }) = parsed
         else {
             unreachable!("{args:?} should start a session, got {parsed:?}");
@@ -1140,6 +1213,38 @@ mod tests {
         assert!(FLAGS_TEXT.contains("--record <file>"));
     }
 
+    /// `--tileset-filter` states the tilesets' filter, the law's for what it
+    /// leaves out, and refuses what is not a number above zero.
+    #[test]
+    fn tileset_filter_states_numbers_above_zero() {
+        let filter = |args: &[&str]| match parse(args) {
+            Ok(Invocation::Run { tileset_filter, .. }) => Ok(tileset_filter),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e),
+        };
+        assert_eq!(filter(&[]), Ok(Default::default()));
+        assert_eq!(
+            filter(&["--tileset-filter", "brightness=0.8,pivot=0.2"]),
+            Ok(tuile_atmosphere::baked::BakedFilter {
+                brightness: Some(0.8),
+                contrast: None,
+                pivot: Some(0.2),
+            })
+        );
+        for bad in [
+            "contrast=0",
+            "contrast=-1",
+            "gain=2",
+            "brightness",
+            "pivot=x",
+            "pivot=1,pivot=2",
+        ] {
+            let error = filter(&["--tileset-filter", bad]).expect_err(bad);
+            assert!(error.contains("--tileset-filter"), "{bad}: {error}");
+        }
+        assert!(FLAGS_TEXT.contains("--tileset-filter"));
+    }
+
     /// `--tileset` names asset numbers, one or several, and anything that is
     /// not one is refused with the flag and the value named.
     #[test]
@@ -1216,6 +1321,7 @@ mod tests {
                 config: None,
                 tilesets: None,
                 lighting: None,
+                tileset_filter: Default::default(),
             })
         );
         // Either order, either coordinate.

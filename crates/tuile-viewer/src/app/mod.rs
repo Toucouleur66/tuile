@@ -130,6 +130,11 @@ pub struct ViewerConfig {
     /// Those on at the start: what the session was started with, else the
     /// last session's choice. The launch opens these.
     pub(crate) tilesets_on: Vec<i64>,
+    /// What the tilesets state of the filter on a surface whose material
+    /// carries its light (`--tileset-filter`, a page's `tilesetFilter`):
+    /// each number the law's unless stated — the film's filter, the same
+    /// numbers ([`tuile_atmosphere::baked`]).
+    pub(crate) tileset_filter: tuile_atmosphere::baked::BakedFilter,
     /// Whether a switch — a tileset, the imagery compression — is kept for
     /// the next session; not by a headless run, which must leave the
     /// person's choice alone.
@@ -336,6 +341,8 @@ pub struct App {
     credits: credits::Credits,
     /// Which of them are switched on: see `tilesets`.
     tilesets: tilesets::Tilesets,
+    /// See [`ViewerConfig::tileset_filter`].
+    tileset_filter: tuile_atmosphere::baked::BakedFilter,
     /// The session on its way up; `None` once it has arrived or failed.
     launch: Option<crate::launch::Launch>,
     /// Why the session could not start, once that is known.
@@ -564,6 +571,7 @@ impl App {
                 &config.tilesets_on,
                 config.keeps_choices,
             ),
+            tileset_filter: config.tileset_filter,
             launch: Some(launch),
             failed: None,
             messages: messages::Messages::default(),

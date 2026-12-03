@@ -17,6 +17,7 @@
 //! is written to `target/test-renders/sky-*.png`.
 
 use glam::{DMat4, DVec3, DVec4};
+use tuile_atmosphere::baked::BakedFilter;
 use tuile_core::content::DecodedTileContent;
 use tuile_core::geo::{ecef_to_geodetic, enu_frame, geodetic_to_ecef, Geodetic};
 use tuile_terrain::{fill_content, GeographicTilingScheme, TileCoord};
@@ -295,8 +296,23 @@ fn shoot_frame(
     frame: tuile_wgpu::SkyFrame,
     name: &str,
 ) -> Picture {
+    shoot_stated(gpu, tiles, origin, eye, frame, BakedFilter::default(), name)
+}
+
+/// [`shoot_frame`], a surface whose colour carries its light filtered as
+/// `stated` says.
+fn shoot_stated(
+    gpu: &GpuContext,
+    tiles: &[PreparedTile],
+    origin: DVec3,
+    eye: Eye,
+    frame: tuile_wgpu::SkyFrame,
+    stated: BakedFilter,
+    name: &str,
+) -> Picture {
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let mut renderer = TileRenderer::new(gpu, format);
+    renderer.set_baked_filter(stated);
     let sun = tuile_atmosphere::Sun::from_direction(frame.bodies.to_sun);
     let travel = sun.light_travel_direction().as_vec3();
     renderer.set_view(
@@ -994,5 +1010,100 @@ fn the_terrain_hides_the_stars_behind_it() {
         "{} pixels of the slope show the stars behind it: {:?}",
         through.len(),
         &through[..through.len().min(8)]
+    );
+}
+
+/// A photogrammetry dataset's paving: its texel, sRGB.
+const PAVING: [u8; 3] = [150, 120, 100];
+
+fn srgb_to_linear(v: u8) -> f32 {
+    let c = f32::from(v) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_luminance(p: [u8; 3]) -> f64 {
+    let l = p.map(|v| f64::from(srgb_to_linear(v)));
+    0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+}
+
+/// Null island under a surface whose material carries its light
+/// (`KHR_materials_unlit`), its texel [`PAVING`], seen from 30 m straight
+/// down with the sun `elevation` degrees up due south, the dataset stating
+/// `stated`: the middle pixel.
+fn baked_paving(gpu: &GpuContext, elevation: f64, stated: BakedFilter, name: &str) -> [u8; 3] {
+    let eye = eye_at(0.0, 0.0, 30.0, 0.0, -89.9);
+    let origin = eye.at;
+    let paving = PAVING.map(srgb_to_linear);
+    // Only the paving: a globe under it would be a second surface in its
+    // plane.
+    let mut tiles = Vec::new();
+    let scheme = GeographicTilingScheme::default();
+    // The four tiles of level 14 meeting at null island.
+    for (x, y) in [
+        (16_383_u64, 8_191_u64),
+        (16_384, 8_191),
+        (16_383, 8_192),
+        (16_384, 8_192),
+    ] {
+        let rect = scheme.tile_rect(TileCoord::new(14, x, y));
+        let mut content = grey(fill_content(&rect, [Some(0.0); 4], 0.0));
+        for mesh in &mut content.meshes {
+            mesh.material.base_color_factor = [paving[0], paving[1], paving[2], 1.0];
+            mesh.material.unlit = true;
+        }
+        tiles.push(prepare(gpu, &content, origin));
+    }
+    // Up is +X at null island, north +Z: the sun due south, `elevation` up.
+    let e = elevation.to_radians();
+    let to_sun = DVec3::new(e.sin(), 0.0, -e.cos());
+    let frame = tuile_wgpu::SkyFrame {
+        bodies: tuile_wgpu::Bodies::fixed(to_sun, None),
+        view: view_of(&eye, origin),
+        wall: 0.0,
+    };
+    let p = shoot_stated(gpu, &tiles, origin, eye, frame, stated, name);
+    p.px(WIDTH / 2, HEIGHT / 2)
+}
+
+/// **The viewer shows a surface whose colour carries its light as the film
+/// does** (`tuile_atmosphere::baked`, one law, one shader): under the
+/// reference light — a clear day, the sun 45° up — its texel as itself,
+/// within the film's own tolerance (a few code values, never brighter);
+/// darker with the sun low; and a stated brightness honoured. Lit again as
+/// a reflectance it was lit twice: pale stone clipped to white.
+#[test]
+fn a_surface_carrying_its_light_is_its_photograph_under_the_reference_light() {
+    let Some(gpu) = gpu() else { return };
+    let shown = baked_paving(&gpu, 45.0, BakedFilter::default(), "baked-reference");
+    for c in 0..3 {
+        assert!(
+            shown[c] <= PAVING[c] + 3,
+            "channel {c}: shown {shown:?}, brighter than its texel {PAVING:?}"
+        );
+        assert!(
+            shown[c] + 8 >= PAVING[c],
+            "channel {c}: shown {shown:?}, far darker than its texel {PAVING:?}"
+        );
+    }
+    let low = baked_paving(&gpu, 5.0, BakedFilter::default(), "baked-low-sun");
+    assert!(
+        linear_luminance(low) < linear_luminance(shown),
+        "the sun 5° up: {low:?}, not darker than at 45°: {shown:?}"
+    );
+    let stated = BakedFilter {
+        brightness: Some(0.5),
+        contrast: Some(1.0),
+        pivot: None,
+    };
+    let half = baked_paving(&gpu, 45.0, stated, "baked-stated");
+    let want = 0.5 * linear_luminance(PAVING);
+    let got = linear_luminance(half);
+    assert!(
+        (got / want - 1.0).abs() < 0.04,
+        "a stated brightness of a half: {half:?}, luminance {got} against {want}"
     );
 }

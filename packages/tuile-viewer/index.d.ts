@@ -124,6 +124,13 @@ export interface ViewerOptions {
    */
   lighting?: "off" | "on";
   /**
+   * What the tilesets state of the filter on a surface whose material
+   * carries its light (`KHR_materials_unlit`, photogrammetry): its
+   * brightness, contrast and pivot, each a number above zero, the law's
+   * where left out — the same filter a film draws such a surface with.
+   */
+  tilesetFilter?: { brightness?: number; contrast?: number; pivot?: number };
+  /**
    * The instant the scene is lit for — where the sun, the Moon and the stars
    * stand: `"now"` (the default), `"sunset"` or `"sunrise"` (the next one over
    * the opening view), or an RFC 3339 instant (`"2026-06-21T19:42:00Z"`).

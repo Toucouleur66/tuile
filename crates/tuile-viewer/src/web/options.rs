@@ -13,6 +13,19 @@ use serde::{Deserialize, Serialize};
 use crate::embed::{ImageryChoice, TerrainChoice};
 use crate::start::StartView;
 
+/// A page's `tilesetFilter`: what its tilesets state of the filter on a
+/// surface whose colour carries its light (`tuile_atmosphere::baked`).
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TilesetFilterSpec {
+    #[serde(default)]
+    pub brightness: Option<f32>,
+    #[serde(default)]
+    pub contrast: Option<f32>,
+    #[serde(default)]
+    pub pivot: Option<f32>,
+}
+
 /// The options, as the package hands them over.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -68,6 +81,12 @@ pub(crate) struct Options {
     /// else off: see [`Options::lighting`] and `crate::lighting`.
     #[serde(default, deserialize_with = "lighting")]
     pub lighting: Option<crate::lighting::Lighting>,
+    /// What the tilesets state of the filter on a surface whose material
+    /// carries its light — `{ brightness, contrast, pivot }`, each a number
+    /// above zero and each optional, the law's where left out — as
+    /// `--tileset-filter`. See [`Options::tileset_filter`].
+    #[serde(default)]
+    pub tileset_filter: Option<TilesetFilterSpec>,
     /// The instant the scene is lit for: `now` (the default), `sunset`,
     /// `sunrise` or an RFC 3339 instant — as the `--time` flag.
     #[serde(default)]
@@ -196,6 +215,14 @@ impl TilesetSpec {
 }
 
 impl Options {
+    /// The tilesets' filter, as `--tileset-filter` reads it: each number
+    /// given above zero, the law's for the others.
+    pub(crate) fn tileset_filter(&self) -> Result<tuile_atmosphere::baked::BakedFilter, String> {
+        let spec = self.tileset_filter.unwrap_or_default();
+        crate::start::tileset_filter_of(spec.brightness, spec.contrast, spec.pivot)
+            .map_err(|why| why.replace("--tileset-filter", "tilesetFilter"))
+    }
+
     /// The camera's ceiling these options state, held to the bounds an
     /// altitude is, or the sentence that says it is out of them.
     pub(crate) fn max_altitude(&self) -> Result<f64, String> {
@@ -962,6 +989,45 @@ mod tests {
         assert_eq!(with(r#""maxAltitude": 500000,"#), Ok(500_000.0));
         let why = with(r#""maxAltitude": 0,"#).expect_err("out of bounds");
         assert!(why.contains("maxAltitude"), "{why}");
+    }
+
+    /// A page's `tilesetFilter` states the tilesets' filter as
+    /// `--tileset-filter` does: the law's for what it leaves out, and
+    /// refused, in the option's own name, when a number is not above zero.
+    #[test]
+    fn the_tileset_filter_is_read_as_the_flag_reads_it() {
+        let with = |extra: &str| {
+            options(&CATALOG.replacen(
+                r#""name": "Atlas","#,
+                &format!(r#""name": "Atlas", {extra}"#),
+                1,
+            ))
+            .expect("valid")
+            .tileset_filter()
+        };
+        assert_eq!(
+            options(CATALOG).expect("valid").tileset_filter(),
+            Ok(tuile_atmosphere::baked::BakedFilter::default())
+        );
+        assert_eq!(
+            with(r#""tilesetFilter": { "brightness": 0.8, "pivot": 0.2 },"#),
+            Ok(tuile_atmosphere::baked::BakedFilter {
+                brightness: Some(0.8),
+                contrast: None,
+                pivot: Some(0.2),
+            })
+        );
+        let why = with(r#""tilesetFilter": { "contrast": 0 },"#).expect_err("not above zero");
+        assert!(why.contains("tilesetFilter"), "{why}");
+        assert!(
+            options(&CATALOG.replacen(
+                r#""name": "Atlas","#,
+                r#""name": "Atlas", "tilesetFilter": { "gain": 2 },"#,
+                1,
+            ))
+            .is_err(),
+            "an unknown key is refused"
+        );
     }
 
     #[test]

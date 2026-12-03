@@ -658,6 +658,15 @@ impl TileRenderer {
         self.sky.set_air(params, look);
     }
 
+    /// What the tilesets drawn state of the filter on a surface whose
+    /// material carries its light (`KHR_materials_unlit`: photogrammetry):
+    /// its brightness, contrast and pivot, each the law's
+    /// ([`tuile_atmosphere::baked`]) unless stated — the film's own filter,
+    /// drawn by the same shader. Heard from the next frame on.
+    pub fn set_baked_filter(&mut self, stated: tuile_atmosphere::baked::BakedFilter) {
+        self.sky.set_baked_filter(stated);
+    }
+
     /// The uniform the physical atmosphere was last drawn with, as the CPU
     /// wrote it: where the sun and the Moon stood, the air's sphere, the
     /// stars. Its light is made on the GPU ([`Self::read_sky_light`]).

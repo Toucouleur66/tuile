@@ -622,6 +622,7 @@ impl Headless {
             // person's choice alone.
             tilesets: Vec::new(),
             tilesets_on: start.tilesets.clone(),
+            tileset_filter: Default::default(),
             keeps_choices: false,
         };
         let mut app = App::new(config, launch);
