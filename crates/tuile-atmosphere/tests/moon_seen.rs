@@ -669,6 +669,59 @@ fn a_moon_six_pixels_across_is_an_arc_of_its_light_not_a_ball() {
     }
 }
 
+/// A thin crescent on a disc tens of pixels across — the young Moon of
+/// 16 June 2026 through a 5.9° lens on 720 rows: 34 pixels in radius, its
+/// crescent 3 pixels thick and some 60 long — is drawn as an arc, by the
+/// law: no light beside it where the law has only the night side's. A
+/// crescent's image, a Gaussian of its light's moments, cannot draw a long
+/// curved arc, and drawn here it was a soft oval beside a sharp one.
+#[test]
+fn a_thin_crescent_on_a_wide_disc_is_an_arc_and_nothing_beside_it() {
+    let Some(mut gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    let sky = phase(155f64.to_radians());
+    let rho_px = 33.7;
+    let pixel = rho(&sky) / rho_px;
+    let size = (2.0 * rho_px) as usize + 24;
+    let view = View::about(sky.to_moon, pixel, size);
+    let drawn = draw(&mut gpu, &sky, &view);
+    let (a, b) = sunward(&sky, &view);
+    let h = size as f64 / 2.0;
+    // The law at each pixel's centre, on the unit disc.
+    let law = |i: usize, j: usize| {
+        let (x, y) = (i as f64 + 0.5 - h, h - j as f64 - 0.5);
+        let x1 = (x * a + y * b) / rho_px;
+        let x2 = (y * a - x * b) / rho_px;
+        sky.disc.law(x1, x2)
+    };
+    let night_law = sky.disc.law(-0.5, 0.0);
+    // Lit by the law within two pixels.
+    let lit_near = |i: usize, j: usize| {
+        (-2i64..=2).any(|dj| {
+            (-2i64..=2).any(|di| {
+                let (ii, jj) = (i as i64 + di, j as i64 + dj);
+                ii >= 0
+                    && jj >= 0
+                    && (ii as usize) < size
+                    && (jj as usize) < size
+                    && law(ii as usize, jj as usize) > 2.0 * night_law
+            })
+        })
+    };
+    let night =
+        luma(drawn[(h + 0.5 * rho_px * b) as usize * size + (h - 0.5 * rho_px * a) as usize].moon);
+    let stray = (0..size * size)
+        .filter(|&k| {
+            let (i, j) = (k % size, k / size);
+            luma(drawn[k].moon) > 3.0 * night && !lit_near(i, j)
+        })
+        .count();
+    println!("ρ {rho_px} px at 155°: {stray} px lit away from the law's crescent");
+    assert_eq!(stray, 0, "{stray} px of light beside the crescent");
+}
+
 /// Exposed for the Moon itself — its lit side at middle grey — nothing of
 /// the crescent clips, and the night side is below the lit side by the
 /// earthshine the law derives: the night side's radiance over the lit
