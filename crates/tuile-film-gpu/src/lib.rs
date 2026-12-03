@@ -4,6 +4,7 @@
 #![doc = include_str!("../README.md")]
 
 mod atmosphere;
+mod cover;
 mod frame;
 
 use std::collections::HashMap;
@@ -18,6 +19,7 @@ use tuile_overlay::gpu::OverlayVertex;
 use wgpu::util::DeviceExt;
 
 pub use atmosphere::{sky_look, AtmosphereUniform};
+pub use cover::Surface;
 pub use frame::{shadow_reach, FrameUniform, SunView, TileFrame};
 
 /// How many tiles may be resident at once. Fixed because the scan that bins
@@ -286,6 +288,8 @@ impl OverlayPipelines {
 
 struct Pipelines {
     raster: wgpu::RenderPipeline,
+    /// Surfaces that cover the ground, and the ground around them.
+    cover: cover::Cover,
     /// The same tiles, depth alone, as the sun sees them.
     shadow: wgpu::RenderPipeline,
     /// The ground in the shadows shapes project: see `projected.wgsl`.
@@ -711,6 +715,17 @@ fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEn
     wgpu::BindGroupEntry { binding, resource }
 }
 
+/// The visibility raster's depth: reverse-Z, nearer is greater.
+fn visibility_depth() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::Greater),
+        stencil: Default::default(),
+        bias: Default::default(),
+    }
+}
+
 fn mip_count(width: u32, height: u32) -> u32 {
     32 - width.max(height).max(1).leading_zeros()
 }
@@ -831,14 +846,7 @@ impl FilmGpu {
                 cull_mode: None,
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                // Reverse-Z: nearer is greater.
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
+            depth_stencil: Some(visibility_depth()),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &raster_module,
@@ -849,6 +857,23 @@ impl FilmGpu {
             multiview_mask: None,
             cache: None,
         });
+
+        let cover = cover::Cover::new(
+            &device,
+            &raster_bgl,
+            &tile_bgl,
+            &shader(
+                &device,
+                "film cover",
+                &format!(
+                    "{}\n{}",
+                    include_str!("shaders/raster.wgsl"),
+                    include_str!("shaders/cover.wgsl")
+                ),
+            ),
+            VIS_FORMAT,
+            visibility_depth(),
+        );
 
         // Which of the sun's maps a pass draws: see `SUN_MAPS_MAX`.
         let sun_map_pass_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1228,6 +1253,7 @@ impl FilmGpu {
         let i420_module = shader(&device, "film i420", include_str!("shaders/i420.wgsl"));
         let pipelines = Pipelines {
             raster,
+            cover,
             shadow,
             projected,
             displace,
@@ -2303,7 +2329,7 @@ impl FilmGpu {
             // A mesh made again keeps what is not the mesh's: its texture
             // and its sea.
             .map_or(r.flags, |((_, flags, ..), ..)| {
-                flags | (r.flags & (4 | HAS_SEA))
+                flags | (r.flags & (4 | HAS_SEA | cover::COVERS | cover::UNLIT))
             });
         // Knots on a side: the rows before the knots. (A side pinned and
         // nothing else moves nothing: its vertices are on their pins.)
@@ -2485,6 +2511,23 @@ impl FilmGpu {
                 land,
             },
         );
+        Ok(())
+    }
+
+    /// [`Self::enter`], for a tile that is `surface`: a covering one
+    /// replaces the ground wherever it is drawn, and an unlit one is lit by
+    /// the local vertical rather than by its facets ([`Surface`]).
+    pub fn enter_surface(
+        &mut self,
+        key: TileKey,
+        mesh: &TileMesh<'_>,
+        albedo: Option<wgpu::Texture>,
+        surface: Surface,
+    ) -> Result<(), FilmGpuError> {
+        self.enter_with_sea(key, mesh, albedo, None)?;
+        if let Some(r) = self.resident.get_mut(&key) {
+            r.flags |= surface.flags();
+        }
         Ok(())
     }
 
@@ -3014,6 +3057,20 @@ impl FilmGpu {
             }
         }
 
+        // The pixels covering surfaces reach, marked before the ground is
+        // rastered: only for a frame that has some.
+        let marked = drawn.iter().any(|r| cover::covers(r.flags)).then(|| {
+            self.pipelines.cover.marked(
+                &self.device,
+                &mut encoder,
+                (w, h),
+                &self.raster_bg,
+                drawn
+                    .iter()
+                    .filter(|r| cover::covers(r.flags))
+                    .map(|r| (&r.bind, r.index_count, r.slot)),
+            )
+        });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("film visibility"),
@@ -3046,7 +3103,19 @@ impl FilmGpu {
             });
             pass.set_pipeline(&self.pipelines.raster);
             pass.set_bind_group(0, &self.raster_bg, &[]);
-            for r in &drawn {
+            // Covering surfaces first, as any tile; the ground then only
+            // where they left the pixel to it. Without any, as it always was.
+            let (covering, ground): (Vec<&Resident>, Vec<&Resident>) =
+                drawn.iter().copied().partition(|r| cover::covers(r.flags));
+            for r in &covering {
+                pass.set_bind_group(1, &r.bind, &[]);
+                pass.draw(0..r.index_count, r.slot..r.slot + 1);
+            }
+            if let Some(marked) = &marked {
+                pass.set_pipeline(self.pipelines.cover.uncovered());
+                pass.set_bind_group(2, marked, &[]);
+            }
+            for r in &ground {
                 pass.set_bind_group(1, &r.bind, &[]);
                 pass.draw(0..r.index_count, r.slot..r.slot + 1);
             }

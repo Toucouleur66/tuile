@@ -6,6 +6,7 @@
 pub mod ahead;
 pub mod av1;
 pub mod compress;
+pub mod credits;
 pub mod discs;
 pub mod encode;
 pub mod engine;
@@ -22,6 +23,7 @@ pub mod serve;
 pub mod setup;
 pub mod sink;
 pub mod source;
+pub mod tileset;
 pub mod timelapse;
 #[cfg(all(target_os = "macos", feature = "videotoolbox"))]
 pub mod videotoolbox;

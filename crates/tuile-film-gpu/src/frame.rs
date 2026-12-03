@@ -36,6 +36,9 @@ pub struct FrameUniform {
     /// xyz: from the eye's lattice point to the eye, which every tile adds
     /// after its offset (`tuile_core::stitch::placed`).
     pub fine: [f32; 4],
+    /// xyz: the Earth's centre from the eye, what the local vertical of an
+    /// unlit surface is taken from; w: unused.
+    pub earth: [f32; 4],
 }
 
 /// The sun's view of one frame: an orthographic projection down the sun's
@@ -180,6 +183,9 @@ impl FrameUniform {
                 .1
                 .extend(0.0)
                 .to_array(),
+            // Narrowed after the f64 negation: a direction from it is good
+            // to a part in ten million.
+            earth: (-camera.eye).as_vec3().extend(0.0).to_array(),
         }
     }
 

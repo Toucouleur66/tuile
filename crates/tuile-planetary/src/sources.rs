@@ -86,6 +86,37 @@ pub struct Credit {
     pub link: Option<url::Url>,
 }
 
+/// The words a set of tilesets must show while their tiles are drawn: what
+/// the tiles `drawn` credit (each content's `asset.copyright`), each name
+/// once, the most frequent first — a tile names several, separated by `;`
+/// — then the host's own `credits` that are not already among them. One
+/// rule for every mode: the viewer's credits bar, the film's band.
+pub fn credit_line(credits: &[Credit], drawn: &[Arc<str>]) -> String {
+    let mut counted: Vec<(String, usize)> = Vec::new();
+    for copyright in drawn {
+        for name in copyright
+            .split(';')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            match counted.iter_mut().find(|(seen, _)| seen == name) {
+                Some((_, n)) => *n += 1,
+                None => counted.push((name.to_owned(), 1)),
+            }
+        }
+    }
+    // Stable: equal counts keep the order they were first met in.
+    counted.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let mut names: Vec<String> = counted.into_iter().map(|(name, _)| name).collect();
+    for credit in credits {
+        let text = credit.text.trim();
+        if !text.is_empty() && !names.iter().any(|n| n == text) {
+            names.push(text.to_owned());
+        }
+    }
+    names.join("; ")
+}
+
 /// A source held by pointer, as the source it points to.
 ///
 /// [`Sources`] answers with `Arc<dyn …>`, and the crossing is generic over a
@@ -155,5 +186,37 @@ impl ImageryProvider for Held<dyn ImageryProvider> {
         coord: tuile_core::raster::ImageryCoord,
     ) -> Result<tuile_core::fetch::Fetched<bytes::Bytes>, tuile_core::raster::RasterError> {
         self.0.fetch_tile_bytes(coord).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn credit(text: &str) -> Credit {
+        Credit {
+            text: text.into(),
+            logo: None,
+            link: None,
+        }
+    }
+
+    /// The names the tiles credit, each once, most frequent first; then the
+    /// host's own that are not already said.
+    #[test]
+    fn credits_are_gathered_most_frequent_first() {
+        let drawn: Vec<Arc<str>> = [
+            "Survey",
+            "Survey;Data SIO, NOAA",
+            "Aerial; Survey",
+            "Aerial;Survey",
+        ]
+        .into_iter()
+        .map(Arc::from)
+        .collect();
+        let line = credit_line(&[credit("Host"), credit("Survey")], &drawn);
+        assert_eq!(line, "Survey; Aerial; Data SIO, NOAA; Host");
+        assert_eq!(credit_line(&[credit("Host")], &[]), "Host");
+        assert_eq!(credit_line(&[], &[]), "");
     }
 }

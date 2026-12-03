@@ -164,6 +164,16 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     }
     // Seen from behind, a surface is lit as its visible side.
     if (dot(normal, d) > 0.0) { normal = -normal; }
+    // `KHR_materials_unlit`: the colour already carries its light — a
+    // photograph of the place, lit and shadowed by the day it was taken —
+    // and the facets of the mesh are not to light it again. It is lit as
+    // the ground is, by the local vertical (the viewer's own rule, in
+    // `tuile-wgpu`'s shader): the sun's height, the night and the air still
+    // reach it, nothing of its own triangulation does.
+    let unlit = (tile.flags & UNLIT) != 0u;
+    if (unlit) {
+        normal = normalize(a + b.x * e1 + b.y * e2 - frame.earth.xyz);
+    }
 
     var base = tile.factor.rgb;
     if ((tile.flags & (HAS_UVS | HAS_TEXTURE)) == (HAS_UVS | HAS_TEXTURE)) {
@@ -258,7 +268,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             ground = meant_ground(p, a, e1, e2, held, -frame.local_up.xyz * (0.5 / frame.haze.z));
         }
         var lit = 1.0;
-        if (known && frame.shadow.x > 0.0 && cos > 0.0) {
+        // An unlit surface's photograph has its shadows already: the sun's
+        // map would lay a second set over them.
+        if (known && frame.shadow.x > 0.0 && cos > 0.0 && !unlit) {
             // A shadow takes the sun, and only the sun: the dome lights
             // shadowed ground as it lights any other.
             // And the shadows shapes project, worked out for this very

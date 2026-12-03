@@ -18,7 +18,7 @@ mod stereo;
 pub mod stitching;
 mod survey;
 
-pub use camera::{FrameCamera, NEAR_FRACTION};
+pub use camera::{clearance, FrameCamera, NearMesh, NEAR_FLOOR, NEAR_FRACTION};
 pub use cursor::{
     referred, store_tiles, Cursor, FilmError, FrameDiff, LayerTiles, StoreAt, TileKey,
 };

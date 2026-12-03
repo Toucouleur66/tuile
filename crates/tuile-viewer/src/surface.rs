@@ -23,8 +23,6 @@
 //! credits bar below the picture for as long as the tileset is in the
 //! session (`app::credits`).
 
-use std::sync::Arc;
-
 use tuile_planetary::Credit;
 
 /// A tileset that is up: a source of the session's scene, and what must be
@@ -113,46 +111,13 @@ pub(crate) fn options(globe: &tuile_core::traversal::Config) -> tuile_core::Sour
     }
 }
 
-/// The words a set of tilesets must show: what the tiles drawn credit, each
-/// name once, the most frequent first — as a tile names several, separated by
-/// `;` — then the host's own credits that are not already among them.
-pub(crate) fn credit_line(credits: &[Credit], drawn: &[Arc<str>]) -> String {
-    let mut counted: Vec<(String, usize)> = Vec::new();
-    for copyright in drawn {
-        for name in copyright
-            .split(';')
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-        {
-            match counted.iter_mut().find(|(seen, _)| seen == name) {
-                Some((_, n)) => *n += 1,
-                None => counted.push((name.to_owned(), 1)),
-            }
-        }
-    }
-    // Stable: equal counts keep the order they were first met in.
-    counted.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    let mut names: Vec<String> = counted.into_iter().map(|(name, _)| name).collect();
-    for credit in credits {
-        let text = credit.text.trim();
-        if !text.is_empty() && !names.iter().any(|n| n == text) {
-            names.push(text.to_owned());
-        }
-    }
-    names.join("; ")
-}
+/// The words a set of tilesets must show: the scene's own rule, shared
+/// with the film ([`tuile_planetary::credit_line`]).
+pub(crate) use tuile_planetary::credit_line;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn credit(text: &str) -> Credit {
-        Credit {
-            text: text.into(),
-            logo: None,
-            link: None,
-        }
-    }
 
     /// A tileset is traversed at the 3D Tiles convention's error, whatever
     /// the globe's, and stands for the ground under it. (Its budget is the
@@ -174,6 +139,7 @@ mod tests {
     #[test]
     fn a_surface_leaves_the_scene_when_dropped() {
         use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
         let left = Arc::new(AtomicU32::new(0));
         let counted = Arc::clone(&left);
         let surface = Surface::new(7, 1, Vec::new(), move || {
@@ -182,24 +148,5 @@ mod tests {
         assert_eq!(left.load(Ordering::SeqCst), 0);
         drop(surface);
         assert_eq!(left.load(Ordering::SeqCst), 1);
-    }
-
-    /// The names the tiles credit, each once, most frequent first; then the
-    /// host's own that are not already said.
-    #[test]
-    fn credits_are_gathered_most_frequent_first() {
-        let drawn: Vec<Arc<str>> = [
-            "Google",
-            "Google;Data SIO, NOAA",
-            "Airbus; Google",
-            "Airbus;Google",
-        ]
-        .into_iter()
-        .map(Arc::from)
-        .collect();
-        let line = credit_line(&[credit("Cesium ion"), credit("Google")], &drawn);
-        assert_eq!(line, "Google; Airbus; Data SIO, NOAA; Cesium ion");
-        assert_eq!(credit_line(&[credit("Cesium ion")], &[]), "Cesium ion");
-        assert_eq!(credit_line(&[], &[]), "");
     }
 }
