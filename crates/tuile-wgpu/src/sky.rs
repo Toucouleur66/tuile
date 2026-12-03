@@ -403,6 +403,10 @@ pub(crate) struct Sky {
     pub(crate) light: FrameLightPass,
     params: AtmosphereParams,
     look: SkyLook,
+    /// What a dataset whose colour carries its light states of the filter
+    /// on it ([`tuile_atmosphere::baked`]): each number the law's unless
+    /// stated.
+    baked: tuile_atmosphere::baked::BakedFilter,
     on: bool,
     /// What the light and the sky-view on the GPU were last made for: the
     /// lights, the view, the air and the look. A frame asking for the same
@@ -441,6 +445,7 @@ impl Sky {
             light,
             params: AtmosphereParams::default(),
             look: SkyLook::default(),
+            baked: tuile_atmosphere::baked::BakedFilter::default(),
             on: false,
             made_for: None,
             lights: 0,
@@ -456,6 +461,12 @@ impl Sky {
     pub(crate) fn set_air(&mut self, params: AtmosphereParams, look: SkyLook) {
         self.params = params;
         self.look = look;
+    }
+
+    /// What the tilesets drawn state of the filter on a surface whose
+    /// colour carries its light: the film's law, the same numbers.
+    pub(crate) fn set_baked_filter(&mut self, stated: tuile_atmosphere::baked::BakedFilter) {
+        self.baked = stated;
     }
 
     pub(crate) fn off(&mut self, queue: &wgpu::Queue) {
@@ -528,6 +539,7 @@ impl Sky {
         let placed = inputs
             .uniform(&self.params, frame.eye, stars, &self.look)
             .with_planets(&bodies.planets)
+            .with_baked(&self.baked)
             .with_eye_from_origin((frame.eye - frame.render_origin).as_vec3());
         let made_from = MadeFrom {
             params: self.params,

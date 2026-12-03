@@ -254,6 +254,7 @@ fn session(
         record,
         tilesets,
         lighting,
+        tileset_filter,
     ) = match invocation {
         Ok(start::Invocation::Run {
             view,
@@ -266,6 +267,7 @@ fn session(
             record,
             tilesets,
             lighting,
+            tileset_filter,
             ..
         }) => (
             view,
@@ -278,6 +280,7 @@ fn session(
             record,
             tilesets,
             lighting,
+            tileset_filter,
         ),
         Ok(start::Invocation::Help) => {
             println!("{}", start::usage());
@@ -532,6 +535,7 @@ fn session(
         record,
         tilesets: offered,
         tilesets_on: on.clone(),
+        tileset_filter,
         keeps_choices: true,
     };
 

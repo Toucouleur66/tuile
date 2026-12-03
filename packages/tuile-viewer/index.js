@@ -115,6 +115,8 @@ export async function createViewer(container, options) {
     timeOffset: o.timeOffset,
     timeRate: o.timeRate,
     tilesets: o.tilesets ?? [],
+    // Left out, each number is the law's: the film's filter as it is.
+    tilesetFilter: o.tilesetFilter,
     // Off unless the host names a collector: nothing is sent by default.
     telemetry: o.telemetry ?? undefined,
   };
