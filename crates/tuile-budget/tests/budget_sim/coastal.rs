@@ -93,6 +93,25 @@ fn coastal_flight() {
     );
 }
 
+/// **coastal-compressed**: the backward passes on a phone that encodes
+/// its imagery on the GPU, whose run checks the ledger against a recount
+/// of the slots every step (CB3): a sea's derivation in flight holds its
+/// class's slot, and the recount counts it. Release only, like the other
+/// compressed scenarios.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn coastal_compressed() {
+    let mut sim = coastal(Profile::handheld_astc_gpu());
+    let ds = run(&mut sim, 6.0, &backward);
+    assert!(
+        ds.iter().map(seas_started).sum::<usize>() > 0,
+        "seas ordered"
+    );
+}
+
 /// **coastal-pressure-ramp**: a memory warning, then a critical one, shed
 /// every sea — none started, none worn from the first step under them —
 /// and the sweep lets them go before any drape; back to normal, the seas

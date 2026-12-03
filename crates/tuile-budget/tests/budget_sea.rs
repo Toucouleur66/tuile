@@ -775,6 +775,27 @@ mod dependent {
         }
     }
 
+    /// **A sea's derivation in flight holds its class's slot, and the audit
+    /// counts it**: the ledger's loads in flight against the slots' recount
+    /// agree while a sea is ordered and not yet answered.
+    #[test]
+    fn the_audit_counts_a_sea_in_flight() {
+        let need = watery(&[t(4, 0, 3)]);
+        let mut r = Rig::interactive();
+        for _ in 0..30 {
+            let d = r.step(&need);
+            if d.start
+                .iter()
+                .any(|s| matches!(s.resource, ResourceId::Sea { .. }))
+            {
+                assert_eq!(r.b.audit(), Ok(()));
+                return;
+            }
+            r.complete(&d);
+        }
+        panic!("no sea ordered");
+    }
+
     /// **A host that stops drawing seas lets every one go at once**, worn
     /// or not; the drapes stay.
     #[test]
