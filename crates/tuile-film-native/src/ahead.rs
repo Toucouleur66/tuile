@@ -398,7 +398,7 @@ impl<'w> Lookahead<'w> {
             let Ok(Some(found)) = found else { continue };
             let bytes = found.bytes;
             let guess = IMAGERY_GUESS + bytes.len() as i64;
-            let scheme = scheme.clone();
+            let scheme = *scheme;
             let made = self.spawn(guess, move || {
                 let decoded = imagery_texture(&tile, &scheme, &bytes).ok()?;
                 let rgba8 = decoded.rgba8()?;

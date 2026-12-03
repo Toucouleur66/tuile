@@ -295,7 +295,7 @@ mod tests {
                 geographic: false,
                 max_level: None,
                 token_header: Some("X-Tile-Token".into()),
-                issuer: Some(crate::config_file::TokenIssuer {
+                issuer: Some(tuile_native_fetchers::template::TokenIssuer {
                     url: format!("{base}visit"),
                     answer: IssuedAs::Cookie("Visit".into()),
                 }),

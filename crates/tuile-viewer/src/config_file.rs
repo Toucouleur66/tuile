@@ -149,7 +149,7 @@ pub(crate) struct Settings {
 // layer shares, a film's substitute too (`tuile_native_fetchers::template`).
 // The token itself is in secure storage, under [`layer_token_variable`], or
 // handed out by its issuer and kept in memory only.
-pub(crate) use tuile_native_fetchers::template::{TemplateLayer, TokenIssuer};
+pub(crate) use tuile_native_fetchers::template::TemplateLayer;
 pub(crate) use tuile_native_fetchers::IssuedAs;
 
 /// The first number a configuration file's template layers are asked for
@@ -891,6 +891,7 @@ pub(crate) fn settings_text(section: &str, settings: &Settings) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tuile_native_fetchers::template::TokenIssuer;
 
     /// `[snapshot]`: read, checked key by key, and kept as it was said.
     #[test]
