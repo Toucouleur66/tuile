@@ -28,6 +28,7 @@
 # output, every step run past a failure):
 #   test    cargo nextest run --profile ci ${CARGO_TEST_ARGS}    (CI: test)
 #   doc     cargo test --workspace --doc                         (CI: test)
+#   rustdoc cargo doc --workspace --no-deps, warnings denied     (CI: docs)
 #   budget  the budget's simulation and properties, in release   (CI: budget-sim)
 #   clippy  cargo clippy --workspace --all-targets -D warnings   (CI: lint)
 #   wasm    the wasm32 check and clippy of CI's wasm-guard       (CI: wasm-guard)
@@ -71,7 +72,7 @@ COPY . .
 # wait on its lock). Without a scheduler, slot 0.
 ARG TARGET_SLOT=0
 ARG CARGO_TEST_ARGS="--workspace"
-ARG TEST_STEPS="test doc budget clippy wasm"
+ARG TEST_STEPS="test doc rustdoc budget clippy wasm"
 ARG CARGO_JOBS=4
 ARG TEST_THREADS=4
 ARG SCCACHE_BUCKET=""
@@ -139,6 +140,10 @@ for s in ${TEST_STEPS}; do
             cp target/nextest/ci/junit.xml /out/junit.xml 2>/dev/null ;;
         doc)
             step doc "cargo test --workspace --doc" ;;
+        rustdoc)
+            # CI's docs job: a broken or private intra-doc link is an error there,
+            # and the doctests above never build the pages.
+            step rustdoc "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps" ;;
         budget)
             step budget "PROPTEST_CASES=10000 cargo nextest run --profile ci --cargo-profile release -p tuile-budget --test budget_sim --test budget_properties --test budget_core --test budget_signals \
                 && cp target/nextest/ci/junit.xml /out/junit-budget.xml \

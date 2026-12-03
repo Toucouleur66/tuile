@@ -7,7 +7,7 @@
 # lavapipe for the GPU tests, TUILE_REQUIRE_GPU=1), as one image build whose
 # output is the logs (integrations/docker/Dockerfile.test).
 #
-#   scripts/test-on-builder.sh                        # everything: test doc budget clippy wasm
+#   scripts/test-on-builder.sh                        # everything: test doc rustdoc budget clippy wasm
 #   scripts/test-on-builder.sh -p tuile-budget --lib  # `cargo nextest run` with these arguments
 #   scripts/test-on-builder.sh -p tuile-wgpu -E 'test(no_black_ground)'
 #   TUILE_TEST_STEPS="clippy wasm" scripts/test-on-builder.sh
@@ -85,7 +85,7 @@ elif [ "$#" -gt 0 ]; then
     STEPS="${TUILE_TEST_STEPS:-test}"
     TEST_ARGS="$(printf '%q ' "$@")"
 else
-    STEPS="${TUILE_TEST_STEPS:-test doc budget clippy wasm}"
+    STEPS="${TUILE_TEST_STEPS:-test doc rustdoc budget clippy wasm}"
     TEST_ARGS="--workspace"
 fi
 
