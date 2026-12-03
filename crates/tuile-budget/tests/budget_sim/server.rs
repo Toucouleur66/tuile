@@ -177,6 +177,22 @@ impl Profile {
         p
     }
 
+    /// A phone as the viewer sizes it (`tuile-viewer`'s handheld profile):
+    /// `BudgetConfig::interactive` over a fifth of what the system leaves
+    /// the process — 400 MiB, a phone with little left — with the viewer's
+    /// few settings (8 local reads, imagery two levels over its terrain)
+    /// and every other number the budget's own: 2048-texel drapes, the
+    /// default quotas and credit. On cellular. Its pool fills with drapes
+    /// during a fast move as a phone's does.
+    pub fn handheld_viewer() -> Self {
+        let mut p = Profile::handheld();
+        p.name = "handheld-viewer";
+        p.budget = BudgetConfig::interactive(Bytes::mib(400));
+        p.budget.max_local_reads = 8;
+        p.budget.imagery_over_terrain_cap = 2;
+        p
+    }
+
     /// A film: Batch, a clean network.
     pub fn film() -> Self {
         Profile {

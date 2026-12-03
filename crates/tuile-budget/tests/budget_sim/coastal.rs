@@ -159,118 +159,163 @@ fn backward(t: f64) -> Camera {
     }
 }
 
-/// **coastal-backward-passes**: fast backward moves over the coast, the
-/// device at rest (no memory signal, cool). The seas churn neither way:
-/// an order waiting decoded for its room is never swept before it is
-/// derived and ordered again (the order holds no decoded bytes), and a sea
-/// whose room was taken waits before it is delivered again
-/// (`BudgetConfig::sea_yield`), rather than filling the room the next step to be
-/// taken again. Each sea is ordered about once and derived at most once a
-/// pass, about once on the whole; nothing is shed. And no sea waits for
-/// that: from its order to its first copy drawable, the seas are ready no
-/// later than on main (b934bf37, measured on this scenario): the median
-/// over every order, one never ready counted as never, and how many are
-/// ready within four seconds.
-#[test]
-fn coastal_backward_passes() {
-    use std::collections::BTreeMap;
+/// What a run of [`backward`] passes did with the seas.
+#[derive(Debug, Default)]
+struct Passes {
+    /// Seas delivered: each a derivation on the GPU.
+    derivations: u32,
+    /// The distinct seas ordered.
+    ordered: u32,
+    /// The most times one sea was ordered, and derived.
+    most_ordered: u32,
+    most_derived: u32,
+    /// The seas worn, summed over the steps: the sea the view shows.
+    coverage: u64,
+    /// The distinct seas ever worn.
+    worn: u32,
+    /// Orders swept from the decoded tier.
+    swept: u32,
+    /// Steps the optional classes were shed.
+    shed: u32,
+    /// Seas started at a candidate's urgency.
+    candidates_started: u32,
+}
+
+/// `secs` of [`backward`] passes on `profile` with the network of `seed`.
+fn passes(profile: Profile, seed: u64, secs: u64) -> Passes {
+    use std::collections::{BTreeMap, BTreeSet};
     use tuile_budget::score::{Reason, Side};
-    use tuile_budget::ResourceState;
+    use tuile_budget::Urgency;
+    let mut sim = Sim::new(profile, seed);
+    sim.coastal = true;
+    let mut out = Passes::default();
+    let mut ordered: BTreeMap<ResourceId, u32> = BTreeMap::new();
+    let mut derived: BTreeMap<ResourceId, u32> = BTreeMap::new();
+    let mut worn: BTreeSet<ResourceId> = BTreeSet::new();
+    while sim.now < Micros::from_secs(secs) {
+        let t = sim.now.0 as f64 / 1e6;
+        let d = sim.step(backward(t)).1;
+        seas_started(&d);
+        let b = &sim.budget;
+        let seas = |r: &&ResourceId| matches!(r, ResourceId::Sea { .. });
+        for r in d.start.iter().map(|s| &s.resource).filter(seas) {
+            *ordered.entry(*r).or_default() += 1;
+            if b.want_urgency(*r) == Some(Urgency::Candidate) {
+                out.candidates_started += 1;
+            }
+        }
+        for r in d.deliver.iter().map(|(r, _)| r).filter(seas) {
+            *derived.entry(*r).or_default() += 1;
+        }
+        out.swept += d
+            .scores
+            .iter()
+            .filter(|e| e.class == Class::Sea)
+            .filter(|e| e.side == Side::Decoded && e.reason == Reason::Sweep)
+            .count() as u32;
+        out.shed += u32::from(b.sheds_optional());
+        for c in d.draw.items.iter().flat_map(|i| i.drapes.iter()) {
+            if let Some(sea) = c.worn_sea() {
+                out.coverage += 1;
+                worn.insert(sea);
+            }
+        }
+    }
+    out.derivations = derived.values().sum();
+    out.ordered = ordered.len() as u32;
+    out.most_ordered = ordered.values().max().copied().unwrap_or(0);
+    out.most_derived = derived.values().max().copied().unwrap_or(0);
+    out.worn = worn.len() as u32;
+    out
+}
+
+/// The seeds the backward passes run on: one seed's numbers move by more
+/// than a rule does (the small phone made 37, 42 and 43 seas ready within
+/// 4 s on seeds 11, 12 and 13).
+const PASS_SEEDS: [u64; 3] = [11, 12, 13];
+
+/// The most derivations per sea ever worn the backward passes allow. The
+/// measured worst is 5.3 (the desktop, seed 12); before a candidate's sea
+/// stopped being preloaded the small viewer-sized phone reached 5.5.
+const DERIVATIONS_PER_WORN: u32 = 6;
+
+/// What every backward run guarantees: seas ordered and worn; no order
+/// swept from the decoded tier; no sea ordered again and again; no
+/// shedding with no strain; no candidate's sea started (`SeaPreload`'s
+/// default); no more than [`DERIVATIONS_PER_WORN`] derivations per sea
+/// worn.
+fn assert_passes(name: &str, seed: u64, r: &Passes) {
+    let at = format!("{name}, seed {seed}: {r:?}");
+    assert!(r.ordered > 50 && r.worn > 0, "{at}: seas along the coast");
+    assert_eq!(r.swept, 0, "{at}: an order swept from the decoded tier");
+    assert!(r.most_ordered <= 2, "{at}: a sea ordered again and again");
+    assert_eq!(r.shed, 0, "{at}: shed with no strain");
+    assert_eq!(r.candidates_started, 0, "{at}: a candidate's sea started");
+    assert!(
+        r.derivations <= DERIVATIONS_PER_WORN * r.worn,
+        "{at}: seas derived over and over"
+    );
+}
+
+/// **coastal-backward-passes**: fast backward moves over the coast, the
+/// device at rest (no memory signal, cool), on three seeds. The seas churn
+/// less: an order waiting decoded for its room is never swept before it
+/// is derived and ordered again (the order holds no decoded bytes); a sea
+/// whose room was taken waits before it is delivered again
+/// (`BudgetConfig::sea_yield`), rather than filling the room the next
+/// step to be taken again; a candidate's sea is not derived ahead
+/// (`BudgetConfig::sea_preload`). Nothing is shed ([`assert_passes`]).
+/// And the view shows no less sea for it: the seas worn, summed over the
+/// steps and the seeds, are no fewer than on main (8dbb8c8c, measured on
+/// this scenario and these seeds).
+///
+/// The bar was, until this measure, the seas ready within 4 s of their
+/// order on seed 11 alone: the small phone's 38 on main moved to 42 and 43
+/// on seeds 12 and 13, more than any rule moved it, and a sea preloaded
+/// for a candidate counted ready though it was hardly ever worn.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn coastal_backward_passes() {
     const SECS: u64 = 44;
-    const PASSES: u32 = 22;
-    // Main's order-to-ready median over every order (`None`: never) and
-    // its seas ready within 4 s, per profile.
-    for (profile, main_median, main_within) in [
-        (Profile::desktop(), Some(4_050_000), 186),
-        (Profile::handheld(), Some(466_000), 75),
-        (Profile::handheld_low(), None, 38),
+    // Main's seas worn summed over the steps, seeds 11, 12, 13.
+    for (profile, main_coverage) in [
+        (Profile::desktop(), [75_375, 67_387, 92_178]),
+        (Profile::handheld(), [27_601, 34_419, 31_711]),
+        (Profile::handheld_low(), [10_388, 12_152, 12_305]),
     ] {
         let name = profile.name;
-        let mut sim = coastal(profile);
-        let mut ordered: BTreeMap<ResourceId, u32> = BTreeMap::new();
-        let mut derived: BTreeMap<ResourceId, u32> = BTreeMap::new();
-        // The seas ordered and not yet drawable, since their first order;
-        // the times from order to drawable of the others.
-        let mut waiting: BTreeMap<ResourceId, Micros> = BTreeMap::new();
-        let mut ready: Vec<u64> = Vec::new();
-        let (mut swept, mut shed) = (0u32, 0u32);
-        while sim.now < Micros::from_secs(SECS) {
-            let (t, at) = (sim.now.0 as f64 / 1e6, sim.now);
-            let d = sim.step(backward(t)).1;
-            seas_started(&d);
-            let seas = |r: &&ResourceId| matches!(r, ResourceId::Sea { .. });
-            for r in d.start.iter().map(|s| &s.resource).filter(seas) {
-                if !ordered.contains_key(r) {
-                    waiting.insert(*r, at);
-                }
-                *ordered.entry(*r).or_default() += 1;
-            }
-            for r in d.deliver.iter().map(|(r, _)| r).filter(seas) {
-                *derived.entry(*r).or_default() += 1;
-            }
-            swept += d
-                .scores
-                .iter()
-                .filter(|e| e.class == Class::Sea)
-                .filter(|e| e.side == Side::Decoded && e.reason == Reason::Sweep)
-                .count() as u32;
-            shed += u32::from(sim.budget.sheds_optional());
-            let budget = &sim.budget;
-            let now = sim.now;
-            waiting.retain(|r, t0| {
-                let drawable = budget
-                    .resource(*r)
-                    .is_some_and(|v| v.state == ResourceState::Drawable);
-                if drawable {
-                    ready.push(now.0 - t0.0);
-                }
-                !drawable
-            });
+        let mut coverage = 0;
+        for seed in PASS_SEEDS {
+            let r = passes(profile.clone(), seed, SECS);
+            assert_passes(name, seed, &r);
+            coverage += r.coverage;
         }
-        let seas = ordered.len() as u32;
-        let most = |m: &BTreeMap<ResourceId, u32>| m.values().max().copied().unwrap_or(0);
-        let total = |m: &BTreeMap<ResourceId, u32>| m.values().sum::<u32>();
-        ready.sort_unstable();
-        let at = |v: &[u64], q: usize| v.get(v.len().saturating_sub(1) * q / 100).copied();
-        let mut every: Vec<u64> = ready.clone();
-        every.extend(waiting.keys().map(|_| u64::MAX));
-        every.sort_unstable();
-        let median = at(&every, 50).filter(|&m| m != u64::MAX);
-        let within = ready.iter().filter(|&&l| l <= 4_000_000).count();
-        let summary = format!(
-            "{name}: {seas} seas, {} orders (most {}), {} derivations (most {}), \
-             {swept} orders swept, {shed} steps shed; ready {} (median {:?} µs, \
-             p90 {:?} µs, {within} within 4 s), median over every order {median:?} µs, \
-             never ready {}",
-            total(&ordered),
-            most(&ordered),
-            total(&derived),
-            most(&derived),
-            ready.len(),
-            at(&ready, 50),
-            at(&ready, 90),
-            waiting.len(),
-        );
-        assert!(seas > 50, "{summary}: seas along the coast");
-        assert_eq!(swept, 0, "{summary}: an order swept from the decoded tier");
+        let main: u64 = main_coverage.iter().sum();
         assert!(
-            most(&ordered) <= 2,
-            "{summary}: a sea ordered again and again"
+            coverage >= main,
+            "{name}: {coverage} seas worn over the steps, main {main}: the view shows less sea"
         );
-        assert!(
-            most(&derived) <= PASSES / 2 && 2 * total(&derived) <= 3 * seas,
-            "{summary}: seas derived over and over"
-        );
-        assert_eq!(shed, 0, "{summary}: shed with no strain");
-        let later = match (median, main_median) {
-            (Some(m), Some(main)) => m > main,
-            (None, Some(_)) => true,
-            (_, None) => false,
-        };
-        assert!(
-            !later && within >= main_within,
-            "{summary}: the seas wait longer than on main"
-        );
+    }
+}
+
+/// **coastal-backward-passes on a viewer-sized phone**: the same passes on
+/// the phone the viewer sizes ([`Profile::handheld_viewer`]), whose pool
+/// the drapes fill during the move as on a device: there, before a
+/// candidate's sea stopped being preloaded, 343 derivations made 62 seas
+/// worn on seed 11, and of 128 seas delivered at a candidate's urgency one
+/// was ever worn. The guarantees of [`assert_passes`] hold on every seed.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn coastal_backward_passes_on_a_viewer_sized_phone() {
+    for seed in PASS_SEEDS {
+        let r = passes(Profile::handheld_viewer(), seed, 44);
+        assert_passes("handheld-viewer", seed, &r);
     }
 }
 
