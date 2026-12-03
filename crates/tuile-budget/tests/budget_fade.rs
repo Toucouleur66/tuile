@@ -535,3 +535,128 @@ fn a_zoom_out(driver: FadeDriver) {
         );
     }
 }
+
+/// A coarse mesh standing in behind finer ones leaves the draw set once
+/// the tile it stood for is drawn. A descendant of it that was drawn all
+/// along, in its own drape, showed nothing of the stand-in's picture: it
+/// takes no ground from it, whatever else changes its item that step.
+#[test]
+fn a_mesh_drawn_all_along_takes_no_picture_from_a_stand_in_that_leaves() {
+    for driver in DRIVERS {
+        a_stand_in_leaves(driver);
+    }
+}
+
+fn a_stand_in_leaves(driver: FadeDriver) {
+    let mut r = viewer(driver);
+    let p = t(5, 3, 3);
+    let kids = children(p);
+    let (k0, k1) = (kids[0], kids[1]);
+    // The parent, then one child alone in its place: both resident.
+    let d = r.settle(&need(p, 3), 60);
+    assert_eq!(worn(&d, p), Some(dr(p, 3)));
+    let d = r.settle(&need(k0, 4), 60);
+    assert_eq!(worn(&d, k0), Some(dr(k0, 4)));
+    assert!(!d.draw.draws(p));
+    // The view widens to a sibling not loaded yet: the parent stands in
+    // for it, behind the child drawn all along. Nothing is completed, so
+    // it stays so past every hold.
+    let wide = |level: u32| NeedSet {
+        drawn: vec![(k0, draped(k0, level)), (k1, draped(k1, 4))],
+        ..NeedSet::new()
+    };
+    let cfg = config(driver);
+    let end = r
+        .now
+        .plus(Micros(4 * cfg.imagery_fade.plus(cfg.imagery_fade_lag).0));
+    let mut d = r.step(&wide(4));
+    while r.now <= end {
+        d = r.step(&wide(4));
+    }
+    assert!(d.draw.draws(p) && d.draw.draws(k0) && !d.draw.draws(k1));
+    assert_eq!(worn(&d, k0), Some(dr(k0, 4)));
+    // The sibling lands and the stand-in leaves, while the camera moves:
+    // what the first child asks changes every step, and its item with it.
+    let rest = r.now;
+    let mut ask = 4;
+    for _ in 0..120 {
+        r.load_where(|x| x.tile() == k1);
+        r.upload(&d);
+        ask += 1;
+        d = r.step(&wide(ask));
+        if !d.draw.draws(p) {
+            break;
+        }
+    }
+    assert!(!d.draw.draws(p) && d.draw.draws(k1), "the sibling drawn");
+    assert_eq!(worn(&d, k0), Some(dr(k0, 4)), "{:?}", d.draw.get(mesh(k0)));
+    // By the camera a blend of the first zoom may still be held: what
+    // counts is that no picture was put over it since.
+    let since: Vec<ResourceId> = d
+        .draw
+        .under(mesh(k0), LayerId(0))
+        .filter(|u| u.over && u.since >= rest)
+        .map(|u| u.resource)
+        .collect();
+    assert_eq!(
+        since,
+        [],
+        "{RED}: a tile drawn all along in its own drape wears the picture \
+         of the stand-in that was behind it"
+    );
+}
+
+/// A zoom-out under load: two children are held in their parent's place
+/// while it loads, a coarser mesh standing in behind them for the rest of
+/// its ground. When the parent is drawn, all three leave. The children
+/// were in front of the stand-in, so their pictures are painted after
+/// its own on the parent: the stand-in's never covers theirs.
+#[test]
+fn a_stand_ins_picture_is_handed_over_behind_the_held_tiles() {
+    for driver in DRIVERS {
+        held_tiles_and_a_stand_in(driver);
+    }
+}
+
+fn held_tiles_and_a_stand_in(driver: FadeDriver) {
+    let mut r = viewer(driver);
+    let p = t(5, 3, 3);
+    let g = parent(p).unwrap();
+    let kids = children(p);
+    let two = [kids[0], kids[1]];
+    let d = r.settle(&need(g, 2), 60);
+    assert_eq!(worn(&d, g), Some(dr(g, 2)));
+    let d = r.settle(&drawn_draped(&two, 4), 60);
+    assert!(two.iter().all(|k| worn(&d, *k) == Some(dr(*k, 4))));
+    // The parent is asked and does not land: the two stay, the
+    // grandparent behind them.
+    let n = need(p, 3);
+    let cfg = config(driver);
+    let end = r
+        .now
+        .plus(Micros(4 * cfg.imagery_fade.plus(cfg.imagery_fade_lag).0));
+    let mut d = r.step(&n);
+    while r.now <= end {
+        d = r.step(&n);
+    }
+    assert!(two.iter().all(|k| d.draw.draws(*k)) && d.draw.draws(g) && !d.draw.draws(p));
+    let rest = r.now;
+    r.load_where(|_| true);
+    let d = until(&mut r, &n, |d| d.draw.draws(p));
+    assert!(two.iter().all(|k| !d.draw.draws(*k)) && !d.draw.draws(g));
+    let painted: Vec<ResourceId> = d
+        .draw
+        .under(mesh(p), LayerId(0))
+        .filter(|u| u.over && u.since >= rest)
+        .map(|u| u.resource)
+        .collect();
+    let at = |x: ResourceId| painted.iter().position(|y| *y == x);
+    let behind = at(dr(g, 2)).expect("the stand-in's picture is handed over");
+    for k in two {
+        let front = at(dr(k, 4)).expect("a held tile's picture is handed over");
+        assert!(
+            behind < front,
+            "{RED}: the stand-in's picture is painted over {k:?}'s: {painted:?}"
+        );
+    }
+}

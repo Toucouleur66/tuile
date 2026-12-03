@@ -155,6 +155,16 @@ the draw set carries, not a mode of the renderer.
     left. Each picture leaves the stack `D + M` after its swap (law 4), is
     protected from eviction while on it (law 7), and gives way under
     pressure with the rest (law 8). Laws 2, 3, 6 and 9 apply unchanged.
+    Who takes whose ground (fixed 2026-12-03): on a zoom-in the taker is a
+    mesh that entered the draw set at that step, and the mesh it replaces
+    is its nearest ancestor that was drawn. A mesh drawn the step before
+    kept its own picture in front of any coarser mesh standing in behind
+    it, so it takes nothing when that stand-in leaves; and a mesh that
+    enters under an ancestor still drawn takes nothing from a coarser one
+    gone above it. Where a mesh takes the ground both of finer meshes held
+    in its place and of the coarser one that stood in behind them, the
+    coarser picture is painted first and the finer ones over it, as they
+    were on screen.
 12. **One clock for every weight** (added 2026-11-30). Each drape under or
     over a top carries the budget's time at which the drape over it went on
     top (`Underlay::since`), and a drape that fades in fades from its
