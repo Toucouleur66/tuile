@@ -48,6 +48,21 @@
 //! degrees, the opposition surge included), scaled by the square of the
 //! mean distance over the distance: 2.5·10⁻⁶ of the Sun at full, about a
 //! quarter of a lux.
+//!
+//! # Orientation
+//!
+//! [`ecef_to_moon`] turns the Earth's frame into the Moon's own, by the IAU
+//! Working Group on Cartographic Coordinates and Rotational Elements'
+//! rotation model of the Moon (Archinal et al. 2011, *Celestial Mechanics
+//! and Dynamical Astronomy* 109, 101, table 2): the pole's right ascension
+//! and declination and the prime meridian's angle in the ICRF, with their
+//! thirteen periodic terms — an approximation of the Moon's mean-Earth
+//! frame to some 150 m on its surface. The librations, the tilt of the
+//! Moon's axis and of its terminator, seen from a place at an hour, all
+//! follow from it and from where the Sun and the eye are: nothing here
+//! computes a libration on its own.
+
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use glam::{DMat3, DVec3};
 use tuile_core::geo::{enu_frame, geodetic_to_ecef, Geodetic};
@@ -110,7 +125,17 @@ impl Moon {
             direction.dot(local.z_axis),
         );
         let phase_angle = (sun - moon.position_ecef).angle_between(eye - moon.position_ecef);
+        let body = ecef_to_moon(utc);
+        let on_moon = |v: DVec3| {
+            let b = (body * v).normalize();
+            [b.z.clamp(-1.0, 1.0).asin(), b.y.atan2(b.x).rem_euclid(TAU)]
+        };
         Some(MoonSeen {
+            bright_limb_angle: position_angle(direction, sun - moon.position_ecef),
+            pole_angle: position_angle(direction, body.transpose() * DVec3::Z),
+            sub_observer: on_moon(eye - moon.position_ecef),
+            sub_solar: on_moon(sun - moon.position_ecef),
+            ecef_to_moon: body,
             azimuth_deg: east.atan2(north).to_degrees().rem_euclid(360.0),
             elevation_deg: up.clamp(-1.0, 1.0).asin().to_degrees(),
             direction_ecef: direction,
@@ -140,6 +165,106 @@ pub struct MoonSeen {
     pub phase_angle: f64,
     /// The share of the disc lit, 0 to 1.
     pub illuminated_fraction: f64,
+    /// The position angle of the bright limb's midpoint, radians: from the
+    /// north of date through east, the way the Sun stands from the Moon
+    /// across the sky (Meeus ch. 48's χ).
+    pub bright_limb_angle: f64,
+    /// The position angle of the Moon's north pole, the same way.
+    pub pole_angle: f64,
+    /// The point of the Moon under the eye — its latitude and east
+    /// longitude, radians: the librations as seen from the place.
+    pub sub_observer: [f64; 2],
+    /// The point of the Moon under the Sun, the same way.
+    pub sub_solar: [f64; 2],
+    /// The rotation from the Earth's frame to the Moon's own
+    /// ([`ecef_to_moon`]) at the instant.
+    pub ecef_to_moon: DMat3,
+}
+
+/// The position angle of `towards` seen about the line of sight `along`
+/// (both ECEF): radians from the north of date through east, `[0, 2π)`.
+fn position_angle(along: DVec3, towards: DVec3) -> f64 {
+    let north = (DVec3::Z - along * along.z).normalize();
+    let east = DVec3::Z.cross(along).normalize();
+    towards.dot(east).atan2(towards.dot(north)).rem_euclid(TAU)
+}
+
+/// The rotation from the Earth's frame to the Moon's body frame (IAU
+/// 2009, see the module) at a UTC instant.
+pub fn ecef_to_moon(utc: f64) -> DMat3 {
+    let jd = UNIX_EPOCH_JD + utc / SECONDS_PER_DAY;
+    let jde = jd + delta_t(jd) / SECONDS_PER_DAY;
+    j2000_to_moon(jde - 2_451_545.0) * crate::stars::j2000_to_ecef(utc).transpose()
+}
+
+/// The rotation from ICRF axes to the Moon's body frame, `d` days (TDB)
+/// from J2000: `R3(W) R1(90° − δ₀) R3(90° + α₀)` (Archinal et al. 2011,
+/// eq. 1 and table 2).
+fn j2000_to_moon(d: f64) -> DMat3 {
+    let (alpha0, delta0, w) = moon_pole_and_meridian(d);
+    rot3(w) * rot1(FRAC_PI_2 - delta0) * rot3(FRAC_PI_2 + alpha0)
+}
+
+/// The Moon's pole (right ascension, declination) and prime meridian
+/// angle, radians, `d` days from J2000 (Archinal et al. 2011, table 2).
+fn moon_pole_and_meridian(d: f64) -> (f64, f64, f64) {
+    let t = d / 36_525.0;
+    let e = |k: usize| {
+        const E: [(f64, f64); 13] = [
+            (125.045, -0.052_992_1),
+            (250.089, -0.105_984_2),
+            (260.008, 13.012_000_9),
+            (176.625, 13.340_715_4),
+            (357.529, 0.985_600_3),
+            (311.589, 26.405_708_4),
+            (134.963, 13.064_993_0),
+            (276.617, 0.328_714_6),
+            (34.226, 1.748_487_7),
+            (15.134, -0.158_976_3),
+            (119.743, 0.003_609_6),
+            (239.961, 0.164_357_3),
+            (25.053, 12.959_008_8),
+        ];
+        (E[k - 1].0 + E[k - 1].1 * d).to_radians()
+    };
+    let (s, c) = (|k| e(k).sin(), |k| e(k).cos());
+    let alpha0 = 269.9949 + 0.0031 * t - 3.8787 * s(1) - 0.1204 * s(2) + 0.0700 * s(3)
+        - 0.0172 * s(4)
+        + 0.0072 * s(6)
+        - 0.0052 * s(10)
+        + 0.0043 * s(13);
+    let delta0 = 66.5392 + 0.0130 * t + 1.5419 * c(1) + 0.0239 * c(2) - 0.0278 * c(3)
+        + 0.0068 * c(4)
+        - 0.0029 * c(6)
+        + 0.0009 * c(7)
+        + 0.0008 * c(10)
+        - 0.0009 * c(13);
+    let w = 38.3213 + 13.176_358_15 * d - 1.4e-12 * d * d + 3.5610 * s(1) + 0.1208 * s(2)
+        - 0.0642 * s(3)
+        + 0.0158 * s(4)
+        + 0.0252 * s(5)
+        - 0.0066 * s(6)
+        - 0.0047 * s(7)
+        - 0.0046 * s(8)
+        + 0.0028 * s(9)
+        + 0.0052 * s(10)
+        + 0.0040 * s(11)
+        + 0.0019 * s(12)
+        - 0.0044 * s(13);
+    (alpha0.to_radians(), delta0.to_radians(), w.to_radians())
+}
+
+/// The frame rotation about the third axis by `a`: the coordinates of a
+/// fixed vector in axes turned by `a`.
+fn rot3(a: f64) -> DMat3 {
+    let (s, c) = a.sin_cos();
+    DMat3::from_cols(DVec3::new(c, -s, 0.0), DVec3::new(s, c, 0.0), DVec3::Z)
+}
+
+/// The frame rotation about the first axis by `a`.
+fn rot1(a: f64) -> DMat3 {
+    let (s, c) = a.sin_cos();
+    DMat3::from_cols(DVec3::X, DVec3::new(0.0, c, -s), DVec3::new(0.0, s, c))
 }
 
 /// The Moon's illuminance outside the air on a surface facing it, against
@@ -150,34 +275,6 @@ pub fn moon_irradiance(phase_angle: f64, distance: f64) -> f64 {
     let magnitude = FULL_MOON_MAGNITUDE + 0.026 * a + 4e-9 * a.powi(4);
     let mean = 10f64.powf(-0.4 * (magnitude - SUN_MAGNITUDE));
     mean * (MOON_MEAN_DISTANCE / distance.max(1.0)).powi(2)
-}
-
-/// The mean over the Moon's disc, seen at `phase_angle` (radians), of the
-/// Lommel-Seeliger shading `μ₀/(μ₀ + μ)` a renderer draws it with: what
-/// that shading is divided by so that the disc sends [`moon_irradiance`]
-/// in all. Summed over a grid of the disc.
-pub fn disc_shading_mean(phase_angle: f64) -> f64 {
-    // The eye along −z; the sun at the phase angle from it.
-    let sun = DVec3::new(phase_angle.sin(), 0.0, phase_angle.cos());
-    let n = 96;
-    let (mut sum, mut count) = (0.0, 0usize);
-    for j in 0..n {
-        for i in 0..n {
-            let x = (i as f64 + 0.5) / n as f64 * 2.0 - 1.0;
-            let y = (j as f64 + 0.5) / n as f64 * 2.0 - 1.0;
-            let r2 = x * x + y * y;
-            if r2 >= 1.0 {
-                continue;
-            }
-            let mu = (1.0 - r2).sqrt();
-            let mu0 = DVec3::new(x, y, mu).dot(sun);
-            if mu0 > 0.0 {
-                sum += mu0 / (mu0 + mu);
-            }
-            count += 1;
-        }
-    }
-    (sum / count.max(1) as f64).max(1e-6)
 }
 
 /// The rotation from the celestial frame of date (true equator, equinox)
@@ -317,6 +414,171 @@ mod tests {
         }
     }
 
+    /// One instant at one place, as JPL Horizons (DE441, the Moon's
+    /// mean-Earth frame, airless, topocentric) gives it: the share lit,
+    /// the disc's diameter (arcseconds), the points under the eye and under
+    /// the Sun (east longitude, latitude, degrees), the north pole's
+    /// position angle, and the bright limb's — Meeus 48.5 on Horizons'
+    /// apparent right ascensions and declinations of the Moon and the Sun.
+    /// Queried 2026-12-03 from ssd.jpl.nasa.gov/api/horizons.api, quantities
+    /// 2, 4, 10, 13, 14, 15, 17, 20, 24, UT.
+    struct Fixture {
+        utc: f64,
+        place: Geodetic,
+        lit: f64,
+        diameter: f64,
+        under_eye: [f64; 2],
+        under_sun: [f64; 2],
+        pole: f64,
+        bright_limb: f64,
+    }
+
+    fn fixtures() -> [Fixture; 4] {
+        [
+            // The dusk Laurent looked at: Pyla, 152 m.
+            Fixture {
+                utc: utc(2026, 6, 17, 20, 56),
+                place: deg(-1.214, 44.586, 152.0),
+                lit: 0.107_615,
+                diameter: 1972.500,
+                under_eye: [4.976_613, -2.160_367],
+                under_sun: [146.664_602, 1.382_678],
+                pole: 12.6997,
+                bright_limb: 282.1948,
+            },
+            // The full Moon of October from the Pic du Midi.
+            Fixture {
+                utc: utc(2026, 10, 26, 4, 11),
+                place: deg(0.1418, 42.9365, 2877.0),
+                lit: 0.998_558,
+                diameter: 1958.095,
+                under_eye: [355.027_741, -5.659_261],
+                under_sun: [355.930_271, -1.400_612],
+                pole: 340.0754,
+                bright_limb: 328.1732,
+            },
+            // A quarter from Quito, on the equator.
+            Fixture {
+                utc: utc(2026, 3, 25, 19, 0),
+                place: deg(-78.47, -0.18, 2850.0),
+                lit: 0.507_659,
+                diameter: 1942.281,
+                under_eye: [3.872_745, -6.252_359],
+                under_sun: [92.914_251, 0.689_437],
+                pole: 1.9228,
+                bright_limb: 272.7126,
+            },
+            // A thin evening crescent from Sydney, in the south.
+            Fixture {
+                utc: utc(2026, 12, 11, 9, 30),
+                place: deg(151.21, -33.87, 50.0),
+                lit: 0.047_303,
+                diameter: 1770.959,
+                under_eye: [358.471_600, 3.577_243],
+                under_sun: [153.415_310, -1.417_215],
+                pole: 354.9789,
+                bright_limb: 269.2787,
+            },
+        ]
+    }
+
+    /// The smaller of the two ways round between two angles, degrees.
+    fn apart(a: f64, b: f64) -> f64 {
+        let d = (a - b).rem_euclid(360.0);
+        d.min(360.0 - d)
+    }
+
+    /// The share lit and the disc's size as Horizons has them: the phase
+    /// to a few hundredths of a percent, the diameter to a second of arc.
+    #[test]
+    fn the_phase_and_the_size_are_horizons() {
+        for f in fixtures() {
+            let m = Moon::seen_from(f.utc, f.place).expect("moon");
+            assert!(
+                (m.illuminated_fraction - f.lit).abs() < 5e-4,
+                "{}: lit {} vs {}",
+                f.utc,
+                m.illuminated_fraction,
+                f.lit
+            );
+            let diameter = 2.0 * m.angular_radius.to_degrees() * 3600.0;
+            assert!(
+                (diameter - f.diameter).abs() < 1.0,
+                "{}: {diameter}\" vs {}\"",
+                f.utc,
+                f.diameter
+            );
+        }
+    }
+
+    /// The Moon turned as Horizons turns it: the librations (the point
+    /// under the eye), the point under the Sun and the pole's tilt on the
+    /// sky to a twentieth of a degree; the bright limb's position angle —
+    /// which way the crescent faces — to 0.3°, the Sun taken from the Moon
+    /// here and from the Earth in Meeus's formula (up to 0.15° apart).
+    #[test]
+    fn the_moon_is_turned_and_lit_as_horizons_has_it() {
+        for f in fixtures() {
+            let m = Moon::seen_from(f.utc, f.place).expect("moon");
+            let lon_lat = |p: [f64; 2]| [p[1].to_degrees(), p[0].to_degrees()];
+            let [lon, lat] = lon_lat(m.sub_observer);
+            assert!(
+                apart(lon, f.under_eye[0]) < 0.05 && (lat - f.under_eye[1]).abs() < 0.05,
+                "{}: under the eye {lon} {lat} vs {:?}",
+                f.utc,
+                f.under_eye
+            );
+            let [lon, lat] = lon_lat(m.sub_solar);
+            assert!(
+                apart(lon, f.under_sun[0]) < 0.05 && (lat - f.under_sun[1]).abs() < 0.05,
+                "{}: under the Sun {lon} {lat} vs {:?}",
+                f.utc,
+                f.under_sun
+            );
+            let pole = m.pole_angle.to_degrees();
+            assert!(
+                apart(pole, f.pole) < 0.05,
+                "{}: pole {pole} vs {}",
+                f.utc,
+                f.pole
+            );
+            let limb = m.bright_limb_angle.to_degrees();
+            assert!(
+                apart(limb, f.bright_limb) < 0.3,
+                "{}: bright limb {limb} vs {}",
+                f.utc,
+                f.bright_limb
+            );
+        }
+    }
+
+    /// The Moon's distance and size at the perigee and the apogee of
+    /// December 2026, from the Earth's centre, as Horizons has them at the
+    /// hour: 356 647.9 km and 2009.634″ on the 24th at 9h UT, 406 436.1 km
+    /// and 1763.454″ on the 11th at 7h UT.
+    #[test]
+    fn the_disc_is_largest_at_perigee_and_smallest_at_apogee() {
+        for (t, km, arcsec) in [
+            (utc(2026, 12, 24, 9, 0), 356_647.9, 2009.634),
+            (utc(2026, 12, 11, 7, 0), 406_436.1, 1763.454),
+        ] {
+            let d = Moon::at_unix_seconds(t)
+                .expect("moon")
+                .position_ecef
+                .length();
+            assert!(
+                (d / 1000.0 - km).abs() < 20.0,
+                "{t}: {} km vs {km}",
+                d / 1000.0
+            );
+            let diameter = 2.0 * (MOON_RADIUS / d).asin().to_degrees() * 3600.0;
+            assert!(
+                (diameter - arcsec).abs() < 0.2,
+                "{t}: {diameter}\" vs {arcsec}\""
+            );
+        }
+    }
+
     #[test]
     fn the_full_moon_gives_a_quarter_of_a_lux_and_less_as_it_wanes() {
         let full = moon_irradiance(0.0, MOON_MEAN_DISTANCE) * 128_000.0;
@@ -339,15 +601,6 @@ mod tests {
         // And Laskar's, the one used, agrees there.
         let laskar = astro::ecliptic::mn_oblq_laskar(2_446_895.5).to_degrees();
         assert!((laskar - iau).abs() * 3600.0 < 0.01);
-    }
-
-    #[test]
-    fn the_disc_is_shaded_half_at_full_and_less_as_it_wanes() {
-        // Lommel-Seeliger at full: μ/(2μ), a half everywhere.
-        assert!((disc_shading_mean(0.0) - 0.5).abs() < 1e-9);
-        let quarter = disc_shading_mean(std::f64::consts::FRAC_PI_2);
-        assert!(quarter < 0.25 && quarter > 0.1, "{quarter}");
-        assert!(disc_shading_mean(3.1) < 0.01);
     }
 
     #[test]

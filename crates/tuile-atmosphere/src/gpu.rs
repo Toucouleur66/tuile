@@ -168,6 +168,11 @@ pub struct AtmosphereUniform {
     /// brightness and y its weight (1 stated, 0 the law's), z the contrast
     /// and w its weight.
     pub baked_stated: [f32; 4],
+    /// The Moon's light on its disc ([`crate::moon_light::MoonDisc`]), in
+    /// units of the disc's radius across the sky: x its centre along the
+    /// way to the sun (`moon_disc.xyz`), y and z its variance along that way
+    /// and across it; w: nothing.
+    pub moon_light: [f32; 4],
 }
 
 /// The sun's linear limb darkening, `1 − u (1 − μ)`: grey, `u = 0.6`.
@@ -180,11 +185,6 @@ pub fn disc_solid_angle(rho: f64) -> f64 {
     let s = (0.5 * rho).sin();
     4.0 * std::f64::consts::PI * s * s
 }
-
-/// The share of the full Moon's light its night side sends back by the
-/// Earth's, the Earth full in its sky: earthshine is some ten thousand
-/// times fainter than the lit crescent beside it.
-pub const EARTHSHINE: f32 = 1.5e-4;
 
 impl AtmosphereUniform {
     /// `params` as the shaders read them, lit by `light`, from the frame's
@@ -214,30 +214,48 @@ impl AtmosphereUniform {
             ]
         };
         let rgb = |v: [f32; 3]| [v[0] * k, v[1] * k, v[2] * k, 0.0];
-        let (moon, moon_disc, moon_shade) = match i.moon {
+        let (moon, moon_disc, moon_shade, moon_light) = match i.moon {
             Some(m) => {
                 let to_moon = m.to_moon_ecef.normalize_or_zero();
-                // From the Moon towards the sun: the phase angle away from
-                // the eye, in the plane of the eye, the Moon and the sun.
+                // Across the sky towards the sun, seen from the eye: the
+                // phase's own axis on the disc, in the plane of the eye, the
+                // Moon and the sun.
                 let towards_eye = -to_moon;
                 let side = (i.to_sun_ecef - towards_eye * i.to_sun_ecef.dot(towards_eye))
                     .try_normalize()
-                    .unwrap_or_else(|| towards_eye.any_orthonormal_vector());
+                    .unwrap_or_else(|| towards_eye.any_orthonormal_vector())
+                    .as_vec3();
                 let a = f64::from(m.phase_angle);
-                let lit = (towards_eye * a.cos() + side * a.sin()).as_vec3();
+                let rho = f64::from(m.angular_radius);
+                let distance = crate::moon::MOON_RADIUS / rho.sin().max(1e-9);
+                let disc = crate::moon_light::MoonDisc::at(a, distance);
                 let t = to_moon.as_vec3();
                 (
                     [t.x, t.y, t.z, light.moon_strength as f32],
-                    [lit.x, lit.y, lit.z, m.angular_radius],
+                    [side.x, side.y, side.z, m.angular_radius],
                     [
-                        crate::moon::disc_shading_mean(a) as f32,
-                        EARTHSHINE * 0.5 * (1.0 - a.cos() as f32),
-                        disc_solid_angle(f64::from(m.angular_radius)) as f32,
+                        // A Moon a hair from new has no sunlit mean to
+                        // speak of: kept off nought in f32, its sunlit
+                        // share is nought all the same.
+                        disc.mean.max(1e-30) as f32,
+                        (disc.earthshine / disc.mean) as f32,
+                        disc_solid_angle(rho) as f32,
+                        disc.alpha as f32,
+                    ],
+                    [
+                        disc.centroid as f32,
+                        disc.variance[0] as f32,
+                        disc.variance[1] as f32,
                         0.0,
                     ],
                 )
             }
-            None => ([0.0; 4], [0.0; 4], [1.0, 0.0, 0.0, 0.0]),
+            None => (
+                [0.0; 4],
+                [0.0; 4],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.25, 0.25, 0.0],
+            ),
         };
         let moon_distance = i.moon.map_or(0.0, |m| {
             crate::moon::MOON_RADIUS / f64::from(m.angular_radius).sin().max(1e-9)
@@ -354,6 +372,7 @@ impl AtmosphereUniform {
                 ]
             },
             baked_stated: [1.0, 0.0, 1.0, 0.0],
+            moon_light,
         }
     }
 
