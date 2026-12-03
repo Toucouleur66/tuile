@@ -366,7 +366,7 @@ const TOWN_REFERENCE_REFLECTANCE: f32 = 0.1;
 fn town_on_ground(town: vec3f, base: vec3f) -> vec3f {
     let reference = TOWN_REFERENCE_REFLECTANCE * atmosphere.illuminance.y
         / (ATMOSPHERE_PI * max(atmosphere.ground.y, 1e-30));
-    return town + 0.0 * base * reference;
+    return town * base / reference;
 }
 
 // `ground_seen`, the air between the eye and the ground given: `veil` the
@@ -395,7 +395,8 @@ fn ground_seen_through(
         let light = max(own, atmosphere.least.xyz);
         let texel_floor = 0.025 * atmosphere.illuminance.y
             / (ATMOSPHERE_PI * max(atmosphere.ground.y, 1e-30));
-        radiance = max(base, vec3f(texel_floor)) * light + city_light(p, own);
+        let drawn = max(base, vec3f(texel_floor));
+        radiance = drawn * light + town_on_ground(city_light(p, own), drawn);
     }
     let up = normalize(ground - atmosphere.centre.xyz);
     return through_the_air(radiance, base, lights, up, ambient, veil_in, through);

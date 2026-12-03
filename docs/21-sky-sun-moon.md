@@ -176,6 +176,17 @@ the Moon from the frame's own eye.
     warm white) and the exponent that takes the night map's stored value back
     to light (`--town-lights-exponent`, by default the sRGB reference
     display's 2.2).
+  - **On the ground.** The towns' light lights the ground; it is not laid
+    over it. What `town_light` gives is the light ground of a tenth's
+    reflectance shows under it (the level's own reference, the same tenth
+    the night floor and the veil's bound take); a ground point shows its
+    own share, its imagery's reflectance over that tenth
+    (`towns::town_on_ground`, the shader's twin). Streets and roofs come out
+    lit and fields and water darker, so a town reads as lit ground. The
+    night map is coarse: about 490 m a texel at its finest, and its urban
+    cores sit at the map's top value. Laid over the ground as one colour,
+    it drew an agglomeration as a flat sheet that hid the ground's detail.
+    The share is the point's alone: nothing else in the frame moves it.
 
   Every number of the drawing is a field of `TownLook`, each with a flag
   of the film command; the defaults are `tuile_atmosphere::towns`'s
