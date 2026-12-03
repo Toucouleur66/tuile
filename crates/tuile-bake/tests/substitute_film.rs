@@ -74,6 +74,7 @@ fn layer_of(server: &Server) -> TemplateLayer {
 /// The flight baked by reference into `out`, its far tiles from the
 /// server: the pack, or why the bake failed — within [`BOUND`], or the test
 /// fails with what the server saw.
+#[allow(clippy::panic, reason = "a test helper failing its test by panicking")]
 fn baked(server: &Server, out: &std::path::Path) -> Result<Vec<u8>, String> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
