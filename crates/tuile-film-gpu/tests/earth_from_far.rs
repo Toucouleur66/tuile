@@ -407,7 +407,7 @@ fn the_night_side_from_far_is_dark_space_and_answers_its_exposure() {
 }
 
 /// A disc the glare is read about: the sun, or a full Moon with the sun
-/// behind the camera.
+/// behind the planet.
 #[derive(Debug, Clone, Copy)]
 enum Disc {
     Sun,
@@ -484,8 +484,11 @@ fn a_disc_leaving_the_frame_takes_its_glare_with_it(disc: Disc, scale: f32) {
     let pixel = 2.0 * (FOVY_RAD / 2.0).tan() / f64::from(HEIGHT);
     let across = (2.0 * disc.radius() * f64::from(scale) / pixel).max(1.0);
     let column = disc.column(across);
-    // Behind the camera, and off the Earth's shadow: no glare of its own.
-    let sun_behind = (-fwd * 0.3 - up).normalize();
+    // For the Moon, the sun behind the planet, the eye in its shadow: no
+    // glare of its own, and nothing in the frame or at the eye sunlit, so
+    // that the camera is exposed for the night whatever its meter makes of
+    // a sunlit eye. The Moon, full, faces the sun.
+    let sun_behind = -fwd;
     let read = |glare: f32, k: f64| -> Option<f64> {
         let (device, queue) = device()?;
         let to_sun = match disc {
