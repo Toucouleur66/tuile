@@ -294,9 +294,213 @@ impl ClosedPath {
     }
 }
 
+/// A cubic through keys `(x, y)` with the slope `dy/dx` stated at each key:
+/// a cubic Hermite, so the value and the slope are continuous across every
+/// key, whatever slopes are stated.
+///
+/// Evaluated by the `splines` crate, as [`ClosedSpline`] is: each key is a
+/// Bézier key whose two handles sit a third of the neighbouring interval
+/// away along the slope, which is exactly the Hermite cubic. What this type
+/// adds is only the choice of slopes, which the crate's Catmull–Rom fixes
+/// at `(y₊ − y₋) / (x₊ − x₋)`: next to a short interval that slope is set
+/// by the long one beside it, and an open camera path has both — a few
+/// metres of street, then a few hundred of flight. The slopes come from
+/// [`monotone_slopes`] or [`bessel_slopes`].
+pub struct Hermite {
+    spline: splines::Spline<f64, f64>,
+    last: f64,
+}
+
+impl Hermite {
+    /// Through `ys` at `xs`, with `slopes` there. `xs` strictly increasing,
+    /// the three of the same length, at least two keys.
+    pub fn new(xs: &[f64], ys: &[f64], slopes: &[f64]) -> Self {
+        use splines::{Interpolation, Key, Spline};
+        let n = xs.len();
+        let keys = (0..n)
+            .map(|i| {
+                let before = if i > 0 { xs[i] - xs[i - 1] } else { 0.0 };
+                let after = if i + 1 < n { xs[i + 1] - xs[i] } else { 0.0 };
+                let handles = Interpolation::StrokeBezier(
+                    ys[i] - slopes[i] * before / 3.0,
+                    ys[i] + slopes[i] * after / 3.0,
+                );
+                Key::new(xs[i], ys[i], handles)
+            })
+            .collect();
+        Self {
+            spline: Spline::from_vec(keys),
+            last: ys.last().copied().unwrap_or(f64::NAN),
+        }
+    }
+
+    /// Through `ys` at `xs`, never beyond the values of two neighbouring
+    /// keys between them ([`monotone_slopes`]).
+    pub fn monotone(xs: &[f64], ys: &[f64]) -> Self {
+        Self::new(xs, ys, &monotone_slopes(xs, ys))
+    }
+
+    /// The value at `x`; before the first key and after the last, the
+    /// first's and the last's.
+    pub fn at(&self, x: f64) -> f64 {
+        self.spline.clamped_sample(x).unwrap_or(self.last)
+    }
+}
+
+/// The slopes of the intervals between keys.
+fn secants(xs: &[f64], ys: &[f64]) -> Vec<f64> {
+    (1..xs.len())
+        .map(|i| (ys[i] - ys[i - 1]) / (xs[i] - xs[i - 1]))
+        .collect()
+}
+
+/// The slope at an end key of the parabola through the three keys at that
+/// end: `h0`, `h1` the intervals from the end inwards, `d0`, `d1` their
+/// secants.
+fn end_slope(h0: f64, h1: f64, d0: f64, d1: f64) -> f64 {
+    ((2.0 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
+}
+
+/// Bessel's slopes: at each key, the slope of the parabola through it and
+/// its two neighbours; at an end, of the parabola through the three end
+/// keys; with two keys, the line's.
+///
+/// Linear in the values, so applied to each coordinate of a point it is the
+/// same curve in any frame — a rotation of the axes rotates the curve. And
+/// the parabola's slope leans towards the nearer neighbour: next to a short
+/// interval, the short interval sets it, where Catmull–Rom's
+/// `(y₊ − y₋) / (x₊ − x₋)` lets the long one swing it.
+pub fn bessel_slopes(xs: &[f64], ys: &[f64]) -> Vec<f64> {
+    let d = secants(xs, ys);
+    let h: Vec<f64> = xs.windows(2).map(|w| w[1] - w[0]).collect();
+    let n = xs.len();
+    if n < 3 {
+        return vec![d.first().copied().unwrap_or(0.0); n];
+    }
+    let mut slopes = Vec::with_capacity(n);
+    slopes.push(end_slope(h[0], h[1], d[0], d[1]));
+    for i in 1..n - 1 {
+        slopes.push((h[i] * d[i - 1] + h[i - 1] * d[i]) / (h[i - 1] + h[i]));
+    }
+    slopes.push(end_slope(h[n - 2], h[n - 3], d[n - 2], d[n - 3]));
+    slopes
+}
+
+/// Monotone slopes (Fritsch and Butland's, as the usual `pchip` sets them):
+/// the cubic between two keys never goes beyond their two values, so a
+/// level run between equal keys stays level, and a curve that descends to
+/// its last key never dips under it.
+///
+/// At a key between two secants of one sign, their weighted harmonic mean;
+/// between secants of opposite signs or a zero one, zero — the key is a
+/// summit, a trough or the edge of a level run. At an end, the slope of the
+/// parabola through the three end keys, brought back within what keeps the
+/// end interval monotone. A weighted harmonic mean goes to zero with either
+/// secant, so the slopes move continuously with the values.
+pub fn monotone_slopes(xs: &[f64], ys: &[f64]) -> Vec<f64> {
+    let d = secants(xs, ys);
+    let h: Vec<f64> = xs.windows(2).map(|w| w[1] - w[0]).collect();
+    let n = xs.len();
+    if n < 3 {
+        return vec![d.first().copied().unwrap_or(0.0); n];
+    }
+    let mut slopes = Vec::with_capacity(n);
+    slopes.push(monotone_end(h[0], h[1], d[0], d[1]));
+    for i in 1..n - 1 {
+        let (a, b) = (d[i - 1], d[i]);
+        slopes.push(if a * b <= 0.0 {
+            0.0
+        } else {
+            let (w1, w2) = (2.0 * h[i] + h[i - 1], h[i] + 2.0 * h[i - 1]);
+            (w1 + w2) / (w1 / a + w2 / b)
+        });
+    }
+    slopes.push(monotone_end(h[n - 2], h[n - 3], d[n - 2], d[n - 3]));
+    slopes
+}
+
+/// [`end_slope`], of the end secant's sign and at most three times it.
+fn monotone_end(h0: f64, h1: f64, d0: f64, d1: f64) -> f64 {
+    let slope = end_slope(h0, h1, d0, d1);
+    if slope * d0 <= 0.0 {
+        0.0
+    } else if d0 * d1 <= 0.0 && slope.abs() > 3.0 * d0.abs() {
+        3.0 * d0
+    } else {
+        slope
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Hermite goes through its keys with the slopes stated there, from
+    /// both sides of each key.
+    #[test]
+    fn a_hermite_has_the_stated_value_and_slope_at_each_key() {
+        let (xs, ys, slopes) = ([0.0, 1.0, 4.0], [2.0, -1.0, 5.0], [0.5, -3.0, 2.0]);
+        let curve = Hermite::new(&xs, &ys, &slopes);
+        let e = 1e-6;
+        for i in 0..3 {
+            assert!((curve.at(xs[i]) - ys[i]).abs() < 1e-12, "value at {i}");
+            if i > 0 {
+                let left = (curve.at(xs[i]) - curve.at(xs[i] - e)) / e;
+                assert!((left - slopes[i]).abs() < 1e-4, "left slope at {i}: {left}");
+            }
+            if i < 2 {
+                let right = (curve.at(xs[i] + e) - curve.at(xs[i])) / e;
+                assert!(
+                    (right - slopes[i]).abs() < 1e-4,
+                    "right slope at {i}: {right}"
+                );
+            }
+        }
+        assert_eq!(curve.at(-1.0), 2.0);
+        assert_eq!(curve.at(9.0), 5.0);
+    }
+
+    /// Monotone slopes keep the curve within its neighbouring keys: level
+    /// between equal keys, and never under the lowest, where Bessel's,
+    /// beside a short level run followed by a long rise, dips.
+    #[test]
+    fn monotone_slopes_never_overshoot() {
+        let xs = [0.0, 14.0, 160.0, 400.0, 420.0];
+        let ys = [198.5, 198.5, 240.0, 210.0, 198.0];
+        let curve = Hermite::monotone(&xs, &ys);
+        let bessel = Hermite::new(&xs, &ys, &bessel_slopes(&xs, &ys));
+        let mut bessel_low = f64::INFINITY;
+        for k in 0..=4200 {
+            let x = f64::from(k) / 10.0;
+            let y = curve.at(x);
+            let i = xs.iter().rposition(|&k| k <= x).unwrap_or(0).min(3);
+            let (lo, hi) = (ys[i].min(ys[i + 1]), ys[i].max(ys[i + 1]));
+            assert!(
+                y >= lo - 1e-9 && y <= hi + 1e-9,
+                "{y} at {x}, outside {lo}..{hi}"
+            );
+            if x <= 14.0 {
+                bessel_low = bessel_low.min(bessel.at(x));
+            }
+        }
+        assert!(bessel_low < 198.45, "Bessel's no longer dips: {bessel_low}");
+    }
+
+    /// Bessel's slopes are those of the parabola through three keys: on a
+    /// parabola they are exact, and a line's are the line's.
+    #[test]
+    fn bessel_slopes_are_a_parabola_s() {
+        let xs = [0.0, 1.0, 3.0, 7.0];
+        let ys: Vec<f64> = xs.iter().map(|x| x * x - 2.0 * x).collect();
+        for (x, s) in xs.iter().zip(bessel_slopes(&xs, &ys)) {
+            assert!((s - (2.0 * x - 2.0)).abs() < 1e-12, "{s} at {x}");
+        }
+        let line: Vec<f64> = xs.iter().map(|x| 3.0 * x + 1.0).collect();
+        assert!(bessel_slopes(&xs, &line)
+            .iter()
+            .all(|s| (s - 3.0).abs() < 1e-12));
+        assert_eq!(bessel_slopes(&[0.0, 2.0], &[1.0, 5.0]), vec![2.0, 2.0]);
+    }
 
     /// Le tour doit faire le tour : parcourir la fraction 0 à 1 doit revenir au
     /// point de départ, et pas s'arrêter au dernier sommet.
