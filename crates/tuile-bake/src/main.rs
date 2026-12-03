@@ -322,6 +322,8 @@ struct Args {
     /// Whether a re-bake that does not draw what the old pack drew is
     /// written anyway: see `--accept-drift`.
     accept_drift: bool,
+    /// The file naming the imagery's substitute: see `--substitute`.
+    substitute: Option<std::path::PathBuf>,
 }
 
 const USAGE: &str = "\
@@ -329,6 +331,10 @@ usage: tuile-bake --tape <path.mcap> --frames <first>:<last> --out <path.tuilepa
                   [--viewport <w>x<h>] [--sse <error>]
                   [--imagery <ion asset>] [--terrain <ion asset>]
                   [--content embedded|references|both]
+                  [--substitute <layers.tuile>]   (the imagery's far tiles
+                  from the substitute its layer names in that file — the
+                  viewer's [[<section>.imagery]] layers; its tiles kept in
+                  the tile store as a layer of their own)
        tuile-bake --rebake <old.tuilepack> --out <path.tuilepack> [--sse <error>]
                   [--content references|both]   (the old pack's own cameras,
                   frames and viewport; refuses unless every frame selects and
@@ -377,6 +383,7 @@ fn parse_args() -> Result<Job, String> {
     let mut content: Option<tuile_pack::Content> = None;
     let mut rebake: Option<std::path::PathBuf> = None;
     let mut accept_drift = false;
+    let mut substitute: Option<std::path::PathBuf> = None;
     let mut reference: Option<std::path::PathBuf> = None;
     let mut reference_asset: i64 = SENTINEL_2;
     let mut reference_cap: u32 = 14;
@@ -425,6 +432,7 @@ fn parse_args() -> Result<Job, String> {
             }
             "--rebake" => rebake = Some(std::path::PathBuf::from(value()?)),
             "--accept-drift" => accept_drift = true,
+            "--substitute" => substitute = Some(std::path::PathBuf::from(value()?)),
             "--reference" => reference = Some(std::path::PathBuf::from(value()?)),
             "--reference-asset" => {
                 reference_asset = value()?
@@ -524,6 +532,7 @@ fn parse_args() -> Result<Job, String> {
         rebake,
         frames_given,
         accept_drift,
+        substitute,
     }))
 }
 
@@ -821,6 +830,9 @@ fn inspect(path: &std::path::Path) -> Result<(), String> {
             println!("sources  not recorded: an embedded pack does not say what it was baked from")
         }
     }
+    for (index, layer) in pack.substitute_layers().iter().enumerate() {
+        println!("substitute {index}  {layer}");
+    }
     if let Some((terrain, imagery)) = pack.store_layers() {
         // What the references are into, and how much of the store they name.
         let mut referring = 0usize;
@@ -1093,6 +1105,11 @@ fn bake_tape(token: String, args: &Args, tiles: Option<&tiles::Tiles>) -> Result
         ground: tuile_bake::open::Ground::Ion,
         night_lights: None,
         night: Default::default(),
+        substitute: None,
+    };
+    let bake = match &args.substitute {
+        Some(path) => bake.with_substitute_file(path)?,
+        None => bake,
     };
     let layers = bake.layers();
     println!(
@@ -1105,6 +1122,11 @@ fn bake_tape(token: String, args: &Args, tiles: Option<&tiles::Tiles>) -> Result
             "the defaults"
         }
     );
+    // Its store layer and rule: never its address's token, which is
+    // issued at run time and held in memory.
+    if let Some(substitute) = &bake.substitute {
+        println!("BAKE-SUBSTITUTE {}", substitute.settings_line());
+    }
     // The memory line, on a beat, from here to the end of the process: a
     // bake that dies of memory dies without saying so.
     tuile_bake::memory::watch(
@@ -1143,6 +1165,11 @@ fn bake_with(args: Args, tiles: Option<&tiles::Tiles>) -> Result<(), String> {
     // calls too. What follows is the re-bake of an old pack.
     if args.rebake.is_none() {
         return bake_tape(token, &args, tiles);
+    }
+    if args.substitute.is_some() {
+        return Err(
+            "--substitute is a tape's bake's: a re-bake keeps the old pack's sources".into(),
+        );
     }
 
     // La tape n'est lue qu'une fois, et pour ce qu'elle contient.
@@ -1298,6 +1325,7 @@ fn bake_with(args: Args, tiles: Option<&tiles::Tiles>) -> Result<(), String> {
         terrain_layer: store_layers.0.clone(),
         imagery_layer: store_layers.1.clone().unwrap_or_default(),
         night_layer: String::new(),
+        substitute_layers: Vec::new(),
     };
     tracing::info!(
         scene,

@@ -104,7 +104,7 @@ pub struct SessionConfig {
     /// which imagery layers' far tiles are draped from a substitute
     /// (`docs/explorations/imagery-layer-substitution.md`). None, the
     /// default, substitutes nothing; a rule names a substitute only where
-    /// the globe was opened with one (`GlobeConfig::substitute_asset_id`).
+    /// the globe was opened with one (`GlobeConfig::substitute`).
     /// Batch decides it from each frame alone: the near level of the frame.
     pub fallbacks: tuile_core::budget::FallbackSpec,
 }
@@ -2238,20 +2238,20 @@ fn night_of(
 
 /// Where `layer`, a tile of the imagery set `set`, lies on its terrain tile
 /// and what it is in its store: `None` when its lane noted nothing of it.
-/// A substitute's level carries [`tuile_pack::StoreTile::SUBSTITUTE`].
+/// A substitute's level carries [`tuile_pack::StoreTile::SUBSTITUTE`] and
+/// its place in the pack's list of substitutes: the loader's one
+/// substitute lane is the first.
 fn placement_of(
     provenance: &tuile_planetary::Provenance,
     set: tuile_planetary::ImagerySet,
     layer: &tuile_core::raster::ImageryLayer,
 ) -> Option<tuile_pack::ImageryPlacement> {
     use tuile_pack::StoreTile;
-    let level = u8::try_from(layer.coord.level)
-        .ok()
-        .filter(|l| *l < StoreTile::SUBSTITUTE)?;
+    let level = u8::try_from(layer.coord.level).ok().filter(|l| *l < 32)?;
     Some(tuile_pack::ImageryPlacement {
         tile: StoreTile {
             level: match set {
-                tuile_planetary::ImagerySet::Substitute => level | StoreTile::SUBSTITUTE,
+                tuile_planetary::ImagerySet::Substitute => StoreTile::substitute_level(level, 0),
                 _ => level,
             },
             x: u32::try_from(layer.coord.x).ok()?,

@@ -123,6 +123,9 @@ pub struct PackContent {
     pub imagery_layer: String,
     /// The store's layer of the night lights, empty for none.
     pub night_layer: String,
+    /// The store's layers of the imagery's substitutes, in order: empty
+    /// for none ([`tuile_pack::StoreTile::substitute_index`]).
+    pub substitute_layers: Vec<String>,
 }
 
 impl PackContent {
@@ -133,6 +136,7 @@ impl PackContent {
             terrain_layer: String::new(),
             imagery_layer: String::new(),
             night_layer: String::new(),
+            substitute_layers: Vec::new(),
         }
     }
 }
@@ -505,7 +509,8 @@ fn write_in_order(
                         &job.content.terrain_layer,
                         &job.content.imagery_layer,
                     )
-                    .with_night_layer(&job.content.night_layer),
+                    .with_night_layer(&job.content.night_layer)
+                    .with_substitute_layers(&job.content.substitute_layers),
                 ),
             };
             // The camera goes in beside the tiles, because that is what a
