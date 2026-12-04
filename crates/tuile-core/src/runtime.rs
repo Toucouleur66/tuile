@@ -1344,6 +1344,9 @@ impl State {
                 self.budget.set_thermal(t);
                 self.events.push(BudgetEvent::Thermal(t));
             }
+            ClientMessage::ImageryFade { micros } => {
+                self.budget.set_imagery_fade(crate::budget::Micros(micros));
+            }
             ClientMessage::Retarget { total_bytes } => {
                 self.budget.retarget(Bytes(total_bytes));
                 self.events.push(BudgetEvent::Retarget(Bytes(total_bytes)));

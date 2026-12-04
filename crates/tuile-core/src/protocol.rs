@@ -83,6 +83,11 @@ pub enum ClientMessage {
     /// memory, a browser's report, a remote consumer's declaration): every
     /// class's target, overflow and hard limit follow.
     Retarget { total_bytes: u64 },
+    /// The imagery crossfade's duration changed (a host's setting): the
+    /// budget's `imagery_fade` from the next step on. The fades running
+    /// keep the start they have and take the new duration; at zero they are
+    /// drawn ended at once and no other starts.
+    ImageryFade { micros: u64 },
     /// Batch, between frames: let go of GPU copies the last step did not need
     /// until the GPU holds at most `bytes`. Deterministic; announced with
     /// [`ServerMessage::Evict`].

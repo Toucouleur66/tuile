@@ -100,6 +100,10 @@ pub fn encode_client(message: &ClientMessage) -> Vec<u8> {
             w.u8(5);
             w.u64(*total_bytes);
         }
+        ClientMessage::ImageryFade { micros } => {
+            w.u8(13);
+            w.u64(*micros);
+        }
         ClientMessage::ReleaseBeyond { bytes } => {
             w.u8(6);
             w.u64(*bytes);
@@ -349,6 +353,7 @@ pub fn decode_client(bytes: &[u8]) -> Result<ClientMessage, WireError> {
             bytes: r.u64()?,
         },
         12 => ClientMessage::Draws(Draws::NONE.with_sea(r.flag()?)),
+        13 => ClientMessage::ImageryFade { micros: r.u64()? },
         tag => {
             return Err(WireError::Tag {
                 what: "a client message",
@@ -2018,6 +2023,7 @@ mod tests {
                 total_bytes: 3 << 30,
             },
             ClientMessage::ReleaseBeyond { bytes: 1 << 30 },
+            ClientMessage::ImageryFade { micros: 120_000 },
             ClientMessage::Specify {
                 query: "spec=fpv&margin=300".to_owned(),
                 overridden: true,
