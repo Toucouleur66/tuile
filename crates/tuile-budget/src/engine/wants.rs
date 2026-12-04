@@ -23,15 +23,27 @@ use crate::Budget;
 
 use super::{coarse_first, is_preload, layers, Job, Want};
 
+/// What a tile's wants read besides its need, its levels and its items
+/// (`Budget::tile_wants`): what re-reads it when that moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reads {
+    /// The pressure, to or from `Normal`.
+    pub pressure: bool,
+    /// The deficit's dwell, which the restore cost in force prices.
+    pub deficit: bool,
+}
+
 impl Budget {
     /// What tile `t` puts in the wants, into `out` merged — per resource the
     /// most urgent, then the best scored; of equals, the first put — in
     /// resource order. `item` is the draw item of its mesh, `meshes_in`
     /// whether Batch may want its drapes (always under Interactive).
-    /// Returns whether they read the pressure: a drape worn one level finer
-    /// than its need is wanted coarser at once under pressure, after the
-    /// deficit's dwell otherwise (colour consistency), and a change of
-    /// pressure to or from `Normal` moves no other want.
+    /// Returns what else they read: the pressure — a drape worn one level
+    /// finer than its need is wanted coarser at once under pressure, after
+    /// the deficit's dwell otherwise (colour consistency), and a change of
+    /// pressure to or from `Normal` moves no other want — and the deficit's
+    /// dwell, priced by the restore cost measured: a change of that price
+    /// moves when such a want falls due, and no other want.
     // The buffers a step reuses, and the re-read time it hands back: no
     // struct of its own for one caller and the debug check.
     #[allow(clippy::too_many_arguments)]
@@ -45,10 +57,10 @@ impl Budget {
         drapes: &mut Vec<(LayerId, u32)>,
         out: &mut Vec<(ResourceId, u32, Want)>,
         reread: &mut Option<Micros>,
-    ) -> bool {
+    ) -> Reads {
         out.clear();
         *reread = None;
-        let mut reads_pressure = false;
+        let mut reads = Reads::default();
         let batch = self.cfg.policy == Policy::Batch;
         // Every want put, in order; merged below.
         let put = |out: &mut Vec<(ResourceId, u32, Want)>, r: ResourceId, w: Want| {
@@ -140,10 +152,11 @@ impl Budget {
                                 // level's (`Params::finer_gap_permille`), and
                                 // at once under pressure (coarser is lighter).
                                 let finer = w.level > n;
-                                reads_pressure |= finer;
+                                reads.pressure |= finer;
                                 if finer && self.pressure != Pressure::Normal {
                                     true
                                 } else {
+                                    reads.deficit = true;
                                     let gap = w.level.abs_diff(n);
                                     let at = self.deficit_due(t, layer, tn, gap, finer);
                                     if let Some(at) = at.filter(|at| *at > self.now) {
@@ -199,7 +212,7 @@ impl Budget {
         // the first put.
         out.sort_unstable_by_key(|(r, seq, w)| (*r, w.urgency, Reverse(w.q), *seq));
         out.dedup_by_key(|e| e.0);
-        reads_pressure
+        reads
     }
 
     /// The seas tile `t` puts in the wants, after its drapes' wants in

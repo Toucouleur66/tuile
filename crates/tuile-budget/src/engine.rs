@@ -84,6 +84,8 @@ mod report;
 mod room;
 mod wants;
 
+pub(crate) use wants::Reads;
+
 /// The step's effective numbers, after pressure, thermal and retarget.
 struct Eff {
     target: PerClass<Bytes>,

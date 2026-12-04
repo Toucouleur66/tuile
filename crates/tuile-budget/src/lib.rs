@@ -624,6 +624,9 @@ impl Budget {
             self.walk(refiled);
             // The loads ahead are keyed by their gain, which these price.
             self.down.ahead_again();
+            // And the deficit's dwell: a want waiting for it falls due at
+            // another time.
+            self.down.repriced();
         }
     }
 
