@@ -250,6 +250,18 @@ class Viewer {
     this.#live().lighting(String(mode));
   }
 
+  /**
+   * Asks the budget what a `tuile://budget?…` link asks a desktop viewer:
+   * `query` is the link's query, read by the same parser with the same
+   * bounds — `"in_flight_drape=128"` (the network loads of drapes in
+   * flight at once), `"spec=fpv&margin=300"`, `"spec=auto"` to give the
+   * choice back to the context. A key or a value the link would refuse
+   * throws, and nothing changes.
+   */
+  budget(query) {
+    this.#live().budget(String(query));
+  }
+
   /** Releases the GPU, the worker and every listener. The viewer is unusable after. */
   destroy() {
     if (!this.#handle) return;

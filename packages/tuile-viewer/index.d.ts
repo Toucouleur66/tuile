@@ -241,6 +241,13 @@ export interface Viewer {
    * **View › Lighting** does.
    */
   lighting(mode: "off" | "on"): void;
+  /**
+   * Asks the budget what a `tuile://budget?…` link asks a desktop viewer,
+   * `query` being the link's query: `"in_flight_drape=128"`,
+   * `"spec=fpv&margin=300"`, `"spec=auto"`. Throws on a key or a value the
+   * link would refuse.
+   */
+  budget(query: string): void;
   /** Releases the GPU, the worker and every listener. The viewer is unusable after. */
   destroy(): void;
   /**

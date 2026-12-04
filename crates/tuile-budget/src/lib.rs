@@ -658,6 +658,14 @@ impl Budget {
         &self.cfg
     }
 
+    /// The network loads in flight per class it runs on, before the
+    /// thermal division: the specification's number where it asks one
+    /// ([`spec::Params::max_in_flight`]), the profile's
+    /// ([`BudgetConfig::max_in_flight`]) elsewhere.
+    pub fn max_in_flight(&self) -> PerClass<u32> {
+        self.spec.in_flight(&self.cfg.max_in_flight)
+    }
+
     /// How many origins are down: their loads held to one probe at a time
     /// until one answers (`OriginBackoff`).
     pub fn origins_down(&self) -> usize {

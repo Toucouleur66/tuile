@@ -378,7 +378,13 @@ pub struct BudgetConfig {
     /// ([`Budget::retarget`](super::Budget::retarget)) and scaled by
     /// pressure. Batch: [`Bytes::MAX`].
     pub decoded_target: Bytes,
-    /// Network loads in flight per class.
+    /// Network loads in flight per class: the profile's quota, which a
+    /// specification overrides class by class
+    /// ([`spec::Params::max_in_flight`](crate::spec::Params::max_in_flight),
+    /// `in_flight_<class>=` in its query); the budget runs on
+    /// [`Budget::max_in_flight`](super::Budget::max_in_flight). Divided by
+    /// the thermal state, never below 1. A GPU derivation (a sea) takes its
+    /// class's slot as a download does.
     pub max_in_flight: PerClass<u32>,
     /// Local-store reads in flight, all classes: a separate quota, so local
     /// reads never wait behind network work.
@@ -533,7 +539,15 @@ impl BudgetConfig {
             hard_limit,
             hard_reserve_percent: 15,
             decoded_target: gpu.scaled(1, 4),
-            max_in_flight: PerClass([16, 16, 16, 4, 4]),
+            // First proposals (D5), none measured yet; a specification
+            // overrides each (`in_flight_<class>=`).
+            max_in_flight: PerClass([
+                16, // terrain meshes: a quota apart, meshes cannot starve drapes
+                16, // 3D Tiles content: as the terrain's, apart from the ground
+                16, // drapes: one per terrain tile, at their meshes' pace
+                4,  // overlays: no resource of the class is loaded today
+                4,  // seas: GPU derivations from a drape, no download; optional
+            ]),
             max_local_reads: 8,
             swap_looks_per_step: 64,
             request_heap: 256,
@@ -583,7 +597,17 @@ impl BudgetConfig {
             hard_limit: PerClass::splat(Bytes::MAX),
             hard_reserve_percent: 0,
             decoded_target: Bytes::MAX,
-            max_in_flight: PerClass([64, 32, 64, 8, 8]),
+            // A film waits on nothing a person sees: wider than a viewer's,
+            // the ground's waves within the native client's 64 connections
+            // per host (`tuile-bake`'s fetch wave test). A specification
+            // overrides each (`in_flight_<class>=`).
+            max_in_flight: PerClass([
+                64, // terrain meshes: four times the viewer's
+                32, // 3D Tiles content: twice the viewer's
+                64, // drapes: as their meshes
+                8,  // overlays: no resource of the class is loaded today
+                8,  // seas: GPU derivations, no download
+            ]),
             max_local_reads: 32,
             swap_looks_per_step: 64,
             request_heap: 4_096,

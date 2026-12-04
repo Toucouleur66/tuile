@@ -855,7 +855,12 @@ impl Budget {
                 scale(self.cfg.decoded_target, pct),
                 self.cfg.decoded_reserved,
             ),
-            quota: PerClass::from_fn(|c| (self.cfg.max_in_flight[c] / thermal_div).max(1)),
+            quota: {
+                // The specification's number where it asks one, the
+                // profile's elsewhere; the thermal state divides either.
+                let base = self.max_in_flight();
+                PerClass::from_fn(|c| (base[c] / thermal_div).max(1))
+            },
             local: self.cfg.max_local_reads,
             encode: if self.cfg.encode_blocks_per_step == u64::MAX {
                 u64::MAX

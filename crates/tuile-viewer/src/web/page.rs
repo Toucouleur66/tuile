@@ -363,6 +363,27 @@ impl WebViewer {
         self.wake(Wake::Poke(self.id))
     }
 
+    /// Asks the budget what a `tuile://budget?…` link asks a desktop
+    /// (`crate::steer`'s table): `query` is the link's query —
+    /// `in_flight_drape=128`, `spec=fpv&margin=300`, `spec=auto` for the
+    /// context's specification again — read by the same parser, with the
+    /// same bounds. A key or a value the link would refuse is an error
+    /// naming it, and nothing changes.
+    pub fn budget(&self, query: &str) -> Result<(), JsError> {
+        let url = format!(
+            "{}://budget?{}",
+            crate::steer::scheme(),
+            query.trim_start_matches('?')
+        );
+        let commands = crate::steer::parse_url(&url).map_err(|e| JsError::new(&e))?;
+        if self.current() {
+            for command in commands {
+                crate::desktop::queue(Request::Do(command));
+            }
+        }
+        self.wake(Wake::Poke(self.id))
+    }
+
     /// Ends the viewer: the GPU device, the surface, the worker and every
     /// listener are let go of. The canvas stays the page's.
     pub fn destroy(&self) -> Result<(), JsError> {

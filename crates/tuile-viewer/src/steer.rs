@@ -32,7 +32,7 @@
 //! | `tuile://compression?mode=off\|auto\|bc7\|astc` | how the imagery is held on the GPU, from now on and for the next session: `off` RGBA8, `auto` the best block format the device holds; every drape is prepared again in the new form, the old one drawn until its replacement is up |
 //! | `tuile://import?src=https://…` | fetches a configuration file and imports it, as opening it would (`crate::import`) |
 //! | `tuile://telemetry?metrics=on\|off&profiling=on\|off` | the performance numbers sent to the configured collector, or not: see `tuile_telemetry` (nothing happens where none is configured) |
-//! | `tuile://budget?spec=auto\|interactive\|fpv\|known_path\|film\|fpv_film&margin=&horizon_ms=&speculation_slots=&line=on\|off&window=on\|off\|instant\|cumulative\|reset\|graph\|table&window_levels=all\|issues&horizons=250,500,1000,2000&laplace_s=&interrupt_s=&rate_decay_s=\|inf&coast_s=&q_ground=&q_log_height=&q_angle=&reach_heights_per_s=&reach_zoom_out_per_s=&moving_heights_per_s=&prediction=context` | **a diagnostic**: forces the budget's specification (the context chooses it otherwise: ordinary navigation runs `interactive`), a few of its numbers, the budget's line over the view, and the budget window — a window of its own on a desktop and on a page (a browser window the page opens), over the view on a phone (per level and per layer, drawn as gauges and bars coloured by what deserves a look — `graph`, the default — or as tables, `table`; this step or summed since its start, `reset` summing from now); `spec=auto` gives the choice back to the context (`docs/explorations/budget-eviction-prefetch-spec.md` §3.3); the prediction's numbers (`tuile_camera::predict`: horizons in ms, decays and the fling's coast in seconds, `coast_s=0` no momentum) replace the use context's from the next frame, `prediction=context` gives them back |
+//! | `tuile://budget?spec=auto\|interactive\|fpv\|known_path\|film\|fpv_film&margin=&horizon_ms=&speculation_slots=&in_flight_terrain_mesh=&in_flight_tiles3d_mesh=&in_flight_drape=&in_flight_overlay=&in_flight_sea=&line=on\|off&window=on\|off\|instant\|cumulative\|reset\|graph\|table&window_levels=all\|issues&horizons=250,500,1000,2000&laplace_s=&interrupt_s=&rate_decay_s=\|inf&coast_s=&q_ground=&q_log_height=&q_angle=&reach_heights_per_s=&reach_zoom_out_per_s=&moving_heights_per_s=&prediction=context` | **a diagnostic**: forces the budget's specification (the context chooses it otherwise: ordinary navigation runs `interactive`), a few of its numbers (`in_flight_<class>=` the network loads in flight of a class, at least 1; a class left out keeps the profile's), the budget's line over the view, and the budget window — a window of its own on a desktop and on a page (a browser window the page opens), over the view on a phone (per level and per layer, drawn as gauges and bars coloured by what deserves a look — `graph`, the default — or as tables, `table`; this step or summed since its start, `reset` summing from now); `spec=auto` gives the choice back to the context (`docs/explorations/budget-eviction-prefetch-spec.md` §3.3); the prediction's numbers (`tuile_camera::predict`: horizons in ms, decays and the fling's coast in seconds, `coast_s=0` no momentum) replace the use context's from the next frame, `prediction=context` gives them back |
 //!
 //! ## The scene's clock in a link
 //!
@@ -137,6 +137,10 @@ pub(crate) struct BudgetAsk {
     pub margin: Option<u32>,
     pub horizon_ms: Option<u32>,
     pub speculation_slots: Option<u16>,
+    /// The network loads in flight per class (`in_flight_<class>=`,
+    /// `tuile_core::budget::spec::in_flight_key`): a class left out runs
+    /// on the profile's quota.
+    pub in_flight: tuile_core::budget::PerClass<Option<u32>>,
 }
 
 impl BudgetAsk {
@@ -153,6 +157,11 @@ impl BudgetAsk {
         }
         if let Some(q) = self.speculation_slots {
             s.params.speculation.slots_permille = q;
+        }
+        for (class, n) in self.in_flight.iter() {
+            if n.is_some() {
+                s.params.max_in_flight[class] = n;
+            }
         }
         (s.to_query(), self.kind.is_some())
     }
@@ -433,6 +442,14 @@ impl Goto {
     }
 }
 
+/// The class whose network loads in flight `key` sets on the `budget`
+/// route (`in_flight_drape`, …), if it is such a key.
+fn in_flight_class(key: &str) -> Option<tuile_core::budget::Class> {
+    tuile_core::budget::Class::ALL
+        .into_iter()
+        .find(|c| tuile_core::budget::spec::in_flight_key(*c) == key)
+}
+
 /// Reads a steering URL into the commands it carries — several, for
 /// `view?freeze=on&wireframe=on` — or says why it carries none.
 ///
@@ -602,7 +619,7 @@ pub(crate) fn parse_url_among(
         "budget" => {
             if pairs.is_empty() {
                 return Err("budget changes nothing: give spec=, margin=, horizon_ms=, \
-                     speculation_slots= or line="
+                     speculation_slots=, in_flight_<class>= or line="
                     .to_owned());
             }
             let mut ask = BudgetAsk::default();
@@ -640,6 +657,19 @@ pub(crate) fn parse_url_among(
                         let n = number()?;
                         ask.speculation_slots =
                             Some(u16::try_from(n).map_err(|_| format!("{key} is at most 1000"))?);
+                        forced = true;
+                    }
+                    k if in_flight_class(k).is_some() => {
+                        let n = number()?;
+                        if n == 0 || n > tuile_core::budget::spec::MAX_IN_FLIGHT {
+                            return Err(format!(
+                                "{key} is from 1 to {}, not {n}",
+                                tuile_core::budget::spec::MAX_IN_FLIGHT
+                            ));
+                        }
+                        if let Some(class) = in_flight_class(k) {
+                            ask.in_flight[class] = Some(n);
+                        }
                         forced = true;
                     }
                     "prediction" if *text == "context" => out.push(Command::Predict(None)),
@@ -681,7 +711,7 @@ pub(crate) fn parse_url_among(
                     _ => {
                         return Err(format!(
                             "budget takes spec=, margin=, horizon_ms=, speculation_slots=, \
-                             line=, window=, window_levels=, reservoir_level=, prediction=context and the prediction's {}, not {key:?}",
+                             in_flight_<class>=, line=, window=, window_levels=, reservoir_level=, prediction=context and the prediction's {}, not {key:?}",
                             tuile_camera::predict::QUERY_KEYS.join("=, ")
                         ))
                     }
@@ -1525,6 +1555,44 @@ mod tests {
         .query(SpecKind::Interactive);
         assert!(q.starts_with("spec=fpv&margin=300&") && overridden, "{q}");
         assert!(tuile_core::budget::Specification::from_query(&q).is_ok());
+    }
+
+    /// The network loads in flight of a class travel on the budget's link
+    /// as its other numbers do: alone over the interactive specification,
+    /// into the query the budget reads, a class left out keeping the
+    /// profile's; 0, too large a number or an unknown class refused.
+    #[test]
+    fn the_loads_in_flight_are_a_budget_link() {
+        use tuile_core::budget::{Class, PerClass, SpecKind, Specification};
+        let mut in_flight = PerClass::splat(None);
+        in_flight[Class::Drape] = Some(128);
+        let ask = BudgetAsk {
+            kind: Some(SpecKind::Interactive),
+            in_flight,
+            ..BudgetAsk::default()
+        };
+        assert_eq!(
+            parse_url("tuile://budget?in_flight_drape=128"),
+            Ok(vec![Command::Budget(ask)])
+        );
+        let (q, overridden) = ask.query(SpecKind::Interactive);
+        assert!(q.contains("&in_flight_drape=128") && overridden, "{q}");
+        let Ok(s) = Specification::from_query(&q) else {
+            panic!("refused: {q}");
+        };
+        assert_eq!(s.params.max_in_flight, in_flight);
+        assert!(!BudgetAsk::default()
+            .query(SpecKind::Interactive)
+            .0
+            .contains("in_flight"));
+        for bad in [
+            "tuile://budget?in_flight_drape=0",
+            "tuile://budget?in_flight_drape=65536",
+            "tuile://budget?in_flight_drape=many",
+            "tuile://budget?in_flight_road=4",
+        ] {
+            assert!(parse_url(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

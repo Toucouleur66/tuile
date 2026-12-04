@@ -28,7 +28,7 @@ use std::fmt::Write as _;
 
 use super::need::Membership;
 use super::tier::Tier;
-use super::types::{Bytes, Class, Micros, Policy};
+use super::types::{Bytes, Class, Micros, PerClass, Policy};
 
 /// What a specification is for: a label for telemetry and menus, never
 /// branched on by the decision code (law 11).
@@ -346,6 +346,21 @@ pub const LEVEL_MARGIN: u16 = 150;
 /// `G` = 1).
 pub const REACH_GAP: u16 = 1;
 
+/// The network loads in flight per class a specification asks by default:
+/// none of its own, so each class runs on the quota of the host's profile
+/// ([`BudgetConfig::max_in_flight`](super::BudgetConfig::max_in_flight):
+/// the viewer's in [`BudgetConfig::interactive`](super::BudgetConfig::interactive),
+/// a film's or a bake's in [`BudgetConfig::batch`](super::BudgetConfig::batch)).
+/// A kind of specification is not a profile — a viewer may run the film's —
+/// so a default per kind would move the quota of whichever host switched.
+pub const IN_FLIGHT: PerClass<Option<u32>> = PerClass::splat(None);
+
+/// The most network loads in flight a query may ask of one class: the
+/// query's integers stop at 65,535 (`from_query`), and nothing in the budget
+/// breaks below that — the step's wish list (`request_heap`) and the
+/// endpoint's connections only make a larger quota useless, not wrong.
+pub const MAX_IN_FLIGHT: u32 = 65_535;
+
 /// The numbers of the choice laws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Params {
@@ -403,6 +418,15 @@ pub struct Params {
     /// The preload envelope (`regulator`): how fast the present need's
     /// reserve falls once it is served.
     pub envelope: super::regulator::EnvelopeParams,
+    /// The network loads in flight per class (`in_flight_<class>=` in a
+    /// query, [`in_flight_key`]): a class given a number runs on it, a
+    /// class given none ([`IN_FLIGHT`], the default) on the host profile's
+    /// [`BudgetConfig::max_in_flight`](super::BudgetConfig::max_in_flight).
+    /// At least 1. The thermal state divides it as it divides the
+    /// profile's. Last of the fields, and left out of the
+    /// [digest](Specification::digest) when it is the default: a
+    /// specification that asks none digests as it did before the key.
+    pub max_in_flight: PerClass<Option<u32>>,
 }
 
 /// The policy of the decider: rules and numbers. See the [module
@@ -501,6 +525,7 @@ impl Specification {
                 compress: COMPRESS,
                 level_margin_permille: LEVEL_MARGIN,
                 envelope: super::regulator::ENVELOPE,
+                max_in_flight: IN_FLIGHT,
             },
         }
     }
@@ -557,6 +582,7 @@ impl Specification {
                 compress: COMPRESS,
                 level_margin_permille: LEVEL_MARGIN,
                 envelope: super::regulator::ENVELOPE,
+                max_in_flight: IN_FLIGHT,
             },
         }
     }
@@ -617,6 +643,7 @@ impl Specification {
                 compress: COMPRESS,
                 level_margin_permille: LEVEL_MARGIN,
                 envelope: super::regulator::ENVELOPE,
+                max_in_flight: IN_FLIGHT,
             },
         }
     }
@@ -752,19 +779,51 @@ impl Specification {
         if p.ref_bytes == Bytes::ZERO {
             return Err(SpecError::OutOfBounds("ref_bytes"));
         }
+        // A class with no slot never loads: 0 is refused, as the profile's
+        // own quota is (`ConfigError::ZeroQuota`).
+        if let Some((c, _)) = p
+            .max_in_flight
+            .iter()
+            .find(|(_, n)| n.is_some_and(|n| n == 0 || n > MAX_IN_FLIGHT))
+        {
+            return Err(SpecError::OutOfBounds(in_flight_key(c)));
+        }
         Ok(())
     }
 
     /// A digest of the whole specification, FNV-1a over its canonical text:
     /// the same on every target.
     pub fn digest(&self) -> u64 {
-        let text = format!("{self:?}");
+        let text = self.canonical();
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for b in text.as_bytes() {
             h ^= u64::from(*b);
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
         h
+    }
+
+    /// The text [`Specification::digest`] hashes: its `Debug` text, the
+    /// network loads in flight cut out when the specification asks none
+    /// ([`IN_FLIGHT`]) — the field came after digests were recorded, and a
+    /// specification that does not use it digests as it did.
+    fn canonical(&self) -> String {
+        let mut text = format!("{self:?}");
+        if self.params.max_in_flight == IN_FLIGHT {
+            let field = format!(", max_in_flight: {:?}", self.params.max_in_flight);
+            if let Some(at) = text.rfind(&field) {
+                text.replace_range(at..at + field.len(), "");
+            }
+        }
+        text
+    }
+
+    /// The network loads in flight per class under it, for a host whose
+    /// profile runs `profile` ([`BudgetConfig::max_in_flight`](super::BudgetConfig::max_in_flight)):
+    /// its own number where it asks one, the profile's elsewhere. Before the
+    /// thermal division.
+    pub fn in_flight(&self, profile: &PerClass<u32>) -> PerClass<u32> {
+        PerClass::from_fn(|c| self.params.max_in_flight[c].unwrap_or(profile[c]))
     }
 
     /// The query string a steering URL (`tuile://budget?…`) or the control
@@ -809,6 +868,12 @@ impl Specification {
             p.level_margin_permille,
             p.envelope.fall_permille,
         );
+        // A class's loads in flight only when asked: the profile's otherwise.
+        for (c, n) in p.max_in_flight.iter() {
+            if let Some(n) = n {
+                let _ = write!(q, "&{}={n}", in_flight_key(c));
+            }
+        }
         // A term's weight when all its rules share one; a term weighed
         // differently by predicate (FPV's recency) keeps its kind's rules.
         for t in Term::ALL {
@@ -847,6 +912,10 @@ impl Specification {
             let n16 = u16::try_from(n).map_err(|_| SpecError::OutOfBounds("value"))?;
             let millis = Micros::from_millis(n);
             let p = &mut s.params;
+            if let Some(c) = Class::ALL.into_iter().find(|c| in_flight_key(*c) == *k) {
+                p.max_in_flight[c] = Some(n32);
+                continue;
+            }
             match *k {
                 "margin" => p.margin_permille = n32,
                 "min_dwell_ms" => p.min_dwell = millis,
@@ -889,6 +958,18 @@ impl Specification {
 impl Default for Specification {
     fn default() -> Self {
         Specification::interactive()
+    }
+}
+
+/// A class's key of network loads in flight in a query: `in_flight_` and
+/// the class's label in telemetry (`observe::labels::class`).
+pub fn in_flight_key(c: Class) -> &'static str {
+    match c {
+        Class::TerrainMesh => "in_flight_terrain_mesh",
+        Class::Tiles3dMesh => "in_flight_tiles3d_mesh",
+        Class::Drape => "in_flight_drape",
+        Class::Overlay => "in_flight_overlay",
+        Class::Sea => "in_flight_sea",
     }
 }
 
@@ -957,6 +1038,67 @@ mod tests {
         assert!(matches!(
             Specification::from_query("level_margin=1001").unwrap_err(),
             SpecError::OutOfBounds("level_margin")
+        ));
+    }
+
+    /// **The network loads in flight are a number of the specification,
+    /// per class** (`in_flight_<class>=`): no kind asks one by default — the
+    /// host profile's quota holds — and such a specification digests as it
+    /// did before the key; a query sets one class, round-trips, moves the
+    /// digest, and is refused at 0 (a class that never loads) or above
+    /// what the query's integers carry.
+    #[test]
+    fn the_loads_in_flight_are_specified() {
+        for k in SpecKind::ALL {
+            let s = Specification::of_kind(k);
+            assert_eq!(s.params.max_in_flight, IN_FLIGHT, "{}", k.label());
+            assert!(!s.to_query().contains("in_flight"), "{}", k.label());
+            let text = s.canonical();
+            assert!(!text.contains("max_in_flight"), "{}", k.label());
+            assert_eq!(
+                text,
+                format!("{s:?}").replace(
+                    ", max_in_flight: PerClass([None, None, None, None, None])",
+                    ""
+                ),
+                "{}",
+                k.label()
+            );
+            assert_eq!(
+                s.in_flight(&PerClass([16, 16, 16, 4, 4])),
+                PerClass([16, 16, 16, 4, 4])
+            );
+        }
+        let s = Specification::from_query("in_flight_drape=128").unwrap();
+        assert_eq!(s.kind, SpecKind::Interactive);
+        assert_eq!(s.params.max_in_flight[Class::Drape], Some(128));
+        assert_eq!(s.params.max_in_flight[Class::TerrainMesh], None);
+        assert_eq!(
+            s.in_flight(&PerClass([16, 16, 16, 4, 4])),
+            PerClass([16, 16, 128, 4, 4])
+        );
+        let q = s.to_query();
+        assert!(q.contains("&in_flight_drape=128"), "{q}");
+        assert_eq!(Specification::from_query(&q).unwrap(), s);
+        assert!(s.canonical().contains("max_in_flight"));
+        assert_ne!(s.digest(), Specification::interactive().digest());
+        for c in Class::ALL {
+            let q = format!("spec=film&{}=1", in_flight_key(c));
+            let s = Specification::from_query(&q).unwrap();
+            assert_eq!(s.params.max_in_flight[c], Some(1), "{q}");
+            assert_eq!(
+                Specification::from_query(&format!("{}=0", in_flight_key(c))).unwrap_err(),
+                SpecError::OutOfBounds(in_flight_key(c))
+            );
+        }
+        assert_eq!(
+            Specification::from_query("in_flight_drape=65536").unwrap_err(),
+            SpecError::OutOfBounds("value")
+        );
+        assert!(Specification::from_query("in_flight_drape=65535").is_ok());
+        assert!(matches!(
+            Specification::from_query("in_flight_road=4").unwrap_err(),
+            SpecError::UnknownKey(_)
         ));
     }
 

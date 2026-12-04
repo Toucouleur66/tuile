@@ -58,6 +58,28 @@ fn no_reserve(r: &mut Rig) {
 mod config {
     use super::*;
 
+    /// The network loads in flight per class are the profiles' unless a
+    /// specification asks its own, which none does by default: a viewer's
+    /// 16 for each mesh class and the drapes, 4 for overlays and seas; a
+    /// film's 64, 32, 64, 8 and 8.
+    #[test]
+    fn the_loads_in_flight_default_to_the_profiles() {
+        let viewer = BudgetConfig::interactive(Bytes::gib(2));
+        assert_eq!(viewer.max_in_flight, PerClass([16, 16, 16, 4, 4]));
+        let film = BudgetConfig::batch();
+        assert_eq!(film.max_in_flight, PerClass([64, 32, 64, 8, 8]));
+        for cfg in [viewer, film] {
+            let b = Budget::new(cfg.clone()).expect("a valid profile");
+            assert_eq!(b.max_in_flight(), cfg.max_in_flight);
+        }
+        for k in tuile_budget::SpecKind::ALL {
+            assert_eq!(
+                tuile_budget::Specification::of_kind(k).params.max_in_flight,
+                PerClass::splat(None)
+            );
+        }
+    }
+
     /// I13, C1: films run unbounded, exact, and end on failure.
     #[test]
     fn a_batch_budget_is_unbounded_and_ends_the_session_on_failure() {
@@ -773,6 +795,41 @@ mod requests {
         assert!(ds
             .iter()
             .all(|d| d.stats.in_flight[Class::TerrainMesh] <= 3));
+    }
+
+    /// C16: a specification's network loads in flight
+    /// (`in_flight_<class>=`) are the class's quota, above the profile's or
+    /// below it: that many start, and never more fly; the thermal state
+    /// divides them as it divides the profile's. Red with the profile's
+    /// quota read instead.
+    #[test]
+    fn the_specified_loads_in_flight_are_the_class_quota() {
+        use tuile_budget::spec::Specification;
+        let tiles: Vec<_> = (0..8)
+            .flat_map(|x| (0..8).map(move |y| t(3, x, y)))
+            .collect();
+        let asking = |n: u32| {
+            Specification::from_query(&format!("in_flight_terrain_mesh={n}"))
+                .expect("a valid specification")
+        };
+        for (asked, profile) in [(5u32, 3u32), (2, 3)] {
+            let mut c = Rig::interactive_config();
+            c.max_in_flight[Class::TerrainMesh] = profile;
+            let mut r = Rig::new(c);
+            r.b.specify(asking(asked)).expect("a valid specification");
+            let ds = r.idle_for(&drawn(&tiles), Micros::from_secs(1));
+            assert_eq!(ds[0].start.len(), asked as usize, "{RED}");
+            assert!(ds
+                .iter()
+                .all(|d| d.stats.in_flight[Class::TerrainMesh] <= asked));
+            assert_eq!(r.b.max_in_flight()[Class::TerrainMesh], asked);
+            assert_eq!(r.b.config().max_in_flight[Class::TerrainMesh], profile);
+        }
+        let mut r = Rig::new(Rig::interactive_config());
+        r.b.specify(asking(6)).expect("a valid specification");
+        r.b.set_thermal(Thermal::Serious);
+        let d = r.step(&drawn(&tiles));
+        assert_eq!(d.stats.in_flight[Class::TerrainMesh], 3, "{RED}");
     }
 
     /// C16: a 3D Tiles fly-over cannot starve the ground.

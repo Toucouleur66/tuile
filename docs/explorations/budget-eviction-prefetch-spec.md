@@ -352,6 +352,12 @@ pub struct Params {
     pub flow: Flow,                 // §6.3: token buckets for starts, uploads, releases
     pub controller: Gains,          // §6.4: the damped controller's gains
     pub blend: Micros,              // law 12: how long a re-specification blends
+    /// Network loads in flight per class (`in_flight_terrain_mesh=`, `in_flight_tiles3d_mesh=`,
+    /// `in_flight_drape=`, `in_flight_overlay=`, `in_flight_sea=` in the query), at least 1:
+    /// `None` (the default of every kind) runs the host profile's `BudgetConfig::max_in_flight`
+    /// (a viewer's 16, 16, 16, 4, 4; a film's 64, 32, 64, 8, 8). Divided by the thermal state
+    /// either way. Hashed in the digest only when set.
+    pub max_in_flight: PerClass<Option<u32>>,
 }
 ```
 
