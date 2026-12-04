@@ -364,6 +364,14 @@ fn session() -> Session {
         BudgetConfig::interactive(Bytes::mib(1024)),
     )
     .expect("a valid budget");
+    // The session's time is the frames': a load withheld for frames is late
+    // by those frames, never by how long a software renderer took to draw
+    // them — on the wall clock, half a second of frames outlasts the
+    // budget's load timeout, and every withheld load would time out.
+    let frames = Arc::clone(&clock);
+    let server = server.with_clock(Arc::new(move || {
+        Micros(frames.now() * 1_000_000 / u64::from(HZ))
+    }));
     Session {
         server: Box::pin(server.run()),
         stream,
