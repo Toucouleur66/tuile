@@ -51,6 +51,8 @@
 
 ## CI (GitHub Actions, `.github/workflows/ci.yml`)
 
+**The pull request's checks are the proof of a branch.** Push the branch, open the pull request as a draft, read its checks, and mark it ready for review when all of them are green. No other run stands in for them: not a remote builder's (`scripts/test-on-builder.sh`), not a local one. Before a push, `cargo fmt --all --check` is the one check to run by hand. A new test is seen failing there too: push it before the behaviour, read its failure at its own assertion in the `test` job, then push the behaviour.
+
 Jobs:
 1. `lint`: `cargo fmt --check` + `cargo clippy --workspace --all-targets -D warnings` (Linux, stable).
 2. `msrv`: check + clippy on Rust 1.97.1, the pinned `rust-version`.
