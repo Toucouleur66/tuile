@@ -22,12 +22,24 @@
 //! the wedge, and round the pole the light would turn in wedges. A vertex
 //! on the Earth's axis is lit by the vertical there, the axis itself: one
 //! point, one normal, whichever tile states it.
+//!
+//! **Geometry** ([`smooth`]) cuts every triangle in four. A new vertex
+//! stands on the ground its edge means — its ends' heights over the
+//! ellipsoid carried to its middle, not the chord between them, which on a
+//! coarse tile runs kilometres under the ground — then is lifted towards the
+//! curved patch the vertex normals describe (a point-normal triangle's edge)
+//! by no more than a bound, in metres. The source's vertices stay where they
+//! are; an edge on the tile's border is not lifted, so that two tiles still
+//! meet on one line. A skirt is cut where its border is, at the same vertex.
+//! A step at tile load, on the CPU: a draw-time shader cannot add triangles
+//! on targets with no tessellation stage.
 
 use std::collections::HashMap;
 
 use glam::{DVec3, Vec3};
 
 use crate::content::DecodedMesh;
+use crate::geo::{ecef_to_geodetic, geodetic_to_ecef, Geodetic};
 use crate::stitch;
 
 /// A normal a vertex: the area-weighted mean of the surface's faces round
@@ -96,6 +108,198 @@ fn borrow_by_place(uvs: &[[f32; 2]], normals: &mut [Option<Vec3>]) {
             *n = of_place.get(&uv.map(f32::to_bits)).copied();
         }
     }
+}
+
+/// How far, in metres, geometry smoothing lifts a new vertex off the ground
+/// its edge means at most, unless told otherwise: what a camera kept over
+/// the ground must allow for, since the ground it sees is the smoothed one.
+pub const DEFAULT_BOUND_M: f32 = 2.0;
+
+/// How a film's ground is smoothed.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Smooth {
+    /// As the mesh comes.
+    #[default]
+    Off,
+    /// A normal a vertex; the surface is the source's.
+    Shading,
+    /// Triangles cut in four on curved patches, and normals: a new vertex
+    /// on the ground its edge means, lifted towards the patch by no more
+    /// than this many metres. Not near the source's flat triangle: on a
+    /// coarse tile the ground stands kilometres over its chords.
+    Geometry { bound: f32 },
+}
+
+/// What smoothing did to a mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Smoothed {
+    /// The most a new vertex is lifted off the ground its edge means, in
+    /// metres — the bound at most — and the mean over the vertices added.
+    /// Not how far it is from the source's flat triangle, which the ground
+    /// an edge means is kilometres over on a coarse tile.
+    pub furthest: f32,
+    pub mean: f32,
+    pub triangles_before: usize,
+    pub triangles_after: usize,
+    /// Whether the mesh came with normals of its own.
+    pub had_normals: bool,
+}
+
+/// Whether both ends of an edge are on one side of the tile: an edge of
+/// its border, which stays straight.
+fn on_the_border(a: [f32; 2], b: [f32; 2]) -> bool {
+    const ON: f32 = 1.0e-6;
+    (a[0] < ON && b[0] < ON)
+        || (a[0] > 1.0 - ON && b[0] > 1.0 - ON)
+        || (a[1] < ON && b[1] < ON)
+        || (a[1] > 1.0 - ON && b[1] > 1.0 - ON)
+}
+
+/// A triangle of a skirt, `t`, hung from the border as it is cut: where
+/// two of its vertices are a border edge the surface was cut at
+/// (`middle_of`: the vertex it was cut at, found by the edge's ends or, for a
+/// mesh that hangs its skirts from copies of the border's vertices, by
+/// their places), it is cut there too, into two triangles of the same
+/// winding that share that very vertex. The skirt's top is then the border
+/// itself, place for place — no opening between the two, and no wall
+/// standing over the surface. Any other triangle is as it was.
+fn hung_from_the_border(t: [u32; 3], middle_of: impl Fn(u32, u32) -> Option<u32>) -> Vec<u32> {
+    for k in 0..3 {
+        let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+        if let Some(m) = middle_of(a, b) {
+            return vec![a, m, c, m, b, c];
+        }
+    }
+    t.to_vec()
+}
+
+/// Each of `positions`' heights over the ellipsoid, in metres: the
+/// positions are relative to `origin` (ECEF).
+fn heights_over_the_ellipsoid(positions: &[[f32; 3]], origin: DVec3) -> Vec<f64> {
+    positions
+        .iter()
+        .map(|p| ecef_to_geodetic(origin + Vec3::from(*p).as_dvec3()).height)
+        .collect()
+}
+
+/// The ground an edge from `pa` to `pb` means at its middle, relative to
+/// `origin`: the place under the middle of its chord, at `height` over the
+/// ellipsoid — its ends' mean, as a terrain tile's heights run linearly
+/// between its vertices. Worked out in f64, narrowed once.
+///
+/// The chord itself lies under that ground by about `L² / 8R` for an edge
+/// `L` long on a planet of radius `R`: four millimetres for an edge of
+/// 600 m, 7.6 km for a side of a quad of 5.6° — a root tile's. Whatever
+/// reads the air at the ground the triangles mean took a vertex on the
+/// chord for ground, and the whole Earth seen from far wore a lattice of
+/// haze, kilometres of sea-level air under every edge.
+fn meant_middle(origin: DVec3, pa: Vec3, pb: Vec3, height: f64) -> Vec3 {
+    let chord = origin + (pa.as_dvec3() + pb.as_dvec3()) / 2.0;
+    let under = ecef_to_geodetic(chord);
+    let meant = geodetic_to_ecef(Geodetic { height, ..under });
+    (meant - origin).as_vec3()
+}
+
+/// Smooths `mesh`; the mesh a renderer is handed, and what was done.
+pub fn smooth(mesh: &DecodedMesh, origin: DVec3, how: Smooth) -> (DecodedMesh, Smoothed) {
+    let mut done = Smoothed {
+        triangles_before: mesh.indices.len() / 3,
+        triangles_after: mesh.indices.len() / 3,
+        had_normals: mesh.normals.is_some(),
+        ..Smoothed::default()
+    };
+    let bound = match how {
+        Smooth::Off => return (mesh.clone(), done),
+        Smooth::Shading => None,
+        Smooth::Geometry { bound } => Some(bound),
+    };
+    let mut out = mesh.clone();
+    let normals = vertex_normals(mesh, origin);
+    let (Some(bound), Some(uvs)) = (bound, mesh.uvs.clone()) else {
+        out.normals = Some(normals);
+        return (out, done);
+    };
+    let mut normals = normals;
+    let mut uvs = uvs;
+    let heights = heights_over_the_ellipsoid(&mesh.positions, origin);
+    // Skirts are left as they are: only the surface is cut.
+    let surface = stitch::without_skirts(mesh, origin);
+    let is_surface: std::collections::HashSet<[u32; 3]> =
+        surface.indices.as_chunks::<3>().0.iter().copied().collect();
+    let mut middles: HashMap<(u32, u32), u32> = HashMap::new();
+    // The skirts' triangles, cut once the surface's border is.
+    let mut walls: Vec<[u32; 3]> = Vec::new();
+    let mut moved: Vec<f32> = Vec::new();
+    let mut indices = Vec::with_capacity(mesh.indices.len() * 4);
+    for t in mesh.indices.as_chunks::<3>().0 {
+        if !is_surface.contains(t) {
+            walls.push(*t);
+            continue;
+        }
+        let mut middle = |a: u32, b: u32| -> u32 {
+            *middles.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                let (pa, pb) = (
+                    Vec3::from(out.positions[a as usize]),
+                    Vec3::from(out.positions[b as usize]),
+                );
+                let (na, nb) = (
+                    Vec3::from(normals[a as usize]),
+                    Vec3::from(normals[b as usize]),
+                );
+                let meant = meant_middle(
+                    origin,
+                    pa,
+                    pb,
+                    (heights[a as usize] + heights[b as usize]) / 2.0,
+                );
+                // The middle of the patch's edge: a cubic through the two
+                // ends, leaving each in its tangent plane.
+                let near_a = (2.0 * pa + pb - (pb - pa).dot(na) * na) / 3.0;
+                let near_b = (2.0 * pb + pa - (pa - pb).dot(nb) * nb) / 3.0;
+                let curve = (pa + 3.0 * near_a + 3.0 * near_b + pb) / 8.0;
+                let lift = if on_the_border(uvs[a as usize], uvs[b as usize]) {
+                    Vec3::ZERO
+                } else {
+                    (curve - meant).clamp_length_max(bound)
+                };
+                moved.push(lift.length());
+                let index = out.positions.len() as u32;
+                out.positions.push((meant + lift).to_array());
+                normals.push((na + nb).normalize_or_zero().to_array());
+                let (ua, ub) = (uvs[a as usize], uvs[b as usize]);
+                uvs.push([(ua[0] + ub[0]) / 2.0, (ua[1] + ub[1]) / 2.0]);
+                index
+            })
+        };
+        let (ab, bc, ca) = (middle(t[0], t[1]), middle(t[1], t[2]), middle(t[2], t[0]));
+        indices.extend_from_slice(&[t[0], ab, ca, ab, t[1], bc, ca, bc, t[2], ab, bc, ca]);
+    }
+    // The cut edges by their ends' places too, for a skirt hung from
+    // copies of the border's vertices.
+    let place = |i: u32| mesh.positions[i as usize].map(f32::to_bits);
+    let by_place: HashMap<([u32; 3], [u32; 3]), u32> = middles
+        .iter()
+        .map(|(&(a, b), &m)| {
+            let (pa, pb) = (place(a), place(b));
+            ((pa.min(pb), pa.max(pb)), m)
+        })
+        .collect();
+    let middle_of = |a: u32, b: u32| {
+        middles.get(&(a.min(b), a.max(b))).copied().or_else(|| {
+            let (pa, pb) = (place(a), place(b));
+            by_place.get(&(pa.min(pb), pa.max(pb))).copied()
+        })
+    };
+    for t in &walls {
+        indices.extend(hung_from_the_border(*t, middle_of));
+    }
+    done.triangles_after = indices.len() / 3;
+    done.furthest = moved.iter().copied().fold(0.0, f32::max);
+    done.mean = moved.iter().sum::<f32>() / moved.len().max(1) as f32;
+    out.indices = indices;
+    out.uvs = Some(uvs);
+    out.normals = Some(normals);
+    (out, done)
 }
 
 #[cfg(test)]
