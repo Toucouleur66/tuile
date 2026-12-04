@@ -165,7 +165,15 @@ impl Shot {
 pub struct TileMesh<'a> {
     pub origin_ecef: [f64; 3],
     pub positions: &'a [u8],
+    /// A plain normal a vertex, three floats. Uploaded folded, with the
+    /// vertex's lift beside it (`tuile_core::stitch::normal_and_lift`).
     pub normals: &'a [u8],
+    /// How far the ground is above each vertex, one float a vertex
+    /// (`tuile_core::stitch::drawn_with_lifts`): what a stitch pin took
+    /// away from the ground there. Empty: none anywhere. Carried in the
+    /// third float of the vertex's normal, so a mesh without normals
+    /// carries none.
+    pub lifts: &'a [u8],
     pub uvs: &'a [u8],
     pub indices: &'a [u8],
     pub index_count: u32,
@@ -660,7 +668,11 @@ fn bind_tile(
 }
 
 fn shader(device: &wgpu::Device, name: &str, body: &str) -> wgpu::ShaderModule {
-    let source = format!("{}\n{body}", include_str!("shaders/common.wgsl"));
+    let source = format!(
+        "{}\n{}\n{body}",
+        include_str!("shaders/common.wgsl"),
+        tuile_core::stitch::WGSL
+    );
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(name),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -2329,7 +2341,23 @@ impl FilmGpu {
             (Vec3::ZERO, 0.0)
         };
         let positions = buffer("film positions", mesh.positions);
-        let normals = buffer("film normals", mesh.normals);
+        // The normal folded, the lift beside it: twelve bytes a vertex, as a
+        // plain normal was.
+        let folded: Vec<u8> = mesh
+            .normals
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .enumerate()
+            .flat_map(|(i, n)| {
+                let float = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                let normal = [float(&n[0..4]), float(&n[4..8]), float(&n[8..12])];
+                let lift = mesh.lifts.get(4 * i..4 * i + 4).map_or(0.0, float);
+                tuile_core::stitch::normal_and_lift(normal, lift)
+            })
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let normals = buffer("film normals", &folded);
         let uvs = buffer("film uvs", mesh.uvs);
         let indices = buffer("film indices", mesh.indices);
         let mut flags = 0;

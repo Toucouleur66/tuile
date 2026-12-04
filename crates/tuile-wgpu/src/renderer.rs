@@ -1024,8 +1024,9 @@ pub fn ground_wgsl(slots: u32) -> String {
     // the air: `fs_main` draws it where a tile's sea texture says water.
     let sea = format!("{}{}", tuile_sea::wgsl_bindings(0, 1), tuile_sea::WGSL);
     format!(
-        "{}\n{}\n{air}\n{sea}\n{}",
+        "{}\n{}\n{}\n{air}\n{sea}\n{}",
         tuile_core::raster::WGSL,
+        tuile_core::stitch::WGSL,
         tuile_atmosphere::WGSL,
         include_str!("shader.wgsl")
             .replace(

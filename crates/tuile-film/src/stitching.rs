@@ -114,6 +114,7 @@ fn same_vertices(a: &Stitch, b: &Stitch) -> bool {
                     a.along.to_bits() == b.along.to_bits()
                         && a.local.map(f32::to_bits) == b.local.map(f32::to_bits)
                         && a.normal.map(f32::to_bits) == b.normal.map(f32::to_bits)
+                        && a.lift.to_bits() == b.lift.to_bits()
                 })
         })
 }
@@ -126,6 +127,11 @@ pub struct Restitch {
     /// pinned sides on their pins (`stitch::drawn_mesh`), when those
     /// changed: to upload in place of the one it holds.
     pub mesh: Option<Mesh>,
+    /// With `mesh`: how far the ground is above each of its vertices,
+    /// little-endian floats (`stitch::drawn_with_lifts`) — what the air
+    /// adds to the height it reads at a vertex a pin put on a coarser
+    /// side's chord. Empty without a mesh.
+    pub lifts: Vec<u8>,
     /// `Stitch::packed`: the strips its vertex stages read.
     pub strips: Vec<[f32; 4]>,
     /// The furthest any vertex moves, in metres.
@@ -442,13 +448,16 @@ impl Stitching {
                 !same_vertices(&held.told, &plan),
             );
             if moves || splits {
-                let mesh = splits.then(|| {
-                    encoded(
-                        &stitch::drawn_mesh(&held.mesh, held.edges.origin, &plan),
-                        held.edges.origin.to_array(),
-                        held.factor,
+                let (mesh, lifts) = if splits {
+                    let (drawn, lifts) =
+                        stitch::drawn_with_lifts(&held.mesh, held.edges.origin, &plan);
+                    (
+                        Some(encoded(&drawn, held.edges.origin.to_array(), held.factor)),
+                        lifts.iter().flat_map(|l| l.to_le_bytes()).collect(),
                     )
-                });
+                } else {
+                    (None, Vec::new())
+                };
                 let reach = plan
                     .sides
                     .iter()
@@ -458,6 +467,7 @@ impl Stitching {
                 told.push(Restitch {
                     key,
                     mesh,
+                    lifts,
                     strips: plan.packed(),
                     reach,
                 });

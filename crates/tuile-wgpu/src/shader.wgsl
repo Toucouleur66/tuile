@@ -174,21 +174,12 @@ struct MaterialUniform {
 
 struct VsIn {
     @location(0) position: vec3f,
-    // The normal folded onto the octahedron (xy, see `unfolded`) and the
+    // The normal folded onto the octahedron (xy, `unfolded_normal` from
+    // `tuile_core::stitch::WGSL`) and the
     // lift (z): how far the ground is above the vertex, metres — what a
     // stitch pin took away from it (`prepare::Vertex`).
     @location(1) normal_lift: vec3f,
     @location(2) uv: vec2f,
-}
-
-/// A normal folded onto the octahedron, unfolded: `prepare::octahedral`
-/// undone, operation for operation as `prepare::unfolded`.
-fn unfolded(e: vec2f) -> vec3f {
-    var n = vec3f(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
-    let t = max(-n.z, 0.0);
-    n.x += select(t, -t, n.x >= 0.0);
-    n.y += select(t, -t, n.y >= 0.0);
-    return normalize(n);
 }
 
 struct VsOut {
@@ -213,7 +204,7 @@ fn vs_main(in: VsIn) -> VsOut {
     // origin: a point two tiles share is the same bits from both.
     let world = vec4f((tile.model * vec4f(stitched(in.position, in.uv), 1.0)).xyz + tile.fine.xyz, 1.0);
     out.clip = view.view_proj * world;
-    out.normal = (tile.model * vec4f(unfolded(in.normal_lift.xy), 0.0)).xyz;
+    out.normal = (tile.model * vec4f(unfolded_normal(in.normal_lift.xy), 0.0)).xyz;
     out.uv = in.uv;
     out.world = world.xyz;
     // The ground's height, for the air: where the vertex's source put it —

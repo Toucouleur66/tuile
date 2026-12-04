@@ -129,6 +129,7 @@ fn film_with(size: (u32, u32), look: Look) -> Option<(FilmGpu, TileKey)> {
             origin_ecef: [A, 0.0, 0.0],
             positions: &le(&p),
             normals: &le(&[1.0f32, 0.0, 0.0].repeat(4)),
+            lifts: &[],
             uvs: &le(&[0.0f32, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
             indices: &le(&[0u32, 1, 2, 0, 2, 3]),
             index_count: 6,

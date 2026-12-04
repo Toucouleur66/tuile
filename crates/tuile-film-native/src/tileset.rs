@@ -460,6 +460,7 @@ fn enter_content(
                 origin_ecef: content.local_origin_ecef.to_array(),
                 positions: bytes(positions),
                 normals: bytes(normals),
+                lifts: &[],
                 uvs: bytes(uvs),
                 indices: bytes(&mesh.indices),
                 index_count: mesh.indices.len() as u32,

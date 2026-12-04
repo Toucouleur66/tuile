@@ -41,7 +41,8 @@ const STRIPS_AT: u64 = 96;
 /// Interleaved vertex layout: position, normal and lift, uv.
 ///
 /// The second attribute is three floats, as a normal was: the normal in
-/// the first two, folded onto the octahedron (octahedral encoding), and the
+/// the first two, folded onto the octahedron
+/// ([`tuile_core::stitch::normal_and_lift`]), and the
 /// lift in the third — how far the ground is above the vertex, metres,
 /// along the vertical: what a stitch pin took away from the ground there
 /// (`tuile_core::stitch::Pin::lift`), zero for every vertex not on a pin.
@@ -53,34 +54,6 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub normal_lift: [f32; 3],
     pub uv: [f32; 2],
-}
-
-/// A unit normal folded onto the octahedron `|x| + |y| + |z| = 1` and
-/// flattened: two numbers for three, the lower hemisphere folded over the
-/// upper. `shader.wgsl`'s `unfolded` turns it back. A zero normal (a mesh
-/// that has none) is the vertical of its frame, `+z`.
-pub(crate) fn octahedral(n: [f32; 3]) -> [f32; 2] {
-    let n = Vec3::from(n);
-    let l1 = n.x.abs() + n.y.abs() + n.z.abs();
-    if l1 <= 0.0 || !l1.is_finite() {
-        return [0.0, 0.0];
-    }
-    let p = n / l1;
-    if p.z >= 0.0 {
-        return [p.x, p.y];
-    }
-    let fold = |a: f32, b: f32| (1.0 - b.abs()) * if a >= 0.0 { 1.0 } else { -1.0 };
-    [fold(p.x, p.y), fold(p.y, p.x)]
-}
-
-/// [`octahedral`] undone: the shader's `unfolded`, operation for operation.
-#[cfg(test)]
-fn unfolded(e: [f32; 2]) -> [f32; 3] {
-    let mut n = Vec3::new(e[0], e[1], 1.0 - e[0].abs() - e[1].abs());
-    let t = (-n.z).max(0.0);
-    n.x += if n.x >= 0.0 { -t } else { t };
-    n.y += if n.y >= 0.0 { -t } else { t };
-    n.normalize().to_array()
 }
 
 impl Vertex {
@@ -1979,18 +1952,18 @@ pub(crate) fn vertices_of(mesh: &DecodedMesh, lifts: &[f32]) -> Vec<Vertex> {
     mesh.positions
         .iter()
         .enumerate()
-        .map(|(i, p)| {
-            let [x, y] = octahedral(normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]));
-            Vertex {
-                position: *p,
-                normal_lift: [x, y, lifts.get(i).copied().unwrap_or(0.0)],
-                uv: mesh
-                    .uvs
-                    .as_ref()
-                    .and_then(|uv| uv.get(i))
-                    .copied()
-                    .unwrap_or([0.0, 0.0]),
-            }
+        .map(|(i, p)| Vertex {
+            position: *p,
+            normal_lift: tuile_core::stitch::normal_and_lift(
+                normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]),
+                lifts.get(i).copied().unwrap_or(0.0),
+            ),
+            uv: mesh
+                .uvs
+                .as_ref()
+                .and_then(|uv| uv.get(i))
+                .copied()
+                .unwrap_or([0.0, 0.0]),
         })
         .collect()
 }
@@ -2018,55 +1991,6 @@ fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// **The normal survives its fold.** Over the whole sphere — a grid of
-    /// directions a degree apart, the poles and the six axes, and the
-    /// octahedron's own edges — the normal unfolded is within 2e-6 rad
-    /// (0.0001°) of the one folded, for a unit normal and one 1e5 times
-    /// shorter or longer alike.
-    #[test]
-    fn a_normal_folded_and_unfolded_is_the_same_direction() {
-        let mut dirs: Vec<Vec3> = vec![
-            Vec3::X,
-            -Vec3::X,
-            Vec3::Y,
-            -Vec3::Y,
-            Vec3::Z,
-            -Vec3::Z,
-            Vec3::new(1.0, 1.0, 0.0),
-            Vec3::new(-1.0, 1.0, 0.0),
-            Vec3::new(1.0, -1.0, 0.0),
-            Vec3::new(-1.0, -1.0, 0.0),
-            Vec3::new(1.0, 0.0, -1.0),
-            Vec3::new(0.0, -1.0, -1.0),
-        ];
-        for lat in -90..=90 {
-            for lon in -180..180 {
-                let (lat, lon) = (f64::from(lat).to_radians(), f64::from(lon).to_radians());
-                dirs.push(
-                    glam::DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
-                        .as_vec3(),
-                );
-            }
-        }
-        let mut worst = 0.0f64;
-        for d in dirs {
-            let d = d.normalize();
-            for scale in [1.0f32, 1.0e-5, 1.0e5] {
-                let back = Vec3::from(unfolded(octahedral((d * scale).to_array())));
-                assert!((back.length() - 1.0).abs() < 1.0e-6, "{d:?}: {back:?}");
-                // The chord between the two unit vectors: the angle, to
-                // within its cube (an arccosine of a dot product in f32 is
-                // blind below 3e-4 rad).
-                let angle = f64::from((back - d).length());
-                worst = worst.max(angle);
-                assert!(angle < 2.0e-6, "{d:?} × {scale}: {angle:e} rad off");
-            }
-        }
-        // No normal (a mesh that has none, zeroed): the frame's vertical.
-        assert_eq!(unfolded(octahedral([0.0; 3])), [0.0, 0.0, 1.0]);
-        println!("the fold's largest error: {worst:e} rad");
-    }
-
     /// **A vertex is 32 bytes, as it was**, and a mesh's bytes — what the
     /// budget is charged — are its vertices and its indices, the lift
     /// making no difference.
