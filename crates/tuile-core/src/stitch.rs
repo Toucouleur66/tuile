@@ -281,6 +281,25 @@ impl Edges {
 
     /// The side's own normal at `along`, as its posts' normals interpolate
     /// along it; `None` where the mesh has no normals.
+    /// Where the side is at `along`, about the origin: at a vertex, the
+    /// vertex; between two, on the segment joining them.
+    fn place_on(&self, side: usize, along: f64) -> Option<DVec3> {
+        let posts = &self.sides[side];
+        let (first, last) = (posts.first()?, posts.last()?);
+        let local = |p: &Post| Vec3::from(p.local).as_dvec3();
+        if along <= f64::from(first.along) {
+            return Some(local(first));
+        }
+        if along >= f64::from(last.along) {
+            return Some(local(last));
+        }
+        let next = posts.partition_point(|p| f64::from(p.along) <= along);
+        let (a, b) = (&posts[next - 1], &posts[next]);
+        let t = (along - f64::from(a.along))
+            / (f64::from(b.along) - f64::from(a.along)).max(f64::MIN_POSITIVE);
+        Some(local(a).lerp(local(b), t))
+    }
+
     fn normal_on(&self, side: usize, along: f64) -> Option<Vec3> {
         let posts = &self.sides[side];
         let (first, last) = (posts.first()?, posts.last()?);
@@ -376,6 +395,13 @@ pub struct Pin {
     /// what each tile touching it says there, so that two neighbours light
     /// their shared edge alike. Zero when no tile there has normals.
     pub normal: [f32; 3],
+    /// How far the ground is above the pin, metres, along the vertical:
+    /// where the finest tile touching the point has it, less where the pin
+    /// is. A pin on a coarse tile's side is on that tile's chord, tens of
+    /// kilometres under the ground in the middle of a side degrees long;
+    /// what reads the ground's height there (the air) reads it with this
+    /// added, and every tile that has the point reads the same.
+    pub lift: f32,
 }
 
 /// What stitching asks of one tile. See the module.
@@ -680,6 +706,8 @@ type OnALine = Vec<(usize, usize, (u64, u64))>;
 type Line = std::rc::Rc<Vec<(f64, DVec3)>>;
 /// A line of the grid: a meridian or a parallel, and which.
 type LineKey = (bool, u64);
+/// A side on a line: its tile, which side, and the stretch it spans.
+type SideOn = (usize, usize, (u64, u64));
 
 struct Grid<'a> {
     tiles: &'a [Tile<'a>],
@@ -889,6 +917,9 @@ struct Point {
     pinned: DVec3,
     /// The normal it is drawn with in every tile that has it.
     normal: Vec3,
+    /// How far from the Earth's centre the ground is there, as the finest
+    /// tile touching it has it.
+    ground: f64,
 }
 
 /// Every place of every line where a drawn tile has a vertex, merged where
@@ -1010,7 +1041,42 @@ impl<'g, 'a> Book<'g, 'a> {
         };
         let at = line_at(&grid.settled(owner, side), along)?;
         let normal = Self::mean_normal(grid, line, said.pos, &covering);
-        Some(Self::pin(at, normal, covering.iter().map(|c| c.0), grid))
+        let ground =
+            Self::finest_ground(grid, &[(line, said.pos, &covering)]).unwrap_or(at.length());
+        Some(Self::pin(
+            at,
+            normal,
+            ground,
+            covering.iter().map(|c| c.0),
+            grid,
+        ))
+    }
+
+    /// How far from the Earth's centre the ground is at a point: on the
+    /// side of the finest tile through it — at a vertex of that tile, the
+    /// vertex as its source put it. `None` when no tile there has a side
+    /// with vertices.
+    fn finest_ground(grid: &Grid<'_>, lines: &[(LineKey, f64, &[SideOn])]) -> Option<f64> {
+        lines
+            .iter()
+            .flat_map(|&(line, pos, sides)| {
+                sides.iter().map(move |&(n, side, stretch)| {
+                    let at = if line.0 || pos >= stretch.0 as f64 {
+                        pos
+                    } else {
+                        pos + grid.round as f64
+                    };
+                    let along = (at - stretch.0 as f64) / (stretch.1 - stretch.0) as f64;
+                    (n, side, along.clamp(0.0, 1.0))
+                })
+            })
+            .filter(|(n, side, _)| !grid.tiles[*n].edges.sides[*side].is_empty())
+            .max_by_key(|(n, side, _)| (grid.key(*n), *side))
+            .and_then(|(n, side, along)| {
+                let edges = &grid.tiles[n].edges;
+                let local = edges.place_on(side, along)?;
+                Some((edges.origin + local).length())
+            })
     }
 
     /// The normal a point is drawn with: the mean of what each tile with a
@@ -1052,8 +1118,16 @@ impl<'g, 'a> Book<'g, 'a> {
             let meridian = grid.covering((true, node.0), node.1 as f64, 0.0);
             let parallel = grid.covering((false, node.1), node.0 as f64, 0.0);
             let normal = Self::node_normal(grid, node, &meridian, &parallel);
+            let ground = Self::finest_ground(
+                grid,
+                &[
+                    ((true, node.0), node.1 as f64, &meridian),
+                    ((false, node.1), node.0 as f64, &parallel),
+                ],
+            )
+            .unwrap_or(at.length());
             let touching = meridian.iter().chain(&parallel).map(|c| c.0);
-            Self::pin(at, normal, touching, grid)
+            Self::pin(at, normal, ground, touching, grid)
         });
         self.nodes.borrow_mut().insert(node, found);
         found
@@ -1065,6 +1139,7 @@ impl<'g, 'a> Book<'g, 'a> {
     fn pin(
         at: DVec3,
         normal: Vec3,
+        ground: f64,
         touching: impl Iterator<Item = usize>,
         grid: &Grid<'_>,
     ) -> Point {
@@ -1076,6 +1151,7 @@ impl<'g, 'a> Book<'g, 'a> {
             at,
             pinned: (at / step).round() * step,
             normal,
+            ground,
         }
     }
 
@@ -1227,6 +1303,7 @@ pub fn plan(tiles: &[Tile<'_>], roots: (u64, u64), band: f32) -> Vec<Stitch> {
                             along: *along,
                             local: (point.pinned - origin).as_vec3().to_array(),
                             normal: point.normal.to_array(),
+                            lift: (point.ground - point.pinned.length()) as f32,
                         })
                     })
                     .collect();
@@ -1456,9 +1533,24 @@ pub fn split(mesh: &DecodedMesh, origin: DVec3, inserts: &[Vec<Insert>; 4]) -> D
 /// the surface on a pinned side put on its pin, lit by its normal. A renderer
 /// uploads this when either changes; [`Stitch::offset`] moves the rest.
 pub fn drawn_mesh(mesh: &DecodedMesh, origin: DVec3, stitch: &Stitch) -> DecodedMesh {
+    drawn_with_lifts(mesh, origin, stitch).0
+}
+
+/// [`drawn_mesh`], and how far the ground is above each of its vertices,
+/// metres: a surface vertex put on a pin by the pin's [`Pin::lift`], every
+/// other vertex — where its source put it, or a skirt's foot — by nothing.
+/// What reads the ground's height (the air) reads it at the vertex as the
+/// mesh holds it, before any band slides it, raised by this: the ground,
+/// never a chord's depth, and the same in every tile that has the point.
+pub fn drawn_with_lifts(
+    mesh: &DecodedMesh,
+    origin: DVec3,
+    stitch: &Stitch,
+) -> (DecodedMesh, Vec<f32>) {
     let mut out = split(mesh, origin, &stitch.inserts);
+    let mut lifts = vec![0.0f32; out.positions.len()];
     let Some(uvs) = out.uvs.clone() else {
-        return out;
+        return (out, lifts);
     };
     for (side, pins) in stitch.pins.iter().enumerate() {
         if pins.is_empty() {
@@ -1466,24 +1558,14 @@ pub fn drawn_mesh(mesh: &DecodedMesh, origin: DVec3, stitch: &Stitch) -> Decoded
         }
         let on_top = tops(&out.positions, &uvs, origin, side);
         for (i, uv) in uvs.iter().enumerate() {
-            let (across, along) = place(side, *uv);
-            if across.abs() >= ON_THE_EDGE {
-                continue;
-            }
-            let next = pins.partition_point(|p| p.along < along);
-            let nearest = [next.checked_sub(1), Some(next)]
-                .into_iter()
-                .flatten()
-                .filter_map(|k| pins.get(k))
-                .min_by(|a, b| (a.along - along).abs().total_cmp(&(b.along - along).abs()));
-            let Some(pin) = nearest.filter(|p| f64::from((p.along - along).abs()) < SAME_PLACE)
-            else {
+            let Some(pin) = pin_at(pins, side, *uv) else {
                 continue;
             };
             // The surface's vertex is put on its pin; a skirt's foot under
             // it stays where it hangs.
             if on_top[i].is_some() {
                 out.positions[i] = pin.local;
+                lifts[i] = pin.lift;
             }
             // One normal at the point, whichever tile draws it — and a
             // skirt's foot its edge's, as the ground's rule gives it
@@ -1493,7 +1575,23 @@ pub fn drawn_mesh(mesh: &DecodedMesh, origin: DVec3, stitch: &Stitch) -> Decoded
             }
         }
     }
-    out
+    (out, lifts)
+}
+
+/// The pin of `pins`, on `side`, that the vertex at `uv` is put on: the
+/// one at its place along the side, if it is on the side.
+fn pin_at(pins: &[Pin], side: usize, uv: [f32; 2]) -> Option<&Pin> {
+    let (across, along) = place(side, uv);
+    if across.abs() >= ON_THE_EDGE {
+        return None;
+    }
+    let next = pins.partition_point(|p| p.along < along);
+    [next.checked_sub(1), Some(next)]
+        .into_iter()
+        .flatten()
+        .filter_map(|k| pins.get(k))
+        .min_by(|a, b| (a.along - along).abs().total_cmp(&(b.along - along).abs()))
+        .filter(|p| f64::from((p.along - along).abs()) < SAME_PLACE)
 }
 
 /// `content` as a renderer that stitches draws it: [`drawn_mesh`], then
