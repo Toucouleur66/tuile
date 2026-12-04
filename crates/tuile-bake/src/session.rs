@@ -47,6 +47,17 @@ pub struct SessionConfig {
     /// working. This turns a frame that never becomes ready into a
     /// reported failure.
     pub frame_timeout: Duration,
+    /// Longest dropping the session waits, in all, for the work it started
+    /// to stop: its geometry server to end — which aborts the loads still
+    /// in flight — then its runtime's tasks. Default
+    /// [`SessionConfig::TEARDOWN_TIMEOUT`].
+    ///
+    /// A bake whose frame failed drops its session to return the failure:
+    /// a load that cannot be stopped (code that never yields, a blocking
+    /// call) would otherwise hold that return for ever. Past this bound the
+    /// session says how much it left running, and lets it go: what is left
+    /// keeps running on its own threads until it ends or the process does.
+    pub teardown_timeout: Duration,
     /// Whether a frame that converged but lost tiles along the way is an error.
     ///
     /// Default `true`, and it should stay true anywhere the output is kept. A
@@ -122,6 +133,13 @@ pub enum Finish {
     Identity,
 }
 
+impl SessionConfig {
+    /// [`SessionConfig::teardown_timeout`]'s default: ten seconds. A load
+    /// that answers is aborted in microseconds once the server ends; this
+    /// is for one that cannot be.
+    pub const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+}
+
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
@@ -140,6 +158,7 @@ impl Default for SessionConfig {
             // sitting in `wait` until the platform kills it with no reason
             // attached.
             frame_timeout: Duration::from_secs(900),
+            teardown_timeout: Self::TEARDOWN_TIMEOUT,
             fail_on_tile_errors: true,
             // Deliberately not "" — an empty dataset would collapse the URI to
             // `tuile:///tile/...`, which resolves but scopes nothing.
@@ -626,8 +645,11 @@ impl std::fmt::Debug for Session {
 
 /// A live session over one tile source: the streaming half.
 pub(crate) struct Live {
+    /// Declared before the runtime, so dropped before it: the server hears
+    /// its client hang up and ends, aborting the loads in flight, before
+    /// the runtime is torn down ([`BoundedRuntime`]).
     stream: tuile_core::protocol::InProcessStream,
-    runtime: tokio::runtime::Runtime,
+    runtime: BoundedRuntime,
     config: SessionConfig,
     /// The ground's heights as the resident terrain gives them, when the
     /// source keeps them (a globe does). See [`Session::heights`].
@@ -668,6 +690,70 @@ pub(crate) struct Live {
     drawer: crate::drawer::GroundDrawer,
     /// Kept alive for as long as the session: dropping it ends the server.
     _server: std::thread::JoinHandle<()>,
+}
+
+/// A live session's runtime, torn down within
+/// [`SessionConfig::teardown_timeout`].
+///
+/// Dropped after the session's stream, so its server has been told the
+/// client went: it waits for the server to end — the server aborts every
+/// load still in flight as it does — then shuts the runtime down, the two
+/// within the bound. What has not stopped by then (a load that never
+/// yields, a blocking call) is said, with how long it waited, and let go:
+/// it runs on its own threads until it ends or the process does.
+struct BoundedRuntime {
+    runtime: Option<tokio::runtime::Runtime>,
+    /// Told when the server's loop has returned.
+    server_ended: std::sync::mpsc::Receiver<()>,
+    bound: Duration,
+}
+
+impl std::ops::Deref for BoundedRuntime {
+    type Target = tokio::runtime::Runtime;
+    fn deref(&self) -> &Self::Target {
+        self.runtime
+            .as_ref()
+            .expect("a session's runtime lives as long as the session")
+    }
+}
+
+impl Drop for BoundedRuntime {
+    fn drop(&mut self) {
+        let Some(runtime) = self.runtime.take() else {
+            return;
+        };
+        // Inside an async context a runtime may not be waited for: it is
+        // let go at once.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            runtime.shutdown_background();
+            return;
+        }
+        let began = std::time::Instant::now();
+        let server = self.server_ended.recv_timeout(self.bound);
+        let server_ended = !matches!(server, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+        let metrics = runtime.metrics();
+        runtime.shutdown_timeout(self.bound.saturating_sub(began.elapsed()));
+        let waited = began.elapsed();
+        // Counted after the shutdown: the tasks it could not drop, each held
+        // by a worker in a poll that never returned. A blocking call is no
+        // task of these: the shutdown running out its bound is what says one
+        // is left.
+        let left_tasks = metrics.num_alive_tasks();
+        let ran_out = waited >= self.bound;
+        if !server_ended || left_tasks > 0 || ran_out {
+            tracing::warn!(
+                left_tasks,
+                server_ended,
+                ran_out,
+                waited_ms = waited.as_millis() as u64,
+                bound_ms = self.bound.as_millis() as u64,
+                "SESSION-TEARDOWN: {left_tasks} task(s) and any blocking call still running \
+                 were left after waiting {waited:?} of the session's {:?} teardown bound; \
+                 they run on their own threads until they end or the process does",
+                self.bound
+            );
+        }
+    }
 }
 
 /// A session over one scene, from one of two places.
@@ -1270,9 +1356,18 @@ impl Live {
         // themselves are tasks on the same runtime's workers,
         // so they advance while this thread traverses.
         let handle = runtime.handle().clone();
+        let (ended, server_ended) = std::sync::mpsc::channel();
         let server_thread = std::thread::Builder::new()
             .name("tuile-hydra-server".into())
-            .spawn(move || handle.block_on(server.run()))?;
+            .spawn(move || {
+                handle.block_on(server.run());
+                let _ = ended.send(());
+            })?;
+        let runtime = BoundedRuntime {
+            runtime: Some(runtime),
+            server_ended,
+            bound: config.teardown_timeout,
+        };
 
         Ok(Self {
             stream,
@@ -4086,6 +4181,144 @@ pub(crate) mod tests {
             "and what it held let go at once: {:?}",
             dropping.elapsed()
         );
+    }
+
+    /// Holds its worker for `.0` without ever yielding: a load nothing can
+    /// abort.
+    struct NeverYields(Duration);
+
+    #[async_trait::async_trait]
+    impl TileLoader for NeverYields {
+        async fn load(
+            &self,
+            _id: TileId,
+        ) -> Result<tuile_core::source::Loaded, tuile_core::source::LoadError> {
+            std::thread::sleep(self.0);
+            Ok(tuile_core::source::Loaded::Content(draped_content()))
+        }
+    }
+
+    /// Starts a blocking call that lasts `.0` — work a load started and
+    /// nobody can stop — and fails, refused by its source.
+    struct RefusedLeavingWork(Duration);
+
+    #[async_trait::async_trait]
+    impl TileLoader for RefusedLeavingWork {
+        async fn load(
+            &self,
+            _id: TileId,
+        ) -> Result<tuile_core::source::Loaded, tuile_core::source::LoadError> {
+            let lasts = self.0;
+            drop(tokio::task::spawn_blocking(move || {
+                std::thread::sleep(lasts)
+            }));
+            Err(tuile_core::source::LoadError::Failed(
+                "refused by its source".into(),
+            ))
+        }
+    }
+
+    /// A session dropped while a load holds its worker and never yields is
+    /// let go within its teardown bound, not when the load ends.
+    ///
+    /// Not a wall-clock test in the conventions' sense: it tells a bound of
+    /// half a second from a hold of thirty, and asserts below ten, a margin
+    /// no loaded run closes. Its sibling below keeps the same margin.
+    #[test]
+    fn a_load_that_never_yields_holds_the_session_no_longer_than_its_teardown_bound() {
+        let teardown = Duration::from_millis(500);
+        let stuck = Duration::from_secs(30);
+        let mut session = Session::new(
+            Box::new(TwoTiles),
+            Arc::new(NeverYields(stuck)),
+            SessionConfig {
+                frame_timeout: Duration::from_millis(300),
+                teardown_timeout: teardown,
+                ..SessionConfig::default()
+            },
+        )
+        .expect("session");
+        let waited = session.frame(vec![a_view()]);
+        assert!(
+            matches!(waited, Err(FrameError::TimedOut(_))),
+            "{:?}",
+            waited.map(|f| f.tiles.len())
+        );
+        let dropping = std::time::Instant::now();
+        drop(session);
+        let took = dropping.elapsed();
+        assert!(
+            took < Duration::from_secs(10),
+            "the session was let go in {took:?}: past its teardown bound of {teardown:?}, \
+             the load that never yields ({stuck:?}) held it"
+        );
+    }
+
+    /// A bake whose load is refused returns that refusal — not a timeout —
+    /// and returns it while work the load started is still running: its
+    /// session's teardown waits no longer than its bound.
+    #[test]
+    fn a_bake_whose_load_fails_returns_that_failure_while_work_it_started_runs_on() {
+        use crate::bake::{
+            bake_frames, BakeFrames, PackContent, PackedMirror, PoseSource, SceneName,
+        };
+
+        struct Still;
+        impl PoseSource for Still {
+            fn pose(&mut self, _: u32, _: &mut Session) -> Result<tuile_tape::Frame, String> {
+                let v = a_view();
+                Ok(tuile_tape::Frame {
+                    position: v.position.to_array(),
+                    direction: v.direction.to_array(),
+                    up: v.up.to_array(),
+                    fovy: v.fovy_rad,
+                })
+            }
+        }
+
+        let teardown = Duration::from_millis(500);
+        let lasts = Duration::from_secs(30);
+        let began = std::time::Instant::now();
+        let mut session = Session::new(
+            Box::new(TwoTiles),
+            Arc::new(RefusedLeavingWork(lasts)),
+            SessionConfig {
+                teardown_timeout: teardown,
+                bake_max_size: 64,
+                ..SessionConfig::default()
+            },
+        )
+        .expect("session");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("p.tuilepack");
+        let (content, packed) = (PackContent::embedded(), PackedMirror::new());
+        let baked = bake_frames(
+            &mut session,
+            &BakeFrames {
+                first: 1,
+                last: 2,
+                viewport: (960.0, 720.0),
+                out: &out,
+                scene: SceneName::Given("s".into()),
+                culling: "full",
+                content: &content,
+                packed: &packed,
+            },
+            &mut Still,
+        );
+        drop(session);
+        let took = began.elapsed();
+        let said = baked.expect_err("a refused load fails the bake");
+        assert!(
+            said.contains("refused by its source") && !said.contains("timed out"),
+            "the bake returns the refusal: {said}"
+        );
+        assert!(
+            took < Duration::from_secs(10),
+            "the bake and its session ended in {took:?}: the work its load started \
+             ({lasts:?}) held the teardown past its bound of {teardown:?}"
+        );
+        assert!(!out.exists(), "no pack");
     }
 
     /// A bake asked to stop stops at the frame it is on: the frames after
