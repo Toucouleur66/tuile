@@ -60,8 +60,18 @@ fn position_at(i: u32) -> vec3f {
     return vec3f(positions[3u * i], positions[3u * i + 1u], positions[3u * i + 2u]);
 }
 
+// The normal folded, the lift beside it (`tuile_core::stitch::normal_and_lift`).
 fn normal_at(i: u32) -> vec3f {
-    return vec3f(normals[3u * i], normals[3u * i + 1u], normals[3u * i + 2u]);
+    return unfolded_normal(vec2f(normals[3u * i], normals[3u * i + 1u]));
+}
+
+// How far the ground is above vertex `i` where it is drawn: what a stitch
+// pin took away from it, its lift, carried beside the normal
+// (`tuile_core::stitch::normal_and_lift`; none on a mesh without
+// normals). The interactive path's vertex stage adds the same.
+fn lift_at(i: u32, flags: u32) -> f32 {
+    if ((flags & HAS_NORMALS) == 0u) { return 0.0; }
+    return normals[3u * i + 2u];
 }
 
 fn uv_at(i: u32) -> vec2f {
@@ -94,14 +104,20 @@ fn lerp3(b: vec2f, x: vec2f, y: vec2f, z: vec2f) -> vec2f {
 // hundreds of kilometres, and is nothing at all at the vertices, where its
 // terms are the same arithmetic. `held` is where the pixel is on the
 // triangle: `p = a + held.x * e1 + held.y * e2`.
-fn meant_ground(p: vec3f, a: vec3f, e1: vec3f, e2: vec3f, held: vec2f, centre: vec3f) -> vec3f {
+//
+// `above` is how far the ground is above each vertex where it is drawn
+// (`lift_at`): nothing for a vertex the mesh left where its source put
+// it, a pin's lift for one a pin put on a coarser side's chord. It runs
+// across the triangle as the heights do.
+fn meant_ground(p: vec3f, a: vec3f, e1: vec3f, e2: vec3f, held: vec2f, centre: vec3f, above: vec3f) -> vec3f {
     let q = a - centre;
     let w = held.x * e1 + held.y * e2;
     let r = length(q);
     let rise1 = (2.0 * dot(q, e1) + dot(e1, e1)) / (length(q + e1) + r);
     let rise2 = (2.0 * dot(q, e2) + dot(e2, e2)) / (length(q + e2) + r);
     let rise = (2.0 * dot(q, w) + dot(w, w)) / (length(q + w) + r);
-    let sag = held.x * rise1 + held.y * rise2 - rise;
+    let sag = held.x * rise1 + held.y * rise2 - rise
+        + (1.0 - held.x - held.y) * above.x + held.x * above.y + held.y * above.z;
     return p + normalize(q + w) * sag;
 }
 
@@ -261,11 +277,15 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         // drawn from the same triangles.
         var ground = p;
         if (physical) {
-            ground = meant_ground(p, a, e1, e2, held, atmosphere.centre.xyz);
+            let c = atmosphere.centre.xyz;
+            let above = vec3f(lift_at(i0, tile.flags), lift_at(i1, tile.flags), lift_at(i2, tile.flags));
+            ground = meant_ground(p, a, e1, e2, held, c, above);
         } else if (frame.haze.w != 0.0) {
             // The haze's own sphere: through the eye, about the centre
             // `air_left` curves the ground away from.
-            ground = meant_ground(p, a, e1, e2, held, -frame.local_up.xyz * (0.5 / frame.haze.z));
+            let c = -frame.local_up.xyz * (0.5 / frame.haze.z);
+            let above = vec3f(lift_at(i0, tile.flags), lift_at(i1, tile.flags), lift_at(i2, tile.flags));
+            ground = meant_ground(p, a, e1, e2, held, c, above);
         }
         var lit = 1.0;
         // An unlit surface's photograph has its shadows already: the sun's

@@ -1528,6 +1528,50 @@ pub fn split(mesh: &DecodedMesh, origin: DVec3, inserts: &[Vec<Insert>; 4]) -> D
     out
 }
 
+/// A unit normal folded onto the octahedron `|x| + |y| + |z| = 1` and
+/// flattened: two numbers for three, the lower hemisphere folded over the
+/// upper. A stitched vertex carries it in the first two of three floats,
+/// its [`Pin::lift`] in the third, so a renderer's vertex keeps the size it
+/// had with a plain normal. [`unfolded_normal`] and the shaders' `unfolded_normal`
+/// ([`WGSL`]) turn it back. A zero normal (a mesh that has none) comes back
+/// as the vertical of its frame, `+z`.
+pub fn folded_normal(n: [f32; 3]) -> [f32; 2] {
+    let n = Vec3::from(n);
+    let l1 = n.x.abs() + n.y.abs() + n.z.abs();
+    if l1 <= 0.0 || !l1.is_finite() {
+        return [0.0, 0.0];
+    }
+    let p = n / l1;
+    if p.z >= 0.0 {
+        return [p.x, p.y];
+    }
+    let fold = |a: f32, b: f32| (1.0 - b.abs()) * if a >= 0.0 { 1.0 } else { -1.0 };
+    [fold(p.x, p.y), fold(p.y, p.x)]
+}
+
+/// [`folded_normal`] undone: the shaders' `unfolded_normal` ([`WGSL`]),
+/// operation for operation.
+pub fn unfolded_normal(e: [f32; 2]) -> [f32; 3] {
+    let mut n = Vec3::new(e[0], e[1], 1.0 - e[0].abs() - e[1].abs());
+    let t = (-n.z).max(0.0);
+    n.x += if n.x >= 0.0 { -t } else { t };
+    n.y += if n.y >= 0.0 { -t } else { t };
+    n.normalize().to_array()
+}
+
+/// The three floats a stitched vertex carries for its normal: the normal
+/// folded ([`folded_normal`]), then how far the ground is above the vertex
+/// ([`drawn_with_lifts`]).
+pub fn normal_and_lift(normal: [f32; 3], lift: f32) -> [f32; 3] {
+    let [x, y] = folded_normal(normal);
+    [x, y, lift]
+}
+
+/// The shaders' half of [`normal_and_lift`]: `unfolded_normal`, which every
+/// renderer that reads a stitched vertex's normal prepends to its own
+/// source, so the interactive path and the film unfold one way.
+pub const WGSL: &str = include_str!("stitch.wgsl");
+
 /// `mesh` as a renderer that stitches draws it before any correction:
 /// [`split`] where the plan gives its sides vertices, and every vertex of
 /// the surface on a pinned side put on its pin, lit by its normal. A renderer
@@ -1619,6 +1663,53 @@ pub fn displaced(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// **The normal survives its fold.** Over the whole sphere — a grid of
+    /// directions a degree apart, the poles and the six axes, and the
+    /// octahedron's own edges — the normal unfolded is within 2e-6 rad
+    /// (0.0001°) of the one folded, for a unit normal and one 1e5 times
+    /// shorter or longer alike.
+    #[test]
+    fn a_normal_folded_and_unfolded_is_the_same_direction() {
+        let mut dirs: Vec<Vec3> = vec![
+            Vec3::X,
+            -Vec3::X,
+            Vec3::Y,
+            -Vec3::Y,
+            Vec3::Z,
+            -Vec3::Z,
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(-1.0, 1.0, 0.0),
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(-1.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, -1.0),
+            Vec3::new(0.0, -1.0, -1.0),
+        ];
+        for lat in -90..=90 {
+            for lon in -180..180 {
+                let (lat, lon) = (f64::from(lat).to_radians(), f64::from(lon).to_radians());
+                dirs.push(
+                    DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()).as_vec3(),
+                );
+            }
+        }
+        let mut worst = 0.0f64;
+        for d in dirs {
+            let d = d.normalize();
+            for scale in [1.0f32, 1.0e-5, 1.0e5] {
+                let back = Vec3::from(unfolded_normal(folded_normal((d * scale).to_array())));
+                assert!((back.length() - 1.0).abs() < 1.0e-6, "{d:?}: {back:?}");
+                // The chord between the two unit vectors: the angle, to
+                // within its cube (an arccosine of a dot product in f32 is
+                // blind below 3e-4 rad).
+                let angle = f64::from((back - d).length());
+                worst = worst.max(angle);
+                assert!(angle < 2.0e-6, "{d:?} × {scale}: {angle:e} rad off");
+            }
+        }
+        // No normal (a mesh that has none, zeroed): the frame's vertical.
+        assert_eq!(unfolded_normal(folded_normal([0.0; 3])), [0.0, 0.0, 1.0]);
+        println!("the fold's largest error: {worst:e} rad");
+    }
 
     /// A band part-way between two plans' strips is drawn as the mix of the
     /// two: the strips between move every vertex as mixing the offsets would.

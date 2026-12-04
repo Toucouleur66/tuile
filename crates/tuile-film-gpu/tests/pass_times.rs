@@ -73,6 +73,7 @@ fn film_of_frames(timestamps: bool) -> Option<(FilmGpu, bool)> {
             origin_ecef: [A, 0.0, 0.0],
             positions: &le(&p),
             normals: &le(&n),
+            lifts: &[],
             uvs: &le(&uv),
             indices: &le(&i),
             index_count: 6,
