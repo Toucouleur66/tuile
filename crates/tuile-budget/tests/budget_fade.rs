@@ -340,6 +340,36 @@ fn under_pressure_no_fade_starts(driver: FadeDriver) {
     assert_eq!(worn(&d, k), Some(dr(k, 4)), "the jump, to the drape chosen");
 }
 
+/// The arena's firm marks — what the room of the view's own work reads in
+/// the place of the fades' ramps — are the drapes a ramp holds, before,
+/// during and after a fade: the audit compares them on every step (debug
+/// builds), and the fade is seen to ramp, so the marks were put and taken
+/// off.
+#[test]
+fn the_firm_marks_follow_the_ramps_before_during_and_after_a_fade() {
+    let mut r = viewer(FadeDriver::Time);
+    let k = t(5, 3, 3);
+    let mut ramped = 0;
+    let d = r.settle(&need(k, 3), 60);
+    assert_eq!(d.stats.fades_ramping, 0);
+    r.b.audit().unwrap();
+    let n4 = need(k, 4);
+    let mut d = r.step(&n4);
+    for _ in 0..240 {
+        r.b.audit().unwrap();
+        ramped += u32::from(d.stats.fades_ramping > 0);
+        r.load(&d);
+        r.complete(&d);
+        d = r.step(&n4);
+    }
+    r.b.audit().unwrap();
+    assert!(ramped > 0, "the fade never ramped: no mark was put");
+    assert_eq!(
+        d.stats.fades_ramping, 0,
+        "the ramp never ended: no mark was taken off"
+    );
+}
+
 #[test]
 fn pressure_during_a_fade_lets_the_old_drape_go_at_once() {
     for driver in DRIVERS {

@@ -19,7 +19,7 @@ use crate::tier::Tier;
 use crate::types::{Bytes, Class, Micros, ResourceId, TileId};
 use crate::Budget;
 
-use super::{floor_group, is_preload, Eff, Job, Tried, Want};
+use super::{floor_group, is_preload, Eff, Grouped, Job, Tried, Want};
 
 impl Budget {
     /// Delivers the present need's, picked from the step's ranking in its
@@ -283,16 +283,17 @@ impl Budget {
         if self.pooled_optional(eff, class) == Bytes::ZERO {
             return false;
         }
-        let mut room = self.take_room(wants, st);
+        let room = self.take_room(wants);
         let mut freed = Bytes::ZERO;
         let mut walk = super::Walk::default();
         while freed < short {
-            let Some(((.., r), s)) = walk.next(
+            let Some((_, s)) = walk.next(
                 &self.arena,
-                &room.grouped,
+                Grouped::Room,
                 optional,
                 &crate::state::Held::GPU,
                 crate::state::Scope::Every,
+                &mut st.work,
             ) else {
                 break;
             };
@@ -306,11 +307,6 @@ impl Budget {
             };
             freed = freed.plus(g.bytes);
             let c = a.class(s);
-            // The step's room counts what is left of the grouped.
-            if a.grouped(s) {
-                let i = super::want_bucket(wants.get(&r));
-                room.bytes[c][i] = room.bytes[c][i].minus(g.bytes);
-            }
             self.evict_gpu(
                 now,
                 s,
@@ -586,17 +582,15 @@ impl Budget {
         self.scratch.picked = by_group;
     }
 
-    /// The step's room against a recount, before the sweeps (which walk it
-    /// without its bytes): per class, the GPU bytes of its grouped
-    /// residents still on the GPU and not in transit. `None` when they
-    /// agree, or when the step built no room.
+    /// The room the arena keeps against a recount, before the sweeps:
+    /// per class, its GPU bytes against those of its residents. `None`
+    /// when they agree.
     pub(super) fn room_drift(&self) -> Option<(Class, Bytes, Bytes)> {
-        let room = self.scratch.room.as_ref()?;
+        let (grouped, bytes) = self.room_kept();
         let a = &self.arena;
         Class::ALL.into_iter().find_map(|c| {
-            let counted = room.bytes[c].iter().fold(Bytes::ZERO, |x, y| x.plus(*y));
-            let found = room
-                .grouped
+            let counted = bytes[c].iter().fold(Bytes::ZERO, |x, y| x.plus(*y));
+            let found = grouped
                 .iter()
                 .filter(|&&(_, s)| a.class(s) == c && !a.has_transit(s))
                 .filter_map(|&(_, s)| a.gpu(s))

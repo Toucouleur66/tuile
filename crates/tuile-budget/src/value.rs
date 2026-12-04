@@ -139,6 +139,31 @@ impl Valuation {
         level <= self.coarse_through
     }
 
+    /// The recency weight, ‰, of `class` at level index `at`: what the
+    /// key adds per µs of a resource's time.
+    pub fn recency(&self, class: Class, at: usize) -> u32 {
+        self.recency[class][at]
+    }
+
+    /// A bound on the credit a held resource carries: the table's largest,
+    /// times the reference size over the smallest size a credit is given
+    /// for ([`Self::held_value`]), a certain use.
+    pub fn credit_bound(&self) -> u128 {
+        let top = Class::ALL
+            .into_iter()
+            .flat_map(|c| self.credit[c].iter().flatten().copied())
+            .max()
+            .unwrap_or(0);
+        let least = (self.ref_bytes / 16).max(1);
+        u128::from(top) * u128::from(self.ref_bytes) / u128::from(least)
+    }
+
+    /// The recency term of a resource of weight `weight` last needed at
+    /// `t`: the part of the value [`Self::held_value`] adds for its time.
+    pub fn recency_at(t: Micros, weight: u32) -> u128 {
+        u128::from(t.0) * u128::from(weight) / 1_000
+    }
+
     /// The value of a held resource of `class` at level index `at`, last
     /// needed at `last_needed`, holding `held` copies of `bytes`, of
     /// probability of use `probability` ([`CERTAIN`] units): recency
@@ -156,7 +181,7 @@ impl Valuation {
         held: Option<(Held, Bytes)>,
         probability: u32,
     ) -> FlouzPerByte {
-        let recency = u128::from(last_needed.0) * u128::from(self.recency[class][at]) / 1_000;
+        let recency = Self::recency_at(last_needed, self.recency[class][at]);
         let credit = held.map_or(0, |(h, bytes)| {
             let size = bytes.0.max(self.ref_bytes / 16).max(1);
             u128::from(self.credit[class][at][h.i()])

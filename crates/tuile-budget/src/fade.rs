@@ -240,6 +240,10 @@ pub(crate) struct Fades {
     /// scene holds for as long as the camera stays — give way to it (law
     /// S2).
     firm: BTreeMap<ResourceId, ()>,
+    /// What the last step changed in `firm`, in resource order: a drape
+    /// that came in (`true`) or went out (`false`). Empty on a step that
+    /// moved no ramp.
+    firm_moved: Vec<(ResourceId, bool)>,
     /// When the last fade of a mesh for a layer ended, kept for as long as
     /// the start rule makes the next change at once ([`FadeStart::quiet`]).
     /// Empty without a quiet time.
@@ -337,6 +341,44 @@ impl Fades {
         !self.firm.is_empty() && self.firm.contains_key(&r)
     }
 
+    /// What the last step changed in the drapes a ramp holds
+    /// ([`Self::holds_firm`]): each drape that came in (`true`) or went
+    /// out (`false`), in resource order.
+    pub fn firm_moved(&self) -> &[(ResourceId, bool)] {
+        &self.firm_moved
+    }
+
+    /// Notes in `firm_moved` what the step changed from `old`, the drapes
+    /// a ramp held before it, to `firm`: a merge of the two, which the
+    /// step's own rebuild of `firm` already walked.
+    fn note_firm(&mut self, old: &BTreeMap<ResourceId, ()>) {
+        self.firm_moved.clear();
+        let (mut a, mut b) = (old.keys().peekable(), self.firm.keys().peekable());
+        loop {
+            let moved = match (a.peek(), b.peek()) {
+                (Some(x), Some(y)) if x == y => {
+                    a.next();
+                    b.next();
+                    continue;
+                }
+                (Some(&&x), Some(&&y)) if x < y => {
+                    a.next();
+                    (x, false)
+                }
+                (Some(&&x), None) => {
+                    a.next();
+                    (x, false)
+                }
+                (_, Some(&&y)) => {
+                    b.next();
+                    (y, true)
+                }
+                (None, None) => break,
+            };
+            self.firm_moved.push(moved);
+        }
+    }
+
     /// The stacks a ramp still holds, as of the last step.
     pub fn ramping(&self) -> usize {
         self.ramping
@@ -423,7 +465,8 @@ impl Fades {
             self.vanished = vanished;
             self.touched = touched;
             self.ramping = 0;
-            self.firm.clear();
+            let old = std::mem::take(&mut self.firm);
+            self.note_firm(&old);
             return out;
         }
         let mut changed = std::mem::take(&mut self.changed);
@@ -600,7 +643,7 @@ impl Fades {
         });
         self.ramping = self.stacks.values().filter(|st| st.ramping(at)).count();
         self.held.clear();
-        self.firm.clear();
+        let old = std::mem::take(&mut self.firm);
         for st in self.stacks.values() {
             let firm = st.ramping(at);
             for e in st.under.iter().chain(&st.over) {
@@ -613,6 +656,7 @@ impl Fades {
                 }
             }
         }
+        self.note_firm(&old);
         out
     }
 

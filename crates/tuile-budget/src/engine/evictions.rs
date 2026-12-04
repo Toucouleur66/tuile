@@ -14,7 +14,7 @@ use crate::sweep::Verdict;
 use crate::types::{Bytes, Class, Micros, PerClass, Pressure};
 use crate::{Budget, Ledger};
 
-use super::{Eff, PoolEff, Room, Walk};
+use super::{Eff, Grouped, PoolEff, Room, Walk};
 
 impl Budget {
     /// E3: the preloads leave the envelope — the GPU copies held ahead of
@@ -74,6 +74,16 @@ impl Budget {
             None,
             "the room counts the bytes of its residents still evictable"
         );
+        debug_assert!(
+            self.arena.room_consistent(),
+            "the room drifted from the slots"
+        );
+        debug_assert!(self.firm_marked(), "the firm marks drifted from the fades");
+        debug_assert_eq!(
+            self.room_by_sort(wants),
+            self.room_kept(),
+            "the room the arena keeps is the one a sort of the grouped finds"
+        );
         if let Some(p) = eff.pool {
             self.evict_pooled(now, p, wants, d, st);
         }
@@ -130,15 +140,16 @@ impl Budget {
         if self.ledger.gpu[class] > high {
             let all = match room.take() {
                 Some(room) => room,
-                None => self.take_room(wants, st),
+                None => self.take_room(wants),
             };
             let mut walk = Walk::default();
             while let Some((_, s)) = walk.next(
                 &self.arena,
-                &all.grouped,
+                Grouped::Room,
                 |c| c == class,
                 &Held::GPU,
                 Scope::Every,
+                &mut st.work,
             ) {
                 if self.ledger.gpu[class] <= high {
                     break;
@@ -160,8 +171,8 @@ impl Budget {
     /// preload leaves the envelope (E3); the rest goes as the law lets the
     /// sweep take it (`claim`). The copies needed at the step's time or
     /// the step before are the sweep's a step or two later: the walk is
-    /// the filed copies', and the step's room — a sort of every one of
-    /// those — is built only under a memory signal (`walks_grouped`).
+    /// the filed copies', and the step's room — those the arena keeps in
+    /// order — is walked only under a memory signal (`walks_grouped`).
     /// Returns that room, when it was built.
     fn sweep_class(
         &mut self,
@@ -174,14 +185,24 @@ impl Budget {
     ) -> Option<Room> {
         let mut law = self.sweep_law();
         let room = match law.walks_grouped() {
-            true => Some(self.take_room(wants, st)),
+            true => Some(self.take_room(wants)),
             false => None,
         };
-        let grouped: &[_] = room.as_ref().map_or(&[], |r| &r.grouped);
+        let grouped = if room.is_some() {
+            Grouped::Room
+        } else {
+            Grouped::None
+        };
         let scope = law.scope();
         let mut walk = Walk::default();
-        while let Some((_, s)) = walk.next(&self.arena, grouped, |c| c == class, &Held::GPU, scope)
-        {
+        while let Some((_, s)) = walk.next(
+            &self.arena,
+            grouped,
+            |c| c == class,
+            &Held::GPU,
+            scope,
+            &mut st.work,
+        ) {
             if self.settled().gpu[class] <= low {
                 break;
             }
@@ -276,11 +297,11 @@ impl Budget {
         let mut law = self.sweep_law();
         // The copies needed at the step's time or the step before are the
         // sweep's a step or two later: its walk is the filed copies', and
-        // the step's room — a sort of every one of those — is built only
-        // for the walks that take from them: the law's under a memory
+        // the step's room — those the arena keeps in order — is walked
+        // only by the walks that take from them: the law's under a memory
         // signal (`walks_grouped`), the way back within the target, I2's.
         let mut room = match law.walks_grouped() {
-            true => Some(self.take_room(wants, st)),
+            true => Some(self.take_room(wants)),
             false => None,
         };
         for lawful in [true, false] {
@@ -306,13 +327,24 @@ impl Budget {
                 }
             };
             if !lawful && room.is_none() {
-                room = Some(self.take_room(wants, st));
+                room = Some(self.take_room(wants));
             }
-            let grouped: &[_] = room.as_ref().map_or(&[], |r| &r.grouped);
+            let grouped = if room.is_some() {
+                Grouped::Room
+            } else {
+                Grouped::None
+            };
             // The way back within the target takes the law's keepers too.
             let scope = if lawful { law.scope() } else { Scope::Every };
             let mut walk = Walk::default();
-            while let Some((_, s)) = walk.next(&self.arena, grouped, member, &Held::GPU, scope) {
+            while let Some((_, s)) = walk.next(
+                &self.arena,
+                grouped,
+                member,
+                &Held::GPU,
+                scope,
+                &mut st.work,
+            ) {
                 st.work = st.work.saturating_add(1);
                 if !candidate(self, s) {
                     continue;
@@ -382,12 +414,17 @@ impl Budget {
         if Class::ALL.iter().any(|c| short(&self.ledger, *c)) {
             let all = match room.take() {
                 Some(room) => room,
-                None => self.take_room(wants, st),
+                None => self.take_room(wants),
             };
             let mut walk = Walk::default();
-            while let Some((_, s)) =
-                walk.next(&self.arena, &all.grouped, member, &Held::GPU, Scope::Every)
-            {
+            while let Some((_, s)) = walk.next(
+                &self.arena,
+                Grouped::Room,
+                member,
+                &Held::GPU,
+                Scope::Every,
+                &mut st.work,
+            ) {
                 if Class::ALL.iter().all(|c| !short(&self.ledger, *c)) {
                     break;
                 }

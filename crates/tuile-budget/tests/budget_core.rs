@@ -2058,6 +2058,42 @@ mod protection {
         assert!(moved > 0, "{RED}");
     }
 
+    /// The room a delivery makes under a specification that weighs
+    /// recency unevenly — the coarse levels more than the fine — is taken
+    /// in the one eviction order: the room the arena keeps, split by
+    /// recency weight, is checked against a sort of every grouped holder,
+    /// order and bytes, wherever a step builds it and before every sweep
+    /// (debug builds). The deliveries are seen to make room.
+    #[test]
+    fn a_delivery_under_uneven_recency_makes_room_in_the_one_order() {
+        use tuile_budget::spec::{Predicate, Rule, Term};
+        let mut c = small(4);
+        c.hard_limit[Class::TerrainMesh] = Bytes(MESH.0 * 6);
+        let mut r = Rig::new(c);
+        let mut spec = tuile_budget::Specification::interactive();
+        spec.rules.push(Rule {
+            when: Predicate::LevelAtMost(3),
+            term: Term::Recency,
+            weight: 3_000,
+        });
+        r.b.specify(spec).expect("a valid specification");
+        let mut admitted = 0;
+        for x in 0..32 {
+            for _ in 0..3 {
+                let d = r.step(&drawn(&[
+                    t(5, x, 3),
+                    t(5, x, 4),
+                    t(3, x / 4, 1),
+                    t(2, (x / 8) % 4, 2),
+                ]));
+                admitted += d.stats.evictions[Class::TerrainMesh]
+                    [tuile_budget::EvictReason::Admission as usize];
+                r.complete(&d);
+            }
+        }
+        assert!(admitted > 0, "{RED}: no delivery made room");
+    }
+
     /// C9: needed-but-undrawn resources go only after unneeded ones.
     #[test]
     fn a_needed_blocker_is_evicted_only_after_unneeded_resources() {

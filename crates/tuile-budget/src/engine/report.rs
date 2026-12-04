@@ -92,6 +92,8 @@ impl Budget {
             a.evict_index_consistent(),
             "the eviction index drifted from the slots"
         );
+        debug_assert!(a.room_consistent(), "the room drifted from the slots");
+        debug_assert!(self.firm_marked(), "the firm marks drifted from the fades");
         debug_assert!(
             a.sums_consistent(),
             "the protected bytes or the GPU copies by epoch drifted from the slots"

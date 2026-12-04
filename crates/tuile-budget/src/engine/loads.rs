@@ -739,6 +739,7 @@ impl Budget {
         }
         self.newest_at(now);
         let s = self.arena.find_or_insert(r, class, level, now);
+        self.mark_firm_made(s);
         self.arena.mark(s, Mark::Wanted, true);
         self.made(r);
         self.tile_slot(r.tile(), true, tiles);
