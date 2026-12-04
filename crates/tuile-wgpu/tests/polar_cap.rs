@@ -59,8 +59,12 @@ const RAMP_FOOT: f64 = 84.0;
 const VIEW_UNLIT: f32 = 1.0;
 /// The coverage view: magenta where no layer reaches.
 const VIEW_COVERAGE: f32 = 2.0;
-/// What two pixels of one colour may differ by, 1/255: filtering.
-const SAME: i32 = 6;
+/// What two pixels of one colour may differ by, 1/255: filtering. Past
+/// the limit the texture coordinate runs off the edge, so the sampler picks
+/// a coarser mip there and blends the edge row with the rows under it; the
+/// steep blue ramp makes that blend a few units. A row stretched over the
+/// cap instead carries the ramp on toward the pole, far past this.
+const SAME: i32 = 12;
 
 /// A Web Mercator source whose every texel says where it is.
 struct Located;

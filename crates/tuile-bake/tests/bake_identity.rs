@@ -68,9 +68,15 @@ use tuile_film::ground::Ground;
 /// pack's bytes — the same count of them — and every frame's ground, read off meshes
 /// narrowed to `f32` about another origin, move in their last bits; the
 /// survey's and the bake's selections are the same.
+/// And again once Web Mercator's outer rows are placed by their true
+/// rectangle, only their coverage reaching the pole: the coarse rows over
+/// this flight (level 1's first row spans the equator to the limit) had been
+/// placed as if they reached the pole, a few degrees off at 52°N. The
+/// pack's drapes move, so its digest; its size, the selections and every
+/// frame's ground are the same.
 const RECORDED: &str = concat!(
-    "{\"frames\":12,\"viewport\":[960,540],\"scene\":\"cb6dbb6b0f25b499\",\"pack_sha256\":\"310",
-    "186c21231add1710b01673827d4a2fd7f5c340b033227f9649c6c3877b087\",\"pack_bytes\":81384,\"sur",
+    "{\"frames\":12,\"viewport\":[960,540],\"scene\":\"cb6dbb6b0f25b499\",\"pack_sha256\":\"a2c",
+    "afb25158470cedc7c98c8f1f3b0e7b48c99d62ed3209e9bda666596904efe\",\"pack_bytes\":81384,\"sur",
     "vey_selections\":[\"695dfb50e1629ca4\",\"fa2ea7dfb3590923\",\"d67c0f3a55b4823b\",\"d67c0f3",
     "a55b4823b\",\"d87843c3f9c106a3\",\"0577ebb7dd71ddfc\",\"d665b9a09809e3a4\",\"40a650076e0f2",
     "011\",\"40a650076e0f2011\",\"3aa047c5e32091d5\",\"107f35b921999aaf\",\"107f35b921999aaf\"]",
