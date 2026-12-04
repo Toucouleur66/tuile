@@ -1465,20 +1465,31 @@ pub fn drawn_mesh(mesh: &DecodedMesh, origin: DVec3, stitch: &Stitch) -> Decoded
             continue;
         }
         let on_top = tops(&out.positions, &uvs, origin, side);
-        for (i, along) in on_top.iter().enumerate() {
-            let Some(along) = along else { continue };
-            let next = pins.partition_point(|p| p.along < *along);
+        for (i, uv) in uvs.iter().enumerate() {
+            let (across, along) = place(side, *uv);
+            if across.abs() >= ON_THE_EDGE {
+                continue;
+            }
+            let next = pins.partition_point(|p| p.along < along);
             let nearest = [next.checked_sub(1), Some(next)]
                 .into_iter()
                 .flatten()
                 .filter_map(|k| pins.get(k))
                 .min_by(|a, b| (a.along - along).abs().total_cmp(&(b.along - along).abs()));
-            if let Some(pin) = nearest.filter(|p| f64::from((p.along - along).abs()) < SAME_PLACE) {
+            let Some(pin) = nearest.filter(|p| f64::from((p.along - along).abs()) < SAME_PLACE)
+            else {
+                continue;
+            };
+            // The surface's vertex is put on its pin; a skirt's foot under
+            // it stays where it hangs.
+            if on_top[i].is_some() {
                 out.positions[i] = pin.local;
-                // One normal at the point, whichever tile draws it.
-                if let Some(normals) = out.normals.as_mut().filter(|_| pin.normal != [0.0; 3]) {
-                    normals[i] = pin.normal;
-                }
+            }
+            // One normal at the point, whichever tile draws it — and a
+            // skirt's foot its edge's, as the ground's rule gives it
+            // (`crate::smoothing::vertex_normals`).
+            if let Some(normals) = out.normals.as_mut().filter(|_| pin.normal != [0.0; 3]) {
+                normals[i] = pin.normal;
             }
         }
     }
