@@ -113,6 +113,7 @@ fn same_vertices(a: &Stitch, b: &Stitch) -> bool {
                 && a.iter().zip(b).all(|(a, b)| {
                     a.along.to_bits() == b.along.to_bits()
                         && a.local.map(f32::to_bits) == b.local.map(f32::to_bits)
+                        && a.normal.map(f32::to_bits) == b.normal.map(f32::to_bits)
                 })
         })
 }
@@ -245,9 +246,12 @@ impl Stitching {
         let at = TileId(key.id).terrain_coord();
         let decoded = decoded(mesh);
         let edges = match &decoded.uvs {
-            Some(uvs) => {
-                Edges::of_vertices(DVec3::from_array(mesh.origin_ecef), &decoded.positions, uvs)
-            }
+            Some(uvs) => Edges::of_vertices_lit(
+                DVec3::from_array(mesh.origin_ecef),
+                &decoded.positions,
+                uvs,
+                decoded.normals.as_deref(),
+            ),
             None => Edges::default(),
         };
         Entering {
@@ -469,6 +473,28 @@ impl Stitching {
 mod tests {
     use super::*;
     use tuile_core::geo::{geodetic_to_ecef, Geodetic};
+
+    /// **A plan that changes only a pin's normal gives the tile its mesh
+    /// again**: the normal is part of what a vertex is drawn with, so two
+    /// plans that light a pinned vertex apart are not the same vertices.
+    #[test]
+    fn a_pin_lit_otherwise_is_another_vertex() {
+        let pin = |normal: [f32; 3]| stitch::Pin {
+            along: 0.5,
+            local: [1.0, 2.0, 3.0],
+            normal,
+        };
+        let with = |normal: [f32; 3]| Stitch {
+            pins: [vec![pin(normal)], Vec::new(), Vec::new(), Vec::new()],
+            ..Stitch::default()
+        };
+        let (a, b) = (with([0.0, 0.0, 1.0]), with([0.0, 0.6, 0.8]));
+        assert!(same_vertices(&a, &a.clone()));
+        assert!(
+            !same_vertices(&a, &b),
+            "a pin lit otherwise was taken for the same vertex"
+        );
+    }
 
     /// Tile `level/x/y` as four vertices over flat ground at `height`.
     fn flat(level: u32, x: u64, y: u64, height: f64) -> (TileKey, Mesh) {
