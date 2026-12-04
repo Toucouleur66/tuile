@@ -8,7 +8,7 @@
 
 ### Streaming mode (the primary mode)
 
-Streaming mode is NOT defined here: it is defined in the core, as a trait (`GeometryStream`, see `01-architecture.md`). This crate only implements its **network binding**: one session per consumer — the client sends the core's `ClientMessage`s (`ViewerState`, `Ack`, `Discarded`, `Retarget`, `Pressure`, `Thermal`, `ReleaseBeyond`, `Ahead`); the middleware runs one core `GeometryServer` per session and serializes its `ServerMessage`s (`Select`, `Content`, `Cancel`, `Evict`, `Error`, `Priming`).
+Streaming mode is NOT defined here: it is defined in the core, as a trait (`GeometryStream`, see `01-architecture.md`). This crate only implements its **network binding**: one session per consumer — the client sends the core's `ClientMessage`s (`ViewerState`, `Ack`, `Discarded`, `Retarget`, `Pressure`, `Thermal`, `ImageryFade`, `ReleaseBeyond`, `Ahead`); the middleware runs one core `GeometryServer` per session and serializes its `ServerMessage`s (`Select`, `Content`, `Cancel`, `Evict`, `Error`, `Priming`).
 
 **Where the geometry server runs** (decided on 2026-10-19, `docs/explorations/graphics-budget-architecture.md` D-A5): the `GeometryServer` owns the graphics budget, and runs where that budget's inputs are.
 

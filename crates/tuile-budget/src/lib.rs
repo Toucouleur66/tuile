@@ -790,6 +790,17 @@ impl Budget {
         self.scale_hold = ScaleHold::Free;
     }
 
+    /// The imagery crossfade's duration from the next step on (a host's
+    /// setting changed while the session runs). The fades running keep
+    /// their start and take the new duration; at zero they are drawn ended
+    /// at once and no other starts. A duration that never ends is not
+    /// taken.
+    pub fn set_imagery_fade(&mut self, duration: Micros) {
+        if duration < Micros::NEVER {
+            self.cfg.imagery_fade = duration;
+        }
+    }
+
     /// Re-derives every class's target, overflow and hard limit, and the
     /// decoded tier's target, from a new total, keeping the configured
     /// split: the host calls it when the

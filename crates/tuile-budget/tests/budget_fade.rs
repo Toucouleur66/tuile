@@ -130,6 +130,40 @@ fn swap_from(r: &mut Rig, k: TileId, from: u32) -> Decisions {
 }
 
 #[test]
+fn a_duration_changed_while_a_fade_runs_is_the_fades_from_the_next_step() {
+    let driver = FadeDriver::Time;
+    let mut r = viewer(driver);
+    let k = t(5, 3, 3);
+    let cfg = config(driver);
+    let d = swap_from(&mut r, k, 1);
+    assert_eq!(under(&d, k), [dr(k, 1)]);
+    assert_eq!(d.draw.fade, cfg.imagery_fade);
+    // Twice as long: the running fade keeps its start and takes it.
+    let longer = Micros(2 * cfg.imagery_fade.0);
+    r.b.set_imagery_fade(longer);
+    assert_eq!(r.b.config().imagery_fade, longer);
+    let d = r.step(&need(k, 4));
+    assert_eq!(under(&d, k), [dr(k, 1)], "{RED}: the fade goes on");
+    assert_eq!(d.draw.fade, longer, "{RED}: the new duration is drawn");
+    // A duration that never ends is not taken.
+    r.b.set_imagery_fade(Micros::NEVER);
+    assert_eq!(r.b.config().imagery_fade, longer);
+    // Zero: the new picture is drawn whole at once (a ramp of no length),
+    // and the old drape is let go once the lag is past.
+    r.b.set_imagery_fade(Micros::ZERO);
+    let d = r.step(&need(k, 4));
+    assert_eq!(worn(&d, k), Some(dr(k, 4)));
+    assert_eq!(d.draw.fade, Micros::ZERO, "{RED}: no ramp is drawn");
+    r.now = r.now.plus(cfg.imagery_fade_lag).plus(Micros(1));
+    let d = r.step(&need(k, 4));
+    assert!(
+        under(&d, k).is_empty(),
+        "{RED}: the old drape is still held"
+    );
+    assert_eq!(d.stats.fading, 0);
+}
+
+#[test]
 fn a_landing_past_its_band_stays_under_for_the_ramp_then_goes() {
     // Either driver: the scene's weight is 1 already, the ramp is all
     // there is.
