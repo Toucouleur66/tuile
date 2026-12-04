@@ -441,8 +441,9 @@ impl Eq for Next {}
 /// `2^G` times: a tile's children are listed when its error at
 /// `max(d − reach, near)` exceeds `τ · 2^G`. Whatever pose the gesture
 /// reaches then finds the ground under it at most `G` levels under its
-/// need. A tile whose children wait on its own content is a leaf until it
-/// lands.
+/// need. A tile whose volume is a guess (`TileTree::volume_guess`) is
+/// priced at its least error, as the traversal prices it: nothing waits for
+/// an ancestor to land.
 ///
 /// The list is no longer than the device has room for (`max_tiles`). It is
 /// then the same list under a larger gap: the tiles are taken in the order
@@ -545,10 +546,15 @@ fn listed_within(
             }
             out.push(t);
         }
-        if finest(t).is_none_or(|n| level >= n) || (props.has_content && !tree.can_refine(t)) {
+        if finest(t).is_none_or(|n| level >= n) {
             continue;
         }
-        let d = (props.bounding_volume.distance_to_point(eye) - r.reach_m).max(SSE_NEAR_DEPTH);
+        // A guessed volume on its least error (`TileTree::volume_guess`):
+        // listed past where the ground under the guess is too coarse
+        // whatever it turns out to be, without waiting for it to land.
+        let guess = tree.volume_guess(t).unwrap_or(0.0);
+        let d =
+            (props.bounding_volume.distance_to_point(eye) - r.reach_m + guess).max(SSE_NEAR_DEPTH);
         let sse = view.screen_space_error(props.geometric_error, d);
         let over = sse / (tau * tree.sse_factor(t));
         if over > coarser {

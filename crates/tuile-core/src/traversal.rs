@@ -777,6 +777,17 @@ pub struct TraversalOutput {
     /// drawn if resident, wanted if not. Never a stand-in held for its
     /// children. Fed back as the next views' `chosen_before`.
     pub chosen: Vec<TileId>,
+    /// Tiles this pass refined past while their children's volumes were a
+    /// guess ([`TileTree::bounds_children`] false): the tiles whose content
+    /// would make every volume the pass was priced on the one it keeps.
+    ///
+    /// The descent does not wait on them — a guess decides wherever it can
+    /// ([`TileTree::volume_guess`]) — but a batch does: its frame is not
+    /// complete while one is listed, so the selection it keeps is the one
+    /// every volume, exact, gives, whatever else had landed by then. An
+    /// interactive session loads them in the budget's own order, as the
+    /// ancestors of what it draws.
+    pub unsettled: Vec<TileId>,
     pub stats: TraversalStats,
     /// The pass reached [`Config::max_visits`] and stopped descending: its
     /// output is partial, and must not replace a complete one. Not in
@@ -792,6 +803,7 @@ impl TraversalOutput {
         self.awaiting.clear();
         self.blockers.clear();
         self.chosen.clear();
+        self.unsettled.clear();
         self.stats = TraversalStats::default();
         self.truncated = false;
     }
@@ -1094,6 +1106,9 @@ fn sort_views(
 ) -> (u64, u64) {
     let config = scene.config;
     let tau = config.maximum_screen_space_error * scene.tree.sse_factor(id);
+    // A guessed volume wants finer only where its least error does
+    // (`TileTree::volume_guess`).
+    let guess = scene.tree.volume_guess(id).unwrap_or(0.0);
     let (mut finer, mut chosen) = (0u64, 0u64);
     let mut bits = mask;
     while bits != 0 {
@@ -1115,7 +1130,7 @@ fn sort_views(
             }
             None => v.sse_depth(&props.bounding_volume),
         };
-        let sse = v.screen_space_error(props.geometric_error, d);
+        let sse = v.screen_space_error(props.geometric_error, d + guess);
         if props.has_content && sse <= tau {
             chosen |= 1 << j;
         } else {
@@ -1167,14 +1182,13 @@ impl Ahead<'_> {
     /// refine past it included), and returns those that descend.
     fn settle(
         &mut self,
-        tree: &dyn TileTree,
         id: TileId,
         props: &crate::source::TileProperties,
         has_children: bool,
         (finer, chosen): (u64, u64),
     ) -> u64 {
         let has_content = props.has_content;
-        let refinable = finer != 0 && has_children && (!has_content || tree.can_refine(id));
+        let refinable = finer != 0 && has_children;
         let (finer, chosen) = if refinable {
             (finer, chosen)
         } else if has_content {
@@ -1208,7 +1222,7 @@ impl Ahead<'_> {
             } else {
                 Vec::new()
             };
-            let finer = self.settle(scene.tree, child, &props, !grandchildren.is_empty(), here);
+            let finer = self.settle(child, &props, !grandchildren.is_empty(), here);
             self.below(scene, &grandchildren, finer);
         }
     }
@@ -1320,6 +1334,15 @@ impl Ahead<'_> {
         mask: u64,
     ) {
         self.needs.checks += 1;
+        // A guessed volume, priced as deep as the volume it keeps may lie
+        // (`TileTree::volume_guess`): an envelope wants its children only
+        // where the least error the tile can have is too coarse. The error
+        // goes as the inverse of the depth, so `sse * d` is the same at
+        // either depth.
+        let (sse, d) = match scene.tree.volume_guess(id) {
+            Some(t) if d + t > 0.0 => (sse * d / (d + t), d + t),
+            _ => (sse, d),
+        };
         let toward = self.toward(props);
         if sse * d * self.gain.0 <= tau * (d - self.nearer(toward).1).max(SSE_NEAR_DEPTH) {
             self.needs.outcomes.agreed += 1;
@@ -1341,7 +1364,7 @@ impl Ahead<'_> {
                 finer |= 1 << k;
             }
         }
-        if finer == 0 || !scene.tree.can_refine(id) {
+        if finer == 0 {
             return;
         }
         for &child in children {
@@ -1969,7 +1992,7 @@ fn visit(
             } else {
                 Vec::new()
             };
-            let finer = ahead.settle(tree, id, &props, !children.is_empty(), frames_here);
+            let finer = ahead.settle(id, &props, !children.is_empty(), frames_here);
             ahead.below(scene, &children, finer);
         }
         ahead.culled(scene, id, &props, envelopes);
@@ -2000,6 +2023,11 @@ fn visit(
     // The error, the largest of the views', and the depth it is priced
     // at (what the envelopes are priced from).
     let (mut sse, mut sse_at) = (0.0f64, 0.0f64);
+    // And the least it can be, while the volume is a guess
+    // (`TileTree::volume_guess`): the same, priced `guess` metres deeper,
+    // as deep as the volume the tile keeps may lie.
+    let guess = tree.volume_guess(id);
+    let mut least = 0.0f64;
     for v in views {
         // Of the views that see the tile: one that does not has no say in
         // how finely it is drawn. A second view held on ground behind the
@@ -2026,7 +2054,11 @@ fn visit(
             sse_at = d;
         }
         sse = sse.max(e);
+        if let Some(t) = guess {
+            least = least.max(v.screen_space_error(props.geometric_error, d + t));
+        }
     }
+    let least = if guess.is_some() { least } else { sse };
 
     let children = tree.children(id);
     let has_content = props.has_content;
@@ -2070,15 +2102,21 @@ fn visit(
         // Déjà coupée : il faut nettement mieux pour la recoller.
         tau / (1.0 + config.refine_hysteresis)
     };
-    let wants_finer = has_children && (sse > threshold || !has_content);
-    // Not past a tile whose children the tree cannot describe yet
-    // (`TileTree::can_refine`): their volumes wait on this tile's content,
-    // and children priced against a guess are selected by the order tiles
-    // land in. The tile is a leaf until it lands — the ground under it is
-    // covered by it, or by what stands in for it meanwhile.
-    let refines = wants_finer && (!has_content || tree.can_refine(id));
-    if wants_finer && !refines {
-        crate::det!("tile", id = id.0, depth = depth, act = "unbounded");
+    // On its least error: a tile whose volume is a guess refines where it
+    // is too coarse whatever the ground under the guess turns out to be,
+    // and nowhere else. No ancestor's content is waited for — the descent
+    // goes straight to the level the view needs — and no guess refines
+    // ground the exact volume would not: an eye inside a guessed column is
+    // priced at the guess's depth, not at zero. Where the guess cannot
+    // tell, the tile is a leaf: drawn, or asked for, at its level, until its
+    // parent's heights land and make its volume exact.
+    let refines = has_children && (least > threshold || !has_content);
+    if has_children && sse > threshold && !refines {
+        crate::det!("tile", id = id.0, depth = depth, act = "guessed");
+    }
+    // Refined past on a guess: what makes every volume below exact.
+    if refines && has_content && !tree.bounds_children(id) {
+        out.unsettled.push(id);
     }
 
     // Coarse ground over the whole visible region, held ready for a zoom-out.
@@ -2101,7 +2139,7 @@ fn visit(
     let frames_down = if frames_here.0 | frames_here.1 == 0 {
         0
     } else {
-        ahead.settle(tree, id, &props, has_children, frames_here)
+        ahead.settle(id, &props, has_children, frames_here)
     };
     if !refines && frames_down != 0 {
         ahead.below(scene, &children, frames_down);

@@ -176,8 +176,11 @@ impl TileTree for Covered<'_> {
     fn covers_ground(&self, id: TileId) -> bool {
         self.tree.covers_ground(id)
     }
-    fn can_refine(&self, id: TileId) -> bool {
-        self.tree.can_refine(id)
+    fn bounds_children(&self, id: TileId) -> bool {
+        self.tree.bounds_children(id)
+    }
+    fn volume_guess(&self, id: TileId) -> Option<f64> {
+        self.tree.volume_guess(id)
     }
     fn prior_properties(&self, id: TileId) -> TileProperties {
         self.tree.prior_properties(id)

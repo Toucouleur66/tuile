@@ -132,18 +132,36 @@ pub trait TileTree: Send + Sync {
         self.properties(id)
     }
 
-    /// Whether the traversal may refine past `id` now: false while what its
-    /// children are — their bounding volumes — waits on this tile's own
-    /// content, not loaded yet. Such a tile is a leaf until it lands:
-    /// selected when resident, asked for first otherwise, its children not
-    /// visited. A terrain's children span the height range its decoded
-    /// header gives (`tuile_terrain::TerrainTree`); priced before it is
-    /// known, they would be priced against a guess, and a selection that
-    /// depends on which guesses were replaced by when is a selection that
+    /// Whether the volumes of `id`'s children are the ones they keep: false
+    /// while they are made of a guess that this tile's own content, not
+    /// loaded yet, will replace. A terrain's children span the height range
+    /// its decoded header gives (`tuile_terrain::TerrainTree`); before it
+    /// lands they span a guess ([`TileTree::volume_guess`]).
+    ///
+    /// Not a gate: the traversal refines past such a tile where the guess
+    /// already decides it, and names it in
+    /// [`crate::traversal::TraversalOutput::unsettled`] — what a batch
+    /// waits on before its frame is complete, so that what it keeps never
     /// depends on the order tiles landed in. True unless the tree says
     /// otherwise.
-    fn can_refine(&self, _id: TileId) -> bool {
+    fn bounds_children(&self, _id: TileId) -> bool {
         true
+    }
+
+    /// How far, in metres, the volume [`properties`](TileTree::properties)
+    /// gives may be from the one the tile keeps, while it is a guess:
+    /// `Some(t)` — the volume it keeps lies inside this one, and none of its
+    /// points is more than `t` farther from an eye than this one's nearest.
+    /// `None`: the volume is the one it keeps.
+    ///
+    /// The traversal prices a guessed tile twice: at its volume, the most
+    /// its error can be, and `t` deeper, the least. It refines past the tile
+    /// only where even the least is too coarse, so a guess never refines
+    /// ground the volume the tile keeps would not have refined — an eye
+    /// inside a guessed column is priced at `t`, not at zero. `None` unless
+    /// the tree says otherwise.
+    fn volume_guess(&self, _id: TileId) -> Option<f64> {
+        None
     }
 
     /// Whether the tile, drawn, stands for the ground under it — a mesh of
@@ -823,9 +841,13 @@ impl TileTree for CompositeTileTree {
         })
     }
 
-    fn can_refine(&self, id: TileId) -> bool {
-        self.with(id, |s| s.can_refine(id.payload()))
+    fn bounds_children(&self, id: TileId) -> bool {
+        self.with(id, |s| s.bounds_children(id.payload()))
             .unwrap_or(true)
+    }
+
+    fn volume_guess(&self, id: TileId) -> Option<f64> {
+        self.with(id, |s| s.volume_guess(id.payload())).flatten()
     }
 
     fn covers_ground(&self, id: TileId) -> bool {

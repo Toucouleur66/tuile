@@ -7,9 +7,9 @@
 //!
 //! Tiles are implicit: children are computed `(z+1, 2x|.., 2y|..)` and gated
 //! by the `layer.json` availability. Bounding volumes span the height range
-//! of the tile's own decoded header or, before it lands, its nearest decoded
-//! ancestor's, widened by that ancestor's error ([`TerrainHeights`]); the
-//! generous global range only before anything above it has landed.
+//! of the parent's decoded header or, before it lands, a guess made of the
+//! nearest decoded ancestor's, widened by the errors ([`TerrainHeights`]);
+//! the generous global range only before anything above it has landed.
 
 use std::sync::Arc;
 
@@ -139,32 +139,59 @@ impl TerrainTree {
     /// range. So the range is the parent's, widened by twice the parent's
     /// error and [`RELIEF_FLOOR_M`] (a ridge the coarse mesh shaved off must
     /// not cull ground on screen: a culled tile draws nothing, and nothing
-    /// stands in for it), never wider than the global range. The roots, and
-    /// a tile whose parent has not been decoded, span the global range.
+    /// stands in for it), never wider than the global range. The roots span
+    /// the global range.
     ///
     /// **Why the parent's and never the tile's own**, though its own is
-    /// exact: the traversal visits a tile only once its parent has been
-    /// decoded ([`TileTree::can_refine`]), so the parent's range is there
-    /// every time it is read, whatever else has landed by then. The tile's
-    /// own may or may not be — a preload, the next frames of a bake loaded
-    /// ahead — and a selection that read it when it happened to be there
-    /// would depend on the order tiles landed in.
+    /// exact: the parent's is the one every tile the traversal looks at
+    /// can be given, the tile's own is there only once it is loaded — a
+    /// preload, the next frames of a bake loaded ahead — and a selection
+    /// that read it when it happened to be there would depend on the order
+    /// tiles landed in. The parent's range is the volume a tile *keeps*.
+    ///
+    /// **Before the parent lands: a guess, never the global range once
+    /// anything above has landed.** The traversal does not wait for the
+    /// parent ([`TileTree::volume_guess`]): the tile spans its nearest
+    /// decoded ancestor's range `A`, widened so that it holds the range it
+    /// keeps. The parent's mesh lies within `A`'s error and its own of the
+    /// ground, so within `err(A) + err(P)` of `A`'s range; the range the
+    /// tile keeps is the parent's widened by `2 err(P)` and the relief floor
+    /// on top. So the guess is `A`'s range widened by `err(A) + 3 err(P)`
+    /// and the relief floor: wider than the range kept, never narrower, and
+    /// what it may be wider by is its thickness. With nothing above decoded
+    /// the guess is the global range.
     fn height_range(&self, c: TileCoord) -> (f64, f64) {
-        let parent = (c.level > 0).then(|| TileCoord::new(c.level - 1, c.x / 2, c.y / 2));
-        let Some((p, (lo, hi))) = parent.and_then(|p| {
-            self.heights
-                .as_ref()
-                .and_then(|h| h.range_of(p))
-                .map(|r| (p, r))
-        }) else {
-            return (self.min_height, self.max_height);
+        self.bounds(c).0
+    }
+
+    /// [`Self::height_range`], and its thickness while it is a guess: the
+    /// tile's [`TileTree::volume_guess`].
+    fn bounds(&self, c: TileCoord) -> ((f64, f64), Option<f64>) {
+        let global = (self.min_height, self.max_height);
+        let Some(heights) = self.heights.as_ref().filter(|_| c.level > 0) else {
+            return (global, None);
         };
-        let slack = 2.0 * level_geometric_error(p.level, WGS84_A, self.scheme.root_tiles_x)
-            + RELIEF_FLOOR_M;
-        (
-            (f64::from(lo) - slack).max(self.min_height),
-            (f64::from(hi) + slack).min(self.max_height),
-        )
+        let parent = TileCoord::new(c.level - 1, c.x / 2, c.y / 2);
+        let error = |level| level_geometric_error(level, WGS84_A, self.scheme.root_tiles_x);
+        let widened = |(lo, hi): (f32, f32), slack: f64| {
+            (
+                (f64::from(lo) - slack).max(self.min_height),
+                (f64::from(hi) + slack).min(self.max_height),
+            )
+        };
+        let thickness = |(lo, hi): (f64, f64)| (hi - lo).max(0.0);
+        match heights.nearest_range(parent) {
+            Some((a, range)) if a == parent => (
+                widened(range, 2.0 * error(parent.level) + RELIEF_FLOOR_M),
+                None,
+            ),
+            Some((a, range)) => {
+                let slack = error(a.level) + 3.0 * error(parent.level) + RELIEF_FLOOR_M;
+                let guess = widened(range, slack);
+                (guess, Some(thickness(guess)))
+            }
+            None => (global, Some(thickness(global))),
+        }
     }
 
     /// Tile `c` over the heights `low..high`.
@@ -364,10 +391,17 @@ impl TileTree for TerrainTree {
 
     /// Once its own range is decoded, with heights: its children's volumes
     /// are made of it (`TerrainTree::height_range`). Always, without.
-    fn can_refine(&self, id: TileId) -> bool {
+    fn bounds_children(&self, id: TileId) -> bool {
         self.heights
             .as_ref()
             .is_none_or(|h| h.range_of(Self::coord(id)).is_some())
+    }
+
+    /// While its parent's range has not landed: the thickness of the guess
+    /// its volume spans (`TerrainTree::height_range`). Never, without
+    /// heights: every volume is then the global range, for good.
+    fn volume_guess(&self, id: TileId) -> Option<f64> {
+        self.bounds(Self::coord(id)).1
     }
 
     fn properties(&self, id: TileId) -> TileProperties {
@@ -740,29 +774,94 @@ mod tests {
     /// about the tile's ground centre does not know.
     const TEST_RELIEF_M: f64 = 60.0;
 
-    /// The view of the measure (Laurent, 2026-11-28): 44.8947 N, 0.5212 W,
-    /// 801 m up, heading 20°, 50° below the horizon, 45° vertical field,
-    /// 1600x900.
+    /// A camera over the Landes, 44.8947 N, 0.5212 W, 801 m up, heading
+    /// 20°, 1600x900: how far below the horizon it looks and its vertical
+    /// field, degrees.
+    #[derive(Clone, Copy)]
+    struct Shot {
+        pitch_deg: f64,
+        fovy_deg: f64,
+    }
+
+    /// The view of the measure (Laurent, 2026-11-28): 50° below the
+    /// horizon, a 45° field.
+    const TILTED: Shot = Shot {
+        pitch_deg: 50.0,
+        fovy_deg: 45.0,
+    };
+
+    /// The view whose bottom arrived late (2026-12-04): 17° below the
+    /// horizon, a 35° field — the bottom of the screen near, the top on the
+    /// horizon.
+    const LOW: Shot = Shot {
+        pitch_deg: 17.0,
+        fovy_deg: 35.0,
+    };
+
+    impl Shot {
+        fn view(self) -> tuile_core::traversal::ViewState {
+            use tuile_core::geo::{enu_frame, geodetic_to_ecef, Geodetic};
+            let g = Geodetic {
+                lon: (-0.5212f64).to_radians(),
+                lat: 44.8947f64.to_radians(),
+                height: 0.0,
+            };
+            let enu = enu_frame(g);
+            let (east, north, up) = (enu.col(0), enu.col(1), enu.col(2));
+            let (heading, pitch) = (20f64.to_radians(), self.pitch_deg.to_radians());
+            let horizontal = north * heading.cos() + east * heading.sin();
+            let forward = horizontal * pitch.cos() - up * pitch.sin();
+            let cam_up = horizontal * pitch.sin() + up * pitch.cos();
+            tuile_core::traversal::ViewState::perspective(
+                geodetic_to_ecef(g) + up * 801.0,
+                forward,
+                cam_up,
+                glam::dvec2(1600.0, 900.0),
+                self.fovy_deg.to_radians(),
+            )
+        }
+
+        /// The ground the shot sees, a grid of `(n + 1)²` of its pixels cast
+        /// down to 50 m (the Landes' height): each with its height on the
+        /// screen, -1 at the bottom to 1 at the top, and its (longitude,
+        /// latitude), radians.
+        fn ground(self, n: u32) -> Vec<(f64, (f64, f64))> {
+            use tuile_core::geo::{ecef_to_geodetic, Geodetic};
+            let view = self.view();
+            let (eye, fwd) = (view.position(), view.direction());
+            let right = fwd.cross(eye.normalize()).normalize();
+            let up = right.cross(fwd);
+            let tan_y = (self.fovy_deg.to_radians() / 2.0).tan();
+            let tan_x = tan_y * 1600.0 / 900.0;
+            let half = f64::from(n) / 2.0;
+            let mut seen = Vec::new();
+            for i in 0..=n {
+                for j in 0..=n {
+                    let (u, v) = (f64::from(i) / half - 1.0, f64::from(j) / half - 1.0);
+                    let ray = (fwd + right * (u * tan_x) + up * (v * tan_y)).normalize();
+                    let height = |t: f64| ecef_to_geodetic(eye + ray * t).height;
+                    if height(50_000.0) > 50.0 {
+                        continue; // sky
+                    }
+                    let (mut a, mut b) = (0.0, 50_000.0);
+                    for _ in 0..80 {
+                        let m = 0.5 * (a + b);
+                        if height(m) > 50.0 {
+                            a = m;
+                        } else {
+                            b = m;
+                        }
+                    }
+                    let Geodetic { lon, lat, .. } = ecef_to_geodetic(eye + ray * b);
+                    seen.push((v, (lon, lat)));
+                }
+            }
+            seen
+        }
+    }
+
     fn tilted_view() -> tuile_core::traversal::ViewState {
-        use tuile_core::geo::{enu_frame, geodetic_to_ecef, Geodetic};
-        let g = Geodetic {
-            lon: (-0.5212f64).to_radians(),
-            lat: 44.8947f64.to_radians(),
-            height: 0.0,
-        };
-        let enu = enu_frame(g);
-        let (east, north, up) = (enu.col(0), enu.col(1), enu.col(2));
-        let (heading, pitch) = (20f64.to_radians(), 50f64.to_radians());
-        let horizontal = north * heading.cos() + east * heading.sin();
-        let forward = horizontal * pitch.cos() - up * pitch.sin();
-        let cam_up = horizontal * pitch.sin() + up * pitch.cos();
-        tuile_core::traversal::ViewState::perspective(
-            geodetic_to_ecef(g) + up * 801.0,
-            forward,
-            cam_up,
-            glam::dvec2(1600.0, 900.0),
-            45f64.to_radians(),
-        )
+        TILTED.view()
     }
 
     /// Whether terrain tile `id` can touch `view`'s culling frustum: a
@@ -804,18 +903,19 @@ mod tests {
         TileCoord::new(level, x, y)
     }
 
-    /// One pass of the interactive traversal from the test view over
-    /// `resident`: what it selects, and what it asks for.
+    /// One pass of the interactive traversal from `shot` over `resident`:
+    /// what it selects, and what it asks for.
     fn pass(
-        tree: &TerrainTree,
+        tree: &dyn TileTree,
         resident: &tuile_core::traversal::ResidentSet,
+        shot: Shot,
     ) -> tuile_core::traversal::TraversalOutput {
         use tuile_core::traversal::{traverse, Config, TraversalOutput};
         let mut out = TraversalOutput::default();
         traverse(
             tree,
             resident,
-            &[tilted_view()],
+            &[shot.view()],
             &Config::interactive_globe(),
             Default::default(),
             &Default::default(),
@@ -841,51 +941,32 @@ mod tests {
     }
 
     /// The ground the test view sees, a grid of its pixels cast down to 50 m
-    /// (the Landes' height), each found in exactly one selected tile: no
-    /// black ground in the field, and no ground drawn twice.
+    /// (the Landes' height): (longitude, latitude), radians.
+    fn ground_seen() -> Vec<(f64, f64)> {
+        TILTED.ground(16).into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// Whether terrain tile `id` holds the ground point `(lon, lat)`.
+    fn holds(tree: &TerrainTree, id: TileId, (lon, lat): (f64, f64)) -> bool {
+        let (l, x, y) = id.terrain_coord();
+        let r = tree.scheme().tile_rect(TileCoord::new(l, x, y));
+        r.west <= lon && lon < r.east && r.south <= lat && lat < r.north
+    }
+
+    /// The ground the test view sees ([`ground_seen`]), each point found in
+    /// exactly one selected tile: no black ground in the field, and no
+    /// ground drawn twice.
     fn assert_the_field_is_covered(tree: &TerrainTree, selected: &[TileId]) {
-        use tuile_core::geo::{ecef_to_geodetic, Geodetic};
-        let view = tilted_view();
-        let (eye, fwd) = (view.position(), view.direction());
-        let right = fwd.cross(eye.normalize()).normalize();
-        let up = right.cross(fwd);
-        let tan_y = (45f64.to_radians() / 2.0).tan();
-        let tan_x = tan_y * 1600.0 / 900.0;
-        let rects: Vec<_> = selected
-            .iter()
-            .map(|&id| {
-                let (l, x, y) = id.terrain_coord();
-                tree.scheme().tile_rect(TileCoord::new(l, x, y))
-            })
-            .collect();
-        let mut seen = 0;
-        for i in 0..=16 {
-            for j in 0..=16 {
-                let (u, v) = (f64::from(i) / 8.0 - 1.0, f64::from(j) / 8.0 - 1.0);
-                let ray = (fwd + right * (u * tan_x) + up * (v * tan_y)).normalize();
-                let height = |t: f64| ecef_to_geodetic(eye + ray * t).height;
-                if height(50_000.0) > 50.0 {
-                    continue; // sky
-                }
-                let (mut a, mut b) = (0.0, 50_000.0);
-                for _ in 0..80 {
-                    let m = 0.5 * (a + b);
-                    if height(m) > 50.0 {
-                        a = m;
-                    } else {
-                        b = m;
-                    }
-                }
-                let Geodetic { lon, lat, .. } = ecef_to_geodetic(eye + ray * b);
-                let n = rects
-                    .iter()
-                    .filter(|r| r.west <= lon && lon < r.east && r.south <= lat && lat < r.north)
-                    .count();
-                assert_eq!(n, 1, "pixel ({u:.2}, {v:.2}): ground in {n} selected tiles");
-                seen += 1;
-            }
+        let seen = ground_seen();
+        for &p in &seen {
+            let n = selected.iter().filter(|&&t| holds(tree, t, p)).count();
+            assert_eq!(n, 1, "ground {p:?}: in {n} selected tiles");
         }
-        assert!(seen > 200, "the test view sees the ground ({seen} rays)");
+        assert!(
+            seen.len() > 200,
+            "the test view sees the ground ({} rays)",
+            seen.len()
+        );
     }
 
     /// What the ground under the test view really spans at `level`, as a
@@ -900,16 +981,80 @@ mod tests {
         }
     }
 
+    /// Every tile loaded so far, by tile.
+    type Loaded = std::collections::BTreeSet<TileId>;
+
     /// What a session from the test view settles on, from nothing loaded:
     /// round after round, every tile asked for lands (decoded, its range
-    /// recorded, resident), `preloads` whether the speculative asks too,
-    /// until a pass selects only resident tiles and asks for nothing but
-    /// preloads. The tree, the settled selection, and every tile loaded on
-    /// the way.
-    fn settle(
+    /// recorded, resident), `preloads` whether the speculative asks too —
+    /// and every tile the pass refined past on a guess
+    /// (`TraversalOutput::unsettled`), as a batch waits for them — until a
+    /// pass selects only resident tiles and asks for nothing but preloads.
+    /// The tree, the settled selection, and every tile loaded on the way.
+    fn settle(heights: bool, preloads: bool) -> (TerrainTree, Vec<TileId>, Loaded) {
+        let (tree, selected, loaded, _) =
+            descend(heights, preloads, TILTED, false, &mut |_, _, _, _| {});
+        (tree, selected, loaded)
+    }
+
+    /// What a pass is shown at each round: its round, the tree, its output,
+    /// and what had landed before it.
+    type Each<'a> =
+        dyn FnMut(u32, &TerrainTree, &tuile_core::traversal::TraversalOutput, &Loaded) + 'a;
+
+    /// The traversal as it was before a guess could decide: a tile whose
+    /// children's volumes wait on its own heights has no children until
+    /// they land, so the descent comes down one level a round. The measure
+    /// the new descent is compared against, never a mode.
+    struct Gated<'a>(&'a TerrainTree);
+
+    impl TileTree for Gated<'_> {
+        fn roots(&self) -> Vec<TileId> {
+            self.0.roots()
+        }
+        fn children(&self, id: TileId) -> Vec<TileId> {
+            if self.0.bounds_children(id) {
+                self.0.children(id)
+            } else {
+                Vec::new()
+            }
+        }
+        fn properties(&self, id: TileId) -> TileProperties {
+            self.0.properties(id)
+        }
+        fn parent(&self, id: TileId) -> Option<TileId> {
+            self.0.parent(id)
+        }
+        fn level(&self, id: TileId) -> u32 {
+            self.0.level(id)
+        }
+        fn occluder(&self) -> Option<tuile_core::math::Occluder> {
+            self.0.occluder()
+        }
+        fn revision(&self) -> Option<u64> {
+            self.0.revision()
+        }
+        fn prior_properties(&self, id: TileId) -> TileProperties {
+            self.0.prior_properties(id)
+        }
+        fn bounds_children(&self, id: TileId) -> bool {
+            self.0.bounds_children(id)
+        }
+        fn volume_guess(&self, id: TileId) -> Option<f64> {
+            self.0.volume_guess(id)
+        }
+    }
+
+    /// [`settle`] from `shot`, the old traversal when `gated` ([`Gated`]),
+    /// showing `each` every pass, and returning, besides, the round it
+    /// settled at: how many rounds of loads it took.
+    fn descend(
         heights: bool,
         preloads: bool,
-    ) -> (TerrainTree, Vec<TileId>, std::collections::BTreeSet<TileId>) {
+        shot: Shot,
+        gated: bool,
+        each: &mut Each<'_>,
+    ) -> (TerrainTree, Vec<TileId>, Loaded, u32) {
         use tuile_core::traversal::{PriorityGroup, ResidentSet};
         let h = Arc::new(TerrainHeights::new(GeographicTilingScheme::default()));
         let tree = if heights {
@@ -918,14 +1063,20 @@ mod tests {
             TerrainTree::new(cwt_layer())
         };
         let mut resident = ResidentSet::default();
-        let mut loaded = std::collections::BTreeSet::new();
+        let mut loaded = Loaded::new();
         for round in 0..64 {
-            let out = pass(&tree, &resident);
-            let asked: Vec<TileId> = out
+            let out = if gated {
+                pass(&Gated(&tree), &resident, shot)
+            } else {
+                pass(&tree, &resident, shot)
+            };
+            each(round, &tree, &out, &loaded);
+            let asked: Loaded = out
                 .requests
                 .iter()
                 .filter(|r| preloads || r.group != PriorityGroup::Preload)
                 .map(|r| r.tile)
+                .chain(out.unsettled.iter().copied())
                 .filter(|t| !loaded.contains(t))
                 .collect();
             if asked.is_empty()
@@ -936,7 +1087,7 @@ mod tests {
             {
                 let selected = out.selected.iter().map(|s| s.0).collect();
                 eprintln!("settled after {round} rounds of loads");
-                return (tree, selected, loaded);
+                return (tree, selected, loaded, round);
             }
             for t in asked {
                 let (l, x, y) = t.terrain_coord();
@@ -947,6 +1098,246 @@ mod tests {
             }
         }
         panic!("the session did not settle in 64 rounds");
+    }
+
+    /// The deepest level among `tiles`.
+    fn deepest(tiles: impl IntoIterator<Item = TileId>) -> u32 {
+        tiles
+            .into_iter()
+            .map(|t| t.terrain_coord().0)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Over ground nothing has been loaded for, the descent is not a round
+    /// a level.
+    ///
+    /// The traversal used to refine past a tile only once its own mesh had
+    /// landed (its children's volumes are made of its heights), so ground
+    /// never seen came down one level per round of loads: 18 rounds to
+    /// settle this view, the first asking for nothing finer than a root.
+    /// A tile whose volume is a guess now refines wherever its least error
+    /// is too coarse (`TileTree::volume_guess`): the first pass, with
+    /// nothing loaded, asks for tiles ten levels and more down, and the
+    /// session settles in fewer rounds than half the levels it comes down.
+    ///
+    /// In rounds of loads, each landing everything asked at once: not in
+    /// seconds, and not with a budget ordering what lands first.
+    #[test]
+    fn never_seen_ground_is_asked_at_its_level_at_once() {
+        use tuile_core::traversal::PriorityGroup;
+        let mut first = 0;
+        let (_, selected, _, rounds) =
+            descend(true, false, TILTED, false, &mut |round, _, out, _| {
+                if round == 0 {
+                    first = deepest(
+                        out.requests
+                            .iter()
+                            .filter(|r| r.group != PriorityGroup::Preload)
+                            .map(|r| r.tile),
+                    );
+                }
+            });
+        let settled = deepest(selected.iter().copied());
+        eprintln!("first pass asks level {first}; settled at level {settled} in {rounds} rounds");
+        assert!(first >= 10, "the first pass asks level {first}");
+        assert!(
+            2 * rounds <= settled,
+            "{rounds} rounds to come down {settled} levels"
+        );
+    }
+
+    /// While the ground comes down, nothing the view sees is bare: from the
+    /// second pass on (the first has nothing loaded at all), every point of
+    /// the field lies in one tile the pass chose, and that tile or one of
+    /// its ancestors has landed to stand in for it.
+    ///
+    /// Covers the traversal's side: the stand-in is the nearest landed
+    /// ancestor, which is what the graphics budget draws in a session. Does
+    /// not cover the budget's drawing itself, nor its stencil.
+    #[test]
+    fn coverage_never_drops_while_the_ground_comes_down() {
+        let seen = ground_seen();
+        descend(
+            true,
+            false,
+            TILTED,
+            false,
+            &mut |round, tree, out, loaded| {
+                if round == 0 {
+                    return;
+                }
+                for &p in &seen {
+                    let chosen: Vec<TileId> = out
+                        .chosen
+                        .iter()
+                        .copied()
+                        .filter(|&t| holds(tree, t, p))
+                        .collect();
+                    assert_eq!(
+                        chosen.len(),
+                        1,
+                        "round {round}, ground {p:?}: chosen {chosen:?}"
+                    );
+                    let mut at = Some(chosen[0]);
+                    let mut stood = false;
+                    while let Some(t) = at {
+                        if loaded.contains(&t) {
+                            stood = true;
+                            break;
+                        }
+                        at = tree.parent(t);
+                    }
+                    assert!(
+                        stood,
+                        "round {round}, ground {p:?}: nothing landed under {chosen:?}"
+                    );
+                }
+            },
+        );
+    }
+
+    /// For each ground point of `shot` (81 of them), from nothing loaded,
+    /// the old traversal when `gated`: the level the settled selection
+    /// draws it at, and the round of loads after which a pass first draws
+    /// it at that level (itself, or the nearest landed ancestor standing in
+    /// for the tile chosen there); and the settled selection.
+    fn rounds_to_level(shot: Shot, gated: bool) -> (Vec<(f64, u32, u32)>, Vec<TileId>) {
+        let ground = shot.ground(8);
+        let mut drawn: Vec<Vec<u32>> = vec![Vec::new(); ground.len()];
+        let (tree, selected, _, rounds) =
+            descend(true, false, shot, gated, &mut |_, tree, out, loaded| {
+                for (k, &(_, p)) in ground.iter().enumerate() {
+                    let mut at = out.chosen.iter().copied().find(|&t| holds(tree, t, p));
+                    let mut level = 0;
+                    while let Some(t) = at {
+                        if loaded.contains(&t) {
+                            level = t.terrain_coord().0;
+                            break;
+                        }
+                        at = tree.parent(t);
+                    }
+                    drawn[k].push(level);
+                }
+            });
+        let points = ground
+            .iter()
+            .zip(&drawn)
+            .map(|(&(v, p), levels)| {
+                let need = selected
+                    .iter()
+                    .copied()
+                    .find(|&t| holds(&tree, t, p))
+                    .map_or(0, |t| t.terrain_coord().0);
+                let first = levels
+                    .iter()
+                    .position(|&l| l >= need)
+                    .map_or(rounds, |r| r as u32);
+                (v, need, first)
+            })
+            .collect();
+        (points, selected)
+    }
+
+    /// The screen's thirds, bottom first, as the measure splits them.
+    const THIRDS: [(&str, f64, f64); 3] = [
+        ("bottom", -1.0, -1.0 / 3.0),
+        ("middle", -1.0 / 3.0, 1.0 / 3.0),
+        ("top", 1.0 / 3.0, 1.0),
+    ];
+
+    /// Of the points in one third: the mean level needed, the mean and the
+    /// most rounds to reach it.
+    fn third_of(points: &[(f64, u32, u32)], (_, low, high): (&str, f64, f64)) -> (f64, f64, u32) {
+        let inside: Vec<_> = points
+            .iter()
+            .filter(|p| low <= p.0 && (p.0 < high || high >= 1.0))
+            .collect();
+        let n = inside.len().max(1) as f64;
+        (
+            inside.iter().map(|p| f64::from(p.1)).sum::<f64>() / n,
+            inside.iter().map(|p| f64::from(p.2)).sum::<f64>() / n,
+            inside.iter().map(|p| p.2).max().unwrap_or(0),
+        )
+    }
+
+    /// The bottom of the screen no longer arrives late.
+    ///
+    /// A view 17° below the horizon with a 35° field, 801 m up: the bottom
+    /// of the screen is ground a kilometre or two away, the top is ground
+    /// near the horizon, and the bottom needs levels the top does not. When
+    /// a tile was refined past only once its own heights had landed, every
+    /// level was one more round of loads, so the bottom third came down
+    /// rounds after the top. Now a guess refines wherever it already
+    /// decides, and the rounds a row takes do not grow with the levels it
+    /// comes down.
+    ///
+    /// Measured in rounds of loads, each landing everything asked at once,
+    /// the old traversal ([`Gated`]) beside the new on the same tree. The
+    /// table is printed (`--nocapture`). What it does not measure: the
+    /// budget's queue, which in a session decides how long a round takes
+    /// and in which order a round's loads land — that is the simulator's.
+    #[test]
+    fn the_bottom_of_the_screen_comes_down_with_the_top() {
+        let (before, kept_before) = rounds_to_level(LOW, true);
+        let (after, kept_after) = rounds_to_level(LOW, false);
+        assert_eq!(
+            kept_before, kept_after,
+            "the settled selection is the one the old traversal settled on"
+        );
+        eprintln!("| third | levels needed (mean) | rounds before (mean / most) | rounds after (mean / most) |");
+        eprintln!("|---|---|---|---|");
+        let mut most = [[0u32; 3]; 2];
+        for (k, third) in THIRDS.iter().enumerate() {
+            let (need, mean_b, most_b) = third_of(&before, *third);
+            let (_, mean_a, most_a) = third_of(&after, *third);
+            most[0][k] = most_b;
+            most[1][k] = most_a;
+            eprintln!(
+                "| {} | {need:.1} | {mean_b:.1} / {most_b} | {mean_a:.1} / {most_a} |",
+                third.0
+            );
+        }
+        let ([b_bottom, _, b_top], [a_bottom, _, a_top]) = (most[0], most[1]);
+        assert!(
+            b_bottom > b_top,
+            "the measure sees the bottom arrive late before: {most:?}"
+        );
+        let worst = |m: [u32; 3]| m.into_iter().max().unwrap_or(0);
+        assert!(
+            2 * worst(most[1]) <= worst(most[0]),
+            "after, the slowest row takes at most half the rounds it took: {most:?}"
+        );
+        assert!(
+            i64::from(a_bottom) - i64::from(a_top) < i64::from(b_bottom) - i64::from(b_top),
+            "the bottom no longer lags the top as it did: {most:?}"
+        );
+    }
+
+    /// The poses ahead are not held at what has landed either: with only the
+    /// roots' heights known, the walk of what the camera can reach lists
+    /// ground many levels below them.
+    #[test]
+    fn what_the_camera_can_reach_runs_past_what_has_landed() {
+        let heights = Arc::new(TerrainHeights::new(GeographicTilingScheme::default()));
+        let tree = TerrainTree::new(cwt_layer()).with_heights(Arc::clone(&heights));
+        for root in tree.roots() {
+            let (l, x, y) = root.terrain_coord();
+            let (lo, hi) = landes_range(l);
+            heights.record_range(TileCoord::new(l, x, y), lo, hi);
+        }
+        let (tiles, cut) = tuile_core::pose::within_reach(
+            &tree,
+            &tilted_view(),
+            2.0,
+            0.0,
+            None,
+            tuile_core::traversal::DEFAULT_MAX_VISITS,
+            &|_| Some(ABSOLUTE_MAX_LEVEL),
+        );
+        assert!(!cut);
+        let reached = deepest(tiles);
+        assert!(reached >= 8, "reached level {reached} only");
     }
 
     /// The traversal selects only what touches the field of view.
@@ -1009,24 +1400,39 @@ mod tests {
     }
 
     /// A tile's volume spans its parent's decoded range, widened, never past
-    /// the global range; the global range before its parent is decoded, and
-    /// for a root. A tile refines once its own range is decoded, and the
-    /// revision moves when a range lands.
+    /// the global range, and that is final; before its parent is decoded, a
+    /// guess made of its nearest decoded ancestor's, which holds the final
+    /// one and says how thick it is; the global range, a guess, before
+    /// anything above it is decoded, and final for a root. Its children's
+    /// volumes are final once its own range is decoded, and the revision
+    /// moves when a range lands.
     #[test]
     fn a_tiles_volume_spans_its_parents_decoded_range() {
         let heights = Arc::new(TerrainHeights::new(GeographicTilingScheme::default()));
         let tree = TerrainTree::new(cwt_layer()).with_heights(Arc::clone(&heights));
+        let error = |level| level_geometric_error(level, WGS84_A, 2);
         let c = under_the_eye(16);
         let parent = under_the_eye(15);
         assert_eq!(parent, TileCoord::new(15, c.x / 2, c.y / 2));
         assert_eq!(tree.height_range(c), (-1000.0, 9000.0));
-        assert!(!tree.can_refine(TerrainTree::id(parent)));
+        assert_eq!(tree.volume_guess(TerrainTree::id(c)), Some(10_000.0));
+        assert!(!tree.bounds_children(TerrainTree::id(parent)));
+        // An ancestor three levels up lands: the guess is made of it.
+        heights.record_range(under_the_eye(12), 0.0, 150.0);
+        let wide = error(12) + 3.0 * error(15) + RELIEF_FLOOR_M;
+        let guess = tree.height_range(c);
+        assert_eq!(guess, (0.0 - wide, 150.0 + wide));
+        let thickness = tree.volume_guess(TerrainTree::id(c)).expect("a guess");
+        assert!((thickness - (guess.1 - guess.0)).abs() < 1e-9);
         let r0 = tree.revision();
         heights.record_range(parent, 10.0, 90.0);
         assert_ne!(tree.revision(), r0);
-        assert!(tree.can_refine(TerrainTree::id(parent)));
-        let slack = 2.0 * level_geometric_error(15, WGS84_A, 2) + RELIEF_FLOOR_M;
+        assert!(tree.bounds_children(TerrainTree::id(parent)));
+        assert_eq!(tree.volume_guess(TerrainTree::id(c)), None);
+        let slack = 2.0 * error(15) + RELIEF_FLOOR_M;
         assert_eq!(tree.height_range(c), (10.0 - slack, 90.0 + slack));
+        // The guess held the range kept.
+        assert!(guess.0 <= 10.0 - slack && 90.0 + slack <= guess.1);
         // Its own range, decoded, does not move its volume.
         heights.record_range(c, 20.0, 40.0);
         assert_eq!(tree.height_range(c), (10.0 - slack, 90.0 + slack));
@@ -1036,9 +1442,10 @@ mod tests {
             tree.height_range(TileCoord::new(0, 0, 0)),
             (-1000.0, 9000.0)
         );
-        // Without heights, every tile refines and spans the global range.
+        // Without heights, every volume is the global range, for good.
         let plain = TerrainTree::new(cwt_layer());
-        assert!(plain.can_refine(TerrainTree::id(parent)));
+        assert!(plain.bounds_children(TerrainTree::id(parent)));
+        assert_eq!(plain.volume_guess(TerrainTree::id(c)), None);
         assert_eq!(plain.height_range(c), (-1000.0, 9000.0));
     }
 }
