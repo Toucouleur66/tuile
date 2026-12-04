@@ -357,6 +357,8 @@ struct Scratch {
     reached: Vec<(TileId, bool)>,
     /// A whole need's reach, by tile.
     reach: Vec<TileId>,
+    /// Whether the last change moved the view ([`NeedState::view_moved`]).
+    viewed: bool,
 }
 
 impl NeedState {
@@ -406,6 +408,18 @@ impl NeedState {
     /// those it no longer lists.
     pub fn named(&self) -> &[Named] {
         &self.scratch.named
+    }
+
+    /// Whether the last change moved the view: a tile wanted on screen
+    /// before and after it is seen from elsewhere — its distance, its
+    /// place off the view's axis or its imagery's texel footprint changed.
+    /// A camera at rest whose tiles arrive changes the need too, as the
+    /// traversal refines over them: tiles enter, leave and change list,
+    /// and none of those that stay is seen otherwise. The relaxation's
+    /// scale moves every tile's screen-space error without the camera, so
+    /// that float is not read.
+    pub fn view_moved(&self) -> bool {
+        self.scratch.viewed
     }
 
     /// Applies what changed; `positions` gets the tree position of every
@@ -517,6 +531,17 @@ impl NeedState {
         let mut gone = std::mem::take(&mut self.scratch.gone);
         gone.clear();
         let mut left = std::mem::take(&mut self.scratch.left);
+        let mut viewed = false;
+        // What a tile on screen is seen by (`view_moved`).
+        let seen = |rec: &TileNeed| {
+            (rec.membership == Membership::Drawn).then(|| {
+                (
+                    rec.q.distance,
+                    rec.q.centrality,
+                    rec.need.imagery.as_ref().map(|i| i.footprint),
+                )
+            })
+        };
         // The whole need's cursors over the kept need and the positions.
         let (mut cur, mut pos) = (Cursor::default(), Cursor::default());
         for (t, op) in ops {
@@ -556,6 +581,7 @@ impl NeedState {
                 let old = self.tiles.at(at);
                 let (m, level, class) = (old.membership, old.need.level, old.need.class);
                 let had = old.need.imagery.is_some();
+                let seen_before = seen(old);
                 old_layers.clear();
                 old_layers.extend(
                     old.need
@@ -567,6 +593,9 @@ impl NeedState {
                 let counts = Self::uncount(rec);
                 let info = r.finish(rec);
                 let new = &*rec;
+                if let (Some(_), Some(b), Some(n)) = (&info, seen_before, seen(new)) {
+                    viewed |= b != n;
+                }
                 shaped = info.is_none()
                     || new.membership != m
                     || new.need.level != level
@@ -647,6 +676,7 @@ impl NeedState {
             self.tiles.remove(g);
         }
         self.scratch.named = named;
+        self.scratch.viewed = viewed;
         self.scratch.layers = old_layers;
         self.scratch.gone = gone;
         self.scratch.left = left;

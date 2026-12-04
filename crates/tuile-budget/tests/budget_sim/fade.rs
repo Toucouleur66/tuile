@@ -9,7 +9,7 @@
 //! is left of it once the camera is at rest: nothing by the clock, the
 //! blends the scene holds by the camera.
 
-use tuile_budget::{BudgetStats, Class, FadeDriver, Micros};
+use tuile_budget::{BudgetStats, Class, FadeDriver, FadeStart, Micros};
 
 use super::scenarios::zoom;
 use super::server::{Profile, Sim};
@@ -85,7 +85,9 @@ fn tally(profile: Profile, seed: u64) -> Vec<(&'static str, Tally)> {
 /// The zoom's tally, printed for the record, and held to the law: every
 /// mesh whose ground went to its parent or its children while the budget
 /// was not pressed hands its picture over to fade out (`fades_inherited`),
-/// and the zoom does start fades in both directions. Under either driver.
+/// and the zoom does start fades in both directions. Under either driver,
+/// where a fade is asked of every change (`FadeStart::EVERY_CHANGE`): by
+/// default a moving camera starts none (`fade_start`).
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -100,6 +102,8 @@ fn a_zoom_fades_the_imagery_both_ways() {
     ] {
         let name = profile.name;
         let lag = profile.dt.0 * profile.lag as u64;
+        // A fade asked of every change: the zoom is the camera's own.
+        let profile = profile.fading_from(FadeStart::EVERY_CHANGE);
         let phases = tally(profile.fading_by(driver), seed);
         eprintln!("profile {name}, fades driven by {driver:?}: consumer lag {lag} us");
         eprintln!(

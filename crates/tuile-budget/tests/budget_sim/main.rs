@@ -21,6 +21,7 @@ mod compress;
 mod depth;
 mod detmath;
 mod fade;
+mod fade_start;
 mod gpu;
 mod motion;
 mod net;

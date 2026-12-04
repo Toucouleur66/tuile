@@ -55,8 +55,8 @@ pub mod waits;
 
 pub use blocked::{Blocked, BLOCKED, BLOCKED_LABELS, REASONS as BLOCKED_REASONS};
 pub use config::{
-    BudgetConfig, FadeDriver, FailurePolicy, OriginBackoff, Pool, PressureFractions, Relaxation,
-    SeaPreload, SeaShare, SeaYield,
+    BudgetConfig, FadeDriver, FadeDuring, FadeStart, FailurePolicy, OriginBackoff, Pool,
+    PressureFractions, Relaxation, SeaPreload, SeaShare, SeaYield,
 };
 pub use deadline::{swap_unit, EncodeBucket, FrameDeadline};
 pub use decisions::{
@@ -477,6 +477,10 @@ pub struct Budget {
     /// The imagery crossfade's stacks: the drapes drawn meshes still wear
     /// under the ones they wear now, while those fade in (`fade`).
     fades: fade::Fades,
+    /// The time of the last step whose need moved the view
+    /// (`NeedState::view_moved`): since when the camera is at rest, for the
+    /// crossfade's start rule ([`FadeStart::rest`]).
+    view_moved: Micros,
 }
 
 impl Budget {
@@ -516,6 +520,7 @@ impl Budget {
             scratch: Default::default(),
             compress: Default::default(),
             fades: Default::default(),
+            view_moved: Micros::ZERO,
             recent: Default::default(),
             recent_horizon: Micros::ZERO,
             epochs: PerClass::splat(0),

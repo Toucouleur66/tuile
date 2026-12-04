@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tuile_budget::{
-    Budget, BudgetConfig, BudgetStats, Bytes, Class, Decisions, FadeDriver, FrameDeadline,
-    FrameInput, Generation, LayerId, Micros, NeedDelta, NeedSet, Policy, Pressure, ResourceId,
-    Role, Source, Thermal, TileId,
+    Budget, BudgetConfig, BudgetStats, Bytes, Class, Decisions, FadeDriver, FadeStart,
+    FrameDeadline, FrameInput, Generation, LayerId, Micros, NeedDelta, NeedSet, Policy, Pressure,
+    ResourceId, Role, Source, Thermal, TileId,
 };
 
 use super::gpu::SimGpu;
@@ -247,6 +247,13 @@ impl Profile {
     /// (`BudgetConfig::imagery_fade_driver`: the clock by default).
     pub fn fading_by(mut self, driver: FadeDriver) -> Self {
         self.budget.imagery_fade_driver = driver;
+        self
+    }
+
+    /// `self`, its imagery crossfade started as `start` says
+    /// (`BudgetConfig::imagery_fade_start`: a landing at rest by default).
+    pub fn fading_from(mut self, start: FadeStart) -> Self {
+        self.budget.imagery_fade_start = start;
         self
     }
 

@@ -226,7 +226,10 @@ pub enum FadeDriver {
     /// both pictures stay resident for as long as it is under 1 — a camera
     /// that stops inside a band holds the blend; only a picture that was
     /// waiting for its load ramps in, up to the scene's weight (laws
-    /// S1–S5).
+    /// S1–S5). The blends it holds are fades of the camera's own changes:
+    /// a host that wants them asks a fade of every change with it
+    /// ([`FadeStart::EVERY_CHANGE`]); under the default start rule it is
+    /// left with the landings at rest.
     Scene,
 }
 
@@ -236,6 +239,117 @@ impl FadeDriver {
     /// from one tile to the next at rest: the measurement is in the
     /// crossfade's note.
     pub const DEFAULT: Self = FadeDriver::Time;
+}
+
+/// What a picture that arrives on a stack already fading does
+/// ([`FadeStart::during`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FadeDuring {
+    /// It goes on top of the stack as it is, a fade of its own over the
+    /// one running (law 5): up to two drapes fading in over a bottom, and a
+    /// zoom's swap hands a mesh's whole stack over (law 11).
+    Stack,
+    /// It takes the place of the picture the running fade was bringing in:
+    /// the same ramp, from the same picture, to the newest one. One fade,
+    /// which ends when it would have (law 14).
+    #[default]
+    Retarget,
+    /// The running fade ends there: the newest picture is worn whole, at
+    /// once.
+    Cut,
+}
+
+/// When the imagery crossfade starts a fade at all, and how many a mesh
+/// may be in (`docs/explorations/imagery-crossfade.md`, laws 13 and 14).
+/// A change of picture the rule does not admit is made at once, as it was
+/// before the crossfade: the picture the step chose, whole. The rule never
+/// changes what is worn, only whether the picture before stays beside it.
+///
+/// It is the budget's alone: the draw set carries the fades it started,
+/// and a consumer draws what it is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FadeStart {
+    /// How long the camera must have been at rest for a fade to start:
+    /// the budget's time since the last step whose need showed a tile on
+    /// screen from elsewhere (its distance, its place off the view's axis
+    /// or its texel footprint changed). A camera at rest whose tiles
+    /// arrive is at rest: tiles enter and leave its need, none is seen
+    /// otherwise. Longer than the time between two poses of a moving
+    /// camera as the host sends them, since the budget also steps between
+    /// them, on arrivals. `Some(Micros::ZERO)` asks only that this step's
+    /// need did not move the view. `None`: whatever the camera does.
+    pub rest: Option<Micros>,
+    /// Only a picture that was waiting for its load and lands starts a
+    /// fade: the camera did not move at this step, so the change is not
+    /// its doing, or it is the landing of law S3 (the new drape came onto
+    /// the GPU this step, or the level asked did not move and only what is
+    /// worn did). A change a moving camera made among resident pictures —
+    /// the level asked moved, a zoom swapped resident meshes — is made at
+    /// once.
+    pub landings_only: bool,
+    /// The least levels the new picture is finer than the one it replaces,
+    /// for a fade to start: 1 fades only towards a sharper picture, 2 only
+    /// over a stand-in two levels short. 0: any change, a coarser picture
+    /// too. Read between two drapes of one layer; a layer and its
+    /// substitute are two pictures whatever their levels, and always pass.
+    pub finer_by: u32,
+    /// What a picture arriving on a stack already fading does.
+    pub during: FadeDuring,
+    /// How long after a mesh's fade for a layer ended — its last drape
+    /// let go — the next change of that mesh and layer is made at once
+    /// rather than faded. Zero: a fade may follow another.
+    pub quiet: Micros,
+}
+
+impl FadeStart {
+    /// A fade only for a sharper picture that lands late on a camera at
+    /// rest for 100 ms, one per mesh at a time, and none for a second after
+    /// it. Under a hand that tilts or turns, every tile's level follows the
+    /// camera: a fade on each change kept the ground between two pictures
+    /// for as long as the hand moved (measured, the crossfade's note).
+    pub const DEFAULT: Self = FadeStart {
+        rest: Some(Micros::from_millis(100)),
+        landings_only: true,
+        finer_by: 1,
+        during: FadeDuring::Retarget,
+        quiet: Micros::from_secs(1),
+    };
+
+    /// Every change of picture fades, and fades pile (laws 1, 5 and 11 as
+    /// they were written): what [`FadeDriver::Scene`]'s blends need, since
+    /// the camera's own changes are the ones it weighs.
+    pub const EVERY_CHANGE: Self = FadeStart {
+        rest: None,
+        landings_only: false,
+        finer_by: 0,
+        during: FadeDuring::Stack,
+        quiet: Micros::ZERO,
+    };
+
+    /// Whether the numbers can run: times that end, and a gap in levels a
+    /// tile pyramid can have.
+    pub fn is_valid(&self) -> bool {
+        self.rest.is_none_or(|r| r < Micros::NEVER)
+            && self.quiet < Micros::NEVER
+            && self.finer_by < u32::BITS
+    }
+
+    /// Whether a picture of level `new` replacing one of level `old` starts
+    /// a fade, as far as the change itself tells: `rested` is how long the
+    /// camera has been at rest (none on a step that moved it), `landed`
+    /// whether the new picture was waiting for its load, `same_layer`
+    /// whether both are drapes of one layer.
+    pub fn admits(
+        &self,
+        rested: Option<Micros>,
+        landed: bool,
+        same_layer: bool,
+        (old, new): (u32, u32),
+    ) -> bool {
+        self.rest.is_none_or(|r| rested.is_some_and(|s| s >= r))
+            && (!self.landings_only || landed || rested.is_some())
+            && (self.finer_by == 0 || !same_layer || new >= old.saturating_add(self.finer_by))
+    }
 }
 
 /// Every number the budget runs on.
@@ -355,6 +469,11 @@ pub struct BudgetConfig {
     /// consumer with the draw set
     /// ([`DrawSet::fade_driver`](crate::DrawSet::fade_driver)).
     pub imagery_fade_driver: FadeDriver,
+    /// Which changes of picture start a fade, and how many a mesh may be
+    /// in at a time: by default only a sharper picture landing late on a
+    /// camera at rest, one at a time ([`FadeStart::DEFAULT`]).
+    /// [`FadeStart::EVERY_CHANGE`] is the crossfade of before the rule.
+    pub imagery_fade_start: FadeStart,
 }
 
 impl BudgetConfig {
@@ -451,6 +570,7 @@ impl BudgetConfig {
             imagery_fade: IMAGERY_FADE,
             imagery_fade_lag: IMAGERY_FADE_LAG,
             imagery_fade_driver: FadeDriver::DEFAULT,
+            imagery_fade_start: FadeStart::DEFAULT,
         }
     }
 
@@ -497,6 +617,7 @@ impl BudgetConfig {
             imagery_fade: IMAGERY_FADE,
             imagery_fade_lag: IMAGERY_FADE_LAG,
             imagery_fade_driver: FadeDriver::DEFAULT,
+            imagery_fade_start: FadeStart::DEFAULT,
         }
     }
 
@@ -547,6 +668,9 @@ impl BudgetConfig {
         }
         if !self.sea_yield.is_valid() {
             return Err(ConfigError::SeaYield);
+        }
+        if !self.imagery_fade_start.is_valid() {
+            return Err(ConfigError::FadeStart);
         }
         if self.policy == Policy::Batch && self.failure != FailurePolicy::EndSession {
             return Err(ConfigError::BatchMustEndOnFailure);

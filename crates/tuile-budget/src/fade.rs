@@ -19,6 +19,11 @@
 //! keeps its drapes from eviction for as long as they are in a stack, and it
 //! writes them into the draw set as [`DrawSet::under`](crate::DrawSet::under).
 //!
+//! Which changes start a fade at all, and how many a mesh may be in, is the
+//! configuration's [`FadeStart`] (laws 13 and 14): a change it does not
+//! admit is made at once, and a picture arriving on a stack already fading
+//! takes the running fade's place rather than start another.
+//!
 //! It never changes the drape a mesh wears: the top of every stack is the
 //! drape the step chose. No clock of its own: the step's footprints and the
 //! step's time are what it reads (law S4).
@@ -27,7 +32,7 @@ use std::collections::BTreeMap;
 
 use smallvec::SmallVec;
 
-use crate::config::FadeDriver;
+use crate::config::{FadeDriver, FadeDuring, FadeStart};
 use crate::decisions::{DrapeChoice, DrawSet, Underlay};
 use crate::imagery::{scene_complete, GeoRect, UvTransform};
 use crate::types::{LayerId, Micros, ResourceId, TileId};
@@ -64,6 +69,11 @@ pub(crate) struct Clock {
     pub hold: Micros,
     /// What the weights follow.
     pub driver: FadeDriver,
+    /// Which changes start a fade (laws 13 and 14).
+    pub start: FadeStart,
+    /// How long the camera has been at rest: since the last step whose
+    /// need moved the view. None on a step that moved it.
+    pub rested: Option<Micros>,
 }
 
 impl Clock {
@@ -230,6 +240,10 @@ pub(crate) struct Fades {
     /// scene holds for as long as the camera stays — give way to it (law
     /// S2).
     firm: BTreeMap<ResourceId, ()>,
+    /// When the last fade of a mesh for a layer ended, kept for as long as
+    /// the start rule makes the next change at once ([`FadeStart::quiet`]).
+    /// Empty without a quiet time.
+    ended: BTreeMap<(ResourceId, LayerId), Micros>,
 }
 
 /// What one step did to the stacks, for its statistics.
@@ -252,6 +266,11 @@ pub(crate) struct FadeStep {
     pub inherited: u32,
     /// Fades started by a picture that landed late (law S3).
     pub landed: u32,
+    /// Changes the start rule asked no fade for (law 13): made at once.
+    pub spared: u32,
+    /// Pictures that arrived on a stack already fading and started no fade
+    /// of their own (law 14).
+    pub joined: u32,
 }
 
 /// What a step reads of the tiles: a tile's parent, its footprint, the
@@ -319,13 +338,23 @@ impl Fades {
         self.ramping
     }
 
+    /// Whether `key`'s last fade ended less than the rule's quiet time
+    /// before `at` (law 14): its next change is made at once.
+    fn quiet(&self, key: (ResourceId, LayerId), at: Clock) -> bool {
+        self.ended
+            .get(&key)
+            .is_some_and(|t| at.now < t.plus(at.start.quiet))
+    }
+
     /// The step: `worn(mesh)` is what each mesh now wears (none for a mesh
     /// not drawn), `drawable(r)` whether a drape (or its sea) is on the
     /// GPU and may be drawn, `places` where the tiles are. A changed mesh
     /// whose worn drape of a layer differs from the one it wore starts a
     /// fade, or puts the new drape on top of the stack it has; a mesh that
     /// took the ground of meshes that left the draw set wears their pictures
-    /// over its drape; neither when the step is `pressed`. Every stack then
+    /// over its drape; neither when the step is `pressed`, nor when the
+    /// start rule (`at.start`, laws 13 and 14) asks no fade for the change:
+    /// the new picture is then worn at once. Every stack then
     /// reads its mesh's footprint and drops what a drape over it covers
     /// whole at `at` (by the clock, the hold since that drape went on: law
     /// 4; by the camera, the scene's weight 1 and a landing's hold: laws
@@ -431,6 +460,14 @@ impl Fades {
                 since: Micros::ZERO,
                 landed: false,
             };
+            // Whether the rule asks a fade for this change (law 13), and
+            // whether the mesh is out of the quiet after its last (law 14).
+            let admitted = at.start.admits(
+                at.rested,
+                landed,
+                old.layer == c.layer,
+                (old.level, c.level),
+            ) && !self.quiet(key, at);
             let st = self.stacks.get_mut(&key);
             let fading = st.as_ref().is_some_and(|st| !st.under.is_empty());
             if !fading && (pressed || !drawable(old.resource)) {
@@ -441,6 +478,29 @@ impl Fades {
                     st.since = now;
                     st.landed = landed;
                 }
+                continue;
+            }
+            // A picture on a stack already fading (law 14): on top of it,
+            // a fade of its own, only where the rule piles fades and admits
+            // this one; otherwise it ends the fade there, or takes the
+            // place of the picture the fade was bringing in — the same
+            // ramp, from the same picture.
+            if let Some(st) = st {
+                let pile = at.start.during == FadeDuring::Stack && admitted;
+                if !pile {
+                    out.joined += 1;
+                    st.top = c.resource;
+                    st.level = c.level;
+                    if at.start.during == FadeDuring::Cut {
+                        st.under.clear();
+                        st.over.clear();
+                        st.since = now;
+                        st.landed = landed;
+                    }
+                    continue;
+                }
+            } else if !admitted {
+                out.spared += 1;
                 continue;
             }
             if !fading {
@@ -470,8 +530,8 @@ impl Fades {
         // A zoom: each taker wears the pictures of the meshes whose ground
         // it took, over its own drape (law 11).
         if !pressed && !pairs.is_empty() {
-            out.inherited = self.hand_over(
-                now,
+            (out.inherited, out.spared) = self.hand_over(
+                (at, out.spared),
                 &pairs,
                 &vanished,
                 &worn,
@@ -490,7 +550,17 @@ impl Fades {
             worn(*mesh).is_some_and(|mut d| d.any(|c| c.layer == *layer && c.resource == st.top))
         });
         // The expiry, the pressure and what has left the GPU.
-        self.stacks.retain(|(mesh, _), st| {
+        let quiet = at.start.quiet > Micros::ZERO;
+        let ended = &mut self.ended;
+        ended.retain(|_, t| quiet && now < t.plus(at.start.quiet));
+        self.stacks.retain(|(mesh, layer), st| {
+            if st.is_empty() {
+                // Cut short by a newer picture (law 14).
+                if quiet {
+                    ended.insert((*mesh, *layer), now);
+                }
+                return false;
+            }
             if pressed {
                 out.yielded += 1;
                 return false;
@@ -502,6 +572,9 @@ impl Fades {
             // A sea under a fade stays worn while it is drawable.
             for e in &mut st.under {
                 e.drape.sea &= e.drape.worn_sea().is_some_and(&drawable);
+            }
+            if st.is_empty() && quiet {
+                ended.insert((*mesh, *layer), now);
             }
             !st.is_empty()
         });
@@ -526,11 +599,16 @@ impl Fades {
     /// Puts over each taker's drape, for each layer it wears, the picture
     /// the mesh it replaced wore for that layer's family, mapped onto the
     /// taker: that mesh's top, then the drapes under it, top-most first,
-    /// then the pictures it was fading out itself. Returns the takers that
-    /// wear one.
+    /// then the pictures it was fading out itself. Where the start rule
+    /// asks no fade from the replaced mesh's picture to the taker's (law
+    /// 13), nothing is handed: the taker's picture shows at once. Where it
+    /// keeps a mesh to one fade (law 14), only the replaced mesh's top is
+    /// handed, and nothing to a taker already in a fade. Returns the takers
+    /// that wear one, and `spared` with the swaps the rule asked no fade
+    /// for.
     fn hand_over<'a, W, I>(
         &mut self,
-        now: Micros,
+        (at, mut spared): (Clock, u32),
         pairs: &[(ResourceId, ResourceId)],
         vanished: &[(ResourceId, DrapeChoice)],
         worn: &W,
@@ -539,11 +617,13 @@ impl Fades {
             &impl Fn(TileId) -> Option<GeoRect>,
             &impl Fn(ResourceId) -> bool,
         ),
-    ) -> u32
+    ) -> (u32, u32)
     where
         W: Fn(ResourceId) -> Option<I>,
         I: Iterator<Item = &'a DrapeChoice>,
     {
+        let now = at.now;
+        let once = at.start.during != FadeDuring::Stack;
         let mut takers = 0;
         let mut last = None;
         for &(n, o) in pairs {
@@ -569,6 +649,29 @@ impl Fades {
                 else {
                     continue;
                 };
+                // The swap is a change from the replaced mesh's picture
+                // to the taker's: the rule reads it as one (law 13).
+                let key = (n, c.layer);
+                let admitted = at.start.admits(
+                    at.rested,
+                    swap_landed,
+                    v.layer == c.layer,
+                    (v.level, c.level),
+                ) && !self.quiet(key, at);
+                // Its top, unless it is the taker's own picture already.
+                let own = v.resource == c.resource && same_uv(rel.then(v.uv), c.uv);
+                if !admitted {
+                    spared += u32::from(!own && drawable(v.resource));
+                    continue;
+                }
+                // One fade per mesh (law 14): a taker in a fade of before
+                // this step takes no other.
+                let busy = self.stacks.get(&key).is_some_and(|st| {
+                    !st.under.is_empty() || st.over.iter().any(|e| e.since != now)
+                });
+                if once && busy {
+                    continue;
+                }
                 let mut add: SmallVec<[Entry; 4]> = SmallVec::new();
                 let mut put = |resource: ResourceId,
                                level: u32,
@@ -598,12 +701,10 @@ impl Fades {
                         });
                     }
                 };
-                // Its top, unless it is the taker's own picture already.
-                let mapped = rel.then(v.uv);
-                if !(v.resource == c.resource && same_uv(mapped, c.uv)) {
+                if !own {
                     put(v.resource, v.level, v.uv, now, swap_landed);
                 }
-                if let Some(st) = self.stacks.get(&(o, v.layer)) {
+                if let Some(st) = self.stacks.get(&(o, v.layer)).filter(|_| !once) {
                     for i in (0..st.under.len()).rev() {
                         let e = &st.under[i].drape;
                         put(
@@ -648,7 +749,7 @@ impl Fades {
                 last = Some(n);
             }
         }
-        takers
+        (takers, spared)
     }
 
     /// Writes the stacks into `draw` ([`DrawSet::under`]: by mesh, then
@@ -781,6 +882,8 @@ mod tests {
             now: Micros(now),
             hold: HOLD,
             driver: FadeDriver::Time,
+            start: FadeStart::EVERY_CHANGE,
+            rested: None,
         }
     }
 
@@ -1182,6 +1285,8 @@ mod tests {
                 now: Micros(now),
                 hold: HOLD,
                 driver,
+                start: FadeStart::EVERY_CHANGE,
+                rested: None,
             },
             false,
             |m| (m == mesh()).then(|| worn.iter()),
@@ -1334,5 +1439,454 @@ mod tests {
         assert!(scene_complete(r(0.0), 4, 4, false));
         assert!(scene_complete(0.0, 4, 3, false));
         assert!(scene_complete(r(-3.0), 0, 2, false));
+    }
+
+    // The start rule (laws 13 and 14).
+
+    /// A rule's clock: the camera at rest for `rested`, none on a step
+    /// that moved it.
+    fn ruled(now: u64, start: FadeStart, rested: Option<u64>) -> Clock {
+        Clock {
+            start,
+            rested: rested.map(Micros),
+            ..at(now)
+        }
+    }
+
+    /// At rest for as long as the default rule asks.
+    const REST: Option<u64> = Some(100_000);
+
+    /// One step of a mesh that wore `was` (when it changed) and wears
+    /// `wears`, a picture that `landed` late or one the camera chose.
+    fn rule_step(f: &mut Fades, at: Clock, was: Option<u32>, wears: u32, landed: bool) -> FadeStep {
+        if let Some(w) = was {
+            f.note(mesh(), choice(w));
+        }
+        let worn = [choice(wears)];
+        f.step(
+            at,
+            false,
+            |m| (m == mesh()).then(|| worn.iter()),
+            |_| true,
+            Places {
+                landed: if landed { all_landed } else { none_landed },
+                ..places()
+            },
+        )
+    }
+
+    fn none_landed(_: ResourceId) -> bool {
+        false
+    }
+
+    /// [`swap_step`] under a rule's clock.
+    fn rule_swap(
+        f: &mut Fades,
+        at: Clock,
+        gone: &[(TileId, DrapeChoice)],
+        drawn: &[(TileId, DrapeChoice)],
+    ) -> FadeStep {
+        for (t, c) in gone {
+            f.vanish(ResourceId::Mesh(*t), *c);
+        }
+        for (t, _) in drawn {
+            f.enter(ResourceId::Mesh(*t));
+        }
+        let worn: Vec<(ResourceId, [DrapeChoice; 1])> = drawn
+            .iter()
+            .map(|(t, c)| (ResourceId::Mesh(*t), [*c]))
+            .collect();
+        f.step(
+            at,
+            false,
+            |m| worn.iter().find(|(w, _)| *w == m).map(|(_, c)| c.iter()),
+            |_| true,
+            quad(),
+        )
+    }
+
+    #[test]
+    fn the_default_rule_is_a_landing_at_rest_once() {
+        let d = FadeStart::DEFAULT;
+        assert!(d.is_valid() && FadeStart::EVERY_CHANGE.is_valid());
+        assert_eq!(d.rest, Some(Micros(100_000)));
+        assert!(d.landings_only);
+        assert_eq!((d.finer_by, d.during), (1, FadeDuring::Retarget));
+        assert_eq!(d.quiet, Micros(1_000_000));
+    }
+
+    #[test]
+    fn under_a_moving_camera_a_landing_starts_no_fade() {
+        let mut f = Fades::default();
+        // The camera moved this step: the picture is worn at once.
+        let done = rule_step(&mut f, ruled(0, FadeStart::DEFAULT, None), Some(3), 4, true);
+        assert_eq!((done.changed, done.started, done.spared), (1, 0, 1));
+        assert!(under(&f).is_empty() && !f.holds(dr(3)));
+        assert_eq!(f.fading(), 0);
+        // At rest, but for less than the rule asks.
+        let done = rule_step(
+            &mut f,
+            ruled(10, FadeStart::DEFAULT, Some(99_999)),
+            Some(4),
+            5,
+            true,
+        );
+        assert_eq!((done.started, done.spared), (0, 1));
+        assert!(under(&f).is_empty());
+    }
+
+    #[test]
+    fn at_rest_a_sharper_picture_that_lands_fades_in() {
+        let mut f = Fades::default();
+        let done = rule_step(&mut f, ruled(0, FadeStart::DEFAULT, REST), Some(3), 4, true);
+        assert_eq!((done.started, done.landed, done.spared), (1, 1, 0));
+        assert_eq!(under(&f), [dr(3)]);
+        // Released at the hold, as every fade by the clock.
+        rule_step(
+            &mut f,
+            ruled(HOLD.0, FadeStart::DEFAULT, REST),
+            None,
+            4,
+            true,
+        );
+        assert!(under(&f).is_empty());
+    }
+
+    #[test]
+    fn a_change_the_moving_camera_made_starts_no_fade() {
+        // The level asked moved and the picture for it was resident: not a
+        // landing. Read without the rest, to see the class alone.
+        let landings = FadeStart {
+            rest: None,
+            ..FadeStart::DEFAULT
+        };
+        let mut f = Fades::default();
+        let done = rule_step(&mut f, ruled(0, landings, None), Some(3), 4, false);
+        assert_eq!((done.started, done.spared), (0, 1));
+        assert!(under(&f).is_empty());
+        // A picture that lands under the same moving camera fades.
+        let done = rule_step(&mut f, ruled(10, landings, None), Some(4), 5, true);
+        assert_eq!((done.started, done.spared), (1, 0));
+        // And any change on a step the camera did not move: it is not the
+        // camera's doing, whatever came onto the GPU when.
+        let mut f = Fades::default();
+        let done = rule_step(&mut f, ruled(0, landings, Some(0)), Some(3), 4, false);
+        assert_eq!((done.started, done.spared), (1, 0));
+        // Asked for every cause, the camera's change fades too.
+        let any = FadeStart {
+            landings_only: false,
+            ..landings
+        };
+        let mut f = Fades::default();
+        let done = rule_step(&mut f, ruled(0, any, None), Some(3), 4, false);
+        assert_eq!((done.started, done.spared), (1, 0));
+    }
+
+    #[test]
+    fn a_picture_no_sharper_starts_no_fade() {
+        for (was, wears) in [(4, 3), (4, 4)] {
+            let mut f = Fades::default();
+            let mut old = choice(was);
+            // Another mosaic of the same level, for the equal case.
+            old.uv.offset = [0.5, 0.0];
+            f.note(mesh(), old);
+            let worn = [choice(wears)];
+            let done = f.step(
+                ruled(0, FadeStart::DEFAULT, REST),
+                false,
+                |m| (m == mesh()).then(|| worn.iter()),
+                |_| true,
+                places(),
+            );
+            assert_eq!((done.changed, done.started, done.spared), (1, 0, 1));
+            assert!(under(&f).is_empty(), "{was} to {wears}");
+        }
+        // Two levels asked: one is not a pop, two are.
+        let two = FadeStart {
+            finer_by: 2,
+            ..FadeStart::DEFAULT
+        };
+        let mut f = Fades::default();
+        assert_eq!(
+            rule_step(&mut f, ruled(0, two, REST), Some(3), 4, true).started,
+            0
+        );
+        let mut f = Fades::default();
+        assert_eq!(
+            rule_step(&mut f, ruled(0, two, REST), Some(3), 5, true).started,
+            1
+        );
+        // Any direction asked: a coarser picture fades.
+        let any = FadeStart {
+            finer_by: 0,
+            ..FadeStart::DEFAULT
+        };
+        let mut f = Fades::default();
+        assert_eq!(
+            rule_step(&mut f, ruled(0, any, REST), Some(4), 3, true).started,
+            1
+        );
+    }
+
+    #[test]
+    fn a_layer_and_its_substitute_are_two_pictures_whatever_their_levels() {
+        let sub = LayerId(LayerId::SUBSTITUTE);
+        let mut f = Fades::default();
+        f.note(mesh(), choice(3));
+        let worn = [DrapeChoice {
+            resource: ResourceId::Drape {
+                tile: TileId(1),
+                layer: sub,
+                level: 3,
+            },
+            layer: sub,
+            ..choice(3)
+        }];
+        let step = |f: &mut Fades, rested| {
+            f.step(
+                ruled(0, FadeStart::DEFAULT, rested),
+                false,
+                |m| (m == mesh()).then(|| worn.iter()),
+                |_| true,
+                places(),
+            )
+        };
+        // At rest the substitute of the same level fades in.
+        assert_eq!(step(&mut f, REST).started, 1);
+        // Under a moving camera it does not.
+        let mut f = Fades::default();
+        f.note(mesh(), choice(3));
+        let done = step(&mut f, None);
+        assert_eq!((done.switched, done.started, done.spared), (1, 0, 1));
+    }
+
+    #[test]
+    fn a_picture_on_a_stack_already_fading_takes_the_fades_place() {
+        let start = FadeStart {
+            quiet: Micros::ZERO,
+            ..FadeStart::DEFAULT
+        };
+        let mut f = Fades::default();
+        rule_step(&mut f, ruled(0, start, REST), Some(3), 4, true);
+        let done = rule_step(&mut f, ruled(100_000, start, REST), Some(4), 5, true);
+        assert_eq!((done.started, done.joined, done.spared), (0, 1, 0));
+        // One fade: from the picture it started from, to the newest.
+        assert_eq!(under(&f), [dr(3)]);
+        assert!(!f.holds(dr(4)), "the picture it replaced is let go");
+        let mut d = DrawSet::default();
+        f.dress(&mut d, Micros(250_000), FadeDriver::Time);
+        assert_eq!(d.under[0].since, Micros(0), "the same ramp goes on");
+        // Under a moving camera too: the fade running is not piled on.
+        let done = rule_step(&mut f, ruled(200_000, start, None), Some(5), 6, true);
+        assert_eq!((done.started, done.joined), (0, 1));
+        assert_eq!(under(&f), [dr(3)]);
+        // And it ends when it would have.
+        rule_step(&mut f, ruled(HOLD.0, start, REST), None, 6, true);
+        assert!(under(&f).is_empty());
+        assert_eq!(f.fading(), 0);
+    }
+
+    #[test]
+    fn asked_to_cut_a_newer_picture_ends_the_fade() {
+        let start = FadeStart {
+            during: FadeDuring::Cut,
+            quiet: Micros::ZERO,
+            ..FadeStart::DEFAULT
+        };
+        let mut f = Fades::default();
+        rule_step(&mut f, ruled(0, start, REST), Some(3), 4, true);
+        let done = rule_step(&mut f, ruled(100_000, start, REST), Some(4), 5, true);
+        assert_eq!((done.started, done.joined), (0, 1));
+        assert!(under(&f).is_empty());
+        assert!(!f.holds(dr(3)) && !f.holds(dr(4)));
+        assert_eq!(f.fading(), 0);
+    }
+
+    #[test]
+    fn after_a_fade_the_mesh_is_quiet_for_the_time_asked() {
+        let start = FadeStart::DEFAULT;
+        let quiet = start.quiet.0;
+        let mut f = Fades::default();
+        rule_step(&mut f, ruled(0, start, REST), Some(3), 4, true);
+        rule_step(&mut f, ruled(HOLD.0, start, REST), None, 4, true);
+        assert!(under(&f).is_empty(), "the fade ended at the hold");
+        // A microsecond short of the quiet: at once.
+        let done = rule_step(
+            &mut f,
+            ruled(HOLD.0 + quiet - 1, start, REST),
+            Some(4),
+            5,
+            true,
+        );
+        assert_eq!((done.started, done.spared), (0, 1));
+        assert!(under(&f).is_empty());
+        // The quiet over: the next landing fades.
+        let done = rule_step(&mut f, ruled(HOLD.0 + quiet, start, REST), Some(5), 6, true);
+        assert_eq!((done.started, done.spared), (1, 0));
+        assert_eq!(under(&f), [dr(5)]);
+    }
+
+    #[test]
+    fn under_a_moving_camera_a_zoom_hands_no_picture_over() {
+        let p = tile(3, 2, 1);
+        let k = tile(4, 4, 2);
+        let mut f = Fades::default();
+        let done = rule_swap(
+            &mut f,
+            ruled(1_000, FadeStart::DEFAULT, None),
+            &[(p, own(p, 4))],
+            &[(k, own(k, 5))],
+        );
+        assert_eq!((done.swapped, done.inherited, done.spared), (1, 0, 1));
+        assert!(
+            beside(&f, k).is_empty(),
+            "no coarser picture over the child"
+        );
+        assert!(!f.holds(ResourceId::drape(p, L, 4)));
+    }
+
+    #[test]
+    fn at_rest_children_that_land_fade_in_over_their_parents_picture() {
+        let p = tile(3, 2, 1);
+        let k = tile(4, 4, 2);
+        let mut f = Fades::default();
+        let done = rule_swap(
+            &mut f,
+            ruled(1_000, FadeStart::DEFAULT, REST),
+            &[(p, own(p, 4))],
+            &[(k, own(k, 5))],
+        );
+        assert_eq!((done.swapped, done.inherited, done.spared), (1, 1, 0));
+        let b = beside(&f, k);
+        assert_eq!(b.len(), 1);
+        assert!(b[0].over && b[0].resource == ResourceId::drape(p, L, 4));
+    }
+
+    #[test]
+    fn at_rest_a_parent_no_sharper_than_its_children_takes_nothing() {
+        let p = tile(3, 2, 1);
+        let kids = [tile(4, 4, 2), tile(4, 5, 2), tile(4, 4, 3), tile(4, 5, 3)];
+        let gone: Vec<_> = kids.iter().map(|k| (*k, own(*k, 5))).collect();
+        let mut f = Fades::default();
+        let done = rule_swap(
+            &mut f,
+            ruled(1_000, FadeStart::DEFAULT, REST),
+            &gone,
+            &[(p, own(p, 4))],
+        );
+        assert_eq!((done.swapped, done.inherited, done.spared), (4, 0, 4));
+        assert!(beside(&f, p).is_empty());
+    }
+
+    #[test]
+    fn a_mesh_in_a_fade_hands_over_its_top_alone() {
+        let start = FadeStart {
+            quiet: Micros::ZERO,
+            ..FadeStart::DEFAULT
+        };
+        let p = tile(3, 2, 1);
+        let k = tile(4, 4, 2);
+        let mut f = Fades::default();
+        // The parent fades from 3 to 4.
+        f.note(ResourceId::Mesh(p), own(p, 3));
+        let worn = [own(p, 4)];
+        f.step(
+            ruled(0, start, REST),
+            false,
+            |m| (m == ResourceId::Mesh(p)).then(|| worn.iter()),
+            |_| true,
+            quad(),
+        );
+        assert_eq!(beside(&f, p).len(), 1);
+        // Its child lands and takes its ground: the picture it wore, not
+        // the one still under it.
+        let done = rule_swap(
+            &mut f,
+            ruled(100_000, start, REST),
+            &[(p, own(p, 4))],
+            &[(k, own(k, 5))],
+        );
+        assert_eq!(done.inherited, 1);
+        let b = beside(&f, k);
+        assert_eq!(b.len(), 1, "one fade on the child: {b:?}");
+        assert_eq!(b[0].resource, ResourceId::drape(p, L, 4));
+        // Where fades pile, the whole stack is handed (law 11).
+        let pile = FadeStart {
+            during: FadeDuring::Stack,
+            ..start
+        };
+        let mut f = Fades::default();
+        f.note(ResourceId::Mesh(p), own(p, 3));
+        f.step(
+            ruled(0, pile, REST),
+            false,
+            |m| (m == ResourceId::Mesh(p)).then(|| worn.iter()),
+            |_| true,
+            quad(),
+        );
+        rule_swap(
+            &mut f,
+            ruled(100_000, pile, REST),
+            &[(p, own(p, 4))],
+            &[(k, own(k, 5))],
+        );
+        assert_eq!(beside(&f, k).len(), 2);
+    }
+
+    #[test]
+    fn a_taker_already_in_a_fade_takes_no_other() {
+        let start = FadeStart {
+            quiet: Micros::ZERO,
+            ..FadeStart::DEFAULT
+        };
+        let g = tile(2, 1, 0);
+        let p = tile(3, 2, 1);
+        let k = tile(4, 4, 2);
+        let mut f = Fades::default();
+        // The child took its parent's ground: one fade on it.
+        rule_swap(
+            &mut f,
+            ruled(0, start, REST),
+            &[(p, own(p, 4))],
+            &[(k, own(k, 5))],
+        );
+        assert_eq!(beside(&f, k).len(), 1);
+        // A coarser stand-in gone above it, the child named again: the
+        // fade it is in goes on, alone.
+        f.vanish(ResourceId::Mesh(g), own(g, 3));
+        f.enter(ResourceId::Mesh(k));
+        let worn = [own(k, 5)];
+        f.step(
+            ruled(100_000, start, REST),
+            false,
+            |m| (m == ResourceId::Mesh(k)).then(|| worn.iter()),
+            |_| true,
+            quad(),
+        );
+        let b = beside(&f, k);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!(b[0].resource, ResourceId::drape(p, L, 4));
+    }
+
+    #[test]
+    fn a_rule_that_never_ends_is_not_a_rule() {
+        let never = FadeStart {
+            quiet: Micros::NEVER,
+            ..FadeStart::DEFAULT
+        };
+        assert!(!never.is_valid());
+        let never = FadeStart {
+            rest: Some(Micros::NEVER),
+            ..FadeStart::DEFAULT
+        };
+        assert!(!never.is_valid());
+        let deep = FadeStart {
+            finer_by: 32,
+            ..FadeStart::DEFAULT
+        };
+        assert!(!deep.is_valid());
+        let mut cfg = crate::BudgetConfig::interactive(crate::Bytes::mib(512));
+        cfg.imagery_fade_start = never;
+        assert_eq!(cfg.validate(), Err(crate::ConfigError::FadeStart));
     }
 }
