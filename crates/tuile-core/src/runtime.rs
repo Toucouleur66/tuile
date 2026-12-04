@@ -1677,6 +1677,15 @@ impl State {
                 drawn.insert(r.tile);
             }
         }
+        // A batch's frame is complete only on volumes that are exact: the
+        // tiles the pass refined past on a guess are waited on as a swap's
+        // are (`TraversalOutput::unsettled`), so that what it keeps never
+        // depends on which loads had landed by then. Interactive, they are
+        // the ancestors of what is drawn, loaded in the budget's own order.
+        let mut blockers = blockers;
+        if self.budget.config().policy == crate::budget::Policy::Batch {
+            blockers.extend(self.out.unsettled.iter().copied());
+        }
         let blockers: BTreeSet<TileId> = blockers.difference(&drawn).copied().collect();
         let mut ancestors: BTreeSet<TileId> = BTreeSet::new();
         // The chain above everything the view draws or waits on: free, what

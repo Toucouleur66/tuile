@@ -43,6 +43,12 @@ success-output = "final"
 filter = 'binary_id(tuile-wgpu::seam_census)'
 success-output = "final"
 
+# The terrain descent's rounds, before and after, one row a third of the
+# screen and one an eye height: the numbers the change is judged on.
+[[profile.default.overrides]]
+filter = 'binary_id(tuile-terrain) & test(/the_bottom_of_the_screen_comes_down_with_the_top|the_rounds_to_settle_do_not_grow_with_the_levels/)'
+success-output = "final"
+
 [profile.ci]
 # Every failure of a run, not the first one only.
 fail-fast = false

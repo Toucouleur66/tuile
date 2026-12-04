@@ -136,6 +136,23 @@ impl TerrainHeights {
             .copied()
     }
 
+    /// The range decoded for `c` or, failing it, for its nearest ancestor
+    /// that has one, with that tile; `None` when none of them has landed.
+    /// One read of the ranges for the whole climb.
+    pub fn nearest_range(&self, c: TileCoord) -> Option<(TileCoord, (f32, f32))> {
+        let ranges = self.ranges.read().expect("terrain heights");
+        let mut at = c;
+        loop {
+            if let Some(r) = ranges.get(&(at.level, at.x, at.y)) {
+                return Some((at, *r));
+            }
+            if at.level == 0 {
+                return None;
+            }
+            at = TileCoord::new(at.level - 1, at.x / 2, at.y / 2);
+        }
+    }
+
     /// Records what a decoded tile says about its own relief. The
     /// quantized-mesh header carries this, so nothing has to be computed from
     /// the geometry.
