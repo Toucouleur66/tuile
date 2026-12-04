@@ -1528,3 +1528,104 @@ fn record_fine_fans_beside_a_coarser_ancestor() {
         }
     }
 }
+
+/// **The same seams seen from afar.** The level-4 and level-3 cases of
+/// [`record_fine_fans_beside_a_coarser_ancestor`], from 15 000 and 25 000 km
+/// with the border 30° and 50° of the globe's arc west of the point under
+/// the eye, the sun 20° and 10° high in the east over the border: the
+/// physical atmosphere, against the control. Recorded, for the border
+/// tiles: centre, mid-sides and corners.
+#[test]
+fn record_fine_fans_beside_a_coarser_ancestor_from_afar() {
+    let Some(gpu) = gpu() else { return };
+    let t = TileId::from_terrain;
+    let fine_ids: Vec<TileId> = (16..20u64)
+        .flat_map(|y| (16..20u64).map(move |x| t(5, x, y)))
+        .collect();
+    let control_ids: Vec<TileId> = (16..20u64)
+        .flat_map(|y| (12..16u64).map(move |x| t(5, x, y)))
+        .collect();
+    let fine = fans(&fine_ids, true, None);
+    let control = fans(&control_ids, true, None);
+    let wests = [
+        (
+            "level 4",
+            fans(
+                &[t(4, 6, 8), t(4, 7, 8), t(4, 6, 9), t(4, 7, 9)],
+                true,
+                None,
+            ),
+        ),
+        ("level 3", fans(&[t(3, 3, 4)], true, None)),
+    ];
+    let (border_lon, lat) = (-90f64.to_radians(), 11.25f64.to_radians());
+    let place = |id: TileId, fu: f64, fv: f64| {
+        let r = rect_of(id);
+        ground(r.west + fu * r.width(), r.south + fv * r.height(), 0.0)
+    };
+    for (height, fov) in [(15.0e6, 40.0f32), (25.0e6, 28.0)] {
+        for off in [30f64, 50.0] {
+            let lon = border_lon + off.to_radians();
+            let (_, up_picture, _) = enu(lon, lat);
+            let camera = Camera::above(lon, lat, height, up_picture, fov);
+            for elevation in [20f64, 10.0] {
+                let light = sun(border_lon, lat, elevation.to_radians(), 90f64.to_radians());
+                let physical = camera.sky(light);
+                let view = camera.uniform(VIEWS[1].1, light);
+                let (want, _) = drawn_beside(
+                    &gpu,
+                    &fine,
+                    &control,
+                    &control,
+                    &camera,
+                    &view,
+                    Some(&physical),
+                    Seam::AtOnce,
+                );
+                for (west_name, west) in &wests {
+                    let (seen, _) = drawn_beside(
+                        &gpu,
+                        &fine,
+                        west,
+                        &control,
+                        &camera,
+                        &view,
+                        Some(&physical),
+                        Seam::AtOnce,
+                    );
+                    let dev = |p: DVec3| -> f32 {
+                        match (seen.at(&camera, p), want.at(&camera, p)) {
+                            (Some(a), Some(b)) => a - b,
+                            _ => f32::NAN,
+                        }
+                    };
+                    let mut line = format!(
+                        "RECORD afar, {:.0} km, border {off}° off, sun {elevation}°, west \
+                         {west_name} (tile: centre | mid-sides w/e/s/n | corners sw/nw | \
+                         control's centre):",
+                        height / 1e3
+                    );
+                    for y in 16..20u64 {
+                        let id = t(5, 16, y);
+                        let m = [(0.04, 0.5), (0.96, 0.5), (0.5, 0.04), (0.5, 0.96)]
+                            .map(|(u, v)| dev(place(id, u, v)));
+                        let c = [(0.04, 0.04), (0.04, 0.96)].map(|(u, v)| dev(place(id, u, v)));
+                        line += &format!(
+                            " (16,{y}) {:+.1} | {:+.1}/{:+.1}/{:+.1}/{:+.1} | {:+.1}/{:+.1} | \
+                             {:.1};",
+                            dev(place(id, 0.5, 0.5)),
+                            m[0],
+                            m[1],
+                            m[2],
+                            m[3],
+                            c[0],
+                            c[1],
+                            want.at(&camera, place(id, 0.5, 0.5)).unwrap_or(f32::NAN),
+                        );
+                    }
+                    println!("{line}");
+                }
+            }
+        }
+    }
+}
