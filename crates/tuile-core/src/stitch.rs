@@ -2621,4 +2621,100 @@ mod tests {
         assert_eq!(model.as_dvec3(), origin - lattice, "exact in f32");
         assert_eq!(fine, (lattice - r).as_vec3());
     }
+
+    /// A stream of numbers drawn from one seed, the same on every machine.
+    struct Draws(u64);
+
+    impl Draws {
+        fn draw(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+    }
+
+    /// Tile `level/x/y`, cut at random down to level 16, into `out`: each
+    /// tile left whole of 2 to 12 spacings a side over [`relief`].
+    fn quadtree(level: u32, x: u64, y: u64, draws: &mut Draws, out: &mut Vec<Made>) {
+        if level < 16 && !draws.draw().is_multiple_of(3) {
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                quadtree(level + 1, 2 * x + dx, 2 * y + dy, draws, out);
+            }
+        } else {
+            let n = 2 + (draws.draw() % 11) as usize;
+            out.push((level, x, y, tile(level, x, y, n, None)));
+        }
+    }
+
+    /// How many of the tiles' triangles turn one way and how many the
+    /// other, seen from above against their texture: a mesh with no fold
+    /// turns one way only.
+    fn turns(made: &[Made]) -> (usize, usize) {
+        let (mut one, mut other) = (0usize, 0usize);
+        for m in made {
+            let up = m.3.local_origin_ecef.normalize().as_vec3();
+            let mesh = &m.3.meshes[0];
+            let uvs = mesh.uvs.as_ref().expect("uvs");
+            let p = |i: u32| Vec3::from(mesh.positions[i as usize]);
+            let uv = |i: u32| glam::Vec2::from(uvs[i as usize]);
+            for t in mesh.indices.as_chunks::<3>().0 {
+                let lifted = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).dot(up);
+                let flat = (uv(t[1]) - uv(t[0])).perp_dot(uv(t[2]) - uv(t[0]));
+                if lifted.abs() < 1.0e-3 || flat.abs() < 1.0e-9 {
+                    continue;
+                }
+                if (lifted > 0.0) == (flat > 0.0) {
+                    one += 1;
+                } else {
+                    other += 1;
+                }
+            }
+        }
+        (one, other)
+    }
+
+    /// **No tiling of mixed levels opens or folds its ground.** Sixty-four
+    /// made-up tilings: the four level-14 tiles of one level-13 tile, each
+    /// cut at random down to level 16, every tile of its own count of
+    /// spacings over a relief each level states differently. Stitched, every
+    /// vertex two tiles share is the same bits from both, no shared edge is
+    /// a millimetre apart, and no triangle is turned over by the band.
+    #[test]
+    fn no_tiling_of_mixed_levels_opens_or_folds_its_ground() {
+        let (x, y) = (X / 2, Y / 2);
+        for seed in 0..64u64 {
+            let mut draws = Draws(seed);
+            let mut made = Vec::new();
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                quadtree(14, 2 * x + dx, 2 * y + dy, &mut draws, &mut made);
+            }
+            let made = on_the_lattice(made);
+            let before = turns(&made);
+            assert!(
+                before.0 == 0 || before.1 == 0,
+                "seed {seed}: the made-up ground is folded before stitching: {before:?}"
+            );
+            let drawn = stitched(&made);
+            let render = drawn[0].3.local_origin_ecef + DVec3::new(311.37, -122.71, 905.123);
+            let (count, far) = shared_points(&drawn, render, 0.05);
+            assert!(count > 0, "seed {seed}: no vertex shared");
+            assert_eq!(
+                far, 0.0,
+                "seed {seed}: a shared vertex placed {far} m apart by two tiles"
+            );
+            let (gap, shared) = left(&drawn);
+            assert!(
+                gap < 1.0e-3,
+                "seed {seed}: {gap} m left between tiles, {shared} edges shared"
+            );
+            let after = turns(&drawn);
+            let folded = if before.1 == 0 { after.1 } else { after.0 };
+            assert_eq!(
+                folded, 0,
+                "seed {seed}: {folded} triangles turned over by the band ({after:?})"
+            );
+        }
+    }
 }
