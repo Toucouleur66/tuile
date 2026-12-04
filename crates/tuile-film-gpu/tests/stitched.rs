@@ -315,7 +315,9 @@ fn render(scene: &Scene) -> Option<Vec<u8>> {
                     .zip(stitch::plan(&tiles, (2, 1), stitch::BAND))
             {
                 let origin = DVec3::from_array(mesh.origin_ecef);
-                let mut decoded = stitch::split(&stitching::decoded(mesh), origin, &plan.inserts);
+                // As the renderer draws it: split where the plan inserts
+                // vertices, the pinned sides on their pins — then the band.
+                let mut decoded = stitch::drawn_mesh(&stitching::decoded(mesh), origin, &plan);
                 let uvs = decoded.uvs.clone().expect("uvs");
                 for (p, uv) in decoded.positions.iter_mut().zip(&uvs) {
                     *p = (glam::Vec3::from(*p) + plan.offset(*uv, stitch::BAND)).to_array();
