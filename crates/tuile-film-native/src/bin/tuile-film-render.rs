@@ -31,9 +31,8 @@
 //!   --seams-strict        fail if, in the picture, any stretch is over it
 //!                         or any edge has nothing drawn across it
 //!                         (the tiles are measured as the render draws
-//!                         them: stitched, unless --no-stitch)
-//!   --no-stitch           draw each tile's edges as its own data states
-//!                         them, not put on one line with its neighbours'
+//!                         them: stitched, always; stitching is mandatory
+//!                         and --no-stitch is refused)
 //!   --no-skirts           a probe: tiles without their skirts, to see what
 //!                         stitching closes by itself
 //!   --holes               a probe: paint magenta what shows through a gap
@@ -468,6 +467,11 @@ async fn main() -> Result<(), Error> {
             .cloned()
     };
     let flag = |name: &str| args.iter().any(|a| a == name);
+    // Stitching is mandatory: a command line that asks for none is refused
+    // before anything is read, never drawn unstitched.
+    if flag("--no-stitch") {
+        return Err("stitching is mandatory: --no-stitch is refused".into());
+    }
     let prefix = args
         .first()
         .filter(|a| !a.starts_with("--"))
