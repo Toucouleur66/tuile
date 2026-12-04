@@ -4623,6 +4623,45 @@ mod stats {
         }
     }
 
+    /// A drape worn one level finer than its need is wanted at its own,
+    /// coarser level the step the pressure leaves `Normal` (coarser is
+    /// lighter), not after the deficit's dwell: the change of pressure
+    /// reads again the tiles whose wants read it.
+    #[test]
+    fn a_drape_worn_finer_than_its_need_is_wanted_coarser_the_step_the_pressure_rises() {
+        use tuile_budget::{Measured, TierSample};
+        let mut r = Rig::interactive();
+        let a = t(3, 2, 2);
+        // Over an hour a round trip: the deficit's dwell is hours, far
+        // longer than this test runs.
+        r.b.measure(Measured {
+            interval: 1,
+            network: TierSample {
+                latency_us: 4_000_000_000,
+                bytes_per_ms: 0,
+                failures_permille: 0,
+                samples: 20,
+            },
+            ..Measured::default()
+        });
+        r.settle(&drawn_draped(&[a], 4), 20);
+        // Ratio 5: ideal level 3, under level 4's hysteresis (2^3/√2 ≈ 5.66).
+        let need = drawn_at_ratio(&[a], 5.0);
+        let own = |d: &Decisions| d.start.iter().any(|s| s.resource == dr(a, 3));
+        for _ in 0..30 {
+            let d = r.step(&need);
+            assert!(!own(&d), "the dwell holds the tile's own level");
+            assert_eq!(d.stats.deficit.imagery_over_tiles, 1, "worn a level over");
+            r.complete(&d);
+        }
+        r.b.set_pressure(Pressure::Warning);
+        let d = r.step(&need);
+        assert!(
+            own(&d),
+            "{RED}: the step the pressure rose did not start the tile's own level"
+        );
+    }
+
     /// The switch from the finer drape to the tile's own level never leaves
     /// a step without a drawable drape (I1, never black ground): the finer
     /// one is worn until the own level is drawable, the own level from the
