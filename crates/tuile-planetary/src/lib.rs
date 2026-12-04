@@ -4355,6 +4355,56 @@ mod tests {
         }
     }
 
+    /// **Coarse imagery lands where it lies, well short of the poles too.**
+    /// The first and last rows of a coarse Web Mercator level reach far
+    /// from the poles: level 1's span the equator to the limit, level 2's
+    /// from 66.5°, level 3's from 79.2°. A latitude inside such a row, on a
+    /// geometry tile draped at that level, reads the texel of its own
+    /// latitude, north and south. Placed as if the row reached the pole, it
+    /// read one 2.2° south of 40°N at level 1, 1.2° south of 72°N at level 2
+    /// and 0.8° south of 81°N at level 3.
+    #[test]
+    fn coarse_imagery_lands_at_its_own_latitude() {
+        let loader = mercator_loader();
+        let scheme = raster::TilingScheme::web_mercator();
+        for (lat, level, terrain) in [
+            (40.0f64, 1u32, TileCoord::new(2, 4, 2)),
+            (72.0, 2, TileCoord::new(3, 8, 7)),
+            (81.0, 3, TileCoord::new(3, 8, 7)),
+            (-40.0, 1, TileCoord::new(2, 4, 1)),
+            (-72.0, 2, TileCoord::new(3, 8, 0)),
+            (-81.0, 3, TileCoord::new(3, 8, 0)),
+        ] {
+            let rect = loader.georect(terrain);
+            let id = TileId::from_terrain(terrain.level, terrain.x, terrain.y);
+            let drape = futures_executor::block_on(loader.load_drape(id, LayerId(0), level))
+                .expect("a drape");
+            let phi = lat.to_radians();
+            let holding: Vec<_> = drape
+                .tiles
+                .iter()
+                .filter(|t| {
+                    let own = scheme.tile_rect(t.coord);
+                    own.south <= phi && phi <= own.north
+                })
+                .collect();
+            assert!(
+                holding.iter().any(|t| t.coord.level == level),
+                "{lat}°: no layer of level {level} holds it"
+            );
+            for layer in holding {
+                let own = scheme.tile_rect(layer.coord);
+                let read = own.north - texture_v_at(layer, &rect, phi) * own.height();
+                assert!(
+                    (read - phi).to_degrees().abs() < 0.01,
+                    "{lat}° on {:?} reads the texel of {}°",
+                    layer.coord,
+                    read.to_degrees()
+                );
+            }
+        }
+    }
+
     /// **A substitute drape is its own picture**: its mosaic asked of the
     /// substitute and stamped with the substitute's bit, its floor the
     /// source's, its identity another than the source drape's of the same
