@@ -1276,7 +1276,6 @@ mod tests {
             plain.order.smooth,
             tuile_film::smoothing::Smooth::Geometry { bound: 2.0 }
         );
-        assert!(plain.order.stitch);
         let asked: RenderSpec =
             serde_json::from_str(r#"{"smooth": "off", "stitch": true}"#).expect("a spec");
         let asked = asked.rendering().expect("a rendering");

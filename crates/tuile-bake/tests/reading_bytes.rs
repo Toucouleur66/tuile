@@ -79,8 +79,7 @@ fn grounds_out_for_reading_weigh_no_more_than_the_budget() {
                 .frame(views(i, &reference_session))
                 .expect("a frame");
             let selected = reference_session.selected_ground().expect("kept");
-            let ground =
-                reference_drawer.ground(&selected, flight::DRAWN.how, flight::DRAWN.stitch);
+            let ground = reference_drawer.ground(&selected, flight::DRAWN.how);
             weight = weight.max(reference_drawer.built() as u64);
             (
                 reference_session.selection_digest().expect("live"),

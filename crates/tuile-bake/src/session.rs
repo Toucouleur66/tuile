@@ -886,7 +886,6 @@ impl Session {
     pub fn ground_as_it_came(
         &self,
         how: tuile_film::ground::Prepare,
-        stitch: bool,
     ) -> Option<tuile_film::ground::Ground> {
         let Source::Live(live) = &self.0 else {
             return None;
@@ -914,17 +913,15 @@ impl Session {
             stitching.enter(key, source, &mesh);
             keys.push(key);
         }
-        if stitch {
-            stitching.frame(&keys);
-        }
+        stitching.frame(&keys);
         Some(tuile_film::ground::Ground::of(&stitching, &keys))
     }
 
     /// The ground the last frame's selection draws, as a film's renderer
     /// draws it: each tile's mesh prepared as `how` says (skirts,
-    /// smoothing), then stitched to its neighbours when `stitch` — the
-    /// renderer's own functions (`tuile_film::ground`). A camera placed
-    /// against it is placed against the picture.
+    /// smoothing), then stitched to its neighbours — the renderer's own
+    /// functions (`tuile_film::ground`). A camera placed against it is
+    /// placed against the picture.
     ///
     /// `None` for a packed session, and for a live one not asked to
     /// [keep the ground](Self::keep_ground).
@@ -946,13 +943,12 @@ impl Session {
     pub fn ground(
         &mut self,
         how: tuile_film::ground::Prepare,
-        stitch: bool,
     ) -> Option<tuile_film::ground::Ground> {
         let selected = self.selected_ground()?;
         let Source::Live(live) = &mut self.0 else {
             return None;
         };
-        let ground = live.drawer.ground(&selected, how, stitch);
+        let ground = live.drawer.ground(&selected, how);
         tracing::debug!(memory = ?self.ground_memory(), "ground");
         Some(ground)
     }
@@ -3421,7 +3417,7 @@ pub(crate) mod tests {
         unkept
             .frame(vec![geo_view(0.3, 0.3, 200_000.0)])
             .expect("frame");
-        assert!(unkept.ground(how, true).is_none());
+        assert!(unkept.ground(how).is_none());
 
         let mut kept = session();
         kept.keep_ground();
@@ -3433,14 +3429,14 @@ pub(crate) mod tests {
             high.tiles[0].content.meshes.is_empty(),
             "finished by identity"
         );
-        let ground = kept.ground(how, true).expect("kept");
+        let ground = kept.ground(how).expect("kept");
         let (lon, lat) = place(0.3, 0.3);
         let h = ground.height_at(lon, lat).expect("on the parent");
         assert!((h - geo_height(l)).abs() < 0.05, "{h}");
 
         let low = kept.frame(vec![geo_view(0.3, 0.3, 300.0)]).expect("frame");
         assert!(low.tiles.len() > 1, "children from low down");
-        let ground = kept.ground(how, true).expect("kept");
+        let ground = kept.ground(how).expect("kept");
         let h = ground.height_at(lon, lat).expect("on a child");
         assert!((h - geo_height(l + 1)).abs() < 0.05, "{h}");
     }
@@ -3499,7 +3495,7 @@ pub(crate) mod tests {
                             (t.tile.0, t.drape(), t.shape)
                         })
                         .collect();
-                    let ground = session.ground(how, true).expect("kept");
+                    let ground = session.ground(how).expect("kept");
                     let heights = (0..8)
                         .flat_map(|i| (0..8).map(move |j| (i, j)))
                         .map(|(i, j)| {
@@ -4023,8 +4019,9 @@ pub(crate) mod tests {
         let before = counts();
         let how = tuile_film::ground::Prepare::default();
         let sampled = tuile_film::ground::SAMPLED;
-        for stitch in [true, false] {
-            let ground = session.ground(how, stitch).expect("kept");
+        // Two grounds, as two frames of a film ask for them.
+        for _ in 0..2 {
+            let ground = session.ground(how).expect("kept");
             for _ in 0..2 * sampled {
                 assert!(ground.height_at(g.lon, g.lat).is_some());
             }

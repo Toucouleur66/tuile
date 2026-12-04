@@ -497,7 +497,6 @@ async fn main() -> Result<(), Error> {
     if let Some(mib) = value("--read-ahead-mib") {
         order.ahead.bytes = mib.parse::<u64>()? << 20;
     }
-    order.stitch = !flag("--no-stitch");
     order.skirts = !flag("--no-skirts");
     order.holes = flag("--holes");
     order.wire = flag("--wire");
@@ -690,7 +689,7 @@ async fn main() -> Result<(), Error> {
                 Some(px) => tuile_core::seam::Tolerance::Pixels(px.parse()?),
                 None => tuile_core::seam::Tolerance::QUARTER_PIXEL,
             };
-            Some(tuile_film_native::SeamLog::into(dir, tolerance).stitched(order.stitch))
+            Some(tuile_film_native::SeamLog::into(dir, tolerance).stitched(true))
         }
         None => None,
     };
@@ -798,21 +797,17 @@ async fn main() -> Result<(), Error> {
             .into());
         }
     }
-    if order.stitch {
-        println!(
-            "stitching: {} frames planned ({:.1} ms each, the rule and the meshes cut again), \
-             {} tiles stitched anew, {} of them given vertices; at most {} knots a tile, {} \
-             bytes of strips uploaded",
-            done.planned,
-            done.plan_ms / done.planned.max(1) as f64,
-            done.restitched,
-            done.resplit,
-            done.most_knots,
-            done.strip_bytes
-        );
-    } else {
-        println!("stitching: off (--no-stitch)");
-    }
+    println!(
+        "stitching: {} frames planned ({:.1} ms each, the rule and the meshes cut again), \
+         {} tiles stitched anew, {} of them given vertices; at most {} knots a tile, {} \
+         bytes of strips uploaded",
+        done.planned,
+        done.plan_ms / done.planned.max(1) as f64,
+        done.restitched,
+        done.resplit,
+        done.most_knots,
+        done.strip_bytes
+    );
     if order.holes {
         println!("holes: {} pixels touched", done.hole_pixels);
     }

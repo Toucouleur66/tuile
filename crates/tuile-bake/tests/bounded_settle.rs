@@ -158,7 +158,6 @@ const DRAWN: Drawn = Drawn {
             bound: DEFAULT_BOUND_M,
         },
     },
-    stitch: true,
 };
 
 fn session() -> Session {
@@ -204,7 +203,7 @@ fn grounds_out_for_reading_and_selections_held_are_bounded() {
                 .frame(views(i, &reference_session))
                 .expect("a frame");
             let selected = reference_session.selected_ground().expect("kept");
-            let ground = reference_drawer.ground(&selected, DRAWN.how, DRAWN.stitch);
+            let ground = reference_drawer.ground(&selected, DRAWN.how);
             (
                 reference_session.selection_digest().expect("live"),
                 heights(i, &ground),

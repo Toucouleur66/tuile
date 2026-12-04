@@ -159,7 +159,7 @@ impl GroundDrawer {
     }
 
     /// The ground `selected` draws, each tile prepared as `how` says, then
-    /// stitched to its neighbours when `stitch`.
+    /// stitched to its neighbours.
     ///
     /// Always stitched: there is no way to ask otherwise.
     ///
@@ -172,7 +172,7 @@ impl GroundDrawer {
     ///     let _ = d.ground(s, how, false);
     /// }
     /// ```
-    pub fn ground(&mut self, selected: &Selected, how: Prepare, stitch: bool) -> Ground {
+    pub fn ground(&mut self, selected: &Selected, how: Prepare) -> Ground {
         let started = tuile_core::metrics::stamp();
         if self.how != Some(how) {
             self.stitching = Stitching::default();
@@ -229,10 +229,8 @@ impl GroundDrawer {
             );
         }
         let keys: Vec<TileKey> = selected.tiles.iter().map(|t| key(t.tile)).collect();
-        if stitch {
-            self.stitching.frame(&keys);
-        }
-        let ground = Ground::built_with(&self.stitching, &keys, stitch, |missing, build| {
+        self.stitching.frame(&keys);
+        let ground = Ground::built_with(&self.stitching, &keys, |missing, build| {
             missing.par_iter().for_each(build);
         });
         self.built = ground.heap_bytes();

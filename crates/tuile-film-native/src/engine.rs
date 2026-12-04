@@ -321,7 +321,6 @@ impl RenderSpec {
         if !self.stitch {
             return Err("stitching is mandatory: a spec cannot ask for \"stitch\": false".into());
         }
-        order.stitch = self.stitch;
         order.clock = self
             .clock
             .as_deref()
