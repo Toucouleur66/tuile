@@ -216,6 +216,13 @@ the draw set carries, not a mode of the renderer.
       is a landing as law S3 classes it. A change the moving camera made
       among resident pictures is the camera's own. With the rest above this
       adds nothing; it is what a host that asks no rest keeps.
+      `FadeStart::leap` (0 by default: none) is the exception such a host
+      may ask: a picture that many levels sharper than the one it replaces
+      fades whatever made the change. A camera that tilts or turns moves a
+      tile's level one at a time, and those changes stay its own; a camera
+      that arrives after a jump finds tiles preloaded several levels
+      sharper than the stand-in on screen, and without the leap they pop
+      beside the tiles still loading, which fade.
     - **The new picture is sharper** (`FadeStart::finer_by`, 1 level by
       default; 0 for any direction, 2 and more for a stand-in that far
       short). A coarser picture of the same layer, or the same level in

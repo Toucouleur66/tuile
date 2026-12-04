@@ -1631,6 +1631,39 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_a_leap_sharper_fades_whatever_made_the_change() {
+        // No rest asked, landings alone, and a leap of two levels: the
+        // moving camera's own change of one level is made at once, its
+        // change of two fades as a landing would.
+        let leap = FadeStart {
+            rest: None,
+            leap: 2,
+            ..FadeStart::DEFAULT
+        };
+        let mut f = Fades::default();
+        let done = rule_step(&mut f, ruled(0, leap, None), Some(3), 4, false);
+        assert_eq!((done.started, done.spared), (0, 1));
+        assert!(under(&f).is_empty());
+        let mut f = Fades::default();
+        let done = rule_step(&mut f, ruled(0, leap, None), Some(3), 5, false);
+        assert_eq!((done.started, done.spared), (1, 0));
+        assert_eq!(under(&f), [dr(3)]);
+        // A coarser picture is no leap, however far.
+        let mut f = Fades::default();
+        let done = rule_step(&mut f, ruled(0, leap, None), Some(6), 3, false);
+        assert_eq!((done.started, done.spared), (0, 1));
+        // Where a rest is asked, the leap does not start a fade under a
+        // moving camera: the rest comes first.
+        let rested = FadeStart {
+            leap: 2,
+            ..FadeStart::DEFAULT
+        };
+        let mut f = Fades::default();
+        let done = rule_step(&mut f, ruled(0, rested, None), Some(3), 5, false);
+        assert_eq!((done.started, done.spared), (0, 1));
+    }
+
+    #[test]
     fn a_picture_no_sharper_starts_no_fade() {
         for (was, wears) in [(4, 3), (4, 4)] {
             let mut f = Fades::default();

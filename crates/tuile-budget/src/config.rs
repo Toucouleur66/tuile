@@ -308,6 +308,16 @@ pub struct FadeStart {
     /// delays a picture's ramp by at most this long, and holds the picture
     /// before for as long. Zero: each fade starts at its own step.
     pub gather: Micros,
+    /// The least levels a picture is sharper than the one it replaces for
+    /// the change to start a fade whatever made it: one the moving camera
+    /// chose among resident pictures too, which `landings_only` otherwise
+    /// makes at once. A camera that tilts or turns moves a tile's level one
+    /// at a time; a camera that arrives after a jump finds tiles preloaded
+    /// several levels sharper than the stand-in on screen, and those popped
+    /// while the ones that were still loading faded. Zero: no such leap.
+    /// It is read after `rest`: where a rest is asked, a moving camera's
+    /// change starts no fade whatever its leap.
+    pub leap: u32,
 }
 
 impl FadeStart {
@@ -323,6 +333,7 @@ impl FadeStart {
         during: FadeDuring::Retarget,
         quiet: Micros::from_secs(1),
         gather: Micros::ZERO,
+        leap: 0,
     };
 
     /// Every change of picture fades, and fades pile (laws 1, 5 and 11 as
@@ -335,6 +346,7 @@ impl FadeStart {
         during: FadeDuring::Stack,
         quiet: Micros::ZERO,
         gather: Micros::ZERO,
+        leap: 0,
     };
 
     /// Whether the numbers can run: times that end, and a gap in levels a
@@ -359,7 +371,10 @@ impl FadeStart {
         (old, new): (u32, u32),
     ) -> bool {
         self.rest.is_none_or(|r| rested.is_some_and(|s| s >= r))
-            && (!self.landings_only || landed || rested.is_some())
+            && (!self.landings_only
+                || landed
+                || rested.is_some()
+                || (self.leap > 0 && new >= old.saturating_add(self.leap)))
             && (self.finer_by == 0 || !same_layer || new >= old.saturating_add(self.finer_by))
     }
 }
