@@ -244,6 +244,10 @@ pub(crate) struct Fades {
     /// the start rule makes the next change at once ([`FadeStart::quiet`]).
     /// Empty without a quiet time.
     ended: BTreeMap<(ResourceId, LayerId), Micros>,
+    /// When the fades being gathered start ([`FadeStart::gather`], law
+    /// 15): the end of the window the first of them opened. A window is
+    /// open while the step's time is before it.
+    gathered: Micros,
 }
 
 /// What one step did to the stacks, for its statistics.
@@ -336,6 +340,20 @@ impl Fades {
     /// The stacks a ramp still holds, as of the last step.
     pub fn ramping(&self) -> usize {
         self.ramping
+    }
+
+    /// When a fade asked for at `at` starts its ramp (law 15): at once
+    /// without a gathering time; otherwise at the end of the window open at
+    /// `at`, which this fade opens if none is.
+    fn start(&mut self, at: Clock) -> Micros {
+        let gather = at.start.gather;
+        if gather == Micros::ZERO {
+            return at.now;
+        }
+        if at.now >= self.gathered {
+            self.gathered = at.now.plus(gather);
+        }
+        self.gathered
     }
 
     /// Whether `key`'s last fade ended less than the rule's quiet time
@@ -507,10 +525,12 @@ impl Fades {
                 out.started += 1;
                 out.landed += u32::from(landed);
             }
+            // The ramp starts with the others of its arrival (law 15).
+            let start = self.start(at);
             let st = self
                 .stacks
                 .entry(key)
-                .or_insert_with(|| Stack::bare(c, now, landed));
+                .or_insert_with(|| Stack::bare(c, start, landed));
             // A drape over a fade: on top of the stack as it is.
             st.under.push(Entry {
                 since: st.since,
@@ -519,7 +539,7 @@ impl Fades {
             });
             st.top = c.resource;
             st.level = c.level;
-            st.since = now;
+            st.since = start;
             st.landed = landed;
             if st.under.len() > MAX_FADING {
                 st.under.remove(0);
@@ -639,6 +659,9 @@ impl Fades {
             .collect();
         waited.sort_unstable();
         waited.dedup();
+        // The stacks handed a picture at this step: a fade of this step,
+        // whatever time it starts at (law 15).
+        let mut fresh: SmallVec<[(ResourceId, LayerId); 8]> = SmallVec::new();
         for &(n, o) in pairs {
             let (Some(rn), Some(ro)) = (rect(n.tile()), rect(o.tile())) else {
                 continue;
@@ -679,11 +702,18 @@ impl Fades {
                 // One fade per mesh (law 14): a taker in a fade of before
                 // this step takes no other.
                 let busy = self.stacks.get(&key).is_some_and(|st| {
-                    !st.under.is_empty() || st.over.iter().any(|e| e.since != now)
+                    !st.under.is_empty() || (!st.over.is_empty() && !fresh.contains(&key))
                 });
                 if once && busy {
                     continue;
                 }
+                // The picture fades out with the others of its arrival
+                // (law 15).
+                let start = if !own && drawable(v.resource) {
+                    self.start(at)
+                } else {
+                    now
+                };
                 let mut add: SmallVec<[Entry; 4]> = SmallVec::new();
                 let mut put = |resource: ResourceId,
                                level: u32,
@@ -714,7 +744,7 @@ impl Fades {
                     }
                 };
                 if !own {
-                    put(v.resource, v.level, v.uv, now, swap_landed);
+                    put(v.resource, v.level, v.uv, start, swap_landed);
                 }
                 if let Some(st) = self.stacks.get(&(o, v.layer)).filter(|_| !once) {
                     for i in (0..st.under.len()).rev() {
@@ -741,6 +771,9 @@ impl Fades {
                     continue;
                 }
                 any = true;
+                if !fresh.contains(&key) {
+                    fresh.push(key);
+                }
                 let st = self
                     .stacks
                     .entry((n, c.layer))
@@ -768,13 +801,16 @@ impl Fades {
     /// layer, as the stacks are kept; under bottom first, then over newest
     /// first, as each is), the fade's duration and its driver. Every
     /// stack's mesh is drawn: [`Self::step`] drops the others.
-    pub fn dress(&self, draw: &mut DrawSet, fade: Micros, driver: FadeDriver) {
+    pub fn dress(&self, draw: &mut DrawSet, now: Micros, fade: Micros, driver: FadeDriver) {
         draw.fade = fade;
         draw.fade_driver = driver;
         draw.under.clear();
         for st in self.stacks.values() {
             draw.under.extend(st.underlays());
         }
+        // The step's time, only while a fade waits for its start (law 15).
+        let waits = draw.under.iter().any(|u| u.since > now);
+        draw.fade_now = if waits { now } else { Micros::ZERO };
     }
 }
 
@@ -1039,7 +1075,7 @@ mod tests {
 
     fn beside(f: &Fades, t: TileId) -> Vec<Underlay> {
         let mut d = DrawSet::default();
-        f.dress(&mut d, Micros(250_000), FadeDriver::Time);
+        f.dress(&mut d, Micros::ZERO, Micros(250_000), FadeDriver::Time);
         d.under(ResourceId::Mesh(t), L).copied().collect()
     }
 
@@ -1163,7 +1199,7 @@ mod tests {
         );
         assert_eq!((done.changed, done.switched, done.started), (1, 1, 1));
         let mut d = DrawSet::default();
-        f.dress(&mut d, Micros(250_000), FadeDriver::Time);
+        f.dress(&mut d, Micros::ZERO, Micros(250_000), FadeDriver::Time);
         let under: Vec<_> = d.under(mesh(), sub).map(|u| u.resource).collect();
         assert_eq!(under, [dr(3)], "the layer's drape under its substitute's");
     }
@@ -1173,7 +1209,7 @@ mod tests {
             items: vec![crate::DrawItem::new(mesh(), crate::Role::Exact)],
             ..Default::default()
         };
-        f.dress(&mut d, Micros(250_000), FadeDriver::Time);
+        f.dress(&mut d, Micros::ZERO, Micros(250_000), FadeDriver::Time);
         d.under(mesh(), L).map(|u| u.resource).collect()
     }
 
@@ -1356,7 +1392,7 @@ mod tests {
         let f = Fades::default();
         let mut d = DrawSet::default();
         assert_eq!(d.fade_driver, FadeDriver::Time);
-        f.dress(&mut d, Micros(250_000), FadeDriver::Scene);
+        f.dress(&mut d, Micros::ZERO, Micros(250_000), FadeDriver::Scene);
         assert_eq!(d.fade_driver, FadeDriver::Scene);
     }
 
@@ -1686,7 +1722,7 @@ mod tests {
         assert_eq!(under(&f), [dr(3)]);
         assert!(!f.holds(dr(4)), "the picture it replaced is let go");
         let mut d = DrawSet::default();
-        f.dress(&mut d, Micros(250_000), FadeDriver::Time);
+        f.dress(&mut d, Micros::ZERO, Micros(250_000), FadeDriver::Time);
         assert_eq!(d.under[0].since, Micros(0), "the same ramp goes on");
         // Under a moving camera too: the fade running is not piled on.
         let done = rule_step(&mut f, ruled(200_000, start, None), Some(5), 6, true);
@@ -1943,5 +1979,152 @@ mod tests {
         let mut cfg = crate::BudgetConfig::interactive(crate::Bytes::mib(512));
         cfg.imagery_fade_start = never;
         assert_eq!(cfg.validate(), Err(crate::ConfigError::FadeStart));
+    }
+
+    /// The default rule with the fades of one arrival gathered for 300 ms.
+    fn gathering() -> FadeStart {
+        FadeStart {
+            gather: Micros(300_000),
+            ..FadeStart::DEFAULT
+        }
+    }
+
+    /// One step where each of `changed` wore its first level and wears its
+    /// second, and every mesh of `drawn` wears the level beside it.
+    fn many_step(
+        f: &mut Fades,
+        at: Clock,
+        changed: &[(TileId, u32)],
+        drawn: &[(TileId, u32)],
+    ) -> FadeStep {
+        for (t, was) in changed {
+            f.note(ResourceId::Mesh(*t), own(*t, *was));
+        }
+        let worn: Vec<(ResourceId, [DrapeChoice; 1])> = drawn
+            .iter()
+            .map(|(t, l)| (ResourceId::Mesh(*t), [own(*t, *l)]))
+            .collect();
+        f.step(
+            at,
+            false,
+            |m| worn.iter().find(|(w, _)| *w == m).map(|(_, c)| c.iter()),
+            |_| true,
+            places(),
+        )
+    }
+
+    fn dressed(f: &Fades, now: u64) -> DrawSet {
+        let mut d = DrawSet::default();
+        f.dress(&mut d, Micros(now), Micros(250_000), FadeDriver::Time);
+        d
+    }
+
+    #[test]
+    fn fades_asked_for_inside_one_window_start_together_at_its_end() {
+        let (a, b) = (tile(4, 4, 2), tile(4, 5, 2));
+        let mut f = Fades::default();
+        // The first sharper picture lands: it opens the window.
+        let rule = |now| ruled(now, gathering(), REST);
+        assert_eq!(
+            many_step(&mut f, rule(1_000_000), &[(a, 3)], &[(a, 4), (b, 3)]).started,
+            1
+        );
+        // Another lands 100 ms later, inside it.
+        assert_eq!(
+            many_step(&mut f, rule(1_100_000), &[(b, 3)], &[(a, 4), (b, 4)]).started,
+            1
+        );
+        let d = dressed(&f, 1_100_000);
+        let since: Vec<_> = d.under.iter().map(|u| u.since).collect();
+        assert_eq!(since, [Micros(1_300_000); 2], "one start, the window's end");
+        assert_eq!(
+            d.fade_now,
+            Micros(1_100_000),
+            "a fade waits: the step's time"
+        );
+        // Once the ramps run, the draw set no longer carries the time.
+        many_step(&mut f, rule(1_300_000), &[], &[(a, 4), (b, 4)]);
+        let d = dressed(&f, 1_300_000);
+        assert_eq!((d.under.len(), d.fade_now), (2, Micros::ZERO));
+        // The pictures before are held for the hold from that start, not
+        // from the step that asked.
+        many_step(&mut f, rule(1_300_000 + HOLD.0 - 1), &[], &[(a, 4), (b, 4)]);
+        assert_eq!(dressed(&f, 0).under.len(), 2, "a microsecond before");
+        assert!(f.holds(ResourceId::drape(a, L, 3)) && f.holds(ResourceId::drape(b, L, 3)));
+        many_step(&mut f, rule(1_300_000 + HOLD.0), &[], &[(a, 4), (b, 4)]);
+        assert!(dressed(&f, 0).under.is_empty(), "both let go at once");
+    }
+
+    #[test]
+    fn a_fade_asked_for_after_the_window_opens_another() {
+        let (a, b) = (tile(4, 4, 2), tile(4, 5, 2));
+        let mut f = Fades::default();
+        let rule = |now| ruled(now, gathering(), REST);
+        many_step(&mut f, rule(1_000_000), &[(a, 3)], &[(a, 4), (b, 3)]);
+        // At the window's end it is closed: the next fade opens its own.
+        many_step(&mut f, rule(1_300_000), &[(b, 3)], &[(a, 4), (b, 4)]);
+        let d = dressed(&f, 1_300_000);
+        let since: Vec<_> = d.under.iter().map(|u| (u.mesh.tile(), u.since)).collect();
+        assert_eq!(since, [(a, Micros(1_300_000)), (b, Micros(1_600_000))]);
+        assert_eq!(d.fade_now, Micros(1_300_000));
+    }
+
+    #[test]
+    fn without_a_gathering_time_a_fade_starts_at_its_step() {
+        let (a, b) = (tile(4, 4, 2), tile(4, 5, 2));
+        let mut f = Fades::default();
+        let rule = |now| ruled(now, FadeStart::DEFAULT, REST);
+        many_step(&mut f, rule(1_000_000), &[(a, 3)], &[(a, 4), (b, 3)]);
+        many_step(&mut f, rule(1_100_000), &[(b, 3)], &[(a, 4), (b, 4)]);
+        let d = dressed(&f, 1_100_000);
+        let since: Vec<_> = d.under.iter().map(|u| u.since).collect();
+        assert_eq!(since, [Micros(1_000_000), Micros(1_100_000)]);
+        assert_eq!(d.fade_now, Micros::ZERO, "no fade waits");
+    }
+
+    #[test]
+    fn a_picture_handed_over_fades_out_with_its_arrival() {
+        let p = tile(3, 2, 1);
+        let kids = [tile(4, 4, 2), tile(4, 5, 2)];
+        let other = tile(4, 8, 8);
+        let mut f = Fades::default();
+        let rule = |now| ruled(now, gathering(), REST);
+        // A tile elsewhere sharpens and opens the window.
+        many_step(&mut f, rule(1_000_000), &[(other, 3)], &[(other, 4)]);
+        // 50 ms later children land in place of their parent: its picture
+        // is over each, to fade out from the same start.
+        f.note(ResourceId::Mesh(other), own(other, 4));
+        let drawn: Vec<_> = kids.iter().map(|k| (*k, own(*k, 5))).collect();
+        for (t, _) in &drawn {
+            f.enter(ResourceId::Mesh(*t));
+        }
+        f.vanish(ResourceId::Mesh(p), own(p, 4));
+        let mut worn: Vec<(ResourceId, [DrapeChoice; 1])> = drawn
+            .iter()
+            .map(|(t, c)| (ResourceId::Mesh(*t), [*c]))
+            .collect();
+        worn.push((ResourceId::Mesh(other), [own(other, 4)]));
+        let done = f.step(
+            rule(1_050_000),
+            false,
+            |m| worn.iter().find(|(w, _)| *w == m).map(|(_, c)| c.iter()),
+            |_| true,
+            quad(),
+        );
+        assert_eq!(done.inherited, 2);
+        let d = dressed(&f, 1_050_000);
+        assert_eq!(d.under.len(), 3);
+        assert!(d.under.iter().all(|u| u.since == Micros(1_300_000)));
+        assert!(d.under.iter().filter(|u| u.over).count() == 2);
+    }
+
+    #[test]
+    fn a_gathering_time_that_never_ends_is_refused() {
+        let never = FadeStart {
+            gather: Micros::NEVER,
+            ..FadeStart::DEFAULT
+        };
+        assert!(!never.is_valid());
+        assert!(gathering().is_valid());
     }
 }

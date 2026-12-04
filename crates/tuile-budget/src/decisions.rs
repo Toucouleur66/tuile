@@ -112,7 +112,9 @@ pub struct Underlay {
     pub sea: bool,
     /// The budget's time at which the drape over it went on top: what its
     /// fade is counted from (law 12). Under the worn drape, the drape
-    /// above it fades in from it; over, it fades out from it.
+    /// above it fades in from it; over, it fades out from it. Later than
+    /// the step's time ([`DrawSet::fade_now`]) while the fade waits to
+    /// start with the others of its arrival (law 15).
     pub since: crate::types::Micros,
     /// Drawn over the worn drape, fading out, rather than under it.
     pub over: bool,
@@ -195,6 +197,14 @@ pub struct DrawSet {
     /// (`tuile_core::fade::driven`): the budget's
     /// [`BudgetConfig::imagery_fade_driver`](crate::config::BudgetConfig::imagery_fade_driver).
     pub fade_driver: crate::config::FadeDriver,
+    /// The budget's time this step, while a fade in [`DrawSet::under`]
+    /// waits for its start — an [`Underlay::since`] later than it, the
+    /// fades of one arrival gathered to start together
+    /// ([`FadeStart::gather`](crate::config::FadeStart::gather), law 15):
+    /// what a consumer reads how long the ramp is still to wait from.
+    /// Zero when none waits, so a draw set at rest does not change from
+    /// one step to the next.
+    pub fade_now: crate::types::Micros,
 }
 
 impl DrawSet {

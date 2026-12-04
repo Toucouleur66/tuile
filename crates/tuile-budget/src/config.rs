@@ -299,6 +299,15 @@ pub struct FadeStart {
     /// let go — the next change of that mesh and layer is made at once
     /// rather than faded. Zero: a fade may follow another.
     pub quiet: Micros,
+    /// How long the fades of one arrival are gathered to start together
+    /// (law 15). The first fade the rule asks for opens a window of this
+    /// long; it and every fade asked for while the window is open start
+    /// their ramp at the window's end, as one: until then each mesh shows
+    /// the picture it had, whole. Tiles whose sharper pictures land a few
+    /// frames apart then sharpen at once, rather than patch by patch. It
+    /// delays a picture's ramp by at most this long, and holds the picture
+    /// before for as long. Zero: each fade starts at its own step.
+    pub gather: Micros,
 }
 
 impl FadeStart {
@@ -313,6 +322,7 @@ impl FadeStart {
         finer_by: 1,
         during: FadeDuring::Retarget,
         quiet: Micros::from_secs(1),
+        gather: Micros::ZERO,
     };
 
     /// Every change of picture fades, and fades pile (laws 1, 5 and 11 as
@@ -324,6 +334,7 @@ impl FadeStart {
         finer_by: 0,
         during: FadeDuring::Stack,
         quiet: Micros::ZERO,
+        gather: Micros::ZERO,
     };
 
     /// Whether the numbers can run: times that end, and a gap in levels a
@@ -331,6 +342,7 @@ impl FadeStart {
     pub fn is_valid(&self) -> bool {
         self.rest.is_none_or(|r| r < Micros::NEVER)
             && self.quiet < Micros::NEVER
+            && self.gather < Micros::NEVER
             && self.finer_by < u32::BITS
     }
 

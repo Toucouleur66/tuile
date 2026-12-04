@@ -252,20 +252,41 @@ the draw set carries, not a mode of the renderer.
     that mesh and layer is made at once: a tile still refining after its
     stand-in faded out sharpens as it did before the crossfade, rather
     than go soft again for each level that lands.
+15. **The fades of one arrival start together** (added 2026-12-04,
+    `FadeStart::gather`, zero by default: none). After a jump the sharper
+    pictures of a screen land a few frames apart, and each fading from its
+    own step sharpens the ground patch by patch. With a gathering time
+    `G`, the first fade the rule asks for (laws 13 and 14) opens a window
+    of `G`; it and every fade asked for while the window is open — a
+    change of drape (law 1) or a picture handed over on a zoom (law 11) —
+    carry one start, the window's end, in the budget's time. Until then
+    each mesh shows the picture it had, whole: a drape fading in has
+    weight 0, a picture fading out is opaque. At the window's end they
+    ramp as one. A fade asked for once the window has closed opens the
+    next. The picture before is held for `G` longer at most, and let go
+    `D + M` after the start (law 4), not after the step that asked; a
+    picture that arrives on a stack waiting to start takes the place of
+    the one it was bringing in and keeps that start (law 14). The start
+    is later than the step that tells it, so the draw set carries the
+    budget's time of the step while a fade waits (`DrawSet::fade_now`,
+    zero otherwise, so a set at rest does not change): the consumer maps
+    the start to its own time as law 12 says, later by the difference.
+    The rule still never changes which drape is worn or when.
 
 ## When a fade starts (2026-12-03)
 
 `BudgetConfig::imagery_fade_start`, beside the three other values:
 
-| | `rest` | `landings_only` | `finer_by` | `during` | `quiet` |
-|---|---|---|---|---|---|
-| `FadeStart::DEFAULT` | 100 ms | yes | 1 | `Retarget` | 1 s |
-| `FadeStart::EVERY_CHANGE` | none | no | 0 | `Stack` | 0 |
+| | `rest` | `landings_only` | `finer_by` | `during` | `quiet` | `gather` |
+|---|---|---|---|---|---|---|
+| `FadeStart::DEFAULT` | 100 ms | yes | 1 | `Retarget` | 1 s | 0 |
+| `FadeStart::EVERY_CHANGE` | none | no | 0 | `Stack` | 0 | 0 |
 
 `EVERY_CHANGE` is laws 1, 5 and 11 as they were written; the tests of laws
 1–12 and S1–S5 run under it. Each field is public and can be set alone.
 The rule is the budget's: the draw set carries the fades it started, so no
-consumer and no wire changes. `FadeDriver::Scene` works under either; its
+consumer and no wire changes — but for `gather` (law 15), which adds the
+step's time to the draw set and to the wire's selection. `FadeDriver::Scene` works under either; its
 blends held by the camera (S1, S2) are fades of the camera's own changes,
 so a host that wants them sets `EVERY_CHANGE` with it. Under the default
 rule the scene's driver is left with landings at rest (S3).

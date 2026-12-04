@@ -237,6 +237,7 @@ fn draw_set(frame: u64, fade: Micros) -> DrawSet {
         under,
         fade,
         fade_driver: FadeDriver::Time,
+        fade_now: Micros::ZERO,
     }
 }
 
