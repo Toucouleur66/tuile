@@ -60,9 +60,10 @@ const FOVY_DEG: f64 = 45.0;
 const DIAGNOSTIC_GEOMETRY: f32 = 3.0;
 /// The frames of the glide, each drawn and counted.
 const FRAMES: u32 = 48;
-/// The frames the camera then holds still at the glide's end, counted, for
-/// the finer tiles to land: twice the longest a load is withheld, and more.
-const SETTLE_FRAMES: u32 = 72;
+/// The most frames the camera then holds still at the glide's end, counted,
+/// for the finer tiles to land: it stops sooner once every wanted tile is
+/// drawn as itself ([`settled`]). A level a load's hold, fourteen levels deep.
+const SETTLE_FRAMES: u32 = 720;
 /// The frames of the control, at the same pose with no stitching.
 const CONTROL_FRAMES: u32 = 12;
 /// The census's own bound: past it, it fails rather than run on.
@@ -577,6 +578,14 @@ struct Count {
     drawn: usize,
     /// The coarsest and finest level drawn.
     levels: Option<(u32, u32)>,
+    /// Wanted tiles drawn by a coarser ancestor, and not drawn at all.
+    coarser: u64,
+    lost: u64,
+}
+
+/// Whether every wanted tile is drawn as itself.
+fn settled(c: &Count) -> bool {
+    c.drawn > 0 && c.coarser == 0 && c.lost == 0
 }
 
 /// One frame drawn and counted, its line printed: frame, open pixels, the
@@ -628,6 +637,8 @@ fn frame(
         open,
         drawn: drawn.len(),
         levels,
+        coarser: m.frame_coarser.get(),
+        lost: m.frame_lost.get(),
     }
 }
 
@@ -645,7 +656,9 @@ fn census_of_a_glide_over_relief() {
     let mut open = Vec::new();
     let mut landed = false;
     let last = camera(TO);
+    let mut next = 0;
     for k in 0..FRAMES + SETTLE_FRAMES {
+        next = k + 1;
         let pose = along((f64::from(k) / f64::from(FRAMES - 1)).min(1.0));
         let label = if k < FRAMES { "glide" } else { "still" };
         let n = frame(&gpu, &renderer, &mut s, k, &camera(pose), label, &elapsed);
@@ -653,14 +666,21 @@ fn census_of_a_glide_over_relief() {
         if landed && n.open > 0 {
             open.push((k, n.open));
         }
+        if k >= FRAMES && settled(&n) {
+            break;
+        }
     }
     s.pump.set_stitching(None);
     let control: Vec<Count> = (0..CONTROL_FRAMES)
         .map(|i| {
-            let k = FRAMES + SETTLE_FRAMES + i;
+            let k = next + i;
             frame(&gpu, &renderer, &mut s, k, &last, "unstitched", &elapsed)
         })
         .collect();
+    assert!(
+        control.iter().all(settled),
+        "the control is not of settled ground: tiles drawn by ancestors stand in over any seam"
+    );
     let mixed = control
         .iter()
         .any(|c| c.levels.is_some_and(|(lo, hi)| hi > lo));
