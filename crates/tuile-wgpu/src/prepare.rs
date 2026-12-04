@@ -41,7 +41,7 @@ const STRIPS_AT: u64 = 96;
 /// Interleaved vertex layout: position, normal and lift, uv.
 ///
 /// The second attribute is three floats, as a normal was: the normal in
-/// the first two, folded onto the octahedron ([`octahedral`]), and the
+/// the first two, folded onto the octahedron (octahedral encoding), and the
 /// lift in the third — how far the ground is above the vertex, metres,
 /// along the vertical: what a stitch pin took away from the ground there
 /// (`tuile_core::stitch::Pin::lift`), zero for every vertex not on a pin.
