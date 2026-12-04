@@ -198,21 +198,27 @@ one request goes to any substitute (tested).
 | A host's catalog (`ViewerHost::imagery`) | `ImageryChoice::with_substitute(SubstituteChoice { asset, cache, gap, hysteresis })` | — |
 | Viewer at runtime | steering `tuile://fallback?gap=4&hysteresis=1`, `tuile://fallback?show=off`; switching layers sends the new layer's specification | a `ClientMessage::Fallbacks` on the stream; web crosses the worker wire (tag 8) |
 | Bevy | `GlobeSources::substitute: Option<Substitute { imagery: ImagerySpec, rule }>` | resolved like the imagery; the rule sent before the first view |
-| Bake / film | `GlobeConfig::with_substitute(asset, rule)` — `substitute_asset_id` resolved through the host's `Sources` (refused without them), and `SessionConfig::fallbacks` | the session sends the rule before the first frame |
+| Bake / film | `--substitute <file>` on `tuile-film-produce` and `tuile-bake` (§5.3); in the library `GlobeConfig::with_substitute(SubstituteSource, rule)` — a catalog asset resolved through the host's `Sources`, or a URL template fetched over the bake's own HTTP — and `SessionConfig::fallbacks` | the session sends the rule before the first frame |
 
 The film path names substitute tiles **by reference**: a pack's `ImageryRef` whose
-`level` has bit 7 set (`StoreTile::SUBSTITUTE`, `0x80 | level`) is a tile of the
-scene's **substitute** imagery store, with its digest from the substitute lane's
-provenance. Levels are below 32, so the bit was free; a pack baked without a
-substitute is byte-identical. `tuile_film::from_store` reads the level without
-the bit and stamps the layer as a substitute.
+`level` has bit 7 set (`StoreTile::SUBSTITUTE`) is a tile of one of the scene's
+**substitute** imagery stores, with its digest from the substitute lane's
+provenance. Levels are below 32, so bits 5 to 7 were free: bit 7 says
+"substitute", bits 5–6 (`StoreTile::SUBSTITUTE_INDEX`) say **which** — its place
+in the header's ordered list `substitute_layers`, which names each substitute's
+store layer. Substitute 0 is `0x80 | level`, the encoding this section always
+had. The list is written only when it is not empty, so a pack baked without a
+substitute is byte-identical; a second substitute (a ladder, Bing+1 then Bing+2)
+is index 1 of the same list, with no other change of format. The engine has one
+lane today, so a bake names substitute 0 only.
 
-**Not done in this change (follow-up):** the pack's header names one imagery store
-(`store_layers`); a render by reference (`tuile-film-native`) still has to be
-given the substitute's store and look a tile with the bit up there. Until then a
-pack with substitute tiles renders with a digest mismatch on those tiles — loud,
-never a wrong picture. The `tuile-bake` command line has no `--substitute` flag
-yet: the film product configures it through the library (`GlobeConfig`).
+`Pack::imagery_store_of(tile)` says the layer and level a tile is read at;
+`tuile_film::by_layer` splits a stretch's tiles by layer, and a render by
+reference (`tuile-film-native`) reads, prefetches and lists as absent each
+substitute tile in its own layer, on that layer's grid. A tile of a substitute
+the pack names no layer for is refused (`FilmError::NoSubstituteLayer`), never
+read from the imagery's. `tuile_film::from_store` reads the level without the
+bits and stamps the layer as a substitute.
 
 
 ### 5.1 A substitute from a tile server
@@ -293,7 +299,7 @@ the cookies another site sets (`Set-Cookie` is withheld from scripts); the
 issuer must answer the page's origin (CORS), and the tile server must allow
 the header.
 
-`tuile-viewer`'s `renew::Renewing` holds the token **in memory only** — never
+`tuile_planetary::renew::Renewing` (shared by the viewer and the bake) holds the token **in memory only** — never
 in the settings, never in secure storage, never printed — and asks the issuer:
 
 - when it holds none, then **ahead of the lifetime the answer stated** (a tenth
@@ -310,7 +316,7 @@ in the settings, never in secure storage, never printed — and asks the issuer:
 The issuer is asked afresh each time (no cache, no cookie jar). Counted:
 `tuile_credential_renewals_total{outcome}`.
 
-Tests: `renew::tests::*` (expiry → 401 → renewal → tiles; sixteen concurrent
+Tests: `tuile_planetary::renew::tests::*` (expiry → 401 → renewal → tiles; sixteen concurrent
 refusals → one renewal; issuer down → bounded failure, then tiles again; a
 stated lifetime renewed ahead),
 `native::configured::tests::an_issued_token_is_renewed_when_it_runs_out` (a
@@ -321,6 +327,82 @@ local server: cookie issuer, tokens that run out, issuer down),
 `tuile_core::fetch::tests::issued_credentials_are_read_from_a_cookie_or_json`.
 Not covered: the browser's issuer end to end (it builds for wasm; no headless
 browser test).
+
+### 5.3 A film's substitute
+
+A film names its substitute with **the viewer's own file**: `--substitute
+<file>` on `tuile-film-produce` (and on `tuile-bake`'s tape mode) reads a
+viewer's `[[<section>.imagery]]` layers as they are. The layer of the film's
+imagery asset names its `substitute` and the rule (`substitute_gap`,
+`substitute_hysteresis`); the layer it names is a catalog `asset` or a
+`template` with its scheme, `max_level`, `attribution` and issuer
+(`token_url` with `token_cookie` or `token_field`, `token_header`) — the
+vocabulary of §5.1 and §5.2, read by the same code
+(`tuile_native_fetchers::template::read_template_keys`), its tiles fetched by
+the same provider and renewal (`TemplateLayer::provider`,
+`tuile_planetary::renew::Renewing`, moved out of the viewer for both). Every
+other section and key a viewer's file holds is left alone. The file is a
+path, or `store:<key>`, an object of the run store, as the tape is: a film
+job's launcher (`tuile-launch-job film --substitute <file>`, see
+`docs/22-film-jobs.md`) refuses a file that carries a token, then puts it in
+the run beside the tape and passes its key.
+
+```toml
+[[ion.imagery]]
+key = "aerial"
+asset = 2
+substitute = "aerial-far"
+substitute_gap = 1
+substitute_hysteresis = 0
+
+[[ion.imagery]]
+key = "aerial-far"
+template = "https://tiles.example/aerial-far/{z}/{x}/{y}.webp"
+max_level = 18
+attribution = "© the pictures' owner"
+token_url = "https://tiles.example/"
+token_cookie = "Visit"
+token_header = "X-Tile-Token"
+```
+
+- **No token is read from the file**: a `token` anywhere in it is refused, by
+  its key. A film's file travels to the machines that bake; a layer that takes
+  a token names its issuer, and the token is issued at run time and held in
+  memory by the bake — never printed, never in a pack, a log or a receipt.
+- **Fetched at the bake, never at the render.** The bake fetches the
+  substitute's tiles over its own patient transport and publishes them in the
+  tile store as a layer of their own — a template's namespace,
+  `imagery-template-<hash>`, declared with its grid, tile type and credit; a
+  catalog asset's, as the store keeps that asset's. The packs name that layer
+  in `substitute_layers`, and the scene digest gains a line for the substitute
+  (its layer and the rule) — only when there is one. A bake refuses a
+  substitute whose layer the store does not keep. The render takes no
+  argument: it reads the layers the pack names.
+- **Exact or fail.** A 404 is an absence, as in §3.4 and deterministic in a
+  bake: the substitute's ancestry, then the source floor. A refused substitute
+  (401 or 403 after one renewal, an issuer that hands out nothing) is a failed
+  load, and a bake fails the frame on any failed load
+  (`SessionConfig::fail_on_tile_errors`): the part fails and is tried again; it
+  never quietly bakes the source's picture in the substitute's place. An
+  unreachable one is retried by the patient transport until the frame's
+  deadline, which fails it the same way. At the render, a tile a pack names and
+  the store lacks fails the part for good, listed with its layer
+  (`AbsentTiles`).
+
+Tests: `tuile_pack::tests::a_pack_names_its_substitutes_layers_in_order`,
+`tuile_film::cursor::tests::a_substitutes_tiles_are_said_under_its_own_layer`,
+`tuile_film_native::source::tests::a_substitutes_tile_is_read_from_its_own_layer`,
+`tuile_bake::substitute::tests::*` (the file read; a token refused by its key),
+`tuile_native_fetchers::template::tests::a_token_is_refused_wherever_it_sits_and_by_its_key`
+(the one rule the bake and the launcher apply), `tuile_farm::launch::tuile::film_tests::*`
+(the launcher puts the file byte for byte, puts nothing when it is refused, and passes its key),
+`tuile_bake::tape::tests::a_substitute_names_its_scene_and_its_store_layer`,
+`tests/substitute_film.rs` (a local server behind a cookie issuer: served,
+absent, refused, issuer down). Not covered: a film rendered end to end from a
+substitute (the render's routing is tested on its own, not through a GPU
+render), the look and grade of substitute tiles (out of scope: a film grade measured on the source's tiles is not fitted to them), and
+an extract of a substitute's layer for a farm's render (`serve`: it needs one,
+and says so when it has none).
 
 ## 6. Budget compatibility (eviction/prefetch decider)
 

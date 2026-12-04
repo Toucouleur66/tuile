@@ -162,6 +162,7 @@ fn a_bake_by_identity_is_the_one_recorded() {
         terrain_layer: "terrain".into(),
         imagery_layer: "imagery".into(),
         night_layer: String::new(),
+        substitute_layers: Vec::new(),
     };
     let outcome = bake_frames(
         &mut session,

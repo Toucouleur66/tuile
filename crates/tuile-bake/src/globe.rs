@@ -98,19 +98,43 @@ pub struct GlobeConfig {
     /// Sources for the imagery alone, the terrain staying ion's: an open
     /// imagery over ion's relief. Ignored when [`Self::sources`] is set.
     pub imagery_sources: Option<SourcesHandle>,
-    /// The asset the imagery's far tiles are draped from, asked of the same
-    /// sources as the imagery ([`Self::sources`] or
-    /// [`Self::imagery_sources`]) and cached under its own namespace. What
-    /// tiles wear it is [`SessionConfig::fallbacks`]' to say; `None`, the
+    /// The imagery the imagery's far tiles are draped from
+    /// ([`SubstituteSource`]), cached under its own namespace. What tiles
+    /// wear it is [`SessionConfig::fallbacks`]' to say; `None`, the
     /// default, has no substitute. See
     /// `docs/explorations/imagery-layer-substitution.md`.
-    pub substitute_asset_id: Option<i64>,
+    pub substitute: Option<SubstituteSource>,
     /// The night layer's source, draped above the imagery as one more
     /// layer, each tile at the level the budget gives it
     /// ([`tuile_planetary::GlobeOptions::night`]), and cached under its own
     /// namespace. `None`, the default, has no night layer.
     pub night: Option<NightSource>,
     pub session: SessionConfig,
+}
+
+/// Where a globe's substitute imagery comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubstituteSource {
+    /// A catalog asset, asked of the same sources as the imagery
+    /// ([`GlobeConfig::sources`] or [`GlobeConfig::imagery_sources`]):
+    /// refused where there are none.
+    Asset(i64),
+    /// A tile server's layer, named by its URL template: fetched over this
+    /// process's HTTP, with the token its issuer hands out held in memory
+    /// only ([`tuile_native_fetchers::template`]), whatever the ground.
+    Template(tuile_native_fetchers::template::TemplateLayer),
+}
+
+impl SubstituteSource {
+    /// The namespace its tiles are kept under, in the tile cache and the
+    /// tile store: an asset's ([`source_namespace`]), a template's
+    /// (`imagery-template-<key>`).
+    pub fn namespace(&self) -> String {
+        match self {
+            Self::Asset(asset) => source_namespace(*asset),
+            Self::Template(layer) => layer.namespace(),
+        }
+    }
 }
 
 /// A night layer's source as a config carries it: its asset, which names
@@ -175,18 +199,21 @@ impl GlobeConfig {
             tile_cache: None,
             sources: None,
             imagery_sources: None,
-            substitute_asset_id: None,
+            substitute: None,
             night: None,
             session: SessionConfig::default(),
         }
     }
 
-    /// The same globe, its far tiles draped from imagery asset `asset` under
-    /// `rule` (the base layer's): the substitute and its specification set
-    /// together.
+    /// The same globe, its far tiles draped from `source` under `rule` (the
+    /// base layer's): the substitute and its specification set together.
     #[must_use]
-    pub fn with_substitute(mut self, asset: i64, rule: tuile_core::budget::FallbackRule) -> Self {
-        self.substitute_asset_id = Some(asset);
+    pub fn with_substitute(
+        mut self,
+        source: SubstituteSource,
+        rule: tuile_core::budget::FallbackRule,
+    ) -> Self {
+        self.substitute = Some(source);
         self.session.fallbacks = tuile_core::budget::FallbackSpec::one(rule);
         self
     }
@@ -352,6 +379,19 @@ impl<P: tuile_core::raster::ImageryProvider> Cached<P, tuile_core::raster::Cache
             None => Cached::Direct(inner),
         }
     }
+
+    /// [`Self::wrap_imagery`], under a namespace of its own: a source that
+    /// is not a catalog's asset.
+    fn wrap_imagery_as(
+        inner: P,
+        cache: Option<Arc<dyn tuile_core::storage::ContentStore>>,
+        namespace: String,
+    ) -> Self {
+        match cache {
+            Some(c) => Cached::Through(tuile_core::raster::CachedImagery::new(inner, c, namespace)),
+            None => Cached::Direct(inner),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -413,20 +453,39 @@ fn names_only(config: &GlobeConfig) -> bool {
     config.session.finish == crate::session::Finish::Identity
 }
 
-/// The substitute imagery of `config`, asked of `sources` and cached under
-/// its own namespace, or `None` when it names none.
+/// The substitute imagery of `config`, cached under its own namespace, or
+/// `None` when it names none: an asset asked of `sources`, a template's
+/// layer over `http` — the globe's own when it has one, else the bake's
+/// ([`bake_http`]).
 async fn substitute_of(
     config: &GlobeConfig,
-    sources: &Arc<dyn Sources>,
+    sources: Option<&Arc<dyn Sources>>,
+    http: Option<&NativeHttp>,
 ) -> Result<Option<tuile_planetary::SubstituteImagery>, GlobeError> {
-    let Some(asset) = config.substitute_asset_id else {
+    let Some(substitute) = &config.substitute else {
         return Ok(None);
     };
-    let provider = sources.imagery(asset).await.map_err(GlobeError::Sources)?;
-    let cached = Cached::wrap_imagery(
+    let provider =
+        match (substitute, sources) {
+            (SubstituteSource::Asset(asset), Some(sources)) => {
+                sources.imagery(*asset).await.map_err(GlobeError::Sources)?
+            }
+            (SubstituteSource::Asset(_), None) => return Err(GlobeError::Sources(
+                "a substitute asset is resolved through the host's sources, and none were given"
+                    .to_owned(),
+            )),
+            (SubstituteSource::Template(layer), _) => {
+                let http = match http {
+                    Some(http) => http.clone(),
+                    None => bake_http(config).await?,
+                };
+                layer.provider(&http, None).map_err(GlobeError::Sources)?
+            }
+        };
+    let cached = Cached::wrap_imagery_as(
         Held(provider),
         config.tile_cache.clone().map(|c| c.0),
-        asset,
+        substitute.namespace(),
     );
     Ok(Some(tuile_planetary::SubstituteImagery(Arc::new(cached))))
 }
@@ -441,6 +500,21 @@ fn night_of(config: &GlobeConfig) -> Option<tuile_planetary::NightImagery> {
         night.asset,
     );
     Some(tuile_planetary::NightImagery(Arc::new(cached)))
+}
+
+/// The bake's transport: pooled and cached under the config's directory,
+/// and patient — a bake is all or nothing (see `RetryConfig::patient`).
+async fn bake_http(config: &GlobeConfig) -> Result<NativeHttp, GlobeError> {
+    let transport = TransportConfig {
+        retry: RetryConfig::patient(),
+        ..match &config.cache_dir {
+            Some(dir) => TransportConfig::at(dir),
+            None => TransportConfig::at(tuile_native_fetchers::default_cache_dir()),
+        }
+    };
+    NativeHttp::with_transport(transport)
+        .await
+        .map_err(|e| GlobeError::Transport(e.to_string()))
 }
 
 /// Resolves terrain and imagery into the two seams the core consumes.
@@ -466,27 +540,6 @@ async fn resolve(
     // loop iteration and not a per-fragment fetch, so the ceiling applies.
     let imagery_slots = LayerBudget::default();
     imagery_slots.set_unbounded();
-    // One pooled, cached transport drives ion and Bing both, so they share a
-    // connection pool and a cache rather than competing for sockets.
-    // Patient, parce qu'une cuisson est tout-ou-rien.
-    //
-    // Le défaut — trois tentatives, cinq secondes — est dimensionné pour un
-    // viewport, où une tuile qui ne vient pas vaut mieux sautée qu'attendue.
-    // Ici c'est l'inverse : personne ne regarde, la frame doit être exacte, et
-    // abandonner jette tout ce qui est déjà cuit. Le 19 septembre 2026 une
-    // cuisson est morte à la frame 2807 sur 2880, après vingt-sept minutes, sur
-    // un unique `http status 500`. Voir `RetryConfig::patient`.
-    // A substitute is asked of the host's sources, like an open imagery:
-    // never silently dropped where there are none.
-    if config.substitute_asset_id.is_some()
-        && config.sources.is_none()
-        && config.imagery_sources.is_none()
-    {
-        return Err(GlobeError::Sources(
-            "a substitute imagery is resolved through the host's sources, and none were given"
-                .to_owned(),
-        ));
-    }
     // The host's own sources: the same globe, the same options, the same
     // cache in front — and nothing resolved here.
     if let Some(sources) = &config.sources {
@@ -526,25 +579,24 @@ async fn resolve(
                     .map_err(GlobeError::Sources)?;
                 let imagery = Cached::wrap_imagery(Held(imagery), cache(), asset);
                 let mut options = options(false);
-                options.substitute = substitute_of(config, &sources.0).await?;
+                options.substitute = substitute_of(config, Some(&sources.0), None).await?;
                 options.night = night_of(config);
                 globe_with_provenance(terrain, imagery, layer, options, decode_pool())
             }
         });
     }
 
-    let transport = TransportConfig {
-        retry: RetryConfig::patient(),
-        ..match &config.cache_dir {
-            Some(dir) => TransportConfig::at(dir),
-            None => TransportConfig::at(tuile_native_fetchers::default_cache_dir()),
-        }
-    };
-    let http = Arc::new(
-        NativeHttp::with_transport(transport)
-            .await
-            .map_err(|e| GlobeError::Transport(e.to_string()))?,
-    );
+    // One pooled, cached transport drives ion and Bing both, so they share a
+    // connection pool and a cache rather than competing for sockets.
+    // Patient, parce qu'une cuisson est tout-ou-rien.
+    //
+    // Le défaut — trois tentatives, cinq secondes — est dimensionné pour un
+    // viewport, où une tuile qui ne vient pas vaut mieux sautée qu'attendue.
+    // Ici c'est l'inverse : personne ne regarde, la frame doit être exacte, et
+    // abandonner jette tout ce qui est déjà cuit. Le 19 septembre 2026 une
+    // cuisson est morte à la frame 2807 sur 2880, après vingt-sept minutes, sur
+    // un unique `http status 500`. Voir `RetryConfig::patient`.
+    let http = Arc::new(bake_http(config).await?);
 
     let terrain = IonTerrainSource::new(
         IonClient::new(Arc::clone(&http), config.ion_token.clone()),
@@ -611,7 +663,7 @@ async fn resolve(
             config.tile_cache.clone().map(|c| c.0),
             imagery_asset_id,
         );
-        let substitute = substitute_of(config, &sources.0).await?;
+        let substitute = substitute_of(config, Some(&sources.0), None).await?;
         let options = GlobeOptions {
             no_imagery: false,
             max_level: max_level(),
@@ -670,8 +722,9 @@ async fn resolve(
         imagery_plan: ImageryPlanHandle::new(ImageryPlan::RGBA8),
         stored_imagery: StoredPlan::OFF,
         decode_normals: !names_only(config),
-        // ion's own imagery: a substitute is a host's (refused above).
-        substitute: None,
+        // A template's layer over ion's imagery; an asset is a host's, and
+        // refused here.
+        substitute: substitute_of(config, None, Some(http.as_ref())).await?,
         night: night_of(config),
         imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
         imagery_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,

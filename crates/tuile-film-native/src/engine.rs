@@ -874,6 +874,7 @@ mod tests {
             ground: tuile_bake::open::Ground::Ion,
             night_lights: None,
             night: Default::default(),
+            substitute: None,
         }
     }
 

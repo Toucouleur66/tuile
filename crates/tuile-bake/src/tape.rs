@@ -47,6 +47,11 @@ pub struct TapeBake {
     /// What the night lights may cost: the finest level the film's cameras
     /// resolve that fits it is the one written ([`crate::open::night_plan`]).
     pub night: crate::open::NightSpec,
+    /// The base imagery's substitute, its tiles fetched by the bake and
+    /// kept in the tile store as a layer of their own, named by the packs
+    /// ([`crate::substitute`]). `None`: no substitute, and the scene and
+    /// its packs are the ones they always were.
+    pub substitute: Option<crate::substitute::Substitute>,
 }
 
 impl TapeBake {
@@ -74,7 +79,39 @@ impl TapeBake {
         if self.night_lights.is_some() {
             layers.push(crate::open::black_marble_layer());
         }
+        // A catalog substitute's layer, as the store keeps that asset's when
+        // it is a ground's imagery; a template's, of its own.
+        let substitute = self.substitute.as_ref().and_then(|s| match &s.source {
+            crate::globe::SubstituteSource::Asset(asset) => {
+                crate::open::store_layers(self.ground, (config.terrain_asset_id, Some(*asset)))
+                    .into_iter()
+                    .find(|l| l.name == s.store_layer())
+            }
+            crate::globe::SubstituteSource::Template(_) => template_layer(s),
+        });
+        if let Some(def) = substitute {
+            if layers.iter().all(|l| l.name != def.name) {
+                layers.push(def);
+            }
+        }
         layers
+    }
+
+    /// The same bake, its base imagery's far tiles from the substitute the
+    /// file at `path` names for its imagery asset ([`crate::substitute`]).
+    pub fn with_substitute_file(mut self, path: &Path) -> Result<Self, String> {
+        let asset = self
+            .config()
+            .imagery_asset_id
+            .ok_or("a substitute stands in for an imagery, and this ground has none")?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.substitute = Some(crate::substitute::Substitute::read(&name, &text, asset)?);
+        Ok(self)
     }
 
     /// Whether a bake of it needs an ion token.
@@ -121,6 +158,10 @@ impl TapeBake {
             config.sources = Some(crate::globe::SourcesHandle(std::sync::Arc::new(
                 crate::open::OpenSources::new(self.cache_dir.clone()),
             )));
+        }
+        // The far tiles' substitute and its rule, set before the digest.
+        if let Some(substitute) = &self.substitute {
+            config = config.with_substitute(substitute.source.clone(), substitute.rule());
         }
         // A pack that only refers to the tile store holds no mesh and no
         // picture: its tiles are named, not drawn.
@@ -171,6 +212,12 @@ impl TapeBake {
     /// layer it is draped as.
     fn settings(&self, config: &GlobeConfig, resolved: &tuile_core::traversal::Config) -> String {
         let settings = bake_settings(config, resolved);
+        // A substitute, when there is one, names its layer and its rule: a
+        // scene without one names what it always named.
+        let settings = match &self.substitute {
+            Some(substitute) => format!("{settings}\n{}", substitute.settings_line()),
+            None => settings,
+        };
         match self.night_layer() {
             Some(layer) => format!(
                 "{settings}\nnight={layer} texels={} draped=layer-{}",
@@ -188,6 +235,15 @@ impl TapeBake {
         self.night_lights
             .as_ref()
             .map(|_| crate::open::night_plan(&self.poses, self.viewport, &self.night))
+    }
+
+    /// The store's layers of the base imagery's substitutes, in order:
+    /// empty when there is none.
+    pub fn substitute_layers(&self) -> Vec<String> {
+        self.substitute
+            .iter()
+            .map(crate::substitute::Substitute::store_layer)
+            .collect()
     }
 
     /// The store's layer of the night lights, when the bake writes them.
@@ -227,10 +283,26 @@ impl TapeBake {
         }
         let mut config = self.config();
         let layers = self.layers();
+        // A pack names a substitute's tiles in the store's layer of its
+        // own: one the store does not keep would name tiles no render can
+        // read.
+        if let (Some(_), true) = (tiles, self.content != tuile_pack::Content::Embedded) {
+            let kept = self.store_layers();
+            if let Some(missing) = self
+                .substitute_layers()
+                .into_iter()
+                .find(|ns| kept.iter().all(|l| &l.name != ns))
+            {
+                return Err(format!(
+                    "the substitute's layer {missing} is not one the tile store keeps"
+                ));
+            }
+        }
         if let Some(tiles) = tiles {
             let mut namespaces = vec![layers.0.clone()];
             namespaces.extend(layers.1.clone());
             namespaces.extend(self.night_layer());
+            namespaces.extend(self.substitute_layers());
             tiles.check(&namespaces);
             // The scene's slice of the store, local before the first frame,
             // as far as this traversal reads at this picture's height.
@@ -298,6 +370,7 @@ impl TapeBake {
             terrain_layer: layers.0,
             imagery_layer: layers.1.unwrap_or_default(),
             night_layer: self.night_layer().unwrap_or_default(),
+            substitute_layers: self.substitute_layers(),
         };
         tracing::info!(
             scene,
@@ -323,6 +396,43 @@ impl TapeBake {
             &mut Poses(&self.poses),
         )
     }
+}
+
+/// The tile store's layer of a template substitute: its grid, its tiles'
+/// type as its template's extension says it, its credit. `None` for a
+/// catalog asset.
+fn template_layer(
+    substitute: &crate::substitute::Substitute,
+) -> Option<tuile_tile_server::LayerDef> {
+    use tuile_tile_server::{Grid, LayerDef};
+    let crate::globe::SubstituteSource::Template(layer) = &substitute.source else {
+        return None;
+    };
+    let path = layer.template.split(['?', '#']).next().unwrap_or_default();
+    let (tile_type, content_type) = match path.rsplit('.').next() {
+        Some("webp") => ("webp", "image/webp"),
+        Some("png") => ("png", "image/png"),
+        Some("jpg" | "jpeg") => ("jpeg", "image/jpeg"),
+        _ => ("other", "application/octet-stream"),
+    };
+    Some(LayerDef {
+        name: layer.namespace(),
+        grid: if layer.geographic {
+            Grid::Geographic
+        } else {
+            Grid::WebMercator
+        },
+        tile_type: tile_type.into(),
+        tile_compression: "none".into(),
+        zone_level: 10,
+        expiry_days: None,
+        content_type: content_type.into(),
+        index: false,
+        // The source's own terms.
+        licence: None,
+        attribution: substitute.attribution.clone(),
+        derived_from: None,
+    })
 }
 
 #[cfg(test)]
@@ -351,6 +461,7 @@ mod tests {
             ground: crate::open::Ground::Ion,
             night_lights: None,
             night: Default::default(),
+            substitute: None,
         }
     }
 
@@ -515,6 +626,77 @@ mod tests {
             digest_of_scene(&lit.poses, lit.viewport, &before),
             "a pack baked before the night was a layer"
         );
+    }
+
+    /// [`bake`], its far tiles from a tile server's layer.
+    fn substituted() -> TapeBake {
+        let file = r#"
+[[ion.imagery]]
+key = "aerial"
+asset = 2
+substitute = "far"
+substitute_gap = 1
+substitute_hysteresis = 0
+
+[[ion.imagery]]
+key = "far"
+template = "https://tiles.example/far/{z}/{x}/{y}.webp"
+max_level = 18
+attribution = "the pictures' owner"
+"#;
+        TapeBake {
+            substitute: Some(
+                crate::substitute::Substitute::read("film.tuile", file, 2).expect("read"),
+            ),
+            ..bake()
+        }
+    }
+
+    /// **A substitute is part of what a pack is the bake of**: its scene
+    /// is another, the globe is opened with it and its rule, and the store
+    /// keeps its tiles as a layer of their own, which the packs name. A
+    /// bake without one keeps the scene, the layers and the globe it
+    /// always had.
+    #[test]
+    fn a_substitute_names_its_scene_and_its_store_layer() {
+        let plain = bake();
+        assert!(plain.config().substitute.is_none());
+        assert!(plain.config().session.fallbacks.is_none());
+        assert!(plain.substitute_layers().is_empty());
+        let names: Vec<String> = plain.store_layers().into_iter().map(|l| l.name).collect();
+        assert_eq!(names, ["asset-1", "asset-2"]);
+
+        let far = substituted();
+        assert_ne!(far.scene(), plain.scene());
+        assert_eq!(
+            far.layers(),
+            plain.layers(),
+            "the ground's layers are the same"
+        );
+        let config = far.config();
+        assert!(matches!(
+            config.substitute,
+            Some(crate::globe::SubstituteSource::Template(_))
+        ));
+        assert_eq!(config.session.fallbacks.rules.len(), 1);
+        assert_eq!(config.session.fallbacks.rules[0].gap, 1);
+        let layer =
+            tuile_core::raster::template_namespace("https://tiles.example/far/{z}/{x}/{y}.webp");
+        assert_eq!(far.substitute_layers(), std::slice::from_ref(&layer));
+        let def = far
+            .store_layers()
+            .into_iter()
+            .find(|l| l.name == layer)
+            .expect("the substitute's layer declared");
+        assert_eq!(def.tile_type, "webp");
+        assert_eq!(def.grid, tuile_tile_server::Grid::WebMercator);
+        assert_eq!(def.attribution.as_deref(), Some("the pictures' owner"));
+        // Another rule, another scene.
+        let mut nearer = substituted();
+        if let Some(s) = nearer.substitute.as_mut() {
+            s.gap = 2;
+        }
+        assert_ne!(nearer.scene(), far.scene());
     }
 
     #[test]

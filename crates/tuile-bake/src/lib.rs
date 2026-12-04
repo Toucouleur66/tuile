@@ -19,6 +19,7 @@ pub mod progress;
 mod session;
 pub mod settle;
 mod shed;
+pub mod substitute;
 pub mod tape;
 pub mod tiles;
 
@@ -26,8 +27,8 @@ pub use cancel::Cancel;
 pub use drawer::{GroundDrawer, Held, Selected};
 pub use globe::{
     asset_of_namespace, duration_or, source_namespace, GlobeConfig, GlobeError, NightSource,
-    ReferenceFetched, ReferenceImagery, Sources, SourcesHandle, TileCache, BING_AERIAL,
-    CESIUM_WORLD_TERRAIN,
+    ReferenceFetched, ReferenceImagery, Sources, SourcesHandle, SubstituteSource, TileCache,
+    BING_AERIAL, CESIUM_WORLD_TERRAIN,
 };
 pub use packed::PackedError;
 pub use session::{

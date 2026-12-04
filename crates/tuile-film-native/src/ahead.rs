@@ -30,12 +30,12 @@ use std::time::Instant;
 
 use futures_util::StreamExt;
 use tuile_core::content::DecodedTexture;
-use tuile_core::raster::TilingScheme;
 use tuile_film::from_store::{imagery_texture, is_baked, terrain_mesh};
 use tuile_film::{fb, refs_of, Mesh, Pack, StoreTile, TileKey, TileRefs};
 use tuile_repository::{ArchivedTiles, TileRepository};
 
 use crate::observe::{Ahead as Took, Timings};
+use crate::source::ImageryStores;
 use crate::Error;
 
 /// How far ahead of the frame being drawn the render makes what the next
@@ -204,9 +204,9 @@ fn mesh_bytes(mesh: &Mesh) -> i64 {
 pub(crate) struct Lookahead<'w> {
     workers: &'w Workers,
     settings: ReadAhead,
-    /// The pack's layers and the imagery's grid; `None` for a pack that
-    /// carries its tiles.
-    layers: Option<(String, String, TilingScheme)>,
+    /// The pack's terrain layer and where its imagery tiles are read;
+    /// `None` for a pack that carries its tiles.
+    layers: Option<(String, ImageryStores)>,
     /// The frames rendered, in order; those whose needs are known; and
     /// where the frame being drawn is among them.
     plan: Vec<u32>,
@@ -229,15 +229,13 @@ impl<'w> Lookahead<'w> {
         workers: &'w Workers,
         settings: ReadAhead,
         pack: &Pack<'_>,
-        scheme: Option<TilingScheme>,
+        imagery: Option<ImageryStores>,
         plan: Vec<u32>,
         resident: impl IntoIterator<Item = TileKey>,
     ) -> Self {
-        let layers = match (pack.content(), pack.store_layers(), scheme) {
+        let layers = match (pack.content(), pack.store_layers(), imagery) {
             (tuile_film::Content::Embedded, _, _) => None,
-            (_, Some((terrain, imagery)), Some(scheme)) => {
-                Some((terrain.to_string(), imagery.to_string(), scheme))
-            }
+            (_, Some((terrain, _)), Some(imagery)) => Some((terrain.to_string(), imagery)),
             _ => None,
         };
         Self {
@@ -337,7 +335,7 @@ impl<'w> Lookahead<'w> {
         on_gpu: &dyn Fn(&(u8, u32, u32)) -> bool,
         timings: &mut Timings,
     ) {
-        let Some((terrain_layer, imagery_layer, scheme)) = self.layers.clone() else {
+        let Some((terrain_layer, stores)) = self.layers.clone() else {
             return;
         };
         let started = self.frame_now();
@@ -379,20 +377,28 @@ impl<'w> Lookahead<'w> {
                 wanted.push(placed.tile);
             }
         }
+        // Each from its own layer: the imagery's, or its substitute's. One
+        // the pack names no layer for is not started, as an absent one is
+        // not: the render says what is wrong when it needs it.
+        let wanted: Vec<_> = wanted
+            .into_iter()
+            .filter_map(|tile| Some((tile, stores.of(&tile).ok()?)))
+            .collect();
         let t = Instant::now();
         let read: Vec<_> = futures_util::stream::iter(
             wanted
                 .iter()
-                .map(|tile| store.tile(&imagery_layer, tile.level, tile.x, tile.y)),
+                .map(|(_, (layer, at, _))| store.tile(layer, at.0, at.1, at.2)),
         )
         .buffered(AT_ONCE)
         .collect()
         .await;
         timings.read_imagery += ms(t);
-        for (tile, found) in wanted.into_iter().zip(read) {
+        for ((tile, (_, _, scheme)), found) in wanted.into_iter().zip(read) {
             let Ok(Some(found)) = found else { continue };
             let bytes = found.bytes;
             let guess = IMAGERY_GUESS + bytes.len() as i64;
+            let scheme = *scheme;
             let made = self.spawn(guess, move || {
                 let decoded = imagery_texture(&tile, &scheme, &bytes).ok()?;
                 let rgba8 = decoded.rgba8()?;

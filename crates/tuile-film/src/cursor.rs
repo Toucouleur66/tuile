@@ -31,6 +31,8 @@ pub enum FilmError {
     Pack(#[from] PackError),
     #[error("frame {frame} is outside the pack's {first}..={last}")]
     OutOfRange { frame: u32, first: u32, last: u32 },
+    #[error("imagery {level}/{x}/{y} is of a substitute the pack names no store layer for")]
+    NoSubstituteLayer { level: u8, x: u32, y: u32 },
 }
 
 /// What changes between the previous frame and this one.
@@ -175,19 +177,61 @@ pub fn referred(
 /// A layer of the store, and tiles of it.
 pub type LayerTiles = (String, Vec<StoreAt>);
 
-/// The store tiles a whole pack reads, by layer — its terrain layer first,
-/// its imagery layer second — each once: what an extract of the pack's
-/// tiles asks the store for. `None` for a pack that carries its tiles.
-pub fn store_tiles(pack: &Pack<'_>) -> Result<Option<[LayerTiles; 2]>, FilmError> {
+/// The tiles [`referred`] gives, by the store layer each is read from and
+/// at its level there: the terrain's layer first, then the imagery's, then
+/// each substitute's in the pack's order — a layer only when a tile is
+/// read from it. `None` for a pack that carries its tiles; an imagery tile
+/// of a substitute the pack names no layer for is refused.
+pub fn by_layer(
+    pack: &Pack<'_>,
+    terrain: impl IntoIterator<Item = StoreAt>,
+    imagery: impl IntoIterator<Item = StoreAt>,
+) -> Result<Option<Vec<LayerTiles>>, FilmError> {
     let Some((terrain_layer, imagery_layer)) = pack.store_layers() else {
         return Ok(None);
     };
+    let mut layers: Vec<LayerTiles> = std::iter::once(terrain_layer)
+        .chain(std::iter::once(imagery_layer))
+        .chain(pack.substitute_layers())
+        .map(|layer| (layer.to_string(), Vec::new()))
+        .collect();
+    layers[0].1.extend(terrain);
+    for (level, x, y) in imagery {
+        let index = tuile_pack::StoreTile {
+            level,
+            x,
+            y,
+            digest: 0,
+        }
+        .substitute_index()
+        .map_or(1, |i| i + 2);
+        let store_level =
+            level & !(tuile_pack::StoreTile::SUBSTITUTE | tuile_pack::StoreTile::SUBSTITUTE_INDEX);
+        layers
+            .get_mut(index)
+            .ok_or(FilmError::NoSubstituteLayer { level, x, y })?
+            .1
+            .push((store_level, x, y));
+    }
+    // The imagery's own layer stays, read or not, where it always was.
+    let mut index = 0;
+    layers.retain(|(_, tiles)| {
+        index += 1;
+        index <= 2 || !tiles.is_empty()
+    });
+    Ok(Some(layers))
+}
+
+/// The store tiles a whole pack reads, by layer — its terrain layer first,
+/// its imagery layer second — each once: what an extract of the pack's
+/// tiles asks the store for. `None` for a pack that carries its tiles.
+pub fn store_tiles(pack: &Pack<'_>) -> Result<Option<Vec<LayerTiles>>, FilmError> {
+    if pack.store_layers().is_none() {
+        return Ok(None);
+    }
     let (first, last) = pack.frame_range();
     let (terrain, imagery) = referred(pack, first, last)?;
-    Ok(Some([
-        (terrain_layer.to_string(), terrain.into_iter().collect()),
-        (imagery_layer.to_string(), imagery.into_iter().collect()),
-    ]))
+    by_layer(pack, terrain, imagery)
 }
 
 #[cfg(test)]
@@ -289,18 +333,67 @@ pub(crate) mod tests {
         w.finish_to(&path).expect("finish");
         let bytes = std::fs::read(path).expect("read");
         let pack = Pack::open(&bytes).expect("open");
-        let [terrain, imagery] = store_tiles(&pack).expect("read").expect("by reference");
+        let layers = store_tiles(&pack).expect("read").expect("by reference");
         assert_eq!(
-            terrain,
-            ("asset-1".to_string(), vec![(12, 1, 2), (12, 1, 3)])
-        );
-        assert_eq!(
-            imagery,
-            ("asset-2".to_string(), vec![(15, 10, 20), (15, 11, 20)])
+            layers,
+            [
+                ("asset-1".to_string(), vec![(12, 1, 2), (12, 1, 3)]),
+                ("asset-2".to_string(), vec![(15, 10, 20), (15, 11, 20)]),
+            ]
         );
         assert!(store_tiles(&Pack::open(&three_frames()).expect("open"))
             .expect("read")
             .is_none());
+    }
+
+    /// **A substitute's tiles are read from its own layer**, at their level
+    /// there, each substitute's from the layer the pack names for it; and
+    /// a tile of a substitute the pack names no layer for is refused, not
+    /// read from the imagery's.
+    #[test]
+    fn a_substitutes_tiles_are_said_under_its_own_layer() {
+        use tuile_pack::{Content, StoreTile};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("film.tuilepack");
+        let mut w = PackWriter::new("scene", [6_378_137.0, 0.0, 0.0], dir.path().join("blob"))
+            .expect("writer")
+            .with_content(Content::Both, "asset-1", "asset-2")
+            .with_substitute_layers(&["far-0".into(), "far-1".into()]);
+        w.frame(1, view(6_379_000.0), [tile(1, 0)]);
+        w.finish_to(&path).expect("finish");
+        let bytes = std::fs::read(path).expect("read");
+        let pack = Pack::open(&bytes).expect("open");
+        let (first, second) = (
+            StoreTile::substitute_level(9, 0),
+            StoreTile::substitute_level(7, 1),
+        );
+        let layers = by_layer(
+            &pack,
+            [(12, 1, 2)],
+            [(15, 10, 20), (first, 3, 4), (second, 5, 6), (first, 3, 5)],
+        )
+        .expect("read")
+        .expect("by reference");
+        assert_eq!(
+            layers,
+            [
+                ("asset-1".to_string(), vec![(12, 1, 2)]),
+                ("asset-2".to_string(), vec![(15, 10, 20)]),
+                ("far-0".to_string(), vec![(9, 3, 4), (9, 3, 5)]),
+                ("far-1".to_string(), vec![(7, 5, 6)]),
+            ]
+        );
+        // Unread, a substitute's layer is not asked; the imagery's always is.
+        let layers = by_layer(&pack, [(12, 1, 2)], [(second, 5, 6)])
+            .expect("read")
+            .expect("by reference");
+        let names: Vec<&str> = layers.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(names, ["asset-1", "asset-2", "far-1"]);
+        let third = StoreTile::substitute_level(7, 2);
+        assert!(matches!(
+            by_layer(&pack, [], [(third, 5, 6)]),
+            Err(FilmError::NoSubstituteLayer { x: 5, y: 6, .. })
+        ));
     }
 
     fn key(id: u64, drape: u64) -> TileKey {

@@ -55,6 +55,8 @@ tuile-cesium-ion = { version = "0.19.0", path = "../tuile-cesium-ion" }
 tuile-bing = { version = "0.19.0", path = "../tuile-bing" }
 tuile-planetary = { version = "0.19.0", path = "../tuile-planetary" }
 tuile-native-fetchers = { version = "0.19.0", path = "../tuile-native-fetchers" }
+# A film's substitute, read from a file in the viewer's vocabulary.
+toml = "1.1"
 # The open sources' tile addresses (`open`), and an origin's "no such tile".
 url = { workspace = true }
 async-trait = { workspace = true }
@@ -108,5 +110,6 @@ parquet = { version = "58.4.0", default-features = false, features = ["arrow", "
 dhat = "0.3"
 # The identity probe's pack digest (`tests/bake_identity.rs`).
 sha2 = "0.11"
-# The projection probe (`examples/projection_probe.rs`) runs on its own runtime.
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# The projection probe (`examples/projection_probe.rs`) runs on its own
+# runtime; a substitute's tile server in the tests is a local socket.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }

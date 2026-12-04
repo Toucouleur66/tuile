@@ -237,6 +237,14 @@ pub struct Done {
     pub ahead: Ahead,
 }
 
+/// Tiles of one store layer a batch reads: each under the key its frame
+/// knows it by, and its address in the layer.
+struct LayerReads<'a> {
+    layer: &'a str,
+    imagery: bool,
+    tiles: Vec<(tuile_film::StoreAt, tuile_film::StoreAt)>,
+}
+
 /// Tiles a stretch of frames names that the tile store does not hold. A
 /// render that meets it draws nothing; trying again gives the same until
 /// the store has them.
@@ -736,21 +744,24 @@ pub async fn render(
             Content::Embedded => None,
             _ => pack.store_layers(),
         };
-        let scheme = layers.map(|(_, imagery)| sources.store.scheme_of(imagery));
+        // Each imagery tile's layer — its imagery's, or a substitute's —
+        // and that layer's grid.
+        let stores = layers.and_then(|_| sources.store.imagery_stores(&pack));
         // Before this pack's first frame: every tile of the store its frames
         // read is asked for once, so the archives they lie in are fetched
         // ahead — each once — and no frame waits on a network. The bytes
         // are let go: what keeps them is below, with the blocks.
-        if let Some((terrain_layer, imagery_layer)) = layers {
+        if layers.is_some() {
             let ahead = Instant::now();
             let (terrain, imagery) = tuile_film::referred(&pack, a, b)?;
             let (count, store) = (terrain.len() + imagery.len(), &sources.store.tiles);
             // What the film names and the store does not hold: all of it is
             // said before a frame is drawn, not the first of it when a frame
-            // comes to need it.
+            // comes to need it. A substitute's tiles are its own layer's.
             let mut absent = Vec::new();
-            for (layer, wanted) in [(terrain_layer, terrain), (imagery_layer, imagery)] {
-                let wanted: Vec<tuile_film::StoreAt> = wanted.into_iter().collect();
+            let by_layer = tuile_film::by_layer(&pack, terrain, imagery)?.unwrap_or_default();
+            for (layer, wanted) in &by_layer {
+                let layer = layer.as_str();
                 // A layer the frames read nothing of — a ground with no
                 // imagery names none — is not asked.
                 if wanted.is_empty() {
@@ -885,7 +896,7 @@ pub async fn render(
             &workers,
             order.ahead,
             &pack,
-            scheme,
+            stores.clone(),
             wanted.clone(),
             resident.keys().copied(),
         );
@@ -974,7 +985,7 @@ pub async fn render(
                     .await?;
                 // What was not started ahead is read now, as before.
                 let (mut terrain_read, mut imagery_read) = (HashMap::new(), HashMap::new());
-                if let Some((terrain_layer, imagery_layer)) = layers {
+                if let (Some((terrain_layer, _)), Some(stores)) = (layers, stores.as_ref()) {
                     let (mut terrain_wanted, mut imagery_wanted) = (HashSet::new(), HashSet::new());
                     for tile in batch {
                         let Some(refs) = refs_of(tile) else { continue };
@@ -993,36 +1004,53 @@ pub async fn render(
                         }
                     }
                     let store = &sources.store.tiles;
-                    for (layer, wanted, read, spent) in [
-                        (
-                            terrain_layer,
-                            terrain_wanted,
-                            &mut terrain_read,
-                            &mut timings.read_terrain,
-                        ),
-                        (
-                            imagery_layer,
-                            imagery_wanted,
-                            &mut imagery_read,
-                            &mut timings.read_imagery,
-                        ),
-                    ] {
-                        let t = Instant::now();
-                        let wanted: Vec<(u8, u32, u32)> = wanted.into_iter().collect();
-                        if wanted.is_empty() {
+                    // By layer: each tile under the key the frame knows it
+                    // by, read at its address in its layer.
+                    let mut reads = vec![LayerReads {
+                        layer: terrain_layer,
+                        imagery: false,
+                        tiles: terrain_wanted.into_iter().map(|at| (at, at)).collect(),
+                    }];
+                    for at in imagery_wanted {
+                        let (layer, in_store, _) = stores.of_at(at)?;
+                        match reads.iter_mut().find(|r| r.imagery && r.layer == layer) {
+                            Some(r) => r.tiles.push((at, in_store)),
+                            None => reads.push(LayerReads {
+                                layer,
+                                imagery: true,
+                                tiles: vec![(at, in_store)],
+                            }),
+                        }
+                    }
+                    for LayerReads {
+                        layer,
+                        imagery,
+                        tiles,
+                    } in reads
+                    {
+                        let (read, spent) = if imagery {
+                            (&mut imagery_read, &mut timings.read_imagery)
+                        } else {
+                            (&mut terrain_read, &mut timings.read_terrain)
+                        };
+                        if tiles.is_empty() {
                             continue;
                         }
+                        let t = Instant::now();
                         // Held since the read ahead, and then nothing is asked;
                         // otherwise their zones' manifests come together.
-                        store.open_zones(layer, wanted.iter().copied()).await?;
-                        for some in wanted.chunks(AT_ONCE) {
+                        store
+                            .open_zones(layer, tiles.iter().map(|(_, at)| *at))
+                            .await?;
+                        for some in tiles.chunks(AT_ONCE) {
                             let found = futures_util::future::join_all(
-                                some.iter().map(|at| store.tile(layer, at.0, at.1, at.2)),
+                                some.iter()
+                                    .map(|(_, at)| store.tile(layer, at.0, at.1, at.2)),
                             )
                             .await;
-                            for (at, tile) in some.iter().zip(found) {
+                            for ((key, _), tile) in some.iter().zip(found) {
                                 if let Some(tile) = tile? {
-                                    read.insert(*at, tile.bytes);
+                                    read.insert(*key, tile.bytes);
                                 }
                             }
                         }
@@ -1050,9 +1078,9 @@ pub async fn render(
                     let (mesh, texture, origin, imagery_of, drape) = match (
                         refs,
                         layers,
-                        scheme.as_ref(),
+                        stores.as_ref(),
                     ) {
-                        (Some(refs), Some((terrain_layer, imagery_layer)), Some(scheme)) => {
+                        (Some(refs), Some((terrain_layer, _)), Some(stores)) => {
                             let source = refs.terrain;
                             let store = &sources.store.tiles;
                             let mesh = match reading
@@ -1103,6 +1131,7 @@ pub async fn render(
                             let mut translucent = false;
                             for placed in &refs.imagery {
                                 let at = (placed.tile.level, placed.tile.x, placed.tile.y);
+                                let (layer, in_store, scheme) = stores.of(&placed.tile)?;
                                 if let std::collections::hash_map::Entry::Vacant(e) =
                                     textures.entry(at)
                                 {
@@ -1129,7 +1158,7 @@ pub async fn render(
                                     } else {
                                         let t = Instant::now();
                                         let read = store
-                                            .tile(imagery_layer, at.0, at.1, at.2)
+                                            .tile(layer, in_store.0, in_store.1, in_store.2)
                                             .await?
                                             .map(|tile| tile.bytes);
                                         timings.read_imagery += ms(t);
@@ -1141,8 +1170,8 @@ pub async fn render(
                                         .or(read_now.as_ref())
                                         .ok_or_else(|| {
                                             format!(
-                                                "imagery {}/{}/{} of layer {imagery_layer} is no longer in the tile store",
-                                                at.0, at.1, at.2
+                                                "imagery {}/{}/{} of layer {layer} is no longer in the tile store",
+                                                in_store.0, in_store.1, in_store.2
                                             )
                                         })?;
                                     let renewed = !is_baked(&placed.tile, found);
@@ -1204,10 +1233,11 @@ pub async fn render(
                                 let mut decoded = HashMap::new();
                                 for placed in &refs.imagery {
                                     let at = (placed.tile.level, placed.tile.x, placed.tile.y);
+                                    let (layer, in_store, scheme) = stores.of(&placed.tile)?;
                                     let found = sources
                                         .store
                                         .tiles
-                                        .tile(imagery_layer, at.0, at.1, at.2)
+                                        .tile(layer, in_store.0, in_store.1, in_store.2)
                                         .await?
                                         .ok_or("an imagery tile left the store mid-frame")?;
                                     let mut texels =

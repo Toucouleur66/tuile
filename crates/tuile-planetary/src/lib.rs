@@ -6,6 +6,7 @@
 pub mod jobs;
 mod provenance;
 pub mod reach;
+pub mod renew;
 mod sources;
 mod store_log;
 mod switch;

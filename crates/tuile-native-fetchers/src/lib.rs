@@ -3,6 +3,8 @@
 
 #![doc = include_str!("../README.md")]
 
+pub mod template;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

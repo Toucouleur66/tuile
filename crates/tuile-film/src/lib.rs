@@ -20,7 +20,7 @@ mod survey;
 
 pub use camera::{clearance, FrameCamera, NearMesh, NEAR_FLOOR, NEAR_FRACTION};
 pub use cursor::{
-    referred, store_tiles, Cursor, FilmError, FrameDiff, LayerTiles, StoreAt, TileKey,
+    by_layer, referred, store_tiles, Cursor, FilmError, FrameDiff, LayerTiles, StoreAt, TileKey,
 };
 pub use look::{FrameAir, FrameLight, Haze, HazeAt, Imagery, Look};
 pub use mesh::{texture, texture_of_span, Mesh};

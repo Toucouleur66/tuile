@@ -464,11 +464,14 @@ impl<F: OverlayFactory> Service<F> {
                 continue;
             }
             let pack = tuile_film::Pack::open_table(&file.head)?;
-            let Some((terrain_layer, imagery_layer)) = pack.store_layers() else {
+            if pack.store_layers().is_none() {
                 continue;
-            };
+            }
             let (terrain, imagery) = tuile_film::referred(&pack, a, b)?;
-            for (layer, tiles) in [(terrain_layer, terrain), (imagery_layer, imagery)] {
+            // A substitute's tiles under its own layer, with its own extract.
+            let by_layer = tuile_film::by_layer(&pack, terrain, imagery)?.unwrap_or_default();
+            for (layer, tiles) in &by_layer {
+                let layer = layer.as_str();
                 let (extract, band) = order
                     .extracts
                     .iter()
