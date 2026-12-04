@@ -1196,6 +1196,13 @@ mod tests {
                 "{after} rounds to come down {levels} levels from {height} m"
             );
         }
+        // The values the pull request quotes: before, one round a level and
+        // one more to settle; after, two or three rounds at either height.
+        assert_eq!(
+            table,
+            [(4000.0, 14, 15, 2), (801.0, 17, 18, 3)],
+            "the measured descent"
+        );
     }
 
     /// While the ground comes down, nothing the view sees is bare: from the
@@ -1335,6 +1342,9 @@ mod tests {
              | rounds after (mean / most) |"
         );
         eprintln!("|---|---|---|---|---|");
+        // Tenths, as printed.
+        let tenths = |x: f64| (x * 10.0).round() as i64;
+        let mut rows = Vec::new();
         for height_m in [801.0, 4000.0] {
             let shot = Shot { height_m, ..LOW };
             let (before, kept_before) = rounds_to_level(shot, true);
@@ -1349,6 +1359,15 @@ mod tests {
                 let (_, mean_a, most_a) = third_of(&after, *third);
                 most[0][k] = most_b;
                 most[1][k] = most_a;
+                rows.push((
+                    height_m as u32,
+                    third.0,
+                    tenths(need),
+                    tenths(mean_b),
+                    most_b,
+                    tenths(mean_a),
+                    most_a,
+                ));
                 eprintln!(
                     "| {height_m} | {} | {need:.1} | {mean_b:.1} / {most_b} \
                      | {mean_a:.1} / {most_a} |",
@@ -1370,6 +1389,21 @@ mod tests {
                 "{height_m} m: the bottom no longer lags the top as it did: {most:?}"
             );
         }
+        // The values the pull request quotes, in tenths where they are means:
+        // eye, third, levels needed, rounds before (mean, most), rounds after
+        // (mean, most).
+        assert_eq!(
+            rows,
+            [
+                (801, "bottom", 160, 170, 17, 20, 2),
+                (801, "middle", 151, 161, 17, 21, 3),
+                (801, "top", 135, 145, 15, 20, 2),
+                (4000, "bottom", 137, 147, 15, 20, 2),
+                (4000, "middle", 127, 137, 14, 17, 2),
+                (4000, "top", 119, 129, 13, 19, 2),
+            ],
+            "the measured thirds"
+        );
     }
 
     /// The poses ahead are not held at what has landed either: with only the
