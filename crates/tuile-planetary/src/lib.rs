@@ -4236,59 +4236,201 @@ mod tests {
         tile_v * f64::from(layer.scale[1]) + f64::from(layer.translation[1])
     }
 
-    /// **An outer row is placed by its true rectangle at every level**: the
-    /// limit's latitude reads the texture's outer edge from level 1 to 12,
-    /// north and south, over a geometry tile reaching the pole, and the layer
-    /// covers that tile on to the pole.
-    ///
-    /// Within a tenth of a texel of a 256-texel tile: the placement is held
-    /// in `f32`, and over a geometry tile ten degrees tall a fine row's scale
-    /// is in the thousands, its rounding with it (a fifteenth of a texel at
-    /// level 15, a fifth at 16). A tile that tall is drawn from imagery a
-    /// few levels finer than its own, nowhere near 12.
+    /// A terrain rectangle as the imagery's geography.
+    fn as_imagery_rect(r: tuile_terrain::GeoRect) -> GeoRect {
+        GeoRect {
+            west: r.west,
+            south: r.south,
+            east: r.east,
+            north: r.north,
+        }
+    }
+
+    /// The geometry tile the mosaic pairs with imagery level `level` at
+    /// `lat`, longitude 10°: the coarsest tile of the terrain grid holding
+    /// that place whose mosaic is not coarsened below `level`
+    /// (`TilingScheme::mosaic_at_level`, crates/tuile-core/src/raster.rs:453:
+    /// a drape steps its level down until its tiles fit `max_tiles`).
+    fn paired_tile(
+        scheme: &raster::TilingScheme,
+        level: u32,
+        lat: f64,
+        max_tiles: u32,
+    ) -> (GeoRect, raster::ImageryMosaic) {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let grid = GeographicTilingScheme::default();
+        let lon = 10f64.to_radians();
+        let at = |t: u32| {
+            let rows = 1u64 << t;
+            let y = (((lat + FRAC_PI_2) / PI * rows as f64).floor() as u64).min(rows - 1);
+            let x = ((lon + PI) / TAU * (2 * rows) as f64).floor() as u64;
+            let rect = as_imagery_rect(grid.tile_rect(TileCoord::new(t, x, y)));
+            (rect, scheme.mosaic_at_level(&rect, level, max_tiles))
+        };
+        // A terrain tile of level 60 is finer than any imagery tile: the
+        // last one tried is never coarsened.
+        (0..60u32)
+            .map(at)
+            .find(|(_, mosaic)| mosaic.level == level)
+            .unwrap_or_else(|| at(60))
+    }
+
+    /// What holding a placement in `f32` may cost at the latitude it is read:
+    /// each of `scale` and `translation` rounded once, to within half an ULP
+    /// (2^-24 of itself), and the `f64` arithmetic around them.
+    fn f32_placement_bound(scale: f64, tile_v: f64, translation: f64) -> f64 {
+        let size = (scale * tile_v).abs() + translation.abs();
+        size * (2f64.powi(-24) + 8.0 * f64::EPSILON) + 8.0 * f64::EPSILON
+    }
+
+    /// **An outer row is placed by its true rectangle at every level**: from
+    /// level 1 to the deepest a tiling scheme can state
+    /// (`TilingScheme::MAX_LEVEL`), north and south, over the geometry tile
+    /// the mosaic pairs it with, the row's polar edge reads the texture's
+    /// outer edge, to within what holding the placement in `f32` costs there
+    /// ([`f32_placement_bound`]), and the layer covers that tile on to its
+    /// polar edge. The row's polar edge is the limit of Web Mercator, to the
+    /// last bits of an `f64`.
     #[test]
     fn an_outer_row_places_the_limit_on_its_edge_at_every_level() {
         use raster::MERCATOR_MAX_LAT as LIMIT;
-        use std::f64::consts::FRAC_PI_2;
-        let scheme = raster::TilingScheme::web_mercator();
+        let scheme = raster::TilingScheme {
+            maximum_level: raster::TilingScheme::MAX_LEVEL,
+            ..raster::TilingScheme::web_mercator()
+        };
+        let max_tiles = GlobeOptions::default().mosaic_layers();
         let texture = Arc::new(DecodedTexture::from_rgba8(1, 1, vec![9, 9, 9, 255]));
-        for level in 1..=12u32 {
+        for level in 1..=raster::TilingScheme::MAX_LEVEL {
             let rows = scheme.tiles_at(level).1;
-            for (y, limit, edge) in [(0, LIMIT, 0.0), (rows - 1, -LIMIT, 1.0)] {
-                let coord = ImageryCoord { level, x: 1, y };
-                let own = scheme.tile_rect(coord);
-                // A geometry tile from 80° to the pole, as wide as the row.
-                let tile = if y == 0 {
-                    GeoRect {
-                        south: 80f64.to_radians(),
-                        north: FRAC_PI_2,
-                        ..own
-                    }
-                } else {
-                    GeoRect {
-                        south: -FRAC_PI_2,
-                        north: -80f64.to_radians(),
-                        ..own
-                    }
-                };
-                let layer = placed_to_the_pole(coord, Arc::clone(&texture), &tile, &own, rows);
-                let at = texture_v_at(&layer, &tile, limit);
-                assert!(
-                    (at - edge).abs() < 0.1 / 256.0,
-                    "level {level}, row {y}: the limit reads v = {at}, not {edge}"
+            for (north, limit) in [(true, LIMIT), (false, -LIMIT)] {
+                let (tile, mosaic) = paired_tile(&scheme, level, limit, max_tiles);
+                assert_eq!(
+                    mosaic.level, level,
+                    "no terrain tile is paired with {level}"
                 );
-                let reaches = if y == 0 {
+                let y = if north { 0 } else { rows - 1 };
+                let coord = ImageryCoord {
+                    level,
+                    x: mosaic.x0,
+                    y,
+                };
+                assert!(
+                    mosaic.y0 <= y && y < mosaic.y0 + u64::from(mosaic.rows),
+                    "level {level}: the paired mosaic {mosaic:?} holds no row {y}"
+                );
+                let own = scheme.tile_rect(coord);
+                let (edge_lat, edge) = if north {
+                    (own.north, 0.0)
+                } else {
+                    (own.south, 1.0)
+                };
+                assert!(
+                    (edge_lat - limit).abs() <= 4.0 * f64::EPSILON,
+                    "level {level}: the row ends at {edge_lat}, not at the limit {limit}"
+                );
+                let layer = placed_to_the_pole(coord, Arc::clone(&texture), &tile, &own, rows);
+                let tile_v = (tile.north - edge_lat) / tile.height();
+                let at = texture_v_at(&layer, &tile, edge_lat);
+                let bound = f32_placement_bound(
+                    f64::from(layer.scale[1]),
+                    tile_v,
+                    f64::from(layer.translation[1]),
+                );
+                assert!(
+                    (at - edge).abs() <= bound,
+                    "level {level}, row {y}: the edge reads v = {at}, not {edge} within {bound} \
+                     (scale {})",
+                    layer.scale[1]
+                );
+                let reaches = if north {
                     layer.coverage[1] <= 0.0
                 } else {
                     layer.coverage[3] >= 1.0
                 };
                 assert!(
                     reaches,
-                    "level {level}, row {y}: coverage {:?} stops short of the pole",
+                    "level {level}, row {y}: coverage {:?} stops short of the tile's polar edge",
                     layer.coverage
                 );
             }
         }
+    }
+
+    /// **How far `f32` can carry an outer row's placement, and how far the
+    /// mosaic asks it to.** A drape holds at most `max_tiles` imagery tiles,
+    /// so a geometry tile (as wide as it is tall, on the geographic grid)
+    /// spans at most `max_tiles` columns of its imagery level; a Web
+    /// Mercator row is as tall, in latitude, as a column is wide times the
+    /// cosine of its latitude, least at the limit. The scale between them,
+    /// the tile's height over the row's, is therefore at most
+    /// `max_tiles / cos(limit)`, wherever the tile lies, the cap included.
+    ///
+    /// Asserted: the scales the mosaic really makes for the outer rows, over
+    /// every terrain level, stay within that bound; at the bound the
+    /// placement costs less than half a texel; and the margin, printed. The
+    /// bound grows with the slots the device binds, which only the device
+    /// limits ([`raster::imagery_slots_capped`]): the slot count past which
+    /// half a texel is lost is printed with it.
+    #[test]
+    fn the_largest_scale_the_mosaic_makes_is_placed_within_half_a_texel() {
+        use raster::MERCATOR_MAX_LAT as LIMIT;
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let scheme = raster::TilingScheme {
+            maximum_level: raster::TilingScheme::MAX_LEVEL,
+            ..raster::TilingScheme::web_mercator()
+        };
+        let texels = f64::from(scheme.tile_size);
+        let max_tiles = GlobeOptions::default().mosaic_layers();
+        let largest = f64::from(max_tiles) / LIMIT.cos();
+        // At the edge the tile reads, `|scale · tile_v| + |translation|` is at
+        // most twice the scale and one.
+        let cost = |scale: f64| f32_placement_bound(scale, 1.0, scale + 1.0) * texels;
+
+        let grid = GeographicTilingScheme::default();
+        let mut seen = 0.0f64;
+        for t in 0..=40u32 {
+            let rows = 1u64 << t;
+            for lat in [LIMIT, -LIMIT, 89.9f64.to_radians(), -89.9f64.to_radians()] {
+                let y = (((lat + FRAC_PI_2) / PI * rows as f64).floor() as u64).min(rows - 1);
+                let rect = as_imagery_rect(grid.tile_rect(TileCoord::new(t, 0, y)));
+                let mosaic =
+                    scheme.mosaic_at_level(&rect, raster::TilingScheme::MAX_LEVEL, max_tiles);
+                let outer = scheme.tiles_at(mosaic.level).1 - 1;
+                for row in [0, outer] {
+                    let own = scheme.tile_rect(ImageryCoord {
+                        level: mosaic.level,
+                        x: mosaic.x0,
+                        y: row,
+                    });
+                    seen = seen.max(rect.height() / own.height());
+                }
+            }
+        }
+        let (at_bound, at_seen) = (cost(largest), cost(seen));
+        // Solving `cost(max_tiles / cos(limit)) = 1/2` for the slots, with
+        // `max_tiles = slots × MAX_IMAGERY_PASSES − 1`.
+        let scale_at_half = (0.5 / texels / 2f64.powi(-24) - 1.0) / 2.0;
+        let slots_at_half =
+            (scale_at_half * LIMIT.cos() + 1.0) / f64::from(raster::MAX_IMAGERY_PASSES);
+        println!(
+            "outer rows: largest scale made {seen:.1} ({at_seen:.4} texel), bound \
+             {largest:.1} for {max_tiles} tiles a drape ({at_bound:.4} texel, {:.0}x under half \
+             a texel); half a texel is lost past {slots_at_half:.0} slots a draw",
+            0.5 / at_bound
+        );
+        // The scales are read off rectangles in `f64`: a row at the deepest
+        // level is the difference of two latitudes near the limit, each to
+        // within an ULP, over its own height.
+        let finest_row = TAU / (1u64 << raster::TilingScheme::MAX_LEVEL) as f64 * LIMIT.cos();
+        let read_off = 4.0 * f64::EPSILON * LIMIT / finest_row;
+        assert!(
+            seen <= largest * (1.0 + read_off),
+            "the mosaic made a scale of {seen}, past the bound {largest} (read to {read_off})"
+        );
+        assert!(
+            at_bound < 0.5,
+            "at the bound the placement costs {at_bound} texel"
+        );
     }
 
     /// **Past the limit of Web Mercator, the row at the limit is prolonged
@@ -4360,50 +4502,61 @@ mod tests {
     /// **Coarse imagery lands where it lies, well short of the poles too.**
     /// The first and last rows of a coarse Web Mercator level reach far
     /// from the poles: level 1's span the equator to the limit, level 2's
-    /// from 66.5°, level 3's from 79.2°. A latitude inside such a row, on a
-    /// geometry tile draped at that level, reads the texel of its own
-    /// latitude, north and south. Placed as if the row reached the pole, it
-    /// read one 2.2° south of 40°N at level 1, 1.2° south of 72°N at level 2
-    /// and 0.8° south of 81°N at level 3.
+    /// from 66.5°, level 3's from 79.2°. Over terrain tiles of levels 0 to
+    /// 3 holding 40°, 72° and 81°, north and south, draped at their own
+    /// level and up to three finer, every layer holding that latitude reads
+    /// the texel of its own latitude.
+    ///
+    /// And the fixture sees the fault it guards: at each latitude, some of
+    /// those layers are outer rows that, placed as if they reached the pole
+    /// (`to_the_pole`'s rectangle), read more than 0.1° off (2.2° south of
+    /// 40°N on level 1's first row).
     #[test]
     fn coarse_imagery_lands_at_its_own_latitude() {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
         let loader = mercator_loader();
         let scheme = raster::TilingScheme::web_mercator();
-        for (lat, level, terrain) in [
-            (40.0f64, 1u32, TileCoord::new(2, 4, 2)),
-            (72.0, 2, TileCoord::new(3, 8, 7)),
-            (81.0, 3, TileCoord::new(3, 8, 7)),
-            (-40.0, 1, TileCoord::new(2, 4, 1)),
-            (-72.0, 2, TileCoord::new(3, 8, 0)),
-            (-81.0, 3, TileCoord::new(3, 8, 0)),
-        ] {
-            let rect = loader.georect(terrain);
-            let id = TileId::from_terrain(terrain.level, terrain.x, terrain.y);
-            let drape = futures_executor::block_on(loader.load_drape(id, LayerId(0), level))
-                .expect("a drape");
+        let lon = 10f64.to_radians();
+        for lat in [40.0f64, 72.0, 81.0, -40.0, -72.0, -81.0] {
             let phi = lat.to_radians();
-            let holding: Vec<_> = drape
-                .tiles
-                .iter()
-                .filter(|t| {
-                    let own = scheme.tile_rect(t.coord);
-                    own.south <= phi && phi <= own.north
-                })
-                .collect();
-            assert!(
-                holding.iter().any(|t| t.coord.level == level),
-                "{lat}°: no layer of level {level} holds it"
-            );
-            for layer in holding {
-                let own = scheme.tile_rect(layer.coord);
-                let read = own.north - texture_v_at(layer, &rect, phi) * own.height();
-                assert!(
-                    (read - phi).to_degrees().abs() < 0.01,
-                    "{lat}° on {:?} reads the texel of {}°",
-                    layer.coord,
-                    read.to_degrees()
-                );
+            let mut bites = 0;
+            for t in 0..=3u32 {
+                let rows = 1u64 << t;
+                let y = (((phi + FRAC_PI_2) / PI * rows as f64).floor() as u64).min(rows - 1);
+                let x = ((lon + PI) / TAU * (2 * rows) as f64).floor() as u64;
+                let terrain = TileCoord::new(t, x, y);
+                let rect = loader.georect(terrain);
+                let id = TileId::from_terrain(t, x, y);
+                for wanted in t..=t + 3 {
+                    let drape =
+                        futures_executor::block_on(loader.load_drape(id, LayerId(0), wanted))
+                            .expect("a drape");
+                    for layer in &drape.tiles {
+                        let own = scheme.tile_rect(layer.coord);
+                        if !(own.south <= phi && phi <= own.north) {
+                            continue;
+                        }
+                        let read = own.north - texture_v_at(layer, &rect, phi) * own.height();
+                        assert!(
+                            (read - phi).to_degrees().abs() < 0.01,
+                            "{lat}° on terrain {terrain:?} draped at {wanted}, {:?} reads the \
+                             texel of {}°",
+                            layer.coord,
+                            read.to_degrees()
+                        );
+                        let rows_of = scheme.tiles_at(layer.coord.level).1;
+                        let reach = to_the_pole(own, layer.coord, rows_of);
+                        let old = own.north - (reach.north - phi) / reach.height() * own.height();
+                        if (old - phi).to_degrees().abs() > 0.1 {
+                            bites += 1;
+                        }
+                    }
+                }
             }
+            assert!(
+                bites > 0,
+                "{lat}°: no layer the old placement put off: the fixture guards nothing"
+            );
         }
     }
 
