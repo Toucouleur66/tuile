@@ -61,11 +61,27 @@ pub fn prepared(mesh: Mesh, how: Prepare) -> (Mesh, Smoothed) {
     };
     let (smoothed, did) = smoothing::smooth(&decoded(&mesh), origin, how.smooth);
     let out = if how.smooth == Smooth::Off {
-        mesh
+        lit_smooth(mesh, origin)
     } else {
         with_water(encoded(&smoothed, mesh.origin_ecef, mesh.base_color_factor))
     };
     (out, did)
+}
+
+/// `mesh` as it came, lit smooth: a mesh with no normals of its own is given
+/// the ground's (`tuile_core::smoothing::vertex_normals`), which every
+/// renderer lights the ground by; without them the resolve lights each
+/// triangle by its own face. No vertex moves.
+fn lit_smooth(mut mesh: Mesh, origin: DVec3) -> Mesh {
+    if mesh.normals.is_empty() {
+        let normals = tuile_core::smoothing::vertex_normals(&decoded(&mesh), origin);
+        mesh.normals = normals
+            .iter()
+            .flatten()
+            .flat_map(|f| f.to_le_bytes())
+            .collect();
+    }
+    mesh
 }
 
 /// Where the line down a place starts: above any ground there is.

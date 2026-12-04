@@ -113,6 +113,7 @@ fn same_vertices(a: &Stitch, b: &Stitch) -> bool {
                 && a.iter().zip(b).all(|(a, b)| {
                     a.along.to_bits() == b.along.to_bits()
                         && a.local.map(f32::to_bits) == b.local.map(f32::to_bits)
+                        && a.normal.map(f32::to_bits) == b.normal.map(f32::to_bits)
                 })
         })
 }

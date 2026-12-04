@@ -1140,7 +1140,8 @@ pub(crate) fn prepare_in(
     // and what a mesh that gains vertices is made again from. A tile of the
     // ground is lit smooth, by the rule every renderer lights the ground by
     // (`tuile_core::smoothing`); any other mesh by its faces.
-    let cell = tuile_core::stitch::Edges::of(content).cell();
+    let as_it_came = tuile_core::stitch::Edges::of(content);
+    let cell = as_it_came.cell();
     let origin = content.local_origin_ecef;
     let source: Vec<DecodedMesh> = content
         .meshes
@@ -1149,7 +1150,7 @@ pub(crate) fn prepare_in(
             let mut mesh = mesh.clone();
             if mesh.normals.is_none() {
                 mesh.normals = Some(match cell {
-                    Some(_) => compute_normals(&mesh.positions, &mesh.indices),
+                    Some(_) => tuile_core::smoothing::vertex_normals(&mesh, origin),
                     None => compute_normals(&mesh.positions, &mesh.indices),
                 });
             }
@@ -1158,7 +1159,11 @@ pub(crate) fn prepare_in(
         .collect();
     // The sides with the normals the tile is lit by: what a point it shares
     // with a neighbour is lit by (`tuile_core::stitch::Pin::normal`).
-    let edges = tuile_core::stitch::Edges::of_meshes(origin, content.transform_local, &source);
+    let edges = if content.meshes.iter().any(|m| m.normals.is_none()) {
+        tuile_core::stitch::Edges::of_meshes(origin, content.transform_local, &source)
+    } else {
+        as_it_came
+    };
     let sea = content
         .water
         .as_ref()

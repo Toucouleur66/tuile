@@ -1453,8 +1453,8 @@ pub fn split(mesh: &DecodedMesh, origin: DVec3, inserts: &[Vec<Insert>; 4]) -> D
 
 /// `mesh` as a renderer that stitches draws it before any correction:
 /// [`split`] where the plan gives its sides vertices, and every vertex of
-/// the surface on a pinned side put on its pin. A renderer uploads this when
-/// either changes; [`Stitch::offset`] moves the rest.
+/// the surface on a pinned side put on its pin, lit by its normal. A renderer
+/// uploads this when either changes; [`Stitch::offset`] moves the rest.
 pub fn drawn_mesh(mesh: &DecodedMesh, origin: DVec3, stitch: &Stitch) -> DecodedMesh {
     let mut out = split(mesh, origin, &stitch.inserts);
     let Some(uvs) = out.uvs.clone() else {
@@ -1475,6 +1475,10 @@ pub fn drawn_mesh(mesh: &DecodedMesh, origin: DVec3, stitch: &Stitch) -> Decoded
                 .min_by(|a, b| (a.along - along).abs().total_cmp(&(b.along - along).abs()));
             if let Some(pin) = nearest.filter(|p| f64::from((p.along - along).abs()) < SAME_PLACE) {
                 out.positions[i] = pin.local;
+                // One normal at the point, whichever tile draws it.
+                if let Some(normals) = out.normals.as_mut().filter(|_| pin.normal != [0.0; 3]) {
+                    normals[i] = pin.normal;
+                }
             }
         }
     }
