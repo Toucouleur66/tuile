@@ -1281,3 +1281,250 @@ fn record_a_deep_column_of_fans_under_the_air() {
         }
     }
 }
+
+/// How a coarser side is stitched in: at once, or with the band behind its
+/// seam morphing from where it was when the side became coarser, the eye
+/// then at `.0` times its distance now (1: held where it set off).
+#[derive(Clone, Copy, Debug)]
+enum Seam {
+    AtOnce,
+    Morphing(f64),
+}
+
+/// `fine` beside `west` drawn by one pump as `seam` says, the picture
+/// taken from `camera`; with the pump, to read what the stitch did.
+fn drawn_beside(
+    gpu: &GpuContext,
+    fine: &[(TileId, DecodedTileContent)],
+    west: &[(TileId, DecodedTileContent)],
+    control: &[(TileId, DecodedTileContent)],
+    camera: &Camera,
+    view: &ViewUniform,
+    sky: Option<&tuile_wgpu::SkyFrame>,
+    seam: Seam,
+) -> (Picture, ContentPump) {
+    let ids = |set: &[&[(TileId, DecodedTileContent)]]| -> Vec<TileId> {
+        set.iter().flat_map(|s| s.iter().map(|t| t.0)).collect()
+    };
+    let contents =
+        |set: &[&[(TileId, DecodedTileContent)]]| -> Vec<tuile_core::protocol::ServerMessage> {
+            set.iter()
+                .flat_map(|s| s.iter().map(|(id, c)| mesh(*id, 1, c.clone())))
+                .collect()
+        };
+    let mixed = ids(&[fine, west]);
+    let pump = match seam {
+        Seam::AtOnce => {
+            let mut messages = vec![support::select(exacts(&mixed), 1)];
+            messages.extend(contents(&[fine, west]));
+            let mut pump = ContentPump::new(camera.eye);
+            pump.set_stitching(Some(tuile_wgpu::Morphing::AtOnce));
+            pump.pump(&mut Scripted::new(messages), gpu, FrameDeadline::UNBOUNDED);
+            pump
+        }
+        Seam::Morphing(farther) => {
+            // The side became coarser with the eye nearer, by `farther`,
+            // along the line to the seam's middle.
+            let rect = rect_of(fine[0].0);
+            let seam = ground(rect.west, rect.north, 0.0);
+            let near = seam + (camera.eye - seam) / farther;
+            let mut messages = vec![support::select(exacts(&ids(&[fine, control])), 1)];
+            messages.extend(contents(&[fine, control, west]));
+            let mut pump = ContentPump::new(near);
+            pump.set_stitching(Some(tuile_wgpu::Morphing::Continuous));
+            pump.pump(&mut Scripted::new(messages), gpu, FrameDeadline::UNBOUNDED);
+            let _ = pump.resolve(gpu);
+            pump.pump(
+                &mut Scripted::new(vec![support::select(exacts(&mixed), 2)]),
+                gpu,
+                FrameDeadline::UNBOUNDED,
+            );
+            let _ = pump.resolve(gpu);
+            pump
+        }
+    };
+    let mut pump = pump;
+    let seen = picture_under(gpu, &mut pump, camera.eye, view, sky);
+    (seen, pump)
+}
+
+/// **Minimal fans beside a coarser ancestor's.** Level-5 fans east of the
+/// level-1 border at 90°W (x 16 to 19, 0° to 22.5°N), and west of it the
+/// same ground as level-5 fans (the control), as four level-4 fans (each
+/// one facing two fine tiles) or as one level-3 fan (facing four). The
+/// physical atmosphere, lit and geometry views, sun 45° and 20° in the
+/// east; the seam taken at once, and morphing, held where it set off and
+/// half-way (the eye √2 farther than where the side became coarser).
+///
+/// Recorded, for the fine tiles along the border (x 16) and the row behind
+/// (x 17): centre, mid-sides and corners against the control's picture in
+/// the same view, and the step to the neighbour behind; per vertex of the
+/// border tiles after stitching: where it is drawn against where its source
+/// put it, its height over the ellipsoid and over the air's sphere.
+#[test]
+fn record_fine_fans_beside_a_coarser_ancestor() {
+    let Some(gpu) = gpu() else { return };
+    let t = TileId::from_terrain;
+    let fine_ids: Vec<TileId> = (16..20u64)
+        .flat_map(|y| (16..20u64).map(move |x| t(5, x, y)))
+        .collect();
+    let control_ids: Vec<TileId> = (16..20u64)
+        .flat_map(|y| (12..16u64).map(move |x| t(5, x, y)))
+        .collect();
+    let fine = fans(&fine_ids, true, None);
+    let control = fans(&control_ids, true, None);
+    let wests = [
+        (
+            "level 4",
+            fans(
+                &[t(4, 6, 8), t(4, 7, 8), t(4, 6, 9), t(4, 7, 9)],
+                true,
+                None,
+            ),
+        ),
+        ("level 3", fans(&[t(3, 3, 4)], true, None)),
+        ("level 5 (control)", control.clone()),
+    ];
+    let (lon, lat) = (-84f64.to_radians(), 11.25f64.to_radians());
+    let (_, up_picture, _) = enu(lon, lat);
+    let camera = Camera::above(lon, lat, 4.0e6, up_picture, 50.0);
+    let place = |id: TileId, fu: f64, fv: f64| {
+        let r = rect_of(id);
+        ground(r.west + fu * r.width(), r.south + fv * r.height(), 0.0)
+    };
+    let seams = [
+        ("at once", Seam::AtOnce),
+        ("morph held where it set off", Seam::Morphing(1.0)),
+        ("morph half-way", Seam::Morphing(std::f64::consts::SQRT_2)),
+    ];
+    for elevation in [45f64, 20.0] {
+        let light = sun(lon, lat, elevation.to_radians(), 90f64.to_radians());
+        let physical = camera.sky(light);
+        let frame = tuile_atmosphere::AerialPerspective::new(
+            camera.eye,
+            camera.eye,
+            &tuile_atmosphere::Sun::from_direction(-light),
+            1.0,
+        );
+        let earth = camera.eye
+            + DVec3::new(
+                f64::from(frame.earth[0]),
+                f64::from(frame.earth[1]),
+                f64::from(frame.earth[2]),
+            );
+        let air_height = |p: DVec3| (p - earth).length() - f64::from(frame.earth[3]);
+        for (name, view, sky) in [
+            ("geometry", camera.uniform(VIEWS[0].1, light), None),
+            (
+                "physical lit",
+                camera.uniform(VIEWS[1].1, light),
+                Some(&physical),
+            ),
+        ] {
+            let (want, _) = drawn_beside(
+                &gpu,
+                &fine,
+                &control,
+                &control,
+                &camera,
+                &view,
+                sky,
+                Seam::AtOnce,
+            );
+            for (west_name, west) in &wests {
+                for (seam_name, seam) in seams {
+                    let (seen, pump) =
+                        drawn_beside(&gpu, &fine, west, &control, &camera, &view, sky, seam);
+                    let dev = |p: DVec3| -> f32 {
+                        match (seen.at(&camera, p), want.at(&camera, p)) {
+                            (Some(a), Some(b)) => a - b,
+                            _ => f32::NAN,
+                        }
+                    };
+                    let mut line = format!(
+                        "RECORD beside, west {west_name}, {seam_name}, sun {elevation}°, {name} \
+                         (tile: centre | mid-sides w/e/s/n | corners sw/nw/se/ne | step behind):"
+                    );
+                    for x in [16u64, 17] {
+                        for y in 16..20u64 {
+                            let id = t(5, x, y);
+                            let m = [(0.04, 0.5), (0.96, 0.5), (0.5, 0.04), (0.5, 0.96)]
+                                .map(|(u, v)| dev(place(id, u, v)));
+                            let c = [(0.04, 0.04), (0.04, 0.96), (0.96, 0.04), (0.96, 0.96)]
+                                .map(|(u, v)| dev(place(id, u, v)));
+                            let behind = (m[1] - dev(place(t(5, x + 1, y), 0.04, 0.5))).abs();
+                            line += &format!(
+                                " ({x},{y}) {:+.1} | {:+.1}/{:+.1}/{:+.1}/{:+.1} | \
+                                 {:+.1}/{:+.1}/{:+.1}/{:+.1} | {behind:.1};",
+                                dev(place(id, 0.5, 0.5)),
+                                m[0],
+                                m[1],
+                                m[2],
+                                m[3],
+                                c[0],
+                                c[1],
+                                c[2],
+                                c[3],
+                            );
+                        }
+                    }
+                    println!("{line}");
+                    if elevation != 45.0 || name != "geometry" {
+                        continue;
+                    }
+                    // What the stitch did, vertex by vertex, on the border
+                    // tiles and on the coarse tiles facing them.
+                    let mut moved = format!(
+                        "RECORD beside, west {west_name}, {seam_name}, vertices after stitching \
+                         (tile uv: pinned, moved km [vertical km], height over the ellipsoid \
+                         km, over the air's sphere km, normal lean °):"
+                    );
+                    let tiles: Vec<TileId> = (16..20u64)
+                        .map(|y| t(5, 16, y))
+                        .chain(west.iter().map(|w| w.0))
+                        .collect();
+                    for id in tiles {
+                        let Some(prepared) = pump.prepared(id) else {
+                            continue;
+                        };
+                        let origin = prepared.origin_ecef();
+                        let plan = prepared.stitch();
+                        let morph = pump.band_morph(id);
+                        let (z, x, y) = id.terrain_coord();
+                        moved +=
+                            &format!(" [{z}/{x}/{y} across {:?} band {:?}]", plan.across, morph);
+                        for m in prepared.uploaded_meshes() {
+                            let uvs = m.uvs.clone().expect("uvs");
+                            let normals = m.normals.clone().expect("normals");
+                            for ((p, uv), n) in m.positions.iter().zip(&uvs).zip(&normals) {
+                                let local = Vec3::from(*p).as_dvec3();
+                                let band = plan.offset(*uv, tuile_core::stitch::BAND).as_dvec3();
+                                let at = origin + local + band;
+                                let g = ecef_to_geodetic(at);
+                                // Skirt feet hang below; the surface only.
+                                let source = place(id, f64::from(uv[0]), f64::from(uv[1]));
+                                if g.height < -200.0e3 {
+                                    continue;
+                                }
+                                let (_, _, up) = enu(g.lon, g.lat);
+                                let d = at - source;
+                                moved += &format!(
+                                    " ({:.2},{:.2}): {}, {:.1} [{:+.1}], {:+.1}, {:+.1}, {:.2};",
+                                    uv[0],
+                                    uv[1],
+                                    if plan.is_pinned(*uv) { "pin" } else { "free" },
+                                    d.length() / 1e3,
+                                    d.dot(up) / 1e3,
+                                    g.height / 1e3,
+                                    air_height(at) / 1e3,
+                                    degrees(Vec3::from(*n).as_dvec3().normalize(), up),
+                                );
+                            }
+                        }
+                    }
+                    println!("{moved}");
+                }
+            }
+        }
+    }
+}
