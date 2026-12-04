@@ -909,6 +909,13 @@ fn census_of_a_glide_over_relief() {
         stitched.iter().chain(&unstitched).all(settled),
         "the close-up is not of settled ground: tiles drawn by ancestors stand in over any seam"
     );
+    assert!(
+        stitched
+            .iter()
+            .chain(&unstitched)
+            .all(|c| c.levels.is_some_and(|(lo, hi)| hi > lo)),
+        "the close-up draws tiles of one level only"
+    );
     for c in &stitched {
         assert_eq!(
             c.open, 0,
