@@ -10591,6 +10591,7 @@ dependencies = [
  "tuile-sea",
  "tuile-tape",
  "tuile-terrain",
+ "tuile-wgpu",
  "url",
  "web-time",
  "wgpu",

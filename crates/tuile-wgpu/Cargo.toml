@@ -14,6 +14,13 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Doors that only this crate's own tests open (its dev-dependency on itself
+# below): `ContentPump::set_stitching`, which can draw the ground unstitched
+# for a test to prove a seam could open. No shipped crate, example or binary
+# turns it on: stitching is not optional.
+test-support = []
+
 [dependencies]
 bytemuck = { workspace = true }
 futures-util = { workspace = true }
@@ -55,3 +62,5 @@ async-trait = { workspace = true }
 # The local test layers of `examples/substitute_snapshot.rs` answer bytes.
 bytes = { workspace = true }
 url = { workspace = true }
+# Its own tests open the doors of `test-support`.
+tuile-wgpu = { path = ".", features = ["test-support"] }

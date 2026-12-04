@@ -120,7 +120,14 @@ fn every_value_of_the_air_reaches_the_shaders_uniforms() {
     assert_eq!(&a.ozone[..3], &[1e-6, 2e-6, 1e-7]);
     assert!(close(a.shape[2], 0.12));
     // The renderer's own settings.
-    assert_eq!(a.tuning, [3.0, 16.0, 40.0, 0.0]);
+    assert_eq!(a.tuning, [3.0, 16.0, 40.0, 1.0]);
+    // Its last component is the air's gain over the ground's, linear
+    // (2^air_ev): a film grades nothing apart, so it is one, never zero.
+    assert_eq!(
+        tuile_film_gpu::sky_look(&look).air_ev,
+        0.0,
+        "a film's air has no gain of its own"
+    );
     assert_eq!(f.white_balance[3], 0.7, "the knee");
     assert_eq!(f.world[3], 0.5f32.exp2(), "the exposure");
     assert_eq!(f.sun[3], 1.2, "the contrast");
@@ -137,7 +144,11 @@ fn every_value_of_the_air_reaches_the_shaders_uniforms() {
 #[ignore = "slow: gpu: today's air is today's uniforms, ~17 s in debug"]
 fn todays_air_is_todays_uniforms() {
     let (a, f, look) = uniforms(&AirTuning::default());
-    assert_eq!(a.tuning, [6.0, 12.0, 24.0, 0.0]);
+    assert_eq!(
+        a.tuning,
+        [6.0, 12.0, 24.0, 1.0],
+        "the air's gain is neutral (2^0), not zero"
+    );
     assert_eq!(f.white_balance[3], 0.5);
     assert_eq!(look.atmosphere, Some(AtmosphereParams::default()));
     let p = AtmosphereParams::default();

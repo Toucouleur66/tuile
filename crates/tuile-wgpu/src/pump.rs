@@ -210,7 +210,7 @@ pub struct ContentPump {
     /// Non-fatal errors reported by the server (drain freely).
     pub errors: Vec<String>,
     /// How the tiles drawn are put on one line where they meet: see
-    /// [`Self::set_stitching`].
+    /// `set_stitching` (tests only: never `None` otherwise).
     stitching: Option<Morphing>,
     /// Frames pumped, the tiles the last plan was for, those of them whose
     /// band morphs with the eye, and how many of those it moved last frame.
@@ -289,8 +289,8 @@ pub struct ContentPump {
 }
 
 /// How a tile's band goes from the strips it had to new ones when what is
-/// drawn beside it changes ([`ContentPump::set_stitching`]). Its pinned
-/// sides are where the new plan has them at once either way.
+/// drawn beside it changes (`ContentPump::set_stitching`, tests only). Its
+/// pinned sides are where the new plan has them at once either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Morphing {
     /// At once: the same picture for the same selection, whatever came
@@ -545,15 +545,21 @@ impl ContentPump {
     }
 
     /// How the tiles drawn are stitched to one another
-    /// (`tuile_core::stitch`): `None` for not at all — each tile's edges as
-    /// its own data states them, which leaves seams open: for measuring
-    /// them — or how a band goes to new strips ([`Morphing`]). The default
-    /// is [`Morphing::Continuous`].
+    /// (`tuile_core::stitch`): how a band goes to new strips ([`Morphing`]),
+    /// or `None` for not at all — each tile's edges as its own data states
+    /// them, which leaves seams open. The default is
+    /// [`Morphing::Continuous`].
+    ///
+    /// **For tests only** (feature `test-support`, which only this crate's
+    /// own tests turn on): stitching is not optional. A test that proves a
+    /// seam closes needs the same ground drawn open to prove it could fail.
+    ///
+    /// Turned off in a session already stitched, the next frame puts every
+    /// tile back on its own edges: the tiles it stitched are still listed
+    /// (`stitched_for`), and the plan for none differs from them. Clearing
+    /// that list here once left every tile on its pins with the switch off.
+    #[cfg(feature = "test-support")]
     pub fn set_stitching(&mut self, morphing: Option<Morphing>) {
-        if self.stitching.is_some() != morphing.is_some() {
-            // Whatever was planned is for the other setting.
-            self.stitched_for.clear();
-        }
         if self.stitching != morphing {
             self.changed();
         }
