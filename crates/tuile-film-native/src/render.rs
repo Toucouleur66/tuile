@@ -82,9 +82,9 @@ pub struct Order {
     pub skirts: bool,
     /// A probe: paint magenta what shows through a gap in the ground.
     pub holes: bool,
-    /// PROTOTYPE (terrain smoothing): how the ground is smoothed, how much
-    /// of a vertex's normal a face takes (0 to 1), and whether the mesh is
-    /// drawn as lines.
+    /// How the ground is smoothed (geometry by the shared bound unless
+    /// said, as the engine's renders), how much of a vertex's normal a
+    /// face takes (0 to 1), and whether the mesh is drawn as lines.
     pub smooth: Smooth,
     pub smooth_strength: f32,
     pub wire: bool,
@@ -171,7 +171,9 @@ impl Default for Order {
             look: Look::default(),
             skirts: true,
             holes: false,
-            smooth: Smooth::Off,
+            smooth: Smooth::Geometry {
+                bound: tuile_film::smoothing::DEFAULT_BOUND_M,
+            },
             smooth_strength: 1.0,
             wire: false,
             stereo: None,

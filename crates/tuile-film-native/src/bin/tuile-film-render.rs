@@ -38,10 +38,10 @@
 //!   --holes               a probe: paint magenta what shows through a gap
 //!                         in the ground, and count the pixels it touches
 //!   --smooth <off|shading|geometry>
-//!                         PROTOTYPE (exploration terrain-smoothing): off,
-//!                         the mesh as it comes (the default); shading, a
-//!                         normal a vertex and no vertex moved; geometry,
-//!                         each triangle cut in four on a curved patch
+//!                         off, the mesh as it comes, lit smooth; shading,
+//!                         a normal a vertex and no vertex moved; geometry
+//!                         (the default, as the engine's), each triangle
+//!                         cut in four on a curved patch
 //!   --smooth-strength <0..1>  how much of a vertex's normal a face takes
 //!   --smooth-bound <m>    geometry: the furthest a new vertex may be from
 //!                         the source's flat triangle (default 2)
@@ -1617,9 +1617,9 @@ fn said(grade: &FilmGrade) -> String {
 fn smooth_asked(name: Option<&str>, bound: f32) -> Result<tuile_film::smoothing::Smooth, Error> {
     use tuile_film::smoothing::Smooth;
     match name {
-        None | Some("off") => Ok(Smooth::Off),
+        None | Some("geometry") => Ok(Smooth::Geometry { bound }),
+        Some("off") => Ok(Smooth::Off),
         Some("shading") => Ok(Smooth::Shading),
-        Some("geometry") => Ok(Smooth::Geometry { bound }),
         Some(other) => Err(format!("--smooth is off, shading or geometry, not {other}").into()),
     }
 }
