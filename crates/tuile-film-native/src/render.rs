@@ -54,6 +54,13 @@ pub enum Tone {
 }
 
 /// What to render.
+///
+/// Its ground is always stitched: an order has no way to draw it otherwise.
+///
+/// ```compile_fail
+/// let mut order = tuile_film_native::Order::default();
+/// order.stitch = false;
+/// ```
 #[derive(Debug, Clone)]
 pub struct Order {
     /// First and last frame, inclusive; `None` for the whole film.
@@ -69,9 +76,6 @@ pub struct Order {
     pub tone_strength: f32,
     /// How the film is lit, exposed, and its imagery read.
     pub look: Look,
-    /// Whether the tiles of each frame are stitched to one another
-    /// (`tuile_core::stitch`): on, unless something is being compared.
-    pub stitch: bool,
     /// Whether tiles keep their skirts. Off is a probe: it shows what
     /// stitching closes by itself.
     pub skirts: bool,
@@ -164,7 +168,6 @@ impl Default for Order {
             tone: Tone::OfTheFilm,
             tone_strength: 1.0,
             look: Look::default(),
-            stitch: true,
             skirts: true,
             holes: false,
             smooth: Smooth::Off,
@@ -660,7 +663,7 @@ pub async fn render(
     }
     gpu.probe_holes(order.holes);
     gpu.smoothing_probe(order.smooth_strength, order.wire);
-    let mut stitching = order.stitch.then(Stitching::default);
+    let mut stitching = Stitching::default();
     // A tileset whose material carries its light, drawn through its filter.
     if let Some(tileset) = &order.tileset {
         gpu.set_baked_filter(tileset.filter);
@@ -956,9 +959,7 @@ pub async fn render(
                     let key = TileKey::of(&tile);
                     if closer.contains(&key) && resident.remove(&key).is_some() {
                         gpu.leave(&key);
-                        if let Some(stitching) = stitching.as_mut() {
-                            stitching.leave(&key);
-                        }
+                        stitching.leave(&key);
                         entering.push(tile);
                         done.drapes_regrown += 1;
                     }
@@ -1381,9 +1382,7 @@ pub async fn render(
                         texture,
                         water,
                     )?;
-                    if let Some(stitching) = stitching.as_mut() {
-                        stitching.enter(key, terrain_of.map(|t| u32::from(t.0)), &mesh);
-                    }
+                    stitching.enter(key, terrain_of.map(|t| u32::from(t.0)), &mesh);
                     timings.enter += ms(t);
                     let (centre, radius) = sphere(mesh.origin_ecef, &mesh.positions);
                     resident.insert(
@@ -1417,35 +1416,33 @@ pub async fn render(
             // The frame's tiles are put on one line where they meet, before
             // anything of it is drawn.
             let t = Instant::now();
-            if let Some(stitching) = stitching.as_mut() {
-                done.planned += u64::from(!stitching.is_planned(&diff.selection));
-                let planning = Instant::now();
-                let changed = stitching.frame(&diff.selection);
-                done.plan_ms += ms(planning);
-                for again in changed {
-                    done.restitched += 1;
-                    done.resplit += u64::from(again.mesh.is_some());
-                    done.most_knots = done.most_knots.max(again.strips.len().saturating_sub(10));
-                    done.strip_bytes += 16 * again.strips.len() as u64;
-                    gpu.stitch(
-                        &again.key,
-                        again
-                            .mesh
-                            .as_ref()
-                            .map(|mesh| TileMesh {
-                                origin_ecef: mesh.origin_ecef,
-                                positions: &mesh.positions,
-                                normals: &mesh.normals,
-                                uvs: &mesh.uvs,
-                                indices: &mesh.indices,
-                                index_count: mesh.index_count,
-                                base_color_factor: mesh.base_color_factor,
-                            })
-                            .as_ref(),
-                        &again.strips,
-                        again.reach,
-                    )?;
-                }
+            done.planned += u64::from(!stitching.is_planned(&diff.selection));
+            let planning = Instant::now();
+            let changed = stitching.frame(&diff.selection);
+            done.plan_ms += ms(planning);
+            for again in changed {
+                done.restitched += 1;
+                done.resplit += u64::from(again.mesh.is_some());
+                done.most_knots = done.most_knots.max(again.strips.len().saturating_sub(10));
+                done.strip_bytes += 16 * again.strips.len() as u64;
+                gpu.stitch(
+                    &again.key,
+                    again
+                        .mesh
+                        .as_ref()
+                        .map(|mesh| TileMesh {
+                            origin_ecef: mesh.origin_ecef,
+                            positions: &mesh.positions,
+                            normals: &mesh.normals,
+                            uvs: &mesh.uvs,
+                            indices: &mesh.indices,
+                            index_count: mesh.index_count,
+                            base_color_factor: mesh.base_color_factor,
+                        })
+                        .as_ref(),
+                    &again.strips,
+                    again.reach,
+                )?;
             }
             timings.stitch += ms(t);
             // The frame's light, before anything of the frame is drawn or
@@ -1561,9 +1558,7 @@ pub async fn render(
                 .collect();
             for key in gone {
                 gpu.leave(&key);
-                if let Some(stitching) = stitching.as_mut() {
-                    stitching.leave(&key);
-                }
+                stitching.leave(&key);
                 resident.remove(&key);
             }
 

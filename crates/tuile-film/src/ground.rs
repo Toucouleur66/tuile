@@ -304,6 +304,18 @@ pub struct Ground {
 impl Ground {
     /// The ground `stitching` draws for `selection`, as last planned
     /// ([`Stitching::frame`]). Tiles it does not hold are not ground.
+    ///
+    /// No public function draws a ground unstitched:
+    ///
+    /// ```compile_fail
+    /// use tuile_film::{ground::Ground, stitching::Stitching};
+    /// let _ = Ground::unstitched(&Stitching::default(), &[]);
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use tuile_film::{ground::Ground, stitching::Stitching};
+    /// let _ = Ground::built_with(&Stitching::default(), &[], false, |_, _| {});
+    /// ```
     pub fn of(stitching: &Stitching, selection: &[TileKey]) -> Self {
         Self::made_of(
             selection
@@ -314,8 +326,10 @@ impl Ground {
     }
 
     /// The ground `stitching` holds for `selection`, unstitched: each tile
-    /// as it entered, whatever was last planned.
-    pub fn unstitched(stitching: &Stitching, selection: &[TileKey]) -> Self {
+    /// as it entered, whatever was last planned. For this crate's tests
+    /// only: stitching is mandatory.
+    #[cfg(test)]
+    pub(crate) fn unstitched(stitching: &Stitching, selection: &[TileKey]) -> Self {
         Self::made_of(
             selection
                 .iter()
@@ -324,33 +338,27 @@ impl Ground {
         )
     }
 
-    /// [`Self::of`] — or [`Self::unstitched`] when not `stitched` — with
-    /// the tiles not yet built handed to `build` first, with the function
-    /// that builds one: a caller with threads to spare builds them on all
-    /// of them. Each tile is built from its own mesh and its own plan, so
-    /// the ground is the same whichever thread built which tile, and in
-    /// whatever order.
+    /// [`Self::of`], with the tiles not yet built handed to `build` first,
+    /// with the function that builds one: a caller with threads to spare
+    /// builds them on all of them. Each tile is built from its own mesh and
+    /// its own plan, so the ground is the same whichever thread built which
+    /// tile, and in whatever order.
     pub fn built_with(
         stitching: &Stitching,
         selection: &[TileKey],
-        stitched: bool,
         build: impl FnOnce(&[TileKey], &(dyn Fn(&TileKey) + Sync)),
     ) -> Self {
         let missing: Vec<TileKey> = selection
             .iter()
-            .filter(|key| !stitching.is_built(key, stitched))
+            .filter(|key| !stitching.is_built(key, true))
             .copied()
             .collect();
         if !missing.is_empty() {
             build(&missing, &|key| {
-                stitching.ground(key, stitched);
+                stitching.ground(key, true);
             });
         }
-        if stitched {
-            Self::of(stitching, selection)
-        } else {
-            Self::unstitched(stitching, selection)
-        }
+        Self::of(stitching, selection)
     }
 
     fn made_of(tiles: Vec<Arc<Drawn>>) -> Self {
@@ -1431,7 +1439,7 @@ mod tests {
         let (mut rebuilt, mut moved) = (0, 0);
         for selection in &selections {
             stitching.frame(selection);
-            let ground = Ground::built_with(&stitching, selection, true, |missing, build| {
+            let ground = Ground::built_with(&stitching, selection, |missing, build| {
                 rebuilt += missing.len();
                 std::thread::scope(|scope| {
                     for key in missing {

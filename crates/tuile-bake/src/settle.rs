@@ -265,11 +265,19 @@ pub enum SettleError {
 }
 
 /// How the grounds are drawn: each tile prepared as `how` says, stitched to
-/// its neighbours when `stitch`.
+/// its neighbours.
+///
+/// The grounds are always stitched: there is no way to ask otherwise.
+///
+/// ```compile_fail
+/// let _ = tuile_bake::settle::Drawn {
+///     how: tuile_film::ground::Prepare::default(),
+///     stitch: false,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Drawn {
     pub how: Prepare,
-    pub stitch: bool,
 }
 
 /// Settles `numbers` in that order: each frame's views — asked of `views` —
@@ -321,7 +329,7 @@ where
                     out_ref.take();
                     let mut lent = Lent(out_ref, 0);
                     let started = Instant::now();
-                    let ground = Arc::new(drawer.ground(&selected, drawn.how, drawn.stitch));
+                    let ground = Arc::new(drawer.ground(&selected, drawn.how));
                     let built_in = started.elapsed();
                     lent.weighs(drawer.built());
                     let unread = Unread::new(drawer.built());
@@ -443,7 +451,7 @@ where
             lending.take();
             let mut lent = Lent(lending, 0);
             let started = Instant::now();
-            let ground = Arc::new(drawer.ground(selected, drawn.how, drawn.stitch));
+            let ground = Arc::new(drawer.ground(selected, drawn.how));
             let built_in = started.elapsed();
             lent.weighs(drawer.built());
             let number = *number;

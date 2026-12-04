@@ -67,7 +67,10 @@ pub struct RenderSpec {
     pub smooth: String,
     pub smooth_bound: f32,
     pub smooth_strength: f32,
-    /// Neighbouring tiles of different levels sewn together where they meet.
+    /// Neighbouring tiles of different levels sewn together where they meet:
+    /// always. Stitching is mandatory; the field stays so that a host that
+    /// says `"stitch": true` is still heard, and a spec that asks for
+    /// `false` is refused ([`Self::rendering`]).
     pub stitch: bool,
     /// For two eyes, packed into one picture. Absent: one eye, as always.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -287,7 +290,7 @@ impl RenderSpec {
     }
 
     /// The rendering it asks for. A colour that is not three values, none
-    /// below zero, is refused.
+    /// below zero, is refused, and so is a spec that asks for no stitching.
     pub fn rendering(&self) -> Result<Rendering, Error> {
         self.rendering_under(&tuile_atmosphere::AirTuning::from_env()?)
     }
@@ -315,7 +318,9 @@ impl RenderSpec {
             other => return Err(format!("smooth is off, shading or geometry, not {other}").into()),
         };
         order.smooth_strength = self.smooth_strength;
-        order.stitch = self.stitch;
+        if !self.stitch {
+            return Err("stitching is mandatory: a spec cannot ask for \"stitch\": false".into());
+        }
         order.clock = self
             .clock
             .as_deref()
@@ -525,6 +530,10 @@ fn canonical(rendering: &Rendering) -> String {
     for field in LATER_FIELDS {
         text = text.replacen(field, "", 1);
     }
+    // The order's `stitch` field is gone: the ground is always stitched. Its
+    // text, always `true` for a film that is drawn, stays in the name, so
+    // that no film is renamed by the field's removal.
+    text = text.replacen(", skirts: ", ", stitch: true, skirts: ", 1);
     text.replacen(UNSTATED_FILTER, &applied_filter(), 1)
 }
 

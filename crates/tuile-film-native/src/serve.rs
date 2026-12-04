@@ -1279,12 +1279,20 @@ mod tests {
             plain.order.smooth,
             tuile_film::smoothing::Smooth::Geometry { bound: 2.0 }
         );
-        assert!(plain.order.stitch);
         let asked: RenderSpec =
-            serde_json::from_str(r#"{"smooth": "off", "stitch": false}"#).expect("a spec");
+            serde_json::from_str(r#"{"smooth": "off", "stitch": true}"#).expect("a spec");
         let asked = asked.rendering().expect("a rendering");
         assert_eq!(asked.order.smooth, tuile_film::smoothing::Smooth::Off);
-        assert!(!asked.order.stitch);
+        // Stitching is mandatory: a host that says it is on is heard, one
+        // that asks for none is refused, never drawn unstitched nor
+        // silently stitched.
+        let refused = serde_json::from_str::<RenderSpec>(r#"{"stitch": false}"#)
+            .expect("parsed")
+            .rendering();
+        assert!(
+            matches!(&refused, Err(e) if e.to_string().contains("stitching is mandatory")),
+            "a spec asking for no stitching is not refused"
+        );
         assert!(serde_json::from_str::<RenderSpec>(r#"{"smooth": "bumpy"}"#)
             .expect("parsed")
             .rendering()

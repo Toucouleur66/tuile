@@ -201,7 +201,6 @@ const DRAWN: Drawn = Drawn {
             bound: DEFAULT_BOUND_M,
         },
     },
-    stitch: true,
 };
 
 /// The heights of `ground` on a grid of places round the point under
@@ -227,7 +226,7 @@ fn settled_in_turn(session: &mut Session) -> Vec<(u64, Vec<Option<u64>>)> {
             let v = views(i, session);
             session.frame(v).expect("a frame");
             let selection = session.selection_digest().expect("live");
-            let ground = session.ground(DRAWN.how, DRAWN.stitch).expect("kept");
+            let ground = session.ground(DRAWN.how).expect("kept");
             (selection, heights(i, &ground))
         })
         .collect()

@@ -257,7 +257,6 @@ const DRAWN: Drawn = Drawn {
             bound: DEFAULT_BOUND_M,
         },
     },
-    stitch: true,
 };
 
 fn frame(position: DVec3, direction: DVec3, up: DVec3) -> tuile_tape::Frame {

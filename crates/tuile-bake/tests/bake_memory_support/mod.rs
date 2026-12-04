@@ -186,7 +186,6 @@ pub const DRAWN: Drawn = Drawn {
             bound: DEFAULT_BOUND_M,
         },
     },
-    stitch: true,
 };
 
 /// What a frame reads off its ground: its height under the eye.

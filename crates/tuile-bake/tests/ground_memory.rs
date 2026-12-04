@@ -137,24 +137,19 @@ fn pose(i: u32) -> tuile_tape::Frame {
     }
 }
 
-/// The ground as the render service draws it, and as drawn plainly.
-const DRAWN: [(Prepare, bool); 2] = [
-    (
-        Prepare {
-            skirts: true,
-            smooth: Smooth::Geometry {
-                bound: DEFAULT_BOUND_M,
-            },
+/// The ground as the render service draws it, and as drawn plainly: both
+/// stitched, as every ground is.
+const DRAWN: [Prepare; 2] = [
+    Prepare {
+        skirts: true,
+        smooth: Smooth::Geometry {
+            bound: DEFAULT_BOUND_M,
         },
-        true,
-    ),
-    (
-        Prepare {
-            skirts: false,
-            smooth: Smooth::Off,
-        },
-        false,
-    ),
+    },
+    Prepare {
+        skirts: false,
+        smooth: Smooth::Off,
+    },
 ];
 
 fn mib(bytes: usize) -> f64 {
@@ -174,11 +169,9 @@ fn the_ground_kept_small_answers_the_heights_of_the_meshes_as_they_came() {
     let (mut read, mut differing) = (0usize, 0usize);
     for i in 0..FRAMES {
         let frame = session.frame_for_pose(&pose(i), VIEWPORT).expect("a frame");
-        for (k, (how, stitch)) in DRAWN.iter().enumerate() {
-            let ground = session.ground(*how, *stitch).expect("kept");
-            let as_it_came = session
-                .ground_as_it_came(*how, *stitch)
-                .expect("the meshes kept");
+        for (k, how) in DRAWN.iter().enumerate() {
+            let ground = session.ground(*how).expect("kept");
+            let as_it_came = session.ground_as_it_came(*how).expect("the meshes kept");
             assert_eq!(ground.len(), as_it_came.len(), "frame {i} ground {k}");
             assert!(!ground.is_empty(), "frame {i} ground {k}");
             let memory = session.ground_memory().expect("kept");
@@ -226,10 +219,7 @@ fn what_settling_holds_is_counted_while_held_and_let_go_after() {
     let mut session = Session::globe(config).expect("a globe");
     session.keep_ground();
     let mut drawer = GroundDrawer::new();
-    let drawn = Drawn {
-        how: DRAWN[0].0,
-        stitch: DRAWN[0].1,
-    };
+    let drawn = Drawn { how: DRAWN[0] };
     let numbers: Vec<u32> = (0..FRAMES).collect();
 
     let (reads, read_bytes, settled_bytes) =
