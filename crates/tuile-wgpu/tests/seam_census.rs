@@ -14,12 +14,16 @@
 //! What is counted is on the picture, never on a list of what was selected:
 //! each frame is drawn in the geometry view over a clear colour no ground
 //! has, and a pixel of that colour under the horizon is ground the picture
-//! does not have. One line is printed a frame as it goes. Then the last
-//! pose is drawn again with no stitching at all, the control: the fixture
-//! has to open seams for the census to see any.
+//! does not have. One line is printed a frame as it goes. At the end of the
+//! glide the camera holds still while the finer tiles land, still counted;
+//! then the same pose is drawn with no stitching at all, the control: the
+//! fixture has to open seams for the census to see any. Frames before any
+//! tile has landed are printed and not counted: the viewer covers them with
+//! its whole-planet shell, which this picture leaves out.
 //!
-//! Small on purpose: [`FRAMES`] frames at [`WIDTH`] × [`HEIGHT`], a few
-//! minutes under a software renderer.
+//! Small on purpose: [`FRAMES`] + [`SETTLE_FRAMES`] + [`CONTROL_FRAMES`]
+//! frames at [`WIDTH`] × [`HEIGHT`], minutes at most under a software
+//! renderer, and bounded by [`LIMIT`].
 //!
 //! A machine without a usable adapter skips, with a printed reason.
 
@@ -30,7 +34,7 @@ use std::sync::Arc;
 use glam::{DVec2, DVec3, Vec3};
 
 use support::{gpu, poll, Server};
-use tuile_core::budget::{BudgetConfig, Bytes, Micros, Role};
+use tuile_core::budget::{BudgetConfig, Bytes, Micros};
 use tuile_core::fetch::Fetched;
 use tuile_core::geo::{geodetic_to_ecef, Geodetic};
 use tuile_core::raster::{ImageryCoord, ImageryProvider, RasterError, TilingScheme};
@@ -46,17 +50,20 @@ use tuile_wgpu::{
 };
 
 /// The picture counted.
-const WIDTH: u32 = 256;
-const HEIGHT: u32 = 128;
+const WIDTH: u32 = 512;
+const HEIGHT: u32 = 256;
 /// The screen the traversal refines for: a phone's, in pixels.
 const SCREEN: (f64, f64) = (2622.0, 1206.0);
 /// The vertical field of view, degrees.
 const FOVY_DEG: f64 = 45.0;
 /// The geometry view: a flat lit surface; black is nothing drawn.
 const DIAGNOSTIC_GEOMETRY: f32 = 3.0;
-/// The frames of the glide, each drawn and counted; then as many again of
-/// the control, at most.
+/// The frames of the glide, each drawn and counted.
 const FRAMES: u32 = 48;
+/// The frames the camera then holds still at the glide's end, counted, for
+/// the finer tiles to land: twice the longest a load is withheld, and more.
+const SETTLE_FRAMES: u32 = 72;
+/// The frames of the control, at the same pose with no stitching.
 const CONTROL_FRAMES: u32 = 12;
 /// The census's own bound: past it, it fails rather than run on.
 const LIMIT: std::time::Duration = std::time::Duration::from_secs(8 * 60);
@@ -554,9 +561,20 @@ fn open_pixels(pixels: &[u8], cam: &Camera) -> u64 {
     open
 }
 
+/// What one frame drew, from the picture and from the pump.
+struct Count {
+    /// Pixels under the horizon no ground covers.
+    open: u64,
+    /// Meshes drawn, of every role.
+    drawn: usize,
+    /// The coarsest and finest level drawn.
+    levels: Option<(u32, u32)>,
+}
+
 /// One frame drawn and counted, its line printed: frame, open pixels, the
-/// tiles drawn as themselves and standing in, the bands part-way through a
-/// morph, and the plans fitted to a tile's rows this frame.
+/// meshes drawn and their levels, the wanted tiles drawn as themselves, by
+/// an ancestor, or not at all, the bands part-way through a morph, and the
+/// plans fitted to a tile's rows this frame.
 fn frame(
     gpu: &GpuContext,
     renderer: &TileRenderer,
@@ -565,10 +583,10 @@ fn frame(
     cam: &Camera,
     label: &str,
     elapsed: &std::cell::Cell<std::time::Duration>,
-) -> u64 {
-    let overflows = || tuile_core::metrics::metrics().stitch_overflows.get();
+) -> Count {
+    let m = tuile_core::metrics::metrics();
     let started = std::time::Instant::now();
-    let before = overflows();
+    let before = m.stitch_overflows.get();
     step(
         s,
         gpu,
@@ -578,34 +596,37 @@ fn frame(
     let pixels = picture(gpu, renderer, &mut s.pump, cam);
     let open = open_pixels(&pixels, cam);
     let pump = &s.pump;
-    let items: Vec<_> = pump
-        .draw_set()
-        .items
+    let drawn = pump.drawn_tiles();
+    let levels = drawn.iter().map(|t| pump.level(*t));
+    let levels = levels.clone().min().zip(levels.max());
+    let sliding = drawn
         .iter()
-        .filter(|i| pump.drawn_tiles().contains(&i.mesh.tile()))
-        .collect();
-    let drawn = |role: Role| items.iter().filter(|i| i.role == role).count();
-    let sliding = items
-        .iter()
-        .filter(|i| pump.band_morph(i.mesh.tile()).is_some_and(|m| m < 1.0))
+        .filter(|t| pump.band_morph(**t).is_some_and(|f| f < 1.0))
         .count();
     println!(
-        "census {label} frame {k:3}: open {open:6} px, exact+held {:4}, stand-ins {:3}, sliding {sliding:3}, overflowed {}",
-        drawn(Role::Exact) + drawn(Role::Held),
-        drawn(Role::Fallback),
-        overflows() - before,
+        "census {label} frame {k:3}: open {open:6} px, drawn {:3} at levels {levels:?}, wanted exact {} coarser {} lost {}, sliding {sliding:3}, overflowed {}",
+        drawn.len(),
+        m.frame_exact.get(),
+        m.frame_coarser.get(),
+        m.frame_lost.get(),
+        m.stitch_overflows.get() - before,
     );
     elapsed.set(elapsed.get() + started.elapsed());
     assert!(
         elapsed.get() < LIMIT,
         "the census ran past {LIMIT:?} at frame {k}"
     );
-    open
+    Count {
+        open,
+        drawn: drawn.len(),
+        levels,
+    }
 }
 
-/// **The census.** No frame of the glide has an open pixel under the
-/// horizon, tiles landing late and out of order; and the control — the
-/// last pose drawn with no stitching — has some.
+/// **The census.** No frame of the glide, nor of the camera holding still
+/// at its end, has an open pixel under the horizon once a tile has landed,
+/// tiles landing late and out of order; and the control — that pose drawn
+/// with no stitching — has some, with tiles of more than one level drawn.
 #[test]
 #[ignore = "slow: gpu: a census of a glide over relief, minutes under lavapipe"]
 fn census_of_a_glide_over_relief() {
@@ -614,19 +635,30 @@ fn census_of_a_glide_over_relief() {
     let mut s = session();
     let elapsed = std::cell::Cell::new(std::time::Duration::ZERO);
     let mut open = Vec::new();
-    for k in 0..FRAMES {
-        let cam = camera(along(f64::from(k) / f64::from(FRAMES - 1)));
-        let n = frame(&gpu, &renderer, &mut s, k, &cam, "stitched", &elapsed);
-        if n > 0 {
-            open.push((k, n));
+    let mut landed = false;
+    let last = camera(TO);
+    for k in 0..FRAMES + SETTLE_FRAMES {
+        let pose = along((f64::from(k) / f64::from(FRAMES - 1)).min(1.0));
+        let label = if k < FRAMES { "glide" } else { "still" };
+        let n = frame(&gpu, &renderer, &mut s, k, &camera(pose), label, &elapsed);
+        landed |= n.drawn > 0;
+        if landed && n.open > 0 {
+            open.push((k, n.open));
         }
     }
     s.pump.set_stitching(None);
-    let last = camera(TO);
-    let control: u64 = (FRAMES..FRAMES + CONTROL_FRAMES)
-        .map(|k| frame(&gpu, &renderer, &mut s, k, &last, "unstitched", &elapsed))
-        .sum();
-    assert!(control > 0, "the fixture opens no seam unstitched");
+    let control: Vec<Count> = (0..CONTROL_FRAMES)
+        .map(|i| {
+            let k = FRAMES + SETTLE_FRAMES + i;
+            frame(&gpu, &renderer, &mut s, k, &last, "unstitched", &elapsed)
+        })
+        .collect();
+    let mixed = control
+        .iter()
+        .any(|c| c.levels.is_some_and(|(lo, hi)| hi > lo));
+    assert!(mixed, "the control draws tiles of one level only");
+    let bare: u64 = control.iter().map(|c| c.open).sum();
+    assert!(bare > 0, "the fixture opens no seam unstitched");
     assert!(
         open.is_empty(),
         "frames with ground open (frame, pixels): {open:?}"
