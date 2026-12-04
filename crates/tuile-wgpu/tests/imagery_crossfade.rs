@@ -725,10 +725,11 @@ fn a_picture_landed_mid_band_joins_the_moving_scene_without_a_jump() {
         );
         assert!(hi <= scene + 0.03, "above what the scene says at {now:?}");
         if let Some(l) = last {
-            // The steepest a frame may move: the ramp's (1.5 / D per
-            // second) or the scene's (0.015 of a level), and the rounding.
+            // The steepest a frame may move: the ramp's (3 / D per
+            // second at its half, a cubic in and out: 0.2 a frame) or the
+            // scene's (0.015 of a level), and the rounding.
             assert!(
-                (lo - l).abs() < 0.12,
+                (lo - l).abs() < 0.22,
                 "a jump at {now:?}: {l:.3} to {lo:.3}"
             );
         }

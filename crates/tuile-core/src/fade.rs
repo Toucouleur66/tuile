@@ -76,14 +76,21 @@ pub fn drawn(scene: f32, landed: bool, now: Micros, since: Micros, duration: Mic
 
 /// The weight of a drape that went on top `elapsed` ago, for a fade of
 /// `duration`. It is 0 at the start and 1 from `duration` on, eased at both
-/// ends (smoothstep) so the fade neither sets off nor arrives with a jerk.
+/// ends (a cubic in and out: `4s³` to the half, its mirror after) so the fade
+/// neither sets off nor arrives with a jerk.
 /// A zero `duration` is no fade: 1 at once.
 pub fn weight(elapsed: Micros, duration: Micros) -> f32 {
     if duration == Micros::ZERO {
         return 1.0;
     }
     let s = (elapsed.0 as f64 / duration.0 as f64).clamp(0.0, 1.0);
-    (s * s * (3.0 - 2.0 * s)) as f32
+    let w = if s < 0.5 {
+        4.0 * s * s * s
+    } else {
+        let r = 2.0 - 2.0 * s;
+        1.0 - r * r * r / 2.0
+    };
+    w as f32
 }
 
 /// The weight at `now` of a drape that went on top at `since`. A time that
@@ -114,13 +121,13 @@ mod tests {
     #[test]
     fn it_only_ever_moves_forward_and_never_by_a_step() {
         // Frame by frame at 240 Hz: never back, and never more than the
-        // eased curve's steepest slope (1.5 / D) allows in a frame.
+        // eased curve's steepest slope (3 / D, at the half) allows in a frame.
         let frame = 1_000_000 / 240;
         let mut last = 0.0f32;
         for k in 0..=(D.0 / frame + 2) {
             let w = weight(Micros(k * frame), D);
             assert!(w >= last, "back at frame {k}: {w} < {last}");
-            let most = 1.5 * frame as f32 / D.0 as f32 + 1e-6;
+            let most = 3.0 * frame as f32 / D.0 as f32 + 1e-6;
             assert!(
                 w - last <= most,
                 "a step at frame {k}: {} > {most}",

@@ -72,10 +72,12 @@ the draw set carries, not a mode of the renderer.
    the slots run out). There are never two
    surfaces, so there is no z-fighting. The bottom is drawn opaque. Each
    drape above is mixed over what is under it with the weight
-   `w = smoothstep(clamp((t − t₀) / D, 0, 1))`, where `t` is the host's time
+   `w = ease(clamp((t − t₀) / D, 0, 1))`, where `t` is the host's time
    this frame and `t₀` is the time the consumer first drew that drape on
-   top. `w` is computed every frame, and the mix happens on the GPU in the
-   ground shader, through the same `blend_layer` every layer goes through.
+   top, and `ease` is a cubic in and out: `4s³` to the half, its mirror
+   after (`tuile_core::fade::weight`). `w` is computed every frame, and
+   the mix happens on the GPU in the ground shader, through the same
+   `blend_layer` every layer goes through.
    At `w = 1` the picture is exactly the new drape's.
 3. **The swap order: never a gap.** The new drape is uploaded and
    acknowledged before the budget chooses it, so it is drawable by
@@ -180,7 +182,7 @@ the draw set carries, not a mode of the renderer.
     top (`Underlay::since`), and a drape that fades in fades from its
     neighbour's below. The consumer maps each such budget time to its own
     time on the first frame that names it, and every weight is
-    `w = smoothstep(clamp((t − t₀) / D, 0, 1))` of that `t₀`. A picture
+    `w = ease(clamp((t − t₀) / D, 0, 1))` of that `t₀`. A picture
     handed to another mesh carries its budget time with it, so it keeps its
     `t₀` and its fade goes on, rather than starting again on the new mesh.
 13. **Only a change that needs a fade starts one** (added 2026-12-03,
@@ -389,7 +391,7 @@ What a fade's weight follows is a configuration value,
 - `FadeDriver::Time`, **the default**, interactive and batch alike. Laws
   1–12 as they are written above. Every fade — a drape changing level on a
   mesh, a layer and its substitute, a zoom's swap of meshes (law 11), a
-  picture landing — is the ramp `w = smoothstep(clamp((t − t₀) / D, 0, 1))`
+  picture landing — is the ramp `w = ease(clamp((t − t₀) / D, 0, 1))`
   from the consumer's first frame of it (laws 2 and 12). The drape under
   it, or the picture over it, is released `D + M` of the budget's time
   after the change (law 4), wherever the camera is. Every stack is a ramp
@@ -443,7 +445,7 @@ Under `FadeDriver::Scene` only (see "The two drivers").
 Laurent, 2026-11-30: « au niveau des shaders de texture : à mi-course, on
 devrait voir l'état transitoire si la caméra s'arrête ». And, about the
 preloading the same day: driven by laws of the scene, not by timers. Laws
-1–12 give every weight as a smoothstep of time since the change: a camera
+1–12 give every weight as an eased ramp of time since the change: a camera
 that stops in the middle of a zoom sees the fade run to its end anyway, and
 one that goes back sees a new fade forward. Laws S1–S5 replace that
 weight. Laws 1, 3, 5, 7, 8 and 11 keep their events (when a stack starts,
@@ -554,7 +556,7 @@ S3. **Two cases, two drivers** (ruled by Laurent, 2026-11-30: « s'il
        intermediate state; going back plays it in reverse. No clock.
     2. *A picture that was waiting for its load and lands.* The weight
        follows the time since it landed — the ramp
-       `r = smoothstep(clamp((t − t₀) / D, 0, 1))`, `t₀` the consumer's
+       `r = ease(clamp((t − t₀) / D, 0, 1))`, `t₀` the consumer's
        first frame of it on top (laws 2 and 12) — capped by the scene:
        `min(s, r)`. This is the only clock in the crossfade.
 
