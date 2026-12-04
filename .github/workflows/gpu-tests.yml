@@ -2,14 +2,27 @@
 # Copyright (c) lapoule.dev
 #
 # The tests tagged `#[ignore = "slow: ..."]`: the normal runs skip them, this
-# one runs them on demand (Actions > gpu-tests > Run workflow). No schedule.
+# one runs them on every pull request and on every push to main (and on demand:
+# Actions > gpu-tests > Run workflow). It was manual-only for a while and sat
+# broken, unseen, for days: a workflow nobody triggers is not a check. Not a
+# required check, and no path filter (a renderer breaks from any crate).
 # The slow tests that render, through lavapipe (Mesa software Vulkan), as the
 # `test` job of ci.yml does; the others are `slow-tests.yml`. Their
 # filterset is derived from the source (scripts/slow-tests-filter.sh).
 name: gpu-tests
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
+
+# Same scheme as ci.yml: a new push to a pull request cancels the superseded
+# GPU run instead of queueing behind it on the few self-hosted runners; runs on
+# main share one group and are not cancelled while running.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('gpu-tests-{0}', github.head_ref) || format('gpu-tests-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -26,6 +39,10 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@v2
         with:
+          # Same settings and key as the `test` job of ci.yml, so the registry
+          # and the sccache setup it saved on main serve this build too.
+          cache-targets: false
+          cache-bin: false
           shared-key: test
           save-if: false
       - if: env.TUILE_CI_IMAGE != '1'
