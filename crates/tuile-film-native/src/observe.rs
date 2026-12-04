@@ -67,8 +67,7 @@ pub struct Timings {
     /// The frame's tiles stitched: the plan, and what it has the GPU hold
     /// anew.
     pub stitch: f64,
-    /// The frame recorded and submitted — the host's overlays asked for
-    /// first, when it has any.
+    /// The frame recorded and submitted.
     pub draw: f64,
     /// Waiting for the GPU and reading the picture back.
     pub readback: f64,
@@ -79,12 +78,20 @@ pub struct Timings {
     /// Handing the picture to the sink (for an encoder on its own thread:
     /// the wait for room, not the encoding).
     pub sink: f64,
+    /// The frame's place in the pack: what enters, what leaves, its view.
+    #[serde(default)]
+    pub advance: f64,
+    /// The host's light and overlays for the frame, and the sun's map they
+    /// are made for.
+    #[serde(default)]
+    pub overlays: f64,
 }
 
 impl Timings {
     /// Every step, named, in the order a frame goes through them.
-    pub fn steps(&self) -> [(&'static str, f64); 13] {
+    pub fn steps(&self) -> [(&'static str, f64); 15] {
         [
+            ("advance", self.advance),
             ("read terrain", self.read_terrain),
             ("read imagery", self.read_imagery),
             ("read pack", self.read_pack),
@@ -93,6 +100,7 @@ impl Timings {
             ("upload textures", self.upload),
             ("enter tiles", self.enter),
             ("stitch tiles", self.stitch),
+            ("overlays", self.overlays),
             ("record frame", self.draw),
             ("GPU + readback", self.readback),
             ("leave tiles", self.leave),
@@ -119,6 +127,8 @@ impl Timings {
         self.leave += other.leave;
         self.observe += other.observe;
         self.sink += other.sink;
+        self.advance += other.advance;
+        self.overlays += other.overlays;
     }
 }
 
@@ -232,5 +242,44 @@ impl Observer for Vec<Box<dyn Observer>> {
     }
     fn wants_picture(&self) -> bool {
         self.iter().any(|o| o.wants_picture())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame's steps are fifteen, its place in the pack first and the
+    /// host's overlays before the frame is recorded, and they add up.
+    #[test]
+    fn a_frames_steps_are_fifteen_and_add_up() {
+        let t = Timings {
+            advance: 1.0,
+            overlays: 2.0,
+            draw: 3.0,
+            ..Timings::default()
+        };
+        assert_eq!(t.total(), 6.0);
+        let mut sum = Timings::default();
+        sum.add(&t);
+        sum.add(&t);
+        assert_eq!((sum.advance, sum.overlays, sum.draw), (2.0, 4.0, 6.0));
+        let steps = t.steps();
+        assert_eq!(steps.len(), 15);
+        assert_eq!(steps[0], ("advance", 1.0));
+        assert_eq!(steps[9], ("overlays", 2.0));
+        assert_eq!(steps[10], ("record frame", 3.0));
+    }
+
+    /// Timings written before a frame's place and its overlays were timed
+    /// read with those at zero.
+    #[test]
+    fn timings_from_before_the_advance_and_the_overlays_read_with_them_at_zero() {
+        let older = r#"{"read_terrain": 1.0, "read_imagery": 0.0, "read_pack": 0.0,
+            "mesh": 0.0, "decode": 0.0, "upload": 0.0, "enter": 0.0, "stitch": 0.0,
+            "draw": 2.0, "readback": 0.0, "leave": 0.0, "observe": 0.0, "sink": 0.0}"#;
+        let t: Timings = serde_json::from_str(older).expect("older timings");
+        assert_eq!((t.read_terrain, t.draw), (1.0, 2.0));
+        assert_eq!((t.advance, t.overlays), (0.0, 0.0));
     }
 }
