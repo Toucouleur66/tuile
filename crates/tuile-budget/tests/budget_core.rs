@@ -3877,6 +3877,73 @@ mod stats {
         }
     }
 
+    /// The deficit's dwell is priced by the restore cost measured, and a
+    /// tile waiting on it is read again when that price moves: measured
+    /// over a network slow enough that a level under the need waits hours,
+    /// then over a fast one, the tile reaches its need within two seconds,
+    /// not when the slow price said.
+    #[test]
+    fn a_tile_waiting_on_its_deficit_is_read_again_when_the_network_measures_faster() {
+        use tuile_budget::{Measured, TierSample};
+        let network = |interval: u64, latency_us: u32| Measured {
+            interval,
+            network: TierSample {
+                latency_us,
+                bytes_per_ms: 0,
+                failures_permille: 0,
+                samples: 20,
+            },
+            ..Measured::default()
+        };
+        let mut r = Rig::interactive();
+        let a = t(3, 2, 2);
+        // Over an hour a round trip: a level under the need waits far
+        // longer than this test runs.
+        r.b.measure(network(1, 4_000_000_000));
+        r.settle(&drawn_draped(&[a], 3), 20);
+        r.store.0.insert(dr(a, 4));
+        let need = drawn_draped(&[a], 4);
+        let rest = r.now;
+        let mut d = r.step(&need);
+        while r.now.since(rest) < Micros::from_secs(2) {
+            r.complete(&d);
+            d = r.step(&need);
+        }
+        assert_eq!(
+            d.stats.deficit.under_tiles(),
+            1,
+            "the slow price holds the tile a level under its need"
+        );
+        // A fast network, measured a minute at a time: the smoothed price
+        // falls under a second within five minutes, hours before the slow
+        // price's time.
+        let fast = r.now;
+        let dt = r.dt;
+        r.dt = Micros::from_secs(60);
+        for i in 0..5 {
+            r.b.measure(network(2 + i, 1_000));
+            r.complete(&d);
+            d = r.step(&need);
+        }
+        r.dt = dt;
+        let remote = r.b.restore_costs().remote;
+        assert!(
+            remote < Micros::from_secs(1),
+            "the fast network is measured: {remote:?}"
+        );
+        let measured = r.now;
+        while r.now.since(measured) < Micros::from_secs(2) {
+            r.complete(&d);
+            d = r.step(&need);
+        }
+        assert_eq!(
+            d.stats.deficit.under_tiles(),
+            0,
+            "{RED}: a level under its need {} s after the fast network was measured",
+            r.now.since(fast).0 / 1_000_000
+        );
+    }
+
     /// A draped need of `tiles` at the footprint ratio `ratio`: the ideal
     /// level is `ceil(log2 ratio)`.
     fn drawn_at_ratio(tiles: &[tuile_budget::TileId], ratio: f64) -> NeedSet {
