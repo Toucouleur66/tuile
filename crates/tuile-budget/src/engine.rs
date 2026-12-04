@@ -1233,7 +1233,7 @@ impl Budget {
 
         // 10. Relaxation.
         let protected = self.protected_bytes();
-        self.relax(
+        st.scale_cause = self.relax(
             now,
             &eff,
             &protected,

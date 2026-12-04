@@ -83,7 +83,7 @@ pub use spec::{
 };
 pub use stats::{
     layer_index, level_index, BudgetStats, CancelReason, Deficit, EvictReason, KeptMap, LayerStats,
-    LevelStats, LoadKind, Pass, Recycled, LAYERS, LEVELS,
+    LevelStats, LoadKind, Pass, Recycled, ScaleCause, LAYERS, LEVELS,
 };
 pub use tier::{NoStore, Presence, PresenceOracle, Source, Tier};
 pub use tiers::{ByLevel, DiskTiers};

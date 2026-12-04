@@ -23,7 +23,7 @@
 //! One line a window. Counts are the window's worst step unless said
 //! otherwise; `need/pre` reads the present need, then the preloads.
 
-use tuile_budget::stats::{KeptMap, LoadKind, Pass};
+use tuile_budget::stats::{KeptMap, LoadKind, Pass, ScaleCause};
 use tuile_budget::{
     Budget, BudgetStats, Class, Decisions, ResourceId, ResourceState, Source, Urgency,
     BLOCKED_LABELS,
@@ -153,6 +153,13 @@ struct Window {
     started_as: [u32; 8],
     /// The network loads in flight at the window's last step, likewise.
     flying_as: [u32; 8],
+    /// The level-of-detail scale, its highest in the window (‰).
+    scale: u32,
+    /// The steps each [`ScaleCause`] raised or held the scale.
+    causes: [u32; 6],
+    /// Per ground class, the envelope's reserve against its target, its
+    /// highest (‰): the line under which the scale may come down.
+    env_permille: [u64; 2],
 }
 
 /// The urgencies, in their order, by their initial.
@@ -305,6 +312,12 @@ impl Window {
             self.slots[i] = self.slots[i].max(s.envelope_slots[*class]);
             let target = s.target[*class].0.max(1);
             self.gpu_permille[i] = self.gpu_permille[i].max(s.gpu[*class].0 * 1_000 / target);
+            self.env_permille[i] =
+                self.env_permille[i].max(s.envelope[*class].0.saturating_mul(1_000) / target);
+        }
+        self.scale = self.scale.max(s.sse_scale_milli);
+        for (n, cause) in self.causes.iter_mut().zip(ScaleCause::ALL) {
+            *n += u32::from(s.scale_cause & cause.bit() != 0);
         }
         self.starts[0] += s.started_local;
         self.starts[1] += s.started_network;
@@ -364,7 +377,8 @@ impl Window {
             "{t:6.2} s  h {h:8.0}  deepest {:2}  drawn {:3}/{:3}/{:3}  lost {}  under {:3}/{:3}  underdraped {:3}  \
              mesh fly {:2}/{:2} queue {:4}/{:5} slots {:2}  drape fly {:2}/{:2} queue {:4}/{:5} slots {:2}  \
              starts {:3}+{:3}  cancels {}/{}/{}  delivered {:3}  evicted {:3}  released {:3}  thrash {:2}  \
-             gpu {:4}/{:4} ‰  work {:6} ({})  converged {}/{}  oldest {:5} ms  [{}]  started as [{}]  flying as [{}]",
+             gpu {:4}/{:4} ‰  work {:6} ({})  converged {}/{}  oldest {:5} ms  [{}]  started as [{}]  flying as [{}]  \
+             scale {:4} ‰ for [{}]  envelope {:4}/{:4} ‰",
             self.deepest,
             self.exact,
             self.held,
@@ -402,6 +416,16 @@ impl Window {
             blocked.join(", "),
             by_urgency(&self.started_as),
             by_urgency(&self.flying_as),
+            self.scale,
+            ScaleCause::ALL
+                .iter()
+                .zip(self.causes)
+                .filter(|(_, n)| *n > 0)
+                .map(|(c, n)| format!("{c:?} {n}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            self.env_permille[0],
+            self.env_permille[1],
         )
     }
 }
@@ -504,6 +528,20 @@ fn main() {
         number("--seed", 98.0) as u64
     );
     let mut sim = Sim::new(profile, number("--seed", 98.0) as u64);
+    // A specification other than the profile's: `--spec in_flight_drape=128`
+    // (a query, as a steering link or the tuner gives it).
+    if let Some(query) = value("--spec") {
+        let base = tuile_budget::Specification::interactive().to_query();
+        let spec = tuile_budget::Specification::from_query(&format!("{base}&{query}"))
+            .unwrap_or_else(|e| {
+                eprintln!("--spec {query}: {e:?}");
+                std::process::exit(2);
+            });
+        if let Err(e) = sim.budget.specify(spec) {
+            eprintln!("--spec {query}: {e:?}");
+            std::process::exit(2);
+        }
+    }
     let mut current = Window::default();
     let mut flying: Vec<ResourceId> = Vec::new();
     let mut edge = window;

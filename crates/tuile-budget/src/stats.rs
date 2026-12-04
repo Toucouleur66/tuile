@@ -37,6 +37,43 @@ crate::labelled::labelled! {
     }
 }
 
+/// What raised the level-of-detail scale, or kept it from coming down, at
+/// a step (`BudgetStats::scale_cause`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScaleCause {
+    /// The present need displaced the present need on the GPU.
+    Strained,
+    /// A class's protected bytes over its target and overflow.
+    ProtectedOver,
+    /// The pool's protected bytes over its target and overflow.
+    PoolOver,
+    /// A class at its hard limit less its reserve.
+    AtHard,
+    /// An urgent delivery held back for room.
+    Blocked,
+    /// Not raised, but kept from coming down: what is protected fits the
+    /// targets, not the line under them (the target less the envelope's
+    /// reserve of the present need's pending work).
+    Envelope,
+}
+
+impl ScaleCause {
+    /// Every cause, in bit order.
+    pub const ALL: [ScaleCause; 6] = [
+        ScaleCause::Strained,
+        ScaleCause::ProtectedOver,
+        ScaleCause::PoolOver,
+        ScaleCause::AtHard,
+        ScaleCause::Blocked,
+        ScaleCause::Envelope,
+    ];
+
+    /// Its bit in `BudgetStats::scale_cause`.
+    pub fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
 crate::labelled::labelled! {
     /// Why a GPU copy was evicted.
     pub enum EvictReason {
@@ -461,6 +498,11 @@ pub struct BudgetStats {
     /// §5.3): time-driven events, like a cancel's grace. Not in
     /// [`BudgetStats::digest`].
     pub rewants: u32,
+    /// Why the level-of-detail scale rose or could not come down this
+    /// step: [`ScaleCause`]'s bits, 0 when nothing held it. An instrument
+    /// of the relaxation (which state of the step coarsens the view). Not
+    /// in [`BudgetStats::digest`].
+    pub scale_cause: u8,
     /// The quality deficit: what is drawn against what the step needs
     /// (`docs/explorations/budget-eviction-prefetch-spec.md` §1). Not in
     /// [`BudgetStats::digest`]: a measure of the decisions, not one.

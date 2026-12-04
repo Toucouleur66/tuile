@@ -10,38 +10,11 @@ use crate::ScaleHold;
 use super::Eff;
 
 impl Budget {
-    /// The relaxation of the detail: the scale rises while the view
-    /// asks for more than the budget holds, and comes down again when what
-    /// must be held fits — once, from a view that stands still. A descent
-    /// is a trial: the budget cannot tell what a finer view weighs before
-    /// the traversal has asked for it. Refused at a scale, it would be
-    /// refused there again every few steps for as long as nothing moves, the
-    /// need flapping with the scale and a still camera never at rest
-    /// ([`ScaleHold`]). `flags`: (blocked, strained) of the step's
-    /// deliveries; `need_changed`: whether the step's need differs from the
-    /// one before.
-    pub(super) fn relax(
-        &mut self,
-        now: Micros,
-        eff: &Eff,
-        protected: &PerClass<Bytes>,
-        flags: (bool, bool),
-        need_changed: bool,
-    ) {
-        let (blocked, strained) = flags;
-        if eff.batch {
-            self.scale = 1_000;
-            self.relax_at_hard = false;
-            return;
-        }
-        let dt = self
-            .last_now
-            .map(|l| now.since(l))
-            .unwrap_or(Micros::ZERO)
-            .0;
-        // The traversal reads a step's need at the scale of the step
-        // before: once the scale has stood two steps, a change of the need
-        // is the view's own (or the tree's), not the scale's.
+    /// Whether the step's need changed, read for the scale's hold: the
+    /// traversal reads a step's need at the scale of the step before, so
+    /// once the scale has stood two steps a change of the need is the
+    /// view's own (or the tree's), not the scale's.
+    fn note_need(&mut self, need_changed: bool) {
         if self.scale_quiet >= 2 {
             if need_changed {
                 // The view moved: what a descent was refused for is to be
@@ -57,6 +30,41 @@ impl Budget {
         } else {
             self.need_quiet = 0;
         }
+    }
+
+    /// The relaxation of the detail: the scale rises while the view
+    /// asks for more than the budget holds, and comes down again when what
+    /// must be held fits — once, from a view that stands still. A descent
+    /// is a trial: the budget cannot tell what a finer view weighs before
+    /// the traversal has asked for it. Refused at a scale, it would be
+    /// refused there again every few steps for as long as nothing moves, the
+    /// need flapping with the scale and a still camera never at rest
+    /// ([`ScaleHold`]). `flags`: (blocked, strained) of the step's
+    /// deliveries; `need_changed`: whether the step's need differs from the
+    /// one before. Returns why the scale was held or raised
+    /// ([`crate::stats::ScaleCause`]'s bits).
+    pub(super) fn relax(
+        &mut self,
+        now: Micros,
+        eff: &Eff,
+        protected: &PerClass<Bytes>,
+        flags: (bool, bool),
+        need_changed: bool,
+    ) -> u8 {
+        use crate::stats::ScaleCause;
+        let (blocked, strained) = flags;
+        let mut cause = 0u8;
+        if eff.batch {
+            self.scale = 1_000;
+            self.relax_at_hard = false;
+            return cause;
+        }
+        let dt = self
+            .last_now
+            .map(|l| now.since(l))
+            .unwrap_or(Micros::ZERO)
+            .0;
+        self.note_need(need_changed);
         // A pressure lifted lifts the relaxation it drove: under a warning,
         // a critical or a background pressure the targets shrink and the
         // scale climbs to its ceiling in seconds, and it would come down at
@@ -73,21 +81,36 @@ impl Budget {
         // scale reads the classes the scene needs, and an optional one that
         // does not fit gives way instead.
         let needed = || Class::ALL.iter().copied().filter(|c| !c.is_optional());
-        let mut over =
-            strained || needed().any(|c| protected[c] > eff.target[c].plus(eff.overflow[c]));
+        let protected_over = needed().any(|c| protected[c] > eff.target[c].plus(eff.overflow[c]));
+        let mut over = strained || protected_over;
         if let Some(p) = eff.pool {
             // The pool's members relax on the pool's protected bytes too.
             let pooled = needed()
                 .filter(|c| p.members[*c])
                 .fold(Bytes::ZERO, |a, c| a.plus(protected[c]));
             // And each member on its own share, as before.
-            over |= pooled > p.target.plus(p.overflow);
+            if pooled > p.target.plus(p.overflow) {
+                over = true;
+                cause |= ScaleCause::PoolOver.bit();
+            }
+        }
+        if strained {
+            cause |= ScaleCause::Strained.bit();
+        }
+        if protected_over {
+            cause |= ScaleCause::ProtectedOver.bit();
+        }
+        if blocked {
+            cause |= ScaleCause::Blocked.bit();
         }
         let at_hard = blocked
             || needed().any(|c| {
                 eff.hard[c] != Bytes::MAX && self.ledger.gpu[c] >= eff.hard[c].minus(eff.reserve[c])
             });
         self.relax_at_hard = at_hard;
+        if at_hard && !blocked {
+            cause |= ScaleCause::AtHard.bit();
+        }
         // The scale is kept in millionths of a thousandth, so no step's
         // rounding is lost: a rate is the same at 30 and at 120 fps.
         let r = self.cfg.relax;
@@ -125,6 +148,11 @@ impl Budget {
                     .fold(Bytes::ZERO, |a, c| a.plus(protected[c]));
                 calm &= pooled <= p.target.minus(eff.pool_env(&p));
             }
+            // Under its target, over its line: what holds the scale up is
+            // the envelope's reserve, the pending work of the present need.
+            if !calm && needed().all(|c| protected[c] <= eff.target[c]) {
+                cause |= ScaleCause::Envelope.bit();
+            }
             if calm {
                 let haste = if self.relax_lifted { 16 } else { 1 };
                 let down = u64::from(r.down_per_second)
@@ -151,5 +179,6 @@ impl Budget {
         } else {
             0
         };
+        cause
     }
 }
