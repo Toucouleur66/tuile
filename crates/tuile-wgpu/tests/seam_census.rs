@@ -15,13 +15,29 @@
 //! each frame is drawn in the geometry view over a clear colour no ground
 //! has, and a pixel of that colour under the horizon is ground the picture
 //! does not have. One line is printed a frame as it goes. At the end of the
-//! glide the camera holds still while the finer tiles land, still counted;
-//! then the same pose is drawn with no stitching at all, the control: the
-//! fixture has to open seams for the census to see any. Frames before any
-//! tile has landed are printed and not counted: the viewer covers them with
-//! its whole-planet shell, which this picture leaves out.
+//! glide the camera holds still while the finer tiles land, still counted.
+//! Frames before any tile has landed are printed and not counted: the
+//! viewer covers them with its whole-planet shell, which this picture
+//! leaves out.
 //!
-//! Small on purpose: [`FRAMES`] + [`SETTLE_FRAMES`] + [`CONTROL_FRAMES`]
+//! **What the glide cannot exclude.** At [`WIDTH`] × [`HEIGHT`] a pixel
+//! of ground ten kilometres off is some thirty metres across, and the
+//! sides of neighbours of these levels stand centimetres to tens of metres
+//! apart: a crack narrower than a pixel at that distance passes the glide.
+//! It proves no hole a pixel wide, never that the seams are closed.
+//!
+//! **The control is a close-up**, of the settled ground itself: among the
+//! tiles drawn, the side two tiles of different levels share where their
+//! edges are furthest apart unstitched (worked out from the relief as the
+//! source samples it), seen from the lower side, close enough for that gap
+//! to stand [`GAP_PIXELS`] pixels tall. The selection stays the settled
+//! one — the session keeps the far pose, only the picture's camera comes
+//! close — and the same pose is drawn stitched, then unstitched: stitched
+//! it opens no pixel, unstitched at least half that gap. That proves the
+//! seams the settled glide drew are closed by the stitch, at a scale where
+//! an open one shows.
+//!
+//! Small on purpose: [`FRAMES`] + [`SETTLE_FRAMES`] + 2 × [`CLOSE_UP_FRAMES`]
 //! frames at [`WIDTH`] × [`HEIGHT`], minutes at most under a software
 //! renderer, and bounded by [`LIMIT`].
 //!
@@ -64,8 +80,20 @@ const FRAMES: u32 = 48;
 /// for the finer tiles to land: it stops sooner once every wanted tile is
 /// drawn as itself ([`settled`]). A level a load's hold, fourteen levels deep.
 const SETTLE_FRAMES: u32 = 720;
-/// The frames of the control, at the same pose with no stitching.
-const CONTROL_FRAMES: u32 = 12;
+/// The frames of the close-up, stitched and then again unstitched.
+const CLOSE_UP_FRAMES: u32 = 2;
+/// How tall the widest gap of the close-up's seam stands on the picture
+/// unstitched, pixels: what sets how close the eye comes.
+const GAP_PIXELS: f64 = 16.0;
+/// How far below the horizontal the close-up looks at its seam, degrees:
+/// steeper than any slope of the relief, so nothing in front hides it, and
+/// oblique, for straight down a seam's gap has no width at all.
+const CLOSE_UP_DIP_DEG: f64 = 60.0;
+/// The nearest the close-up's eye may come to its seam, metres: four times
+/// the picture's near plane.
+const CLOSE_UP_MIN_STANDOFF: f64 = 80.0;
+/// Vertices along a side of a tile of the relief, as the source serves it.
+const POSTS: u64 = tuile_terrain::heightfield::DEFAULT_VERTICES_PER_SIDE as u64;
 /// The census's own bound: past it, it fails rather than run on.
 const LIMIT: std::time::Duration = std::time::Duration::from_secs(8 * 60);
 /// The host's rate, frames a second.
@@ -581,6 +609,10 @@ struct Count {
     /// Wanted tiles drawn by a coarser ancestor, and not drawn at all.
     coarser: u64,
     lost: u64,
+    /// Tiles drawn whose last plan pins or splits a side: stitched.
+    pinned: usize,
+    /// Tiles drawn whose band is part-way through a morph.
+    sliding: usize,
 }
 
 /// Whether every wanted tile is drawn as itself.
@@ -590,14 +622,17 @@ fn settled(c: &Count) -> bool {
 
 /// One frame drawn and counted, its line printed: frame, open pixels, the
 /// meshes drawn and their levels, the wanted tiles drawn as themselves, by
-/// an ancestor, or not at all, the bands part-way through a morph, and the
-/// plans fitted to a tile's rows this frame.
+/// an ancestor, or not at all, the tiles stitched, the bands part-way
+/// through a morph, and the plans fitted to a tile's rows this frame.
+///
+/// The session runs at `cam` — what the traversal refines for — and the
+/// picture is taken from `look`: the same camera, but for the close-up.
 fn frame(
     gpu: &GpuContext,
     renderer: &TileRenderer,
     s: &mut Session,
     k: u32,
-    cam: &Camera,
+    (cam, look): (&Camera, &Camera),
     label: &str,
     elapsed: &std::cell::Cell<std::time::Duration>,
 ) -> Count {
@@ -610,18 +645,22 @@ fn frame(
         cam,
         Micros(u64::from(k) * 1_000_000 / u64::from(HZ)),
     );
-    let pixels = picture(gpu, renderer, &mut s.pump, cam);
-    let open = open_pixels(&pixels, cam);
+    let pixels = picture(gpu, renderer, &mut s.pump, look);
+    let open = open_pixels(&pixels, look);
     let pump = &s.pump;
     let drawn = pump.drawn_tiles();
     let levels = drawn.iter().map(|t| pump.level(*t));
     let levels = levels.clone().min().zip(levels.max());
+    let pinned = drawn
+        .iter()
+        .filter(|t| pump.prepared(**t).is_some_and(|p| !p.stitch().is_nothing()))
+        .count();
     let sliding = drawn
         .iter()
         .filter(|t| pump.band_morph(**t).is_some_and(|f| f < 1.0))
         .count();
     println!(
-        "census {label} frame {k:3}: open {open:6} px, drawn {:3} at levels {levels:?}, wanted exact {} coarser {} lost {}, sliding {sliding:3}, overflowed {}",
+        "census {label} frame {k:3}: open {open:6} px, drawn {:3} at levels {levels:?}, wanted exact {} coarser {} lost {}, pinned {pinned:3}, sliding {sliding:3}, overflowed {}",
         drawn.len(),
         m.frame_exact.get(),
         m.frame_coarser.get(),
@@ -639,13 +678,151 @@ fn frame(
         levels,
         coarser: m.frame_coarser.get(),
         lost: m.frame_lost.get(),
+        pinned,
+        sliding,
     }
+}
+
+/// Where two drawn tiles of different levels share a side, at the post
+/// where their sides, unstitched, stand furthest apart.
+#[derive(Clone, Copy, Debug)]
+struct Seam {
+    /// The finer tile and the coarser one, `(level, x, y)`.
+    fine: (u32, u64, u64),
+    coarse: (u32, u64, u64),
+    /// That post of the finer tile's side, degrees.
+    lon: f64,
+    lat: f64,
+    /// The finer side's height there, and the coarser side's beside it —
+    /// the straight line between its own two posts — metres.
+    fine_height: f64,
+    coarse_height: f64,
+    /// From the finer tile across the side to the coarser one: east and
+    /// north, one of them ±1.
+    across: (f64, f64),
+}
+
+impl Seam {
+    /// How far the finer side stands above the coarser one, metres.
+    fn gap(&self) -> f64 {
+        self.fine_height - self.coarse_height
+    }
+}
+
+/// Post `(gx, gy)` of level `level`'s vertex grid, the whole globe's, as
+/// the source serves it (`HeightfieldSource`): degrees, and metres.
+fn post(level: u32, gx: u64, gy: u64) -> (f64, f64, f64) {
+    let span = 180.0 / ((1u64 << level) * (POSTS - 1)) as f64;
+    let (lon, lat) = (gx as f64 * span - 180.0, gy as f64 * span - 90.0);
+    (lon, lat, Alps.mean_height(lon, lat, span, span))
+}
+
+/// Of every side a tile of `tiles` shares with a coarser one, the post
+/// where the two sides stand furthest apart unstitched: the finer side
+/// follows the relief post by post, the coarser one runs straight between
+/// its own, `2^d` of the finer's apart.
+fn widest_seam(tiles: &[(u32, u64, u64)]) -> Option<Seam> {
+    let steps = POSTS - 1;
+    let mut widest: Option<Seam> = None;
+    for &fine in tiles {
+        for &coarse in tiles {
+            let ((lf, xf, yf), (lc, xc, yc)) = (fine, coarse);
+            if lc >= lf {
+                continue;
+            }
+            let d = lf - lc;
+            let within = |f: u64, c: u64| f >> d == c;
+            // Whether the side runs north–south, its place on the finer
+            // grid, and which way is across it.
+            let (north_south, fixed, across) = if xf + 1 == xc << d && within(yf, yc) {
+                (true, (xf + 1) * steps, (1.0, 0.0))
+            } else if xf == (xc + 1) << d && within(yf, yc) {
+                (true, xf * steps, (-1.0, 0.0))
+            } else if yf + 1 == yc << d && within(xf, xc) {
+                (false, (yf + 1) * steps, (0.0, 1.0))
+            } else if yf == (yc + 1) << d && within(xf, xc) {
+                (false, yf * steps, (0.0, -1.0))
+            } else {
+                continue;
+            };
+            let on = |level: u32, fixed: u64, along: u64| {
+                if north_south {
+                    post(level, fixed, along)
+                } else {
+                    post(level, along, fixed)
+                }
+            };
+            let first = steps * if north_south { yf } else { xf };
+            for along in first..=first + steps {
+                let (lon, lat, fine_height) = on(lf, fixed, along);
+                let (below, part) = (along >> d, along & ((1u64 << d) - 1));
+                let t = part as f64 / (1u64 << d) as f64;
+                let a = on(lc, fixed >> d, below).2;
+                let b = on(lc, fixed >> d, below + 1).2;
+                let seam = Seam {
+                    fine,
+                    coarse,
+                    lon,
+                    lat,
+                    fine_height,
+                    coarse_height: a + (b - a) * t,
+                    across,
+                };
+                if widest.is_none_or(|w| seam.gap().abs() > w.gap().abs()) {
+                    widest = Some(seam);
+                }
+            }
+        }
+    }
+    widest
+}
+
+/// The close-up of `seam`: from over its lower side, [`CLOSE_UP_DIP_DEG`]
+/// below the horizontal, across the side, at the distance where its gap
+/// stands [`GAP_PIXELS`] tall on the picture — a vertical gap `g` seen
+/// that steeply from `D` away spans `g · cos(dip) / D` radians. The
+/// camera, and that distance in metres.
+fn close_up(seam: &Seam) -> (Camera, f64) {
+    let gap = seam.gap();
+    let dip = CLOSE_UP_DIP_DEG.to_radians();
+    let pixel = FOVY_DEG.to_radians() / f64::from(HEIGHT);
+    let standoff = gap.abs() * dip.cos() / (GAP_PIXELS * pixel);
+    let (lon, lat) = (seam.lon.to_radians(), seam.lat.to_radians());
+    let middle = (seam.fine_height + seam.coarse_height) / 2.0;
+    let at = geodetic_to_ecef(Geodetic {
+        lon,
+        lat,
+        height: middle,
+    });
+    let zenith = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let east = DVec3::new(-lon.sin(), lon.cos(), 0.0);
+    let north = zenith.cross(east);
+    // Over the lower side, for a ray to pass over it, through the gap and
+    // under the higher one: the coarser side when the finer stands above.
+    let lower = if gap > 0.0 { 1.0 } else { -1.0 };
+    let away = (east * seam.across.0 + north * seam.across.1) * lower;
+    let eye = at + (away * dip.cos() + zenith * dip.sin()) * standoff;
+    let forward = (at - eye).normalize();
+    let right = forward.cross(zenith).normalize();
+    let up = right.cross(forward).normalize();
+    let cam = Camera {
+        eye,
+        forward,
+        up,
+        right,
+        zenith,
+        height: middle + standoff * dip.sin(),
+    };
+    (cam, standoff)
 }
 
 /// **The census.** No frame of the glide, nor of the camera holding still
 /// at its end, has an open pixel under the horizon once a tile has landed,
-/// tiles landing late and out of order; and the control — that pose drawn
-/// with no stitching — has some, with tiles of more than one level drawn.
+/// tiles landing late and out of order. The control is a close-up of the
+/// settled ground's widest seam between two levels, in one pose: stitched
+/// it opens no pixel, unstitched at least half of the [`GAP_PIXELS`] its
+/// gap stands — and the pump's own state says the switch took: tiles
+/// pinned stitched, none pinned nor any band morphing unstitched.
 #[test]
 #[ignore = "slow: gpu: a census of a glide over relief, minutes under lavapipe"]
 fn census_of_a_glide_over_relief() {
@@ -661,7 +838,8 @@ fn census_of_a_glide_over_relief() {
         next = k + 1;
         let pose = along((f64::from(k) / f64::from(FRAMES - 1)).min(1.0));
         let label = if k < FRAMES { "glide" } else { "still" };
-        let n = frame(&gpu, &renderer, &mut s, k, &camera(pose), label, &elapsed);
+        let cam = camera(pose);
+        let n = frame(&gpu, &renderer, &mut s, k, (&cam, &cam), label, &elapsed);
         landed |= n.drawn > 0;
         if landed && n.open > 0 {
             open.push((k, n.open));
@@ -670,25 +848,94 @@ fn census_of_a_glide_over_relief() {
             break;
         }
     }
-    s.pump.set_stitching(None);
-    let control: Vec<Count> = (0..CONTROL_FRAMES)
-        .map(|i| {
-            let k = next + i;
-            frame(&gpu, &renderer, &mut s, k, &last, "unstitched", &elapsed)
-        })
-        .collect();
-    assert!(
-        control.iter().all(settled),
-        "the control is not of settled ground: tiles drawn by ancestors stand in over any seam"
-    );
-    let mixed = control
-        .iter()
-        .any(|c| c.levels.is_some_and(|(lo, hi)| hi > lo));
-    assert!(mixed, "the control draws tiles of one level only");
-    let bare: u64 = control.iter().map(|c| c.open).sum();
-    assert!(bare > 0, "the fixture opens no seam unstitched");
     assert!(
         open.is_empty(),
         "frames with ground open (frame, pixels): {open:?}"
     );
+
+    // The close-up, of the ground just settled: the session stays at the
+    // glide's end, the picture comes close to a seam of it.
+    let tiles: Vec<(u32, u64, u64)> = s
+        .pump
+        .drawn_tiles()
+        .iter()
+        .map(|t| t.terrain_coord())
+        .collect();
+    let seam = widest_seam(&tiles).expect("the settled ground has no side between two levels");
+    let (near, standoff) = close_up(&seam);
+    println!(
+        "census close-up: level {:?} beside level {:?} at ({:.5}°, {:.5}°), the finer side {:+.1} m from the coarser; seen from {standoff:.0} m, {CLOSE_UP_DIP_DEG}° down, that gap is {GAP_PIXELS} px tall",
+        seam.fine,
+        seam.coarse,
+        seam.lon,
+        seam.lat,
+        seam.gap(),
+    );
+    assert!(
+        standoff >= CLOSE_UP_MIN_STANDOFF,
+        "the widest seam of the settled ground, {:.1} m, is seen {GAP_PIXELS} px tall only from {standoff:.1} m",
+        seam.gap()
+    );
+    let stitched: Vec<Count> = (0..CLOSE_UP_FRAMES)
+        .map(|i| {
+            let k = next + i;
+            frame(
+                &gpu,
+                &renderer,
+                &mut s,
+                k,
+                (&last, &near),
+                "close-up stitched",
+                &elapsed,
+            )
+        })
+        .collect();
+    s.pump.set_stitching(None);
+    let unstitched: Vec<Count> = (0..CLOSE_UP_FRAMES)
+        .map(|i| {
+            let k = next + CLOSE_UP_FRAMES + i;
+            frame(
+                &gpu,
+                &renderer,
+                &mut s,
+                k,
+                (&last, &near),
+                "close-up unstitched",
+                &elapsed,
+            )
+        })
+        .collect();
+    assert!(
+        stitched.iter().chain(&unstitched).all(settled),
+        "the close-up is not of settled ground: tiles drawn by ancestors stand in over any seam"
+    );
+    for c in &stitched {
+        assert_eq!(
+            c.open, 0,
+            "the close-up opens {} px stitched ({} tiles pinned)",
+            c.open, c.pinned
+        );
+        assert!(c.pinned > 0, "the close-up's stitched frames pin no tile");
+    }
+    assert!(
+        stitched.iter().any(|c| c.sliding > 0),
+        "no band of the stitched close-up is part-way through a morph"
+    );
+    // Half the gap's height: the column through the widest post alone
+    // holds it whole, give or take a pixel's rasterisation either end.
+    let floor = (GAP_PIXELS / 2.0) as u64;
+    for c in &unstitched {
+        assert!(
+            c.open >= floor,
+            "the close-up opens {} px unstitched, under the {floor} px half its widest gap stands ({} tiles still pinned, {} bands morphing)",
+            c.open,
+            c.pinned,
+            c.sliding
+        );
+        assert_eq!(
+            (c.pinned, c.sliding),
+            (0, 0),
+            "stitching is off, yet tiles are pinned or bands morph"
+        );
+    }
 }
