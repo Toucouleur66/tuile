@@ -270,6 +270,9 @@ crate::labelled::labelled! {
         KeptEmpty => "kept_empty",
         /// Each tile's tracked children.
         Kids => "kids",
+        /// The tiles whose wants read the deficit's dwell or the shedding
+        /// of the optional classes.
+        WantReaders => "want_readers",
     }
 }
 

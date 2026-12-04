@@ -121,6 +121,29 @@ fn view(seed: u64, permute: bool) -> NeedSet {
     need
 }
 
+/// Water under about a third of `need`'s tiles, open or shore, chosen by
+/// `seed` and the tile: a tile keeps its water from one view to the next
+/// as often as not, so the tiles with water come and go with the view.
+fn watery(need: &mut NeedSet, seed: u64) {
+    use tuile_budget::Water;
+    let lists = [
+        &mut need.drawn,
+        &mut need.ancestors,
+        &mut need.blockers,
+        &mut need.candidates,
+    ];
+    for list in lists {
+        for (tile, n) in list.iter_mut() {
+            let mut m = Mix(tile.0 ^ (seed % 2));
+            n.water = match m.next() % 6 {
+                0 => Some(Water::Open),
+                1 => Some(Water::Shore),
+                _ => None,
+            };
+        }
+    }
+}
+
 fn need_of(tile: TileId, m: &mut Mix) -> tuile_budget::Need {
     let (l, ..) = tile.terrain_coord();
     draped(tile, l + (m.next() % 6) as u32)
@@ -163,6 +186,9 @@ struct Harness {
     fresh: BTreeSet<(ResourceId, Generation)>,
     /// The need of the last step (empty before the first).
     need_last: NeedSet,
+    /// Whether the views carry water under some of their tiles
+    /// ([`watery`]).
+    water: bool,
 }
 
 impl Harness {
@@ -192,6 +218,7 @@ impl Harness {
             gpu: BTreeSet::new(),
             fresh: BTreeSet::new(),
             need_last: NeedSet::new(),
+            water: false,
         }
     }
 
@@ -205,7 +232,10 @@ impl Harness {
         for op in ops {
             match *op {
                 Op::Step(seed) => {
-                    let need = view(seed, permute);
+                    let mut need = view(seed, permute);
+                    if self.water {
+                        watery(&mut need, seed);
+                    }
                     let gpu_before = self.gpu.clone();
                     let transit_before: BTreeSet<_> = self.delivered.keys().copied().collect();
                     // The floor (D-A1): the root's mesh and its drape.
@@ -506,6 +536,27 @@ proptest! {
         let a: Vec<u64> = tr.iter().map(|r| r.d.digest()).collect();
         let b: Vec<u64> = trace(interactive(), &ops).iter().map(|r| r.d.digest()).collect();
         prop_assert_eq!(a, b);
+    }
+
+    /// The tiles kept as reading the shedding of the optional classes are
+    /// the tiles with water, every step (the debug check against a reading
+    /// of every tile, `check_wants`), while the view, the pressure and the
+    /// thermal state — and with them the shedding — all move; and the
+    /// decisions do not depend on the order the need lists its tiles in.
+    #[test]
+    fn the_tiles_read_on_a_change_of_shedding_are_the_tiles_with_water(ops in script()) {
+        let watered = |permute| {
+            let mut h = Harness::new(interactive(), 7);
+            h.water = true;
+            h.run(&ops, permute)
+        };
+        let a = watered(false);
+        prop_assert!(a.iter().all(|r| r.audit));
+        prop_assume!(decided_something(&a));
+        let b = watered(true);
+        let da: Vec<u64> = a.iter().map(|r| r.d.digest()).collect();
+        let db: Vec<u64> = b.iter().map(|r| r.d.digest()).collect();
+        prop_assert_eq!(da, db);
     }
 
     /// I2, §8: the ledger equals the sum of the states, every step.

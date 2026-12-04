@@ -31,6 +31,9 @@ pub(crate) struct Reads {
     pub pressure: bool,
     /// The deficit's dwell, which the restore cost in force prices.
     pub deficit: bool,
+    /// The shedding of the optional classes: a tile with water, whose
+    /// seas the shedding takes away or gives back.
+    pub shed: bool,
 }
 
 impl Budget {
@@ -43,7 +46,9 @@ impl Budget {
     /// the deficit's dwell otherwise (colour consistency), and a change of
     /// pressure to or from `Normal` moves no other want — and the deficit's
     /// dwell, priced by the restore cost measured: a change of that price
-    /// moves when such a want falls due, and no other want.
+    /// moves when such a want falls due, and no other want — and the
+    /// shedding of the optional classes, for a tile with water: its seas
+    /// (`Self::sea_wants`) are all a change of shedding moves.
     // The buffers a step reuses, and the re-read time it hands back: no
     // struct of its own for one caller and the debug check.
     #[allow(clippy::too_many_arguments)]
@@ -60,7 +65,10 @@ impl Budget {
     ) -> Reads {
         out.clear();
         *reread = None;
-        let mut reads = Reads::default();
+        let mut reads = Reads {
+            shed: tn.need.water.is_some(),
+            ..Reads::default()
+        };
         let batch = self.cfg.policy == Policy::Batch;
         // Every want put, in order; merged below.
         let put = |out: &mut Vec<(ResourceId, u32, Want)>, r: ResourceId, w: Want| {
