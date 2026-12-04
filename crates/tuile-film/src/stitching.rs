@@ -483,6 +483,7 @@ mod tests {
             along: 0.5,
             local: [1.0, 2.0, 3.0],
             normal,
+            lift: 0.0,
         };
         let with = |normal: [f32; 3]| Stitch {
             pins: [vec![pin(normal)], Vec::new(), Vec::new(), Vec::new()],
