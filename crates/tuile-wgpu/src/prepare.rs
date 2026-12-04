@@ -38,13 +38,49 @@ const STITCH_AT: u64 = 64;
 const FINE_AT: u64 = 80;
 const STRIPS_AT: u64 = 96;
 
-/// Interleaved vertex layout: position, normal, uv.
+/// Interleaved vertex layout: position, normal and lift, uv.
+///
+/// The second attribute is three floats, as a normal was: the normal in
+/// the first two, folded onto the octahedron ([`octahedral`]), and the
+/// lift in the third — how far the ground is above the vertex, metres,
+/// along the vertical: what a stitch pin took away from the ground there
+/// (`tuile_core::stitch::Pin::lift`), zero for every vertex not on a pin.
+/// What reads the ground's height (the air) adds it to the height the
+/// vertex's place gives. The vertex is 32 bytes as it always was.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
     pub position: [f32; 3],
-    pub normal: [f32; 3],
+    pub normal_lift: [f32; 3],
     pub uv: [f32; 2],
+}
+
+/// A unit normal folded onto the octahedron `|x| + |y| + |z| = 1` and
+/// flattened: two numbers for three, the lower hemisphere folded over the
+/// upper. `shader.wgsl`'s `unfolded` turns it back. A zero normal (a mesh
+/// that has none) is the vertical of its frame, `+z`.
+pub(crate) fn octahedral(n: [f32; 3]) -> [f32; 2] {
+    let n = Vec3::from(n);
+    let l1 = n.x.abs() + n.y.abs() + n.z.abs();
+    if l1 <= 0.0 || !l1.is_finite() {
+        return [0.0, 0.0];
+    }
+    let p = n / l1;
+    if p.z >= 0.0 {
+        return [p.x, p.y];
+    }
+    let fold = |a: f32, b: f32| (1.0 - b.abs()) * if a >= 0.0 { 1.0 } else { -1.0 };
+    [fold(p.x, p.y), fold(p.y, p.x)]
+}
+
+/// [`octahedral`] undone: the shader's `unfolded`, operation for operation.
+#[cfg(test)]
+fn unfolded(e: [f32; 2]) -> [f32; 3] {
+    let mut n = Vec3::new(e[0], e[1], 1.0 - e[0].abs() - e[1].abs());
+    let t = (-n.z).max(0.0);
+    n.x += if n.x >= 0.0 { -t } else { t };
+    n.y += if n.y >= 0.0 { -t } else { t };
+    n.normalize().to_array()
 }
 
 impl Vertex {
@@ -590,8 +626,9 @@ impl PreparedTile {
         }
         if told.inserts != plan.inserts || told.pins != plan.pins {
             for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
-                let cut = tuile_core::stitch::drawn_mesh(mesh, self.origin_ecef, plan);
-                let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, &cut);
+                let (cut, lifts) =
+                    tuile_core::stitch::drawn_with_lifts(mesh, self.origin_ecef, plan);
+                let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, &cut, &lifts);
                 self.gpu_bytes = self.gpu_bytes + bytes
                     - (prepared.vertex_buf.size() + prepared.index_buf.size()) as usize;
                 prepared.index_count = cut.indices.len() as u32;
@@ -1796,7 +1833,7 @@ fn prepare_mesh(
     sea: &wgpu::TextureView,
     gpu_bytes: &mut usize,
 ) -> PreparedMesh {
-    let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, mesh);
+    let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, mesh, &[]);
     *gpu_bytes += bytes;
     let (material_bgs, material_bufs) = materials(
         gpu,
@@ -1905,26 +1942,15 @@ fn materials(
 }
 
 /// A mesh's vertex and index buffers, and their size in bytes.
-fn mesh_buffers(gpu: &GpuContext, mesh: &DecodedMesh) -> (wgpu::Buffer, wgpu::Buffer, usize) {
-    let normals = match &mesh.normals {
-        Some(n) => n.clone(),
-        None => compute_normals(&mesh.positions, &mesh.indices),
-    };
-    let vertices: Vec<Vertex> = mesh
-        .positions
-        .iter()
-        .enumerate()
-        .map(|(i, p)| Vertex {
-            position: *p,
-            normal: normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]),
-            uv: mesh
-                .uvs
-                .as_ref()
-                .and_then(|uv| uv.get(i))
-                .copied()
-                .unwrap_or([0.0, 0.0]),
-        })
-        .collect();
+/// `mesh`'s vertex and index buffers, and their bytes: each vertex with
+/// its lift from `lifts` (`tuile_core::stitch::drawn_with_lifts`), zero past its
+/// end — a mesh no pin moved, any mesh that is not ground.
+fn mesh_buffers(
+    gpu: &GpuContext,
+    mesh: &DecodedMesh,
+    lifts: &[f32],
+) -> (wgpu::Buffer, wgpu::Buffer, usize) {
+    let vertices = vertices_of(mesh, lifts);
     let vertex_buf = gpu.buffer_with(
         "tuile vertices",
         wgpu::BufferUsages::VERTEX,
@@ -1935,8 +1961,38 @@ fn mesh_buffers(gpu: &GpuContext, mesh: &DecodedMesh) -> (wgpu::Buffer, wgpu::Bu
         wgpu::BufferUsages::INDEX,
         bytemuck::cast_slice(&mesh.indices),
     );
-    let bytes = vertices.len() * std::mem::size_of::<Vertex>() + mesh.indices.len() * 4;
+    let bytes = mesh_bytes(mesh);
     (vertex_buf, index_buf, bytes)
+}
+
+/// What a mesh's buffers hold, in bytes: its vertices and its indices.
+pub(crate) fn mesh_bytes(mesh: &DecodedMesh) -> usize {
+    mesh.positions.len() * std::mem::size_of::<Vertex>() + mesh.indices.len() * 4
+}
+
+/// `mesh`'s vertices as uploaded: [`mesh_buffers`]' data.
+pub(crate) fn vertices_of(mesh: &DecodedMesh, lifts: &[f32]) -> Vec<Vertex> {
+    let normals = match &mesh.normals {
+        Some(n) => n.clone(),
+        None => compute_normals(&mesh.positions, &mesh.indices),
+    };
+    mesh.positions
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let [x, y] = octahedral(normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]));
+            Vertex {
+                position: *p,
+                normal_lift: [x, y, lifts.get(i).copied().unwrap_or(0.0)],
+                uv: mesh
+                    .uvs
+                    .as_ref()
+                    .and_then(|uv| uv.get(i))
+                    .copied()
+                    .unwrap_or([0.0, 0.0]),
+            }
+        })
+        .collect()
 }
 
 /// Area-weighted vertex normals for meshes that ship without them.
@@ -1962,6 +2018,92 @@ fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// **The normal survives its fold.** Over the whole sphere — a grid of
+    /// directions a degree apart, the poles and the six axes, and the
+    /// octahedron's own edges — the normal unfolded is within 2e-6 rad
+    /// (0.0001°) of the one folded, for a unit normal and one 1e5 times
+    /// shorter or longer alike.
+    #[test]
+    fn a_normal_folded_and_unfolded_is_the_same_direction() {
+        let mut dirs: Vec<Vec3> = vec![
+            Vec3::X,
+            -Vec3::X,
+            Vec3::Y,
+            -Vec3::Y,
+            Vec3::Z,
+            -Vec3::Z,
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(-1.0, 1.0, 0.0),
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(-1.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, -1.0),
+            Vec3::new(0.0, -1.0, -1.0),
+        ];
+        for lat in -90..=90 {
+            for lon in -180..180 {
+                let (lat, lon) = (f64::from(lat).to_radians(), f64::from(lon).to_radians());
+                dirs.push(
+                    glam::DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+                        .as_vec3(),
+                );
+            }
+        }
+        let mut worst = 0.0f64;
+        for d in dirs {
+            let d = d.normalize();
+            for scale in [1.0f32, 1.0e-5, 1.0e5] {
+                let back = Vec3::from(unfolded(octahedral((d * scale).to_array())));
+                assert!((back.length() - 1.0).abs() < 1.0e-6, "{d:?}: {back:?}");
+                // The chord between the two unit vectors: the angle, to
+                // within its cube (an arccosine of a dot product in f32 is
+                // blind below 3e-4 rad).
+                let angle = f64::from((back - d).length());
+                worst = worst.max(angle);
+                assert!(angle < 2.0e-6, "{d:?} × {scale}: {angle:e} rad off");
+            }
+        }
+        // No normal (a mesh that has none, zeroed): the frame's vertical.
+        assert_eq!(unfolded(octahedral([0.0; 3])), [0.0, 0.0, 1.0]);
+        println!("the fold's largest error: {worst:e} rad");
+    }
+
+    /// **A vertex is 32 bytes, as it was**, and a mesh's bytes — what the
+    /// budget is charged — are its vertices and its indices, the lift
+    /// making no difference.
+    #[test]
+    fn a_vertex_stays_32_bytes_and_a_mesh_its_cost() {
+        assert_eq!(std::mem::size_of::<Vertex>(), 32);
+        assert_eq!(Vertex::LAYOUT.array_stride, 32);
+        let offsets: Vec<(u64, wgpu::VertexFormat)> = Vertex::LAYOUT
+            .attributes
+            .iter()
+            .map(|a| (a.offset, a.format))
+            .collect();
+        assert_eq!(
+            offsets,
+            vec![
+                (0, wgpu::VertexFormat::Float32x3),
+                (12, wgpu::VertexFormat::Float32x3),
+                (24, wgpu::VertexFormat::Float32x2),
+            ],
+            "the layout every pipeline binds"
+        );
+        let mesh = DecodedMesh {
+            positions: vec![[0.0; 3]; 7],
+            normals: None,
+            uvs: None,
+            indices: vec![0, 1, 2, 2, 3, 4, 4, 5, 6],
+            material: tuile_core::content::MaterialDesc::default(),
+        };
+        assert_eq!(mesh_bytes(&mesh), 7 * 32 + 9 * 4);
+        let lifted = vertices_of(&mesh, &[1.0e5; 7]);
+        let plain = vertices_of(&mesh, &[]);
+        assert_eq!(std::mem::size_of_val(lifted.as_slice()), 7 * 32);
+        assert_eq!(std::mem::size_of_val(plain.as_slice()), 7 * 32);
+        assert!(plain.iter().all(|v| v.normal_lift[2] == 0.0));
+        assert!(lifted.iter().all(|v| v.normal_lift[2] == 1.0e5));
+    }
+
     use tuile_core::texels::ImageryCompression;
 
     /// The band's morph is the eye's place, not the clock's: none where the
