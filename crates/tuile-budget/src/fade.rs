@@ -626,6 +626,19 @@ impl Fades {
         let once = at.start.during != FadeDuring::Stack;
         let mut takers = 0;
         let mut last = None;
+        // The replaced meshes one of whose takers landed this step: the
+        // swap waited on that load, for every mesh that takes the ground
+        // with it — children enter together when the last one lands, and
+        // the others were resident a step or more before.
+        let taker_landed =
+            |n: ResourceId| landed(n) || worn(n).is_some_and(|mut d| d.any(|c| landed(c.resource)));
+        let mut waited: Vec<ResourceId> = pairs
+            .iter()
+            .filter(|&&(n, _)| taker_landed(n))
+            .map(|&(_, o)| o)
+            .collect();
+        waited.sort_unstable();
+        waited.dedup();
         for &(n, o) in pairs {
             let (Some(rn), Some(ro)) = (rect(n.tile()), rect(o.tile())) else {
                 continue;
@@ -636,11 +649,10 @@ impl Fades {
             let Some(choices) = worn(n) else {
                 continue;
             };
-            // A swap waiting on the taker's load — its mesh or a drape it
-            // wears landed this step — or one the camera's motion made among
-            // resident meshes (law S3).
-            let swap_landed =
-                landed(n) || worn(n).is_some_and(|mut d| d.any(|c| landed(c.resource)));
+            // A swap waiting on a load — the mesh of one of the takers of
+            // this ground, or a drape it wears, landed this step — or one
+            // the camera's motion made among resident meshes (law S3).
+            let swap_landed = waited.binary_search(&o).is_ok();
             let from = vanished.partition_point(|(m, _)| *m < o);
             let wore = vanished[from..].iter().take_while(|(m, _)| *m == o);
             let mut any = false;
@@ -1760,6 +1772,49 @@ mod tests {
         let b = beside(&f, k);
         assert_eq!(b.len(), 1);
         assert!(b[0].over && b[0].resource == ResourceId::drape(p, L, 4));
+    }
+
+    fn one_child_landed(r: ResourceId) -> bool {
+        r == ResourceId::Mesh(tile(4, 4, 2))
+    }
+
+    #[test]
+    fn children_that_enter_on_the_last_ones_landing_all_fade() {
+        // Two children take their parent's ground on the step the last of
+        // them lands; the other was resident before. The swap waited on a
+        // load for both: both fade, under a rule that fades landings alone.
+        let landings = FadeStart {
+            rest: None,
+            ..FadeStart::DEFAULT
+        };
+        let p = tile(3, 2, 1);
+        let kids = [tile(4, 4, 2), tile(4, 5, 2)];
+        let drawn: Vec<_> = kids.iter().map(|k| (*k, own(*k, 5))).collect();
+        let mut f = Fades::default();
+        f.vanish(ResourceId::Mesh(p), own(p, 4));
+        for k in kids {
+            f.enter(ResourceId::Mesh(k));
+        }
+        let worn: Vec<(ResourceId, [DrapeChoice; 1])> = drawn
+            .iter()
+            .map(|(t, c)| (ResourceId::Mesh(*t), [*c]))
+            .collect();
+        let done = f.step(
+            ruled(1_000, landings, None),
+            false,
+            |m| worn.iter().find(|(w, _)| *w == m).map(|(_, c)| c.iter()),
+            |_| true,
+            Places {
+                parent: quad_parent,
+                rect: quad_rect,
+                ratio: no_ratio,
+                landed: one_child_landed,
+            },
+        );
+        assert_eq!((done.swapped, done.inherited, done.spared), (1, 2, 0));
+        for k in kids {
+            assert_eq!(beside(&f, k).len(), 1, "{k:?}");
+        }
     }
 
     #[test]
