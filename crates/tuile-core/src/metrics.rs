@@ -708,25 +708,26 @@ pub struct Metrics {
 
 /// The role of an imagery layer, as the `layer` label says it: the source a
 /// layer is, the substitute drawn in its place
-/// (`docs/explorations/imagery-layer-substitution.md`), or an overlay draped
-/// above the base imagery. A closed set: a role, never a layer's name.
+/// (`docs/explorations/imagery-layer-substitution.md`), or an upper ground
+/// layer draped above the base imagery (the night lights). A closed set: a
+/// role, never a layer's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerRole {
     Source,
     Substitute,
-    Overlay,
+    Upper,
 }
 
 impl LayerRole {
     /// All of them, in label order.
-    pub const ALL: [LayerRole; 3] = [LayerRole::Source, LayerRole::Substitute, LayerRole::Overlay];
+    pub const ALL: [LayerRole; 3] = [LayerRole::Source, LayerRole::Substitute, LayerRole::Upper];
 
     /// The `layer` label's value.
     pub fn label(self) -> &'static str {
         match self {
             LayerRole::Source => "source",
             LayerRole::Substitute => "substitute",
-            LayerRole::Overlay => "overlay",
+            LayerRole::Upper => "upper",
         }
     }
 
@@ -735,22 +736,22 @@ impl LayerRole {
     pub fn of_source(source: u32) -> Self {
         if source & crate::raster::SUBSTITUTE_SOURCE != 0 {
             LayerRole::Substitute
-        } else if source & crate::raster::OVERLAY_SOURCE != 0 {
-            LayerRole::Overlay
+        } else if source & crate::raster::UPPER_SOURCE != 0 {
+            LayerRole::Upper
         } else {
             LayerRole::Source
         }
     }
 
     /// The role of a drape of `layer`: the base layer is the source, its
-    /// substitute the substitute, any other layer an overlay.
+    /// substitute the substitute, any other layer an upper ground layer.
     pub fn of_layer(layer: crate::budget::LayerId) -> Self {
         if layer.is_substitute() {
             LayerRole::Substitute
         } else if layer == crate::budget::LayerId(0) {
             LayerRole::Source
         } else {
-            LayerRole::Overlay
+            LayerRole::Upper
         }
     }
 
@@ -790,8 +791,8 @@ pub struct LayerMetrics {
     pub drawn_source: ByLevel,
     /// Drapes drawn from a substitute, by imagery level.
     pub drawn_substitute: ByLevel,
-    /// Drapes drawn from an overlay, by imagery level.
-    pub drawn_overlay: ByLevel,
+    /// Drapes drawn from an upper ground layer, by imagery level.
+    pub drawn_upper: ByLevel,
     /// Tiles moved to a substitute, by the gap they were decided at.
     pub to_substitute: [Counter; GAPS],
     /// Tiles moved back to the source, by gap.
@@ -828,7 +829,7 @@ impl LayerMetrics {
         match role {
             LayerRole::Source => &self.drawn_source,
             LayerRole::Substitute => &self.drawn_substitute,
-            LayerRole::Overlay => &self.drawn_overlay,
+            LayerRole::Upper => &self.drawn_upper,
         }
     }
 }

@@ -754,7 +754,7 @@ impl Lane {
         match self {
             Lane::Source => tuile_core::metrics::LayerRole::Source,
             Lane::Substitute => tuile_core::metrics::LayerRole::Substitute,
-            Lane::Night => tuile_core::metrics::LayerRole::Overlay,
+            Lane::Night => tuile_core::metrics::LayerRole::Upper,
         }
     }
 
@@ -806,7 +806,7 @@ impl Lane {
     /// of its drape: the imagery's generation, `generation`; under a
     /// substitute drape, its mosaic (not its `floor`) with the substitute's
     /// bit over the lane's generation; every tile of a night drape with
-    /// the overlay's bit over the night's.
+    /// the upper layer's bit over the night's.
     fn stamp(self, floor: bool, generation: u64, lane_generation: u64) -> u32 {
         // Truncated on purpose: an identity among the imagery sets one
         // session holds at once, of which there are a handful.
@@ -815,8 +815,8 @@ impl Lane {
                 (lane_generation as u32 & !raster::SUBSTITUTE_SOURCE) | raster::SUBSTITUTE_SOURCE
             }
             Lane::Night => {
-                (lane_generation as u32 & !(raster::SUBSTITUTE_SOURCE | raster::OVERLAY_SOURCE))
-                    | raster::OVERLAY_SOURCE
+                (lane_generation as u32 & !(raster::SUBSTITUTE_SOURCE | raster::UPPER_SOURCE))
+                    | raster::UPPER_SOURCE
             }
             _ => generation as u32,
         }
@@ -861,9 +861,9 @@ impl SideLane {
 /// substitute's ground; a night tile's ground has no light.
 const ABSENT_EVERYWHERE: &str = "absent at every level of the layer";
 
-/// The layer the night lights are draped as: an overlay, above the base
-/// imagery (`LayerId(0)`), its level chosen per tile by the budget like any
-/// layer's ([`GlobeOptions::night`]).
+/// The layer the night lights are draped as: an upper ground layer, above
+/// the base imagery (`LayerId(0)`) and ground as much as it is, its level
+/// chosen per tile by the budget like any layer's ([`GlobeOptions::night`]).
 pub const NIGHT_LAYER: LayerId = LayerId(1);
 
 /// A source of the lights the ground gives at night, draped as
@@ -4414,7 +4414,7 @@ mod tests {
     /// ground — past the source's last level, the tile of its last level —
     /// each the source's own texels (8 of them across, its shade), never
     /// resampled; its floor is the night layer's own coarse tile; every
-    /// tile carries the overlay's bit; the imagery is asked nothing.
+    /// tile carries the upper layer's bit; the imagery is asked nothing.
     #[test]
     fn a_night_drape_is_the_night_tiles_at_the_level_the_budget_gives() {
         let source = Logged::new(200);
@@ -4456,7 +4456,7 @@ mod tests {
                     "level {level}: {:?} is not the source's texels",
                     tile.coord
                 );
-                assert!(tile.source & raster::OVERLAY_SOURCE != 0);
+                assert!(tile.source & raster::UPPER_SOURCE != 0);
                 assert_eq!(tile.source & raster::SUBSTITUTE_SOURCE, 0);
             }
         }
@@ -4632,8 +4632,8 @@ mod tests {
 
     /// **A night drape is of one night imagery set**: one that straddled a
     /// switch of the night layer is thrown away and built again, every tile
-    /// of the new set, stamped with the new generation and the overlay's
-    /// bit; and the loader's epoch moves with the night's generation.
+    /// of the new set, stamped with the new generation and the upper
+    /// layer's bit; and the loader's epoch moves with the night's generation.
     #[test]
     fn a_night_drape_that_straddles_a_switch_is_built_again_from_the_new_set() {
         let source = Logged::new(200);
@@ -4660,7 +4660,7 @@ mod tests {
                 "{:?} is of the set switched away from",
                 tile.coord
             );
-            assert_eq!(tile.source, 2 | raster::OVERLAY_SOURCE);
+            assert_eq!(tile.source, 2 | raster::UPPER_SOURCE);
         }
         assert_eq!(TileLoader::epoch(&loader), epoch + 2);
     }

@@ -89,17 +89,18 @@ pub fn drape_identity(coords: impl IntoIterator<Item = ImageryCoord>, composed_a
 /// rest of the number is the imagery generation, as for any layer.
 pub const SUBSTITUTE_SOURCE: u32 = 0x8000_0000;
 
-/// The bit of [`ImageryLayer::source`] that marks a tile of an **overlay**:
-/// a layer draped above the base imagery and kept apart from it (any layer
-/// but `LayerId(0)` and its substitute), so that an overlay tile never
-/// shares a texture or a cache entry with a base tile of the same coord.
-/// The rest of the number is the overlay's imagery generation, as for any
-/// layer.
-pub const OVERLAY_SOURCE: u32 = 0x4000_0000;
+/// The bit of [`ImageryLayer::source`] that marks a tile of an **upper
+/// ground layer**: ground draped above the base imagery and kept apart from
+/// it (any layer but `LayerId(0)` and its substitute — the night lights), so
+/// that its tile never shares a texture or a cache entry with a base tile of
+/// the same coord. The rest of the number is the layer's imagery
+/// generation, as for any layer.
+pub const UPPER_SOURCE: u32 = 0x4000_0000;
 
 /// [`drape_identity`], for a drape of `layer`: the same number for the base
-/// layer, `LayerId(0)` — every drape there was before substitutes and
-/// overlays — and, for any other layer (a substitute, an overlay), that
+/// layer, `LayerId(0)` — every drape there was before substitutes and upper
+/// ground layers — and, for any other layer (a substitute, an upper ground
+/// layer), that
 /// number mixed with the layer, so two drapes of one tile at one level
 /// never share an identity.
 pub fn drape_identity_of(
