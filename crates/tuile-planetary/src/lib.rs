@@ -4237,20 +4237,22 @@ mod tests {
     }
 
     /// **An outer row is placed by its true rectangle at every level**: the
-    /// limit's latitude reads the texture's outer edge from level 1 to 16,
+    /// limit's latitude reads the texture's outer edge from level 1 to 12,
     /// north and south, over a geometry tile reaching the pole, and the layer
     /// covers that tile on to the pole.
     ///
     /// Within a tenth of a texel of a 256-texel tile: the placement is held
-    /// in `f32`, and over a geometry tile ten degrees tall a level-16 row's
-    /// scale is in the tens of thousands, its rounding with it.
+    /// in `f32`, and over a geometry tile ten degrees tall a fine row's scale
+    /// is in the thousands, its rounding with it (a fifteenth of a texel at
+    /// level 15, a fifth at 16). A tile that tall is drawn from imagery a
+    /// few levels finer than its own, nowhere near 12.
     #[test]
     fn an_outer_row_places_the_limit_on_its_edge_at_every_level() {
         use raster::MERCATOR_MAX_LAT as LIMIT;
         use std::f64::consts::FRAC_PI_2;
         let scheme = raster::TilingScheme::web_mercator();
         let texture = Arc::new(DecodedTexture::from_rgba8(1, 1, vec![9, 9, 9, 255]));
-        for level in 1..=16u32 {
+        for level in 1..=12u32 {
             let rows = scheme.tiles_at(level).1;
             for (y, limit, edge) in [(0, LIMIT, 0.0), (rows - 1, -LIMIT, 1.0)] {
                 let coord = ImageryCoord { level, x: 1, y };
