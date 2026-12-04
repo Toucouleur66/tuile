@@ -40,7 +40,7 @@ use tuile_core::geo::{geodetic_to_ecef, Geodetic};
 use tuile_core::raster::{
     ImageryCoord, ImageryProvider, Projection, RasterError, TilingScheme, MERCATOR_MAX_LAT,
 };
-use tuile_core::source::{Loaded, TileId, TileLoader};
+use tuile_core::source::{Loaded, TileId};
 use tuile_terrain::Ellipsoid;
 use tuile_wgpu::{
     prepare, GpuContext, PreparedTile, TileRenderer, ViewUniform, DEPTH_FORMAT, SAMPLES,
@@ -132,9 +132,11 @@ fn polar_row(gpu: &GpuContext, level: u32, imagery: u32) -> Vec<PreparedTile> {
         .map(|x| {
             let id = TileId::from_terrain(level, x, rows - 1);
             let loaded = futures_executor::block_on(loader.load(id)).expect("a polar tile");
-            let Loaded::Content(mut content) = loaded else {
-                panic!("{id:?}: no content");
-            };
+            let mut content = match loaded {
+                Loaded::Content(content) => Some(content),
+                Loaded::Expanded => None,
+            }
+            .expect("a polar tile with content");
             let drape = futures_executor::block_on(loader.load_drape(id, LayerId(0), imagery))
                 .expect("a drape");
             content.imagery = drape.tiles;
