@@ -98,6 +98,7 @@ fn sun(lon: f64, lat: f64, elevation: f64, azimuth: f64) -> DVec3 {
 struct Camera {
     eye: DVec3,
     view_proj: glam::Mat4,
+    fov: f32,
 }
 
 impl Camera {
@@ -116,6 +117,7 @@ impl Camera {
         Self {
             eye,
             view_proj: proj * view,
+            fov,
         }
     }
 
@@ -136,6 +138,27 @@ impl Camera {
             WGS84_A as f32,
         ];
         view
+    }
+
+    /// The physical atmosphere over this view, the sun travelling `sun`:
+    /// what a viewer with its lighting on draws the ground through.
+    fn sky(&self, sun: DVec3) -> tuile_wgpu::SkyFrame {
+        let forward = -self.eye.normalize();
+        let up = (DVec3::Z - forward * DVec3::Z.dot(forward)).normalize_or(DVec3::X);
+        tuile_wgpu::SkyFrame {
+            bodies: tuile_wgpu::Lights::fixed(-sun, None).at(0.0, self.eye),
+            view: tuile_wgpu::SkyView {
+                eye: self.eye,
+                render_origin: self.eye,
+                forward,
+                up,
+                fov_y: f64::from(self.fov).to_radians(),
+                aspect: 1.0,
+                height_px: SIZE,
+                ground_height: 0.0,
+            },
+            wall: 0.0,
+        }
     }
 
     /// The pixel `p` (ECEF) falls on, if in the picture.
@@ -229,6 +252,18 @@ fn uploaded_normals(
 
 /// One frame of what `pump` draws, `SIZE × SIZE`.
 fn picture(gpu: &GpuContext, pump: &mut ContentPump, eye: DVec3, view: &ViewUniform) -> Picture {
+    picture_under(gpu, pump, eye, view, None)
+}
+
+/// [`picture`], under the physical atmosphere of `sky` when there is one:
+/// the lit picture of a viewer with its lighting on.
+fn picture_under(
+    gpu: &GpuContext,
+    pump: &mut ContentPump,
+    eye: DVec3,
+    view: &ViewUniform,
+    sky: Option<&tuile_wgpu::SkyFrame>,
+) -> Picture {
     let make = |label, format, usage, samples| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -268,9 +303,10 @@ fn picture(gpu: &GpuContext, pump: &mut ContentPump, eye: DVec3, view: &ViewUnif
         target.create_view(&wgpu::TextureViewDescriptor::default()),
         depth.create_view(&wgpu::TextureViewDescriptor::default()),
     );
-    let renderer = TileRenderer::new(gpu, TEXTURE_FORMAT);
+    let mut renderer = TileRenderer::new(gpu, TEXTURE_FORMAT);
     pump.rebase(&gpu.queue, eye);
     renderer.set_view(&gpu.queue, view);
+    renderer.set_sky(gpu, sky);
     let (drawn, _) = pump.resolve(gpu);
     let mut encoder = gpu
         .device
@@ -823,13 +859,24 @@ fn record_relief_on_a_coarse_tile_under_a_low_sun() {
 /// with the geodetic vertical as its normals when `normals`.
 struct Fans {
     normals: bool,
+    /// The heights of the tiles of level 5 in column `.0`: its corners'
+    /// and its centre's, metres.
+    deep: Option<(u64, f64, f64)>,
 }
 
 impl Fans {
     fn tile(&self, coord: TileCoord) -> Vec<u8> {
         let rect = GeographicTilingScheme::default().tile_rect(coord);
-        // South-west, south-east, north-east, north-west, centre.
-        let (u, v) = ([0.0, 1.0, 1.0, 0.0, 0.5], [0.0, 0.0, 1.0, 1.0, 0.5]);
+        let (corner, middle) = match self.deep {
+            Some((x, corner, middle)) if coord.level == 5 && coord.x == x => (corner, middle),
+            _ => (0.0, 0.0),
+        };
+        let heights = [corner, corner, middle, corner, corner];
+        let (low, high) = (corner.min(middle), corner.max(middle));
+        // South-west, south-east, centre, north-east, north-west: the order
+        // the triangles first name them in, as the format's index coding
+        // asks.
+        let (u, v) = ([0.0, 1.0, 0.5, 1.0, 0.0], [0.0, 0.0, 0.5, 1.0, 1.0]);
         let (lon, lat) = rect.center();
         let centre = ground(lon, lat, 0.0);
         let normals: Vec<[f32; 3]> = u
@@ -845,20 +892,20 @@ impl Fans {
             .collect();
         let header = Header {
             center: centre.to_array(),
-            min_height: 0.0,
-            max_height: 0.0,
+            min_height: low as f32,
+            max_height: high as f32,
             bounding_sphere_center: centre.to_array(),
             bounding_sphere_radius: rect.width().max(rect.height()) * WGS84_A,
             horizon_occlusion: (centre / WGS84_A).to_array(),
         };
-        tuile_terrain::encode(
+        tuile_terrain::decode::encode(
             &header,
             &u,
             &v,
-            &[0.0; 5],
-            &[0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4],
+            &heights.map(|h| (h - low) / (high - low).max(1.0)),
+            &[0, 1, 2, 1, 3, 2, 3, 4, 2, 4, 0, 2],
             self.normals.then_some(normals.as_slice()),
-            &[vec![0, 3], vec![0, 1], vec![1, 2], vec![3, 2]],
+            &[vec![0, 4], vec![0, 1], vec![1, 3], vec![4, 3]],
         )
     }
 }
@@ -897,9 +944,13 @@ impl tuile_core::raster::ImageryProvider for Flat {
 }
 
 /// `ids` as the globe's loader makes them over [`Fans`]: mesh and drape.
-fn fans(ids: &[TileId], normals: bool) -> Vec<(TileId, DecodedTileContent)> {
+fn fans(
+    ids: &[TileId],
+    normals: bool,
+    deep: Option<(u64, f64, f64)>,
+) -> Vec<(TileId, DecodedTileContent)> {
     let (_tree, loader, _heights) = tuile_planetary::globe(
-        Fans { normals },
+        Fans { normals, deep },
         Flat,
         Ellipsoid::layer(),
         tuile_planetary::GlobeOptions {
@@ -936,6 +987,7 @@ fn drawn_stitched(
     camera: &Camera,
     view: &ViewUniform,
     stitching: bool,
+    sky: Option<&tuile_wgpu::SkyFrame>,
 ) -> (Picture, Vec<Vec<(DVec3, DVec3)>>) {
     let ids: Vec<TileId> = tiles.iter().map(|t| t.0).collect();
     let mut messages = vec![support::select(exacts(&ids), 1)];
@@ -968,7 +1020,10 @@ fn drawn_stitched(
                 .collect()
         })
         .collect();
-    (picture(gpu, &mut pump, camera.eye, view), normals)
+    (
+        picture_under(gpu, &mut pump, camera.eye, view, sky),
+        normals,
+    )
 }
 
 /// **The ocean's squares, on minimal tiles.** A block of 4 × 4 level-5
@@ -1002,7 +1057,8 @@ fn record_minimal_ocean_tiles_on_and_off_an_ancestor_border() {
         let (_, up_picture, _) = enu(lon, lat);
         let camera = Camera::above(lon, lat, 4.0e6, up_picture, 50.0);
         for normals in [true, false] {
-            let tiles = fans(&ids, normals);
+            let tiles = fans(&ids, normals, None);
+            let vertical = fans(&ids, true, None);
             let reference: Vec<_> = tiles
                 .iter()
                 .map(|(id, c)| (*id, by_the_vertical(c.clone())))
@@ -1020,15 +1076,32 @@ fn record_minimal_ocean_tiles_on_and_off_an_ancestor_border() {
                         );
                         v
                     };
+                    let physical = camera.sky(light);
                     let views = [
-                        ("geometry", camera.uniform(VIEWS[0].1, light)),
-                        ("lit", camera.uniform(VIEWS[1].1, light)),
-                        ("lit+air", air),
+                        ("geometry", camera.uniform(VIEWS[0].1, light), None),
+                        ("lit", camera.uniform(VIEWS[1].1, light), None),
+                        ("lit+air", air, None),
+                        (
+                            "physical",
+                            camera.uniform(VIEWS[1].1, light),
+                            Some(physical),
+                        ),
                     ];
-                    for (name, view) in views {
+                    for (name, view, sky) in views {
                         let (seen, uploaded) =
-                            drawn_stitched(&gpu, &tiles, &camera, &view, stitching);
-                        let (want, _) = drawn_stitched(&gpu, &reference, &camera, &view, stitching);
+                            drawn_stitched(&gpu, &tiles, &camera, &view, stitching, sky.as_ref());
+                        // Under the physical air a material lit by the
+                        // vertical is drawn as a photograph, not as ground:
+                        // there the reference is the block with the source's
+                        // vertical normals.
+                        let (want, _) = drawn_stitched(
+                            &gpu,
+                            if sky.is_some() { &vertical } else { &reference },
+                            &camera,
+                            &view,
+                            stitching,
+                            sky.as_ref(),
+                        );
                         let dev = |p: DVec3| -> f32 {
                             seen.at(&camera, p).expect("drawn")
                                 - want.at(&camera, p).expect("drawn")
@@ -1136,6 +1209,75 @@ fn record_minimal_ocean_tiles_on_and_off_an_ancestor_border() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// **How much a deep tile lightens under the air.** The same block of
+/// level-5 fans on the borders, its column at 90°W (x = 15) given heights
+/// below the sea (the corners, the centre), the others at 0: the lit view
+/// with the air, sun 45° in the east, stitching on, the source's vertical
+/// normals. Recorded: for the deep column and its neighbour to the east,
+/// the luminance at the centre, mid-sides and corners, and the steps across
+/// the column's east side.
+#[test]
+fn record_a_deep_column_of_fans_under_the_air() {
+    let Some(gpu) = gpu() else { return };
+    let ids: Vec<TileId> = (14..18u64)
+        .flat_map(|y| (14..18u64).map(move |x| TileId::from_terrain(5, x, y)))
+        .collect();
+    let (west, south) = (rect_of(ids[0]).west, rect_of(ids[0]).south);
+    let (east, north) = (rect_of(ids[15]).east, rect_of(ids[15]).north);
+    let (lon, lat) = (0.5 * (west + east), 0.5 * (south + north));
+    let (_, up_picture, _) = enu(lon, lat);
+    let camera = Camera::above(lon, lat, 4.0e6, up_picture, 50.0);
+    let light = sun(lon, lat, 45f64.to_radians(), 90f64.to_radians());
+    let mut view = camera.uniform([0.25, 0.0, 0.0, 0.0], light);
+    view.atmosphere = tuile_atmosphere::AerialPerspective::new(
+        camera.eye,
+        camera.eye,
+        &tuile_atmosphere::Sun::from_direction(-light),
+        1.0,
+    );
+    let place = |id: TileId, fu: f64, fv: f64| {
+        let r = rect_of(id);
+        ground(r.west + fu * r.width(), r.south + fv * r.height(), 0.0)
+    };
+    let physical = camera.sky(light);
+    let lit = camera.uniform([0.25, 0.0, 0.0, 0.0], light);
+    let flat = fans(&ids, true, None);
+    for (air, view, sky) in [
+        ("closed-form air", &view, None),
+        ("physical air", &lit, Some(&physical)),
+    ] {
+        let (level, _) = drawn_stitched(&gpu, &flat, &camera, view, true, sky);
+        for (corner, middle) in [(0.0, -4_000.0), (-4_000.0, -4_000.0), (-200.0, -4_000.0)] {
+            let tiles = fans(&ids, true, Some((15, corner, middle)));
+            let (seen, _) = drawn_stitched(&gpu, &tiles, &camera, view, true, sky);
+            let mut line = format!(
+                "RECORD deep column, corners {corner} m, centre {middle} m, {air}, against the \
+             flat block:"
+            );
+            for (name, id) in [("deep (15,15)", ids[5]), ("east of it (16,15)", ids[6])] {
+                let at = |fu: f64, fv: f64| {
+                    let p = place(id, fu, fv);
+                    // The height drawn there moves the ground: read where the
+                    // flat block's ground is, the pixel is the same within it.
+                    seen.at(&camera, p).expect("drawn") - level.at(&camera, p).expect("drawn")
+                };
+                line += &format!(
+                    " {name}: centre {:+.1}, mid-sides {:+.1}/{:+.1}/{:+.1}/{:+.1}, corners \
+                 {:+.1}/{:+.1};",
+                    at(0.5, 0.5),
+                    at(0.5, 0.04),
+                    at(0.96, 0.5),
+                    at(0.5, 0.96),
+                    at(0.04, 0.5),
+                    at(0.04, 0.04),
+                    at(0.96, 0.96),
+                );
+            }
+            println!("{line}");
         }
     }
 }
