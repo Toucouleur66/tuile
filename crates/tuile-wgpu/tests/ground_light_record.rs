@@ -923,6 +923,9 @@ impl tuile_terrain::TerrainSource for Fans {
 /// Web Mercator imagery of one colour.
 struct Flat;
 
+/// The colour [`Flat`] serves, sRGB: a bright blue unless set darker.
+static FLAT_COLOUR: std::sync::Mutex<[u8; 3]> = std::sync::Mutex::new([40, 70, 120]);
+
 #[async_trait::async_trait]
 impl tuile_core::raster::ImageryProvider for Flat {
     fn tiling_scheme(&self) -> tuile_core::raster::TilingScheme {
@@ -933,7 +936,8 @@ impl tuile_core::raster::ImageryProvider for Flat {
         &self,
         _: tuile_core::raster::ImageryCoord,
     ) -> Result<tuile_core::fetch::Fetched<bytes::Bytes>, tuile_core::raster::RasterError> {
-        let img = image::RgbaImage::from_pixel(256, 256, image::Rgba([40, 70, 120, 255]));
+        let [r, g, b] = *FLAT_COLOUR.lock().expect("the colour");
+        let img = image::RgbaImage::from_pixel(256, 256, image::Rgba([r, g, b, 255]));
         let mut png = std::io::Cursor::new(Vec::new());
         img.write_to(&mut png, image::ImageFormat::Png)
             .map_err(|e| tuile_core::raster::RasterError::Image(e.to_string()))?;
@@ -1538,6 +1542,11 @@ fn record_fine_fans_beside_a_coarser_ancestor() {
 #[test]
 fn record_fine_fans_beside_a_coarser_ancestor_from_afar() {
     let Some(gpu) = gpu() else { return };
+    // Open ocean's albedo when TUILE_RECORD_DARK is set: a few percent.
+    let dark = std::env::var_os("TUILE_RECORD_DARK").is_some();
+    if dark {
+        *FLAT_COLOUR.lock().expect("the colour") = [6, 14, 30];
+    }
     let t = TileId::from_terrain;
     let fine_ids: Vec<TileId> = (16..20u64)
         .flat_map(|y| (16..20u64).map(move |x| t(5, x, y)))
@@ -1600,9 +1609,10 @@ fn record_fine_fans_beside_a_coarser_ancestor_from_afar() {
                         }
                     };
                     let mut line = format!(
-                        "RECORD afar, {:.0} km, border {off}° off, sun {elevation}°, west \
+                        "RECORD afar{}, {:.0} km, border {off}° off, sun {elevation}°, west \
                          {west_name} (tile: centre | mid-sides w/e/s/n | corners sw/nw | \
                          control's centre):",
+                        if dark { " dark" } else { "" },
                         height / 1e3
                     );
                     for y in 16..20u64 {
