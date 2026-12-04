@@ -530,6 +530,10 @@ fn canonical(rendering: &Rendering) -> String {
     for field in LATER_FIELDS {
         text = text.replacen(field, "", 1);
     }
+    // The order's `stitch` field is gone: the ground is always stitched. Its
+    // text, always `true` for a film that is drawn, stays in the name, so
+    // that no film is renamed by the field's removal.
+    text = text.replacen(", skirts: ", ", stitch: true, skirts: ", 1);
     text.replacen(UNSTATED_FILTER, &applied_filter(), 1)
 }
 
