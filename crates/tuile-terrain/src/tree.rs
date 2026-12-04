@@ -774,13 +774,14 @@ mod tests {
     /// about the tile's ground centre does not know.
     const TEST_RELIEF_M: f64 = 60.0;
 
-    /// A camera over the Landes, 44.8947 N, 0.5212 W, 801 m up, heading
-    /// 20°, 1600x900: how far below the horizon it looks and its vertical
-    /// field, degrees.
+    /// A camera over the Landes, 44.8947 N, 0.5212 W, heading 20°, 1600x900:
+    /// how far below the horizon it looks and its vertical field, degrees,
+    /// and how high it is, metres.
     #[derive(Clone, Copy)]
     struct Shot {
         pitch_deg: f64,
         fovy_deg: f64,
+        height_m: f64,
     }
 
     /// The view of the measure (Laurent, 2026-11-28): 50° below the
@@ -788,6 +789,7 @@ mod tests {
     const TILTED: Shot = Shot {
         pitch_deg: 50.0,
         fovy_deg: 45.0,
+        height_m: 801.0,
     };
 
     /// The view whose bottom arrived late (2026-12-04): 17° below the
@@ -796,6 +798,7 @@ mod tests {
     const LOW: Shot = Shot {
         pitch_deg: 17.0,
         fovy_deg: 35.0,
+        height_m: 801.0,
     };
 
     impl Shot {
@@ -813,7 +816,7 @@ mod tests {
             let forward = horizontal * pitch.cos() - up * pitch.sin();
             let cam_up = horizontal * pitch.sin() + up * pitch.cos();
             tuile_core::traversal::ViewState::perspective(
-                geodetic_to_ecef(g) + up * 801.0,
+                geodetic_to_ecef(g) + up * self.height_m,
                 forward,
                 cam_up,
                 glam::dvec2(1600.0, 900.0),
@@ -1119,7 +1122,7 @@ mod tests {
     /// A tile whose volume is a guess now refines wherever its least error
     /// is too coarse (`TileTree::volume_guess`): the first pass, with
     /// nothing loaded, asks for tiles ten levels and more down, and the
-    /// session settles in fewer rounds than half the levels it comes down.
+    /// session settles within [`ROUNDS_TO_SETTLE`].
     ///
     /// In rounds of loads, each landing everything asked at once: not in
     /// seconds, and not with a budget ordering what lands first.
@@ -1142,9 +1145,57 @@ mod tests {
         eprintln!("first pass asks level {first}; settled at level {settled} in {rounds} rounds");
         assert!(first >= 10, "the first pass asks level {first}");
         assert!(
-            2 * rounds <= settled,
+            rounds <= ROUNDS_TO_SETTLE,
             "{rounds} rounds to come down {settled} levels"
         );
+    }
+
+    /// The rounds of loads a view takes to settle from nothing loaded, at
+    /// most, whatever the number of levels it comes down: the first from
+    /// the global range to within a few levels of the need (where the
+    /// error at the depth plus ten kilometres falls under the threshold),
+    /// the next from a deep ancestor's own range, thin against the depth,
+    /// to the need or a level short of it, the last on exact volumes. It
+    /// grows only where the guess is as thick as the depth — an eye a few
+    /// tens of metres over steep relief — and then with the logarithm of
+    /// their ratio, not with the levels.
+    const ROUNDS_TO_SETTLE: u32 = 5;
+
+    /// The descent takes the same rounds from 4 km as from 801 m, though it
+    /// comes down more levels from 801 m — where the old traversal took a
+    /// round more for each level more. Prints the table, shown on a pass too.
+    #[test]
+    fn the_rounds_to_settle_do_not_grow_with_the_levels() {
+        let high = Shot {
+            height_m: 4000.0,
+            ..TILTED
+        };
+        let mut table = Vec::new();
+        for shot in [high, TILTED] {
+            let (_, kept, _, before) = descend(true, false, shot, true, &mut |_, _, _, _| {});
+            let (_, _, _, after) = descend(true, false, shot, false, &mut |_, _, _, _| {});
+            table.push((shot.height_m, deepest(kept), before, after));
+        }
+        eprintln!("| eye height (m) | deepest level | rounds before | rounds after |");
+        eprintln!("|---|---|---|---|");
+        for (height, levels, before, after) in &table {
+            eprintln!("| {height} | {levels} | {before} | {after} |");
+        }
+        let (higher, lower) = (table[0], table[1]);
+        assert!(
+            lower.1 > higher.1,
+            "801 m comes down more levels: {table:?}"
+        );
+        assert!(
+            lower.2 > higher.2,
+            "the old descent took a round a level: {table:?}"
+        );
+        for (height, levels, _, after) in &table {
+            assert!(
+                *after <= ROUNDS_TO_SETTLE,
+                "{after} rounds to come down {levels} levels from {height} m"
+            );
+        }
     }
 
     /// While the ground comes down, nothing the view sees is bare: from the
@@ -1263,7 +1314,7 @@ mod tests {
 
     /// The bottom of the screen no longer arrives late.
     ///
-    /// A view 17° below the horizon with a 35° field, 801 m up: the bottom
+    /// A view 17° below the horizon with a 35° field, 801 m and 4 km up: the bottom
     /// of the screen is ground a kilometre or two away, the top is ground
     /// near the horizon, and the bottom needs levels the top does not. When
     /// a tile was refined past only once its own heights had landed, every
@@ -1274,44 +1325,51 @@ mod tests {
     ///
     /// Measured in rounds of loads, each landing everything asked at once,
     /// the old traversal ([`Gated`]) beside the new on the same tree. The
-    /// table is printed (`--nocapture`). What it does not measure: the
+    /// table is printed, and CI shows it on a pass (`.config/nextest.toml`). What it does not measure: the
     /// budget's queue, which in a session decides how long a round takes
     /// and in which order a round's loads land — that is the simulator's.
     #[test]
     fn the_bottom_of_the_screen_comes_down_with_the_top() {
-        let (before, kept_before) = rounds_to_level(LOW, true);
-        let (after, kept_after) = rounds_to_level(LOW, false);
-        assert_eq!(
-            kept_before, kept_after,
-            "the settled selection is the one the old traversal settled on"
+        eprintln!(
+            "| eye (m) | third | levels needed (mean) | rounds before (mean / most) \
+             | rounds after (mean / most) |"
         );
-        eprintln!("| third | levels needed (mean) | rounds before (mean / most) | rounds after (mean / most) |");
-        eprintln!("|---|---|---|---|");
-        let mut most = [[0u32; 3]; 2];
-        for (k, third) in THIRDS.iter().enumerate() {
-            let (need, mean_b, most_b) = third_of(&before, *third);
-            let (_, mean_a, most_a) = third_of(&after, *third);
-            most[0][k] = most_b;
-            most[1][k] = most_a;
-            eprintln!(
-                "| {} | {need:.1} | {mean_b:.1} / {most_b} | {mean_a:.1} / {most_a} |",
-                third.0
+        eprintln!("|---|---|---|---|---|");
+        for height_m in [801.0, 4000.0] {
+            let shot = Shot { height_m, ..LOW };
+            let (before, kept_before) = rounds_to_level(shot, true);
+            let (after, kept_after) = rounds_to_level(shot, false);
+            assert_eq!(
+                kept_before, kept_after,
+                "{height_m} m: the settled selection is the one the old traversal settled on"
+            );
+            let mut most = [[0u32; 3]; 2];
+            for (k, third) in THIRDS.iter().enumerate() {
+                let (need, mean_b, most_b) = third_of(&before, *third);
+                let (_, mean_a, most_a) = third_of(&after, *third);
+                most[0][k] = most_b;
+                most[1][k] = most_a;
+                eprintln!(
+                    "| {height_m} | {} | {need:.1} | {mean_b:.1} / {most_b} \
+                     | {mean_a:.1} / {most_a} |",
+                    third.0
+                );
+            }
+            let ([b_bottom, _, b_top], [a_bottom, _, a_top]) = (most[0], most[1]);
+            assert!(
+                b_bottom > b_top,
+                "{height_m} m: the measure sees the bottom arrive late before: {most:?}"
+            );
+            let worst = |m: [u32; 3]| m.into_iter().max().unwrap_or(0);
+            assert!(
+                worst(most[1]) <= ROUNDS_TO_SETTLE,
+                "{height_m} m: after, every row within the bound: {most:?}"
+            );
+            assert!(
+                i64::from(a_bottom) - i64::from(a_top) < i64::from(b_bottom) - i64::from(b_top),
+                "{height_m} m: the bottom no longer lags the top as it did: {most:?}"
             );
         }
-        let ([b_bottom, _, b_top], [a_bottom, _, a_top]) = (most[0], most[1]);
-        assert!(
-            b_bottom > b_top,
-            "the measure sees the bottom arrive late before: {most:?}"
-        );
-        let worst = |m: [u32; 3]| m.into_iter().max().unwrap_or(0);
-        assert!(
-            2 * worst(most[1]) <= worst(most[0]),
-            "after, the slowest row takes at most half the rounds it took: {most:?}"
-        );
-        assert!(
-            i64::from(a_bottom) - i64::from(a_top) < i64::from(b_bottom) - i64::from(b_top),
-            "the bottom no longer lags the top as it did: {most:?}"
-        );
     }
 
     /// The poses ahead are not held at what has landed either: with only the
