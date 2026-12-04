@@ -1085,13 +1085,18 @@ impl Session {
             .zip(1u64..)
             .map(|(v, order)| AheadView::certain(v.into(), order))
             .collect();
-        live.stream
+        if live
+            .stream
             .send(ClientMessage::Ahead {
                 views,
                 reach: Reach::default(),
                 model: 0,
             })
-            .map_err(|_| FrameError::ServerGone)
+            .is_err()
+        {
+            return Err(hung_up(&mut live.stream));
+        }
+        Ok(())
     }
 }
 
@@ -1452,7 +1457,7 @@ impl Live {
             .send(ClientMessage::ViewerState { views, generation })
             .is_err()
         {
-            return Err(FrameError::ServerGone);
+            return Err(hung_up(&mut self.stream));
         }
 
         let timeout = self.config.frame_timeout;
@@ -1513,7 +1518,9 @@ impl Live {
             // session (`FailurePolicy::EndSession`), so this is the ordinary
             // path for it, and the reason has to survive the closure.
             Ok(Err(_closed)) if !errors.is_empty() => {}
-            Ok(Err(_closed)) => return Err(FrameError::ServerGone),
+            // Ended on a send the server no longer heard (an `Ack`), its
+            // reason still unread in the stream: [`hung_up`] reads it.
+            Ok(Err(_closed)) => return Err(hung_up(stream)),
             Err(_elapsed) => return Err(FrameError::TimedOut(timeout)),
         }
 
@@ -1582,7 +1589,7 @@ impl Live {
                 .send(ClientMessage::ReleaseBeyond { bytes })
                 .is_err()
             {
-                return Err(FrameError::ServerGone);
+                return Err(hung_up(&mut self.stream));
             }
         }
         Ok(Frame::with_memo(
@@ -1591,6 +1598,47 @@ impl Live {
             Arc::clone(&self.textures),
         ))
     }
+}
+
+/// Why a session whose server no longer hears it ended: the failure the
+/// server named before it went, or, when it named none, that it hung up.
+///
+/// A load failure ends a batch session (`FailurePolicy::EndSession`): the
+/// server says which resource failed and why, then stops. A send that finds
+/// it gone races that stop — the server can end before the consumer's
+/// first word, on a load it started of its own — and the hang-up is then
+/// the failure's consequence, never to be returned in its place.
+///
+/// The one place a frame ends on a closed stream: every such path comes
+/// here, and nothing else says the server hung up.
+fn hung_up(stream: &mut tuile_core::protocol::InProcessStream) -> FrameError {
+    let said = said_before_leaving(stream);
+    match said.first() {
+        Some((_, first)) => FrameError::TilesFailed {
+            count: said.len(),
+            first: first.clone(),
+        },
+        None => FrameError::ServerGone,
+    }
+}
+
+/// The failures a server that no longer hears its consumer named before it
+/// went, read from what it sent, without waiting.
+///
+/// Nothing is missed by not waiting: a server sends everything it says
+/// before its loop ends, and drops its end of the stream only then — so
+/// once a send has failed, all it said is already in the stream.
+fn said_before_leaving(
+    stream: &mut tuile_core::protocol::InProcessStream,
+) -> Vec<(Option<TileId>, String)> {
+    use futures_util::FutureExt;
+    let mut said = Vec::new();
+    while let Some(Some(message)) = stream.next_message().now_or_never() {
+        if let ServerMessage::Error { resource, message } = message {
+            said.push((resource.map(|r| r.tile()), message));
+        }
+    }
+    said
 }
 
 /// How the session finishes a tile: everything a finish needs that is the
@@ -4331,6 +4379,60 @@ pub(crate) mod tests {
              ({lasts:?}) held the teardown past its bound of {teardown:?}"
         );
         assert!(!out.exists(), "no pack");
+    }
+
+    /// A session whose server has ended on a refused load: the camera sent,
+    /// the server waited for until its loop returned. The order a bake's
+    /// first send can lose its race in, made certain.
+    fn ended_on_a_refused_load() -> Session {
+        let session = Session::new(
+            Box::new(TwoTiles),
+            Arc::new(RefusedLeavingWork(Duration::ZERO)),
+            SessionConfig::default(),
+        )
+        .expect("session");
+        let Source::Live(live) = &session.0 else {
+            unreachable!("a session over a tree is live")
+        };
+        live.stream
+            .send(ClientMessage::ViewerState {
+                views: vec![a_view().into()],
+                generation: 0,
+            })
+            .expect("the server hears the camera");
+        live.runtime
+            .server_ended
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the server ends on the refused load");
+        session
+    }
+
+    /// The refusal, and not "the geometry server hung up".
+    fn assert_the_refusal(said: Result<(), FrameError>) {
+        match said {
+            Err(FrameError::TilesFailed { first, .. }) => assert!(
+                first.contains("refused by its source"),
+                "the frame returns the refusal: {first}"
+            ),
+            other => panic!("the frame returns the refusal, not {other:?}"),
+        }
+    }
+
+    /// A frame asked after its server ended on a refused load returns that
+    /// refusal: the server hanging up is the refusal's consequence, read
+    /// from what the server said before it went, and never its cause.
+    #[test]
+    fn a_frame_asked_after_its_server_ended_on_a_refused_load_returns_the_refusal() {
+        let mut session = ended_on_a_refused_load();
+        assert_the_refusal(session.frame(vec![a_view()]).map(|_| ()));
+    }
+
+    /// The frames ahead, announced after the server ended on a refused
+    /// load, return that refusal too.
+    #[test]
+    fn frames_announced_after_the_server_ended_on_a_refused_load_return_the_refusal() {
+        let mut session = ended_on_a_refused_load();
+        assert_the_refusal(session.ahead(vec![a_view()]));
     }
 
     /// A bake asked to stop stops at the frame it is on: the frames after
