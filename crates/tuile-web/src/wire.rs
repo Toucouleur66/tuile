@@ -382,6 +382,7 @@ pub fn encode_server(message: &ServerMessage) -> Vec<u8> {
                 FadeDriver::Time => 0,
                 FadeDriver::Scene => 1,
             });
+            w.u64(draw.fade_now.0);
             w.len(draw.items.len());
             for item in &draw.items {
                 w.item(item);
@@ -506,6 +507,7 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
                     })
                 }
             };
+            let fade_now = tuile_core::budget::Micros(r.u64()?);
             let n = r.len()?;
             let mut items = Vec::with_capacity(n.min(1 << 16));
             for _ in 0..n {
@@ -545,6 +547,7 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, WireError> {
                     under,
                     fade,
                     fade_driver,
+                    fade_now,
                 },
                 plan: UploadPlan {
                     items: plan_items,
@@ -1797,6 +1800,7 @@ mod tests {
             }],
             fade: tuile_core::budget::Micros(250_000),
             fade_driver: FadeDriver::Scene,
+            fade_now: tuile_core::budget::Micros(1_200_000),
         };
         let plan = UploadPlan {
             items: vec![drape, ResourceId::Mesh(TileId(5))],

@@ -1274,6 +1274,7 @@ impl Budget {
         self.down.draw_set_into(&mut d.draw);
         self.fades.dress(
             &mut d.draw,
+            now,
             self.cfg.imagery_fade,
             self.cfg.imagery_fade_driver,
         );

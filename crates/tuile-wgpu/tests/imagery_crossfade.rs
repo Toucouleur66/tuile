@@ -19,6 +19,7 @@
 //! | the fade only goes forward, and ends on the new picture | a return to an older picture |
 //! | the budget letting the old drape go changes nothing on screen | a jump at the end |
 //! | the same frames at the same times are the same bytes | a film that is not reproducible |
+//! | a fade gathered to start later holds the old picture, byte for byte, until its start | tiles of one arrival sharpening one after the other |
 //! | a time that does not move holds the picture | a fade that runs on a clock of its own |
 //! | a stack whose bottom the pump no longer holds still covers the tile | a hole when the drape under goes early |
 //! | by the clock, a camera stopped mid-course ends on the new picture | a blend held for as long as the camera stays: a picture that never sharpens at rest |
@@ -441,6 +442,59 @@ fn the_new_drape_fades_in_over_the_old_one_and_the_ground_is_never_bare() {
         frames[n - 2].1,
         "a jump when the old drape went"
     );
+}
+
+#[test]
+fn a_fade_gathered_to_start_later_holds_the_old_picture_until_then() {
+    let Some(gpu) = gpu_with(ImageryCompression::Off) else {
+        return;
+    };
+    let renderer = TileRenderer::new(&gpu, TEXTURE_FORMAT);
+    let (mut pump, mut stream) = scene(&gpu);
+    let before = frame(
+        &gpu,
+        &renderer,
+        &mut pump,
+        &mut stream,
+        Micros(1_990_000),
+        None,
+    );
+    // The budget's step at 100 ms of its time asks a fade that starts at
+    // 200 ms, with the others of its arrival (law 15): 100 ms to wait.
+    let wait = 100_000;
+    let mut swap = wears(new(), &[old()], 2);
+    if let ServerMessage::Select { draw, .. } = &mut swap {
+        draw.under[0].since = Micros(200_000);
+        draw.fade_now = Micros(100_000);
+    }
+    let t0 = Micros(2_000_000);
+    let mut next = Some(swap);
+    let mut last = 0.0f64;
+    for k in 0..=30u64 {
+        let now = Micros(t0.0 + k * 16_667);
+        let pixels = frame(&gpu, &renderer, &mut pump, &mut stream, now, next.take());
+        if now.0 <= t0.0 + wait {
+            assert!(
+                pixels == before,
+                "at {now:?}, the picture moved before the start"
+            );
+            assert!(pump.fading() > 0, "the fade waits: still work left");
+            continue;
+        }
+        let want = f64::from(tuile_core::fade::weight_at(now, Micros(t0.0 + wait), FADE));
+        for p in inside(&pixels) {
+            let (w, off) = mix_of(p);
+            assert!(off < 0.02, "at {now:?}, {p:?} is no mix of the two drapes");
+            assert!(
+                (w - want).abs() < 0.03,
+                "at {now:?}, {p:?} is {w:.3} of the way, the law says {want:.3}"
+            );
+        }
+        last = inside(&pixels)
+            .map(|p| mix_of(p).0)
+            .fold(f64::MAX, f64::min);
+    }
+    assert!(last > 0.99, "the fade ends on the new drape: {last}");
 }
 
 #[test]

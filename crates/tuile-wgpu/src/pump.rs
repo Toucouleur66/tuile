@@ -1644,7 +1644,15 @@ impl ContentPump {
                     let (fading_since, landed) = match from {
                         Some(s) if !bottom => {
                             fade_seen.push(s);
-                            (Some(*self.fade_starts.entry(s).or_insert(self.now)), ramps)
+                            // A fade gathered with others starts later
+                            // than this step (law 15): by as much, on
+                            // the host's time.
+                            let wait = match self.draw.fade_now {
+                                Micros::ZERO => Micros::ZERO,
+                                step => s.since(step),
+                            };
+                            let start = self.now.plus(wait);
+                            (Some(*self.fade_starts.entry(s).or_insert(start)), ramps)
                         }
                         _ => (None, false),
                     };
