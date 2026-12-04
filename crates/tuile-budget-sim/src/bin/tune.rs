@@ -488,3 +488,27 @@ fn main() {
     std::fs::write(asked.out.join("report.md"), report).expect("the report");
     println!("{}", asked.out.join("report.md").display());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `--grid in_flight_drape=16,32,64,128` is a grid like any other: each
+    /// value is a specification of its own, the drapes' network loads in
+    /// flight set and every other class left on the profile's; a value the
+    /// specification refuses stops the search.
+    #[test]
+    fn the_loads_in_flight_are_a_grid_key() {
+        let base = Specification::interactive();
+        for n in [16u32, 32, 64, 128] {
+            let s =
+                with(&base, "in_flight_drape", u64::from(n)).expect("a key of the specification");
+            assert_eq!(s.params.max_in_flight[tuile_budget::Class::Drape], Some(n));
+            assert_eq!(
+                s.params.max_in_flight[tuile_budget::Class::TerrainMesh],
+                None
+            );
+        }
+        assert!(with(&base, "in_flight_drape", 0).is_err());
+    }
+}

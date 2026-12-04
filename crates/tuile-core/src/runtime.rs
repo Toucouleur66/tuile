@@ -766,11 +766,13 @@ impl GeometryServer {
 /// many it recorded, for `arrivals_per_pass`.
 fn drain_ready(state: &mut State, loads: &mut Loads, tx: &UnboundedSender<ServerMessage>) -> u64 {
     let m = crate::metrics::metrics();
-    let cfg = state.budget.config();
-    let bound = cfg
-        .max_in_flight
+    let bound = state
+        .budget
+        .max_in_flight()
         .iter()
-        .fold(cfg.max_local_reads, |a, (_, n)| a.saturating_add(n));
+        .fold(state.budget.config().max_local_reads, |a, (_, n)| {
+            a.saturating_add(n)
+        });
     let mut recorded = 0;
     for _ in 0..bound {
         match loads.try_next() {
