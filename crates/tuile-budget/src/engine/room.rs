@@ -9,13 +9,17 @@ use crate::decisions::Decisions;
 use crate::downstream::Wants;
 use crate::priority::Urgency;
 use crate::score::{Reason, Side};
-use crate::state::{Ahead, EvictKey, Held, Load, Mark, Scope, Slot};
+use crate::state::{Ahead, EvictKey, Held, Load, Mark, Scope, Slot, ROOM_WANTS};
 use crate::stats::{BudgetStats, EvictReason};
 use crate::sweep::Verdict;
-use crate::types::{sat_u32, Bytes, Class, Micros, PerClass, ResourceId};
+use crate::types::{Bytes, Class, Micros, PerClass, ResourceId};
 use crate::Budget;
 
-use super::{is_preload, urgency_bucket, want_bucket, Room, Walk, WANT_BUCKETS};
+use super::{is_preload, urgency_bucket, want_bucket, Grouped, Room, Walk};
+
+/// A room walked whole: its residents in eviction order, and their GPU
+/// bytes by class and want.
+pub(super) type RoomFound = (Vec<(EvictKey, Slot)>, PerClass<[Bytes; ROOM_WANTS]>);
 
 impl Budget {
     /// Kept from eviction this step: drawn, or in a swap the view waits on.
@@ -113,7 +117,7 @@ impl Budget {
         if urgency >= Urgency::Candidate {
             return self.make_room_ahead(now, class, bytes, limit, ahead, wants, d, st);
         }
-        let mut room = self.take_room(wants, st);
+        let room = self.take_room(wants);
         // The victims now: what the law lets this work take (`claim`).
         let taker = Taker::Present(urgency);
         let victim = |b: &Budget, s: Slot| -> Option<Bytes> {
@@ -137,27 +141,24 @@ impl Budget {
         let mut walk = Walk::default();
         while let Some(((.., r), s)) = walk.next(
             &self.arena,
-            &room.grouped,
+            Grouped::Room,
             |c| c == class,
             &Held::GPU,
             Scope::Every,
+            &mut st.work,
         ) {
             if self.ledger.gpu[class].plus(bytes) <= limit {
                 break;
             }
             st.work = st.work.saturating_add(1);
-            let Some(b) = victim(self, s) else {
+            if victim(self, s).is_none() {
                 continue;
-            };
+            }
             if wants.get(&r).is_some_and(|w| !is_preload(w.urgency, r)) {
                 // The present need displaces the present need: the view
                 // asks for more than the budget holds. A preload that
                 // gives its place is no strain — it is there to give it.
                 *strained = true;
-            }
-            if self.arena.grouped(s) {
-                let i = want_bucket(wants.get(&r));
-                room.bytes[class][i] = room.bytes[class][i].minus(b);
             }
             self.evict_for(now, s, class, Reason::Admission, d, st);
         }
@@ -167,8 +168,8 @@ impl Budget {
 
     /// Room for work ahead of the view — a preload, a preloaded ancestor —
     /// of probability of use `prob`: `bytes` more under `limit`, made from
-    /// what the arena keeps in order, without the step's [`Room`] (a sort
-    /// of every recent holder), and only of what the law lets work ahead
+    /// what the arena keeps in order, without the step's [`Room`] (every
+    /// recent holder the view's work may take), and only of what the law lets work ahead
     /// take (`claim`). What is free gives its place first, in eviction
     /// order: nothing wants it and the camera cannot reach it — what it
     /// can reach stays, until it no longer can or the present need takes
@@ -208,10 +209,11 @@ impl Budget {
         while found < need {
             let Some((_, s)) = walk.next(
                 &self.arena,
-                &[],
+                Grouped::None,
                 |c| c == class,
                 &Held::GPU,
                 Scope::Unreached,
+                &mut st.work,
             ) else {
                 break;
             };
@@ -301,14 +303,6 @@ impl Budget {
             if i < free {
                 self.evict_for(now, s, class, Reason::Admission, d, st);
                 continue;
-            }
-            let r = self.arena.id(s);
-            // A room built earlier in the step counts its bytes.
-            if let (true, Some(g)) = (self.arena.grouped(s), self.arena.gpu(s)) {
-                if let Some(room) = self.scratch.room.as_mut() {
-                    let i = want_bucket(wants.get(&r));
-                    room.bytes[class][i] = room.bytes[class][i].minus(g.bytes);
-                }
             }
             self.evict_for(now, s, class, Reason::Swap, d, st);
         }
@@ -444,8 +438,25 @@ impl Budget {
     }
 
     /// This step's [`Room`], built at its first use, after the mark: the
-    /// grouped GPU residents outside the kept set, the floor and transit.
-    fn room(&self, wants: Wants<'_>, st: &mut BudgetStats) -> Room {
+    /// idle bytes a crossfade keeps. The grouped residents it may take the
+    /// arena keeps in order; in debug builds, they are checked against a
+    /// sort of every one of them, as the room was once built.
+    fn room(&self, wants: Wants<'_>) -> Room {
+        debug_assert_eq!(
+            self.room_by_sort(wants),
+            self.room_kept(),
+            "the room the arena keeps is the one a sort of the grouped finds"
+        );
+        Room {
+            fading: self.fading_idle(),
+        }
+    }
+
+    /// The room as a sort of every grouped GPU resident finds it: outside
+    /// the kept set, the floor and transit, in eviction order, with their
+    /// bytes by class and want. The reference for the room the arena keeps
+    /// (`room`, `audit`).
+    pub(super) fn room_by_sort(&self, wants: Wants<'_>) -> RoomFound {
         let a = &self.arena;
         let mut grouped: Vec<(EvictKey, Slot)> = a
             .grouped_slots()
@@ -457,22 +468,27 @@ impl Budget {
             })
             .map(|s| (a.evict_key(s), s))
             .collect();
-        // Keys end in the resource: total, so unstable is stable, and the
-        // slots' order — not the resources' — is forgotten. A slot listed
-        // twice comes out once.
         grouped.sort_unstable();
         grouped.dedup();
-        st.work = st.work.saturating_add(sat_u32(grouped.len()));
-        let mut bytes = PerClass::splat([Bytes::ZERO; WANT_BUCKETS]);
+        let mut bytes = PerClass::splat([Bytes::ZERO; ROOM_WANTS]);
         for &((.., r), s) in &grouped {
             let (c, i) = (a.class(s), want_bucket(wants.get(&r)));
             bytes[c][i] = bytes[c][i].plus(a.gpu(s).map_or(Bytes::ZERO, |g| g.bytes));
         }
-        Room {
-            grouped,
-            bytes,
-            fading: self.fading_idle(),
+        (grouped, bytes)
+    }
+
+    /// The room the arena keeps, walked whole: its residents in eviction
+    /// order, with their bytes by class and want.
+    pub(super) fn room_kept(&self) -> RoomFound {
+        let a = &self.arena;
+        let mut walk = crate::state::RoomWalk::default();
+        let mut grouped = Vec::with_capacity(a.room_len());
+        while let (Some(e), _) = a.next_room(&mut walk, |_| true) {
+            grouped.push(e);
         }
+        let bytes = PerClass::from_fn(|c| *a.room_bytes(c));
+        (grouped, bytes)
     }
 
     /// By class, the idle bytes a landing's ramp holds: the drapes it keeps
@@ -498,7 +514,7 @@ impl Budget {
     /// those a landing's ramp holds, and of the grouped ones those not wanted,
     /// or wanted less than the work.
     fn freeable(&self, room: &Room, class: Class, urgency: Urgency) -> Bytes {
-        let b = &room.bytes[class];
+        let b = self.arena.room_bytes(class);
         let wanted_less = b[urgency_bucket(urgency) + 1..]
             .iter()
             .fold(Bytes::ZERO, |a, x| a.plus(*x));
@@ -511,10 +527,10 @@ impl Budget {
 
     /// The step's [`Room`], taken: the one built earlier in the step, or
     /// built now. Its taker puts it back (`scratch.room`).
-    pub(super) fn take_room(&mut self, wants: Wants<'_>, st: &mut BudgetStats) -> Room {
+    pub(super) fn take_room(&mut self, wants: Wants<'_>) -> Room {
         match self.scratch.room.take() {
             Some(room) => room,
-            None => self.room(wants, st),
+            None => self.room(wants),
         }
     }
 }

@@ -929,6 +929,86 @@ fn a_change_of_shedding_reads_again_only_the_tiles_with_water() {
     p64.assert_held_in("shed");
 }
 
+/// A delivery that needs room makes it without sorting every holder the
+/// view needed: on every step of a still view crossed by changes of
+/// thermal state, the work of the eviction pass — where the room is
+/// walked — is within the step's P6.4 bound. Red with the room built by a
+/// sort of every grouped holder: steps 142 and 143, the eviction pass
+/// 1 697 against bounds of 640 and 1 408 (one delivery and one eviction on
+/// the first). The total work of a still step is another law (the kept
+/// maps' upkeep and the prune after a shed), checked on its own.
+///
+/// The room the arena keeps is walked by a merge of its parts' heads, one
+/// part per class and recency weight in each of the two groups: under the
+/// profile's specification, which weighs recency alike for every class
+/// and level, one look per class a walk takes, and the bound holds. A
+/// specification that weighs it by class or level pays one look per weight
+/// on each step of a walk; one whose times reach the value's clamp (about
+/// twelve days at the largest weight) pays the sort, once per walk.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn a_delivery_on_a_still_step_makes_its_room_without_sorting_the_view() {
+    use tuile_budget::Thermal;
+    let mut sim = Sim::new(Profile::desktop(), 7);
+    settle(&mut sim, 10.0);
+    let mut p64 = P64::new(&sim);
+    for t in [
+        Thermal::Serious,
+        Thermal::Nominal,
+        Thermal::Critical,
+        Thermal::Nominal,
+    ] {
+        sim.thermal(t);
+        let (need, d) = sim.step(home());
+        p64.step(&sim, "shed", &need, &d);
+        let end = sim.now.plus(Micros::from_secs(2));
+        while sim.now < end {
+            let (need, d) = sim.step(home());
+            p64.step(&sim, "still", &need, &d);
+        }
+    }
+    p64.assert_room_held();
+}
+
+/// The firm marks a fade's ramp puts on its drapes — which keep them out
+/// of the room (`Arena::next_room`) — cost, on every step, one unit per
+/// drape whose ramp started or ended, and nothing on a step where no ramp
+/// moved: never the whole set a ramp holds, walked each step. Red with the
+/// set walked before and after the fades' step (+35, +47, +60 on the
+/// still steps 245 to 247 of this scenario, a ramp moving 7, 5 and 8
+/// drapes). The marks cannot be dropped: over the fade scenarios they
+/// change what the room holds 4 263 times.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn the_firm_marks_cost_the_ramps_that_moved_and_nothing_on_a_still_ramp() {
+    use tuile_budget::Thermal;
+    let mut sim = Sim::new(Profile::desktop(), 7);
+    settle(&mut sim, 10.0);
+    let mut p64 = P64::new(&sim);
+    for t in [
+        Thermal::Serious,
+        Thermal::Nominal,
+        Thermal::Critical,
+        Thermal::Nominal,
+    ] {
+        sim.thermal(t);
+        let (need, d) = sim.step(home());
+        p64.step(&sim, "shed", &need, &d);
+        let end = sim.now.plus(Micros::from_secs(2));
+        while sim.now < end {
+            let (need, d) = sim.step(home());
+            p64.step(&sim, "still", &need, &d);
+        }
+    }
+    p64.assert_firm_held();
+}
+
 /// P6.4's bound, checked step by step (see
 /// [`decide_work_grows_with_changes_not_with_the_view`]).
 struct P64 {
@@ -952,6 +1032,15 @@ struct P64 {
     tracked: u64,
     /// (phase, step, W, #ΔN, #E, tracked, bound)
     over: Vec<(&'static str, u64, u64, u64, u64, u64, u64)>,
+    /// (phase, step, the eviction pass's work, bound): the steps whose
+    /// eviction pass alone — where a delivery's room is walked — is over
+    /// the bound of the whole step.
+    room_over: Vec<(&'static str, u64, u32, u64)>,
+    /// (phase, step, the firm pass's work, the drapes whose ramp started
+    /// or ended): the steps whose firm marks cost more than what moved.
+    firm_over: Vec<(&'static str, u64, u32, u32)>,
+    /// The drapes whose ramp started or ended, over the run.
+    firm_moves: u64,
     /// The work by pass (`BudgetStats::work_by_pass`) of the first steps
     /// over the bound, and of the worst.
     split: Vec<String>,
@@ -976,6 +1065,9 @@ impl P64 {
             since_prune: 0,
             tracked: 0,
             over: Vec::new(),
+            room_over: Vec::new(),
+            firm_over: Vec::new(),
+            firm_moves: 0,
             split: Vec::new(),
             worst_split: String::new(),
             steps: 0,
@@ -1084,6 +1176,22 @@ impl P64 {
                 named(&tuile_budget::KeptMap::labels(), &d.stats.upkeep_by_map),
             )
         };
+        let evict = tuile_budget::Pass::labels()
+            .iter()
+            .position(|p| *p == "evict")
+            .map_or(0, |k| d.stats.work_by_pass[k]);
+        let firm = tuile_budget::Pass::labels()
+            .iter()
+            .position(|p| *p == "firm")
+            .map_or(0, |k| d.stats.work_by_pass[k]);
+        if firm > d.stats.firm_moves {
+            self.firm_over
+                .push((phase, self.steps, firm, d.stats.firm_moves));
+        }
+        self.firm_moves += u64::from(d.stats.firm_moves);
+        if u64::from(evict) > bound {
+            self.room_over.push((phase, self.steps, evict, bound));
+        }
         if w as f64 > self.margin * bound as f64 {
             self.over
                 .push((phase, self.steps, w, dn, e, tracked, bound));
@@ -1116,6 +1224,45 @@ impl P64 {
              {phase} steps: {}",
             self.margin,
             over.len(),
+            over.join("; ")
+        );
+    }
+
+    /// The eviction pass, where the room is walked, within the step's
+    /// bound on every step, whatever the phase.
+    fn assert_room_held(&self) {
+        let over: Vec<String> = self
+            .room_over
+            .iter()
+            .map(|(ph, k, w, b)| format!("{ph} step {k}: eviction pass {w} > {b}"))
+            .collect();
+        assert!(
+            over.is_empty(),
+            "{RED}: the eviction pass over a·(#ΔN+#E)·log2(tracked+2)+b (a {P64_A}, b {P64_B}) \
+             on {} of {} steps: {}",
+            over.len(),
+            self.steps,
+            over.join("; ")
+        );
+    }
+
+    /// The firm marks, on every step, cost the drapes whose ramp started
+    /// or ended, and nothing on a step where no ramp moved.
+    fn assert_firm_held(&self) {
+        let over: Vec<String> = self
+            .firm_over
+            .iter()
+            .map(|(ph, k, w, m)| format!("{ph} step {k}: firm marks {w} > {m} moved"))
+            .collect();
+        assert!(
+            self.firm_moves > 0,
+            "the scenario moves no ramp: it proves nothing of the firm marks"
+        );
+        assert!(
+            over.is_empty(),
+            "{RED}: the firm marks cost more than the ramps that moved on {} of {} steps: {}",
+            over.len(),
+            self.steps,
             over.join("; ")
         );
     }

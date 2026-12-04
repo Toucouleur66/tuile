@@ -210,6 +210,9 @@ crate::labelled::labelled! {
         /// What the changes read again: the drape levels, the selection, the
         /// draw set, the wants.
         Downstream => "downstream",
+        /// The fades' firm marks on the arena: one per drape whose ramp
+        /// started or ended ([`BudgetStats::firm_moves`]).
+        Firm => "firm",
         /// The marks: what is needed now, the swap and chain sets.
         Mark => "mark",
         /// The loads and deliveries cancelled, and what an epoch left behind.
@@ -529,6 +532,9 @@ pub struct BudgetStats {
     /// itself (a finer drape, a coarser one, the substitute of the layer
     /// or the layer back). Not in [`BudgetStats::digest`].
     pub drapes_changed: u32,
+    /// Drapes whose ramp started or ended this step: those the fades' step
+    /// gave a firm mark or took it from. Not in [`BudgetStats::digest`].
+    pub firm_moves: u32,
     /// Of [`Self::drapes_changed`], those where the mesh went from a layer
     /// to its substitute or back. Not in [`BudgetStats::digest`].
     pub layers_switched: u32,

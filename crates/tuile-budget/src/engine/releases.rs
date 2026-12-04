@@ -14,7 +14,7 @@ use crate::stats::{level_index, BudgetStats, EvictReason};
 use crate::types::{sat_u32, Bytes, Class, Micros, ResourceId, TileId};
 use crate::{Budget, Ledger};
 
-use super::Walk;
+use super::{Grouped, Walk};
 
 impl Budget {
     /// Releases decoded copies outside transit, down to `target`, each kind
@@ -170,7 +170,14 @@ impl Budget {
             if self.ledger.decoded <= target {
                 return true;
             }
-            let Some((_, s)) = walk.next(&self.arena, left, |_| true, &[held], Scope::Every) else {
+            let Some((_, s)) = walk.next(
+                &self.arena,
+                Grouped::List(left),
+                |_| true,
+                &[held],
+                Scope::Every,
+                &mut st.work,
+            ) else {
                 return false;
             };
             st.work = st.work.saturating_add(1);
@@ -366,9 +373,14 @@ impl Budget {
         grouped.dedup();
         let mut out = crate::Released::default();
         let mut walk = Walk::default();
-        while let Some(((.., r), s)) =
-            walk.next(&self.arena, &grouped, |_| true, &Held::ALL, Scope::Every)
-        {
+        while let Some(((.., r), s)) = walk.next(
+            &self.arena,
+            Grouped::List(&grouped),
+            |_| true,
+            &Held::ALL,
+            Scope::Every,
+            &mut 0,
+        ) {
             if total(&self.ledger) <= target && self.ledger.decoded <= target {
                 break;
             }

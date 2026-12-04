@@ -2578,6 +2578,8 @@ impl Budget {
                 self.mark_left(now, r, s);
             }
             self.arena.mark(s, Mark::Wanted, in_wants || in_drawn);
+            self.arena
+                .set_want(s, crate::engine::want_bucket(wants.get(&r)));
             if in_wants || in_drawn {
                 l.slots.push(s);
             }

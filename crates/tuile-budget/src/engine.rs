@@ -546,31 +546,22 @@ pub(super) struct Scratch {
     pub(super) compress_found: Vec<super::compress_pass::Found>,
 }
 
-/// What a step can evict beyond the arena's idle bytes: the grouped GPU
-/// residents (needed at one of the two most recent times) outside the kept
-/// set, the floor and transit, in eviction order, and their bytes by what
-/// the step wants of them. Built at its first use in a step, after the mark:
-/// the keys no longer move, and the set only shrinks (evictions, copies put
-/// in transit), so later uses skip what left it. Each key with its slot: no
-/// slot is freed within a step (`prune` runs last).
+/// What a step's room reads beyond the arena: the idle bytes a crossfade
+/// keeps, as at its first use in the step. The grouped GPU residents the
+/// view's work may take, in eviction order, and their bytes by what the
+/// step wants of them, the arena keeps up to date (`Arena::next_room`,
+/// `Arena::room_bytes`): no step collects or sorts them.
 #[derive(Debug)]
 pub(super) struct Room {
-    grouped: Vec<(EvictKey, Slot)>,
-    /// By class, the GPU bytes of `grouped` still evictable, by want:
-    /// [`want_bucket`].
-    bytes: PerClass<[Bytes; WANT_BUCKETS]>,
     /// By class, the idle bytes a crossfade holds (`Budget::kept`): filed —
     /// no longer drawn, wanted by nothing — and kept from eviction all the
     /// same for as long as the fade draws them under the new drape.
     fading: PerClass<Bytes>,
 }
 
-/// Not wanted, then one bucket per urgency.
-const WANT_BUCKETS: usize = 8;
-
-/// A resource's bucket in [`Room::bytes`]: 0 if the step does not want it,
-/// else [`urgency_bucket`].
-fn want_bucket(w: Option<&Want>) -> usize {
+/// A resource's bucket in the room's bytes (`Arena::set_want`): 0 if the
+/// step does not want it, else [`urgency_bucket`].
+pub(crate) fn want_bucket(w: Option<&Want>) -> usize {
     w.map_or(0, |w| urgency_bucket(w.urgency))
 }
 
@@ -579,53 +570,85 @@ fn urgency_bucket(u: Urgency) -> usize {
     1 + u as usize
 }
 
+const _: () = assert!(Urgency::Refresh as usize + 1 < crate::state::ROOM_WANTS);
+
+/// What a walk of the eviction order merges with the arena's filed
+/// resources: nothing, the room the arena keeps (`Arena::next_room`), or a
+/// list of grouped ones, sorted.
+#[derive(Clone, Copy)]
+pub(super) enum Grouped<'a> {
+    None,
+    Room,
+    List(&'a [(EvictKey, Slot)]),
+}
+
 /// A walk of the eviction order: the arena's filed resources, by key,
-/// merged with a step's grouped ones, sorted. The two are disjoint (a
+/// merged with grouped ones ([`Grouped`]). The two are disjoint (a
 /// resource is filed or grouped), and both stay ordered while the walk
 /// evicts what it visits.
 #[derive(Default)]
 struct Walk {
     /// The last filed entry visited.
     after: Option<(EvictKey, Slot)>,
-    /// The next grouped entry.
+    /// The next entry of a list.
     next: usize,
+    /// The room's walk, and its next entry, looked up once.
+    room: crate::state::RoomWalk,
+    peeked: Option<Option<(EvictKey, Slot)>>,
 }
 
 impl Walk {
     /// The next entry of a class `class` takes, holding one of `held` if
-    /// filed, among the filed ones of `scope`: the grouped ones are taken
-    /// as they are, their holdings left to the caller.
+    /// filed, among the filed ones of `scope`, and of `grouped`: the
+    /// grouped ones are taken as they are, their holdings left to the
+    /// caller. What the room's walk looks at is counted in `work`.
     fn next(
         &mut self,
         a: &Arena,
-        grouped: &[(EvictKey, Slot)],
+        grouped: Grouped<'_>,
         class: impl Fn(Class) -> bool + Copy,
         held: &[Held],
         scope: Scope,
+        work: &mut u32,
     ) -> Option<(EvictKey, Slot)> {
-        while grouped
-            .get(self.next)
-            .is_some_and(|(_, s)| !class(a.class(*s)))
-        {
-            self.next += 1;
-        }
-        let g = grouped.get(self.next).copied();
+        let g = match grouped {
+            Grouped::None => None,
+            Grouped::List(list) => {
+                while list
+                    .get(self.next)
+                    .is_some_and(|(_, s)| !class(a.class(*s)))
+                {
+                    self.next += 1;
+                }
+                list.get(self.next).copied()
+            }
+            Grouped::Room => match self.peeked {
+                Some(g) => g,
+                None => {
+                    let (g, looked) = a.next_room(&mut self.room, class);
+                    *work = work.saturating_add(crate::types::sat_u32(looked));
+                    // A room entry looked up stays the next until it is
+                    // taken: the walk visits each once. One that left the
+                    // room meanwhile is taken all the same, as a sorted
+                    // list's is; its taker passes over it.
+                    self.peeked = Some(g);
+                    g
+                }
+            },
+        };
         let f = a.next_filed(self.after.as_ref(), class, held, scope);
-        match (f, g) {
-            (Some(f), Some(g)) if g < f => {
-                self.next += 1;
-                Some(g)
-            }
-            (Some(f), _) => {
-                self.after = Some(f);
-                Some(f)
-            }
-            (None, Some(g)) => {
-                self.next += 1;
-                Some(g)
-            }
-            (None, None) => None,
+        let take_grouped = match (f, g) {
+            (Some(f), Some(g)) => g < f,
+            (None, Some(_)) => true,
+            (_, None) => false,
+        };
+        if take_grouped {
+            self.next += 1;
+            self.peeked = None;
+            return g;
         }
+        self.after = f;
+        f
     }
 }
 
@@ -1130,6 +1153,7 @@ impl Budget {
         }
         let rested = (!view_moved).then(|| now.since(self.view_moved));
         self.fade_step((now, rested), &eff, (tiles, &landed), &mut st);
+        self.pass_done(Pass::Firm, &mut counted, &mut st);
 
         // 4. Mark: needed now, or unneeded since when; the swap and chain
         // sets; the eviction order's newest group.
@@ -1416,6 +1440,7 @@ impl Budget {
                 landed: |r: ResourceId| landed.binary_search(&r).is_ok(),
             },
         );
+        st.firm_moves = sat_u32(self.mark_firm());
         st.fades_started = done.started;
         st.fades_yielded = done.yielded;
         st.drapes_changed = done.changed;
@@ -1439,7 +1464,42 @@ impl Budget {
     }
 }
 
-impl Budget {}
+impl Budget {
+    /// The arena's firm marks follow the fades' step: the drapes the step
+    /// took from a ramp lose the mark, those it gave one gain it. The room
+    /// reads the mark (`Arena::next_room`); costs what the step changed,
+    /// nothing on a step that moved no ramp.
+    /// Returns the drapes it marked or unmarked.
+    fn mark_firm(&mut self) -> usize {
+        let moved = self.fades.firm_moved();
+        if moved.is_empty() {
+            return 0;
+        }
+        self.walk(moved.len());
+        for &(r, on) in moved {
+            if let Some(s) = self.arena.find(r) {
+                self.arena.mark(s, Mark::Firm, on);
+            }
+        }
+        moved.len()
+    }
+
+    /// Whether the arena's firm marks are the drapes a ramp holds: on the
+    /// slots of those the fades name, and on no other.
+    pub(super) fn firm_marked(&self) -> bool {
+        let a = &self.arena;
+        a.iter()
+            .all(|s| a.marked(s, Mark::Firm) == self.fades.holds_firm(a.id(s)))
+    }
+
+    /// Marks `s`, a slot just made for `r`, firm if a ramp holds `r`: the
+    /// fades' step marked only the slots that were there.
+    pub(super) fn mark_firm_made(&mut self, s: Slot) {
+        if self.fades.holds_firm(self.arena.id(s)) {
+            self.arena.mark(s, Mark::Firm, true);
+        }
+    }
+}
 
 /// A moving pose's prediction: a candidate whose first use is
 /// [`crate::UseKind::Predicted`], the one preload the present need (a

@@ -39,7 +39,11 @@
 //! resources not needed since are filed; a resource needed again leaves the
 //! index for the newest group. So a step that draws what it drew moves
 //! nothing, and one that turns files only what it left. A walk of the order
-//! merges the index with the groups, sorted when a walk needs them.
+//! merges the index with the groups. The grouped copies the view's own
+//! work may take — on the GPU, outside transit, not drawn, in no swap,
+//! beside no ramp, above the floor — are kept in order too, by group,
+//! class and recency weight ([`RoomIndex`]), so that a step that makes
+//! room for a delivery neither collects nor sorts them.
 //!
 //! The newest group is not rewritten each step either (O1.4): its members
 //! carry a mark, "needed at the newest time", rather than the time itself,
@@ -194,6 +198,7 @@ const ACTIVE: u16 = 1 << 11;
 const FLOOR_SET: u16 = 1 << 12;
 const WANTED: u16 = 1 << 13;
 const REACH: u16 = 1 << 14;
+const FIRM: u16 = 1 << 15;
 
 /// The sets a step keeps from one step to the next, as marks on the slots
 /// of their members: what protects a resource, and what the view wanted.
@@ -219,6 +224,10 @@ pub(super) enum Mark {
     /// the orders eviction reads ([`Scope`], `held_reach`): no walk passes
     /// over it to find what it may take.
     Reach,
+    /// A drape beside the top of a stack a ramp holds (`FadeSet::holds_firm`),
+    /// as of the fades' last step: kept from the room the step's own work
+    /// makes, as a drawn copy is (`Budget::kept_from_work`).
+    Firm,
 }
 
 impl Mark {
@@ -231,6 +240,7 @@ impl Mark {
             Mark::FloorSet => FLOOR_SET,
             Mark::Wanted => WANTED,
             Mark::Reach => REACH,
+            Mark::Firm => FIRM,
         }
     }
 }
@@ -367,6 +377,63 @@ struct EvictIndex {
     /// While a time that went back is played: members carry their times,
     /// the newest group's too, as before the mark (`regress`).
     explicit: bool,
+    /// The grouped copies the step's own work may take, in order.
+    room: RoomIndex,
+}
+
+/// What the room of the view's own work may take of the grouped resources
+/// (`Budget::make_room`): the GPU copies needed at one of the two most
+/// recent times, outside transit, not drawn, in no swap the view waits on,
+/// beside no top a ramp holds ([`Mark::Firm`]), above the floor — kept up
+/// to date as copies, marks and groups change, rather than collected and
+/// sorted by every step that makes room.
+///
+/// Each group's are split by class and recency weight, each part ordered
+/// by its standing key ([`Arena::standing_key`]): within a part every
+/// member adds the same recency term at the group's time, so the standing
+/// order is the eviction order, whatever the specification weighs. A walk
+/// merges the parts' heads by their eviction keys ([`RoomWalk`]). The one
+/// exception is the value's clamp ([`VALUE_MASK`]): where a part's
+/// recency term and the largest credit could reach it, two clamped values
+/// tie and the order falls to the finer, which the standing key does not
+/// read — that walk sorts what it walks. At the largest weight the clamp
+/// is about twelve days of time away.
+#[derive(Debug, Default)]
+struct RoomIndex {
+    /// By group (the newest, the older), by class and recency weight.
+    parts: [RoomParts; 2],
+    /// By class, their GPU bytes by what the step wants of them
+    /// ([`Arena::set_want`]).
+    bytes: PerClass<[Bytes; ROOM_WANTS]>,
+    /// How many.
+    len: usize,
+}
+
+/// The room's bytes by want: not wanted, then one per urgency.
+pub(super) const ROOM_WANTS: usize = 9;
+
+/// A group's part of the room: its group, class and recency weight.
+type Part = (usize, (Class, u32));
+
+/// A copy in the room, by where it stands: its standing key and slot.
+type Standing = (EvictKey, Slot);
+
+/// One group's room: by class and recency weight, its copies in standing
+/// order.
+type RoomParts = BTreeMap<(Class, u32), BTreeSet<Standing>>;
+
+/// Where a slot stands in the room: its part, its standing key, its GPU
+/// bytes and want.
+type RoomEntry = (Part, (EvictKey, Slot), Bytes, usize);
+
+/// A walk of the room in eviction order (`Arena::next_room`): each part's
+/// last visited entry, or the walk sorted once where the clamp could tie.
+#[derive(Debug, Default)]
+pub(super) enum RoomWalk {
+    #[default]
+    Unstarted,
+    Merged(Vec<(Part, Option<(EvictKey, Slot)>)>),
+    Sorted(Vec<(EvictKey, Slot)>, usize),
 }
 
 impl Default for EvictIndex {
@@ -378,6 +445,7 @@ impl Default for EvictIndex {
             prev: Group::default(),
             cur_len: 0,
             explicit: false,
+            room: RoomIndex::default(),
         }
     }
 }
@@ -475,6 +543,9 @@ pub(super) struct Cold {
     /// Its place in [`Arena::active`] while it is marked `Active`. In the
     /// room the other fields leave (`Cold` stays 48 bytes).
     active_at: u32,
+    /// What the step wants of it, as the room counts its bytes
+    /// ([`Arena::set_want`]): 0 for nothing, else one past the urgency.
+    want: u8,
 }
 
 const _: () = assert!(std::mem::size_of::<Cold>() == 48);
@@ -1001,6 +1072,15 @@ impl Arena {
                     .collect();
             }
         }
+        for parts in &mut self.evict.room.parts {
+            for set in parts.values_mut() {
+                moved += set.len() as u64;
+                *set = std::mem::take(set)
+                    .into_iter()
+                    .map(|(k, s)| (k, Slot(map[s.i()])))
+                    .collect();
+            }
+        }
         // The lists: the slots that held nothing dropped (they name no
         // resource; a list's filter would skip them).
         moved += Self::moved(map, &mut self.evict.cur.slots);
@@ -1208,13 +1288,16 @@ impl Arena {
         if self.is_cur(s) {
             return;
         }
-        if !self.grouped(s) {
+        if self.grouped(s) {
+            self.unroom(s);
+        } else {
             self.unfile(s);
             self.set(s, GROUPED, true);
         }
         self.order[s.i()].last_needed = CUR;
         self.evict.cur.slots.push(s);
         self.evict.cur_len += 1;
+        self.enroom(s);
     }
 
     /// `touch` with the time written in the slot: the group of `t` made
@@ -1225,12 +1308,14 @@ impl Arena {
             if self.order[s.i()].last_needed == t {
                 return;
             }
+            self.unroom(s);
         } else {
             self.unfile(s);
             self.set(s, GROUPED, true);
         }
         self.order[s.i()].last_needed = t;
         self.join(s, t);
+        self.enroom(s);
     }
 
     /// The newest time is `t`. Later than the newest group's: the older
@@ -1248,15 +1333,23 @@ impl Arena {
             Some(a) if t < a => return Advance::Back,
             _ => {}
         }
+        for &s in leavers {
+            self.unroom(s);
+        }
         let old = std::mem::take(&mut self.evict.prev);
         if let Some(pat) = old.at {
             for &s in &old.slots {
                 if self.has(s, LIVE) && self.grouped(s) && self.order[s.i()].last_needed == pat {
+                    self.unroom(s);
                     self.set(s, GROUPED, false);
                     self.file(s);
                 }
             }
         }
+        debug_assert!(
+            self.evict.room.parts[1].is_empty(),
+            "the older group's room went with it"
+        );
         let mut slots = old.slots;
         slots.clear();
         if let Some(a) = at {
@@ -1271,6 +1364,9 @@ impl Arena {
         }
         self.evict.prev = Group { at, slots };
         self.evict.cur.at = Some(t);
+        for &s in leavers {
+            self.enroom(s);
+        }
         // The newest group's list keeps the members that left it: dropped
         // once they outnumber the members.
         if self.evict.cur.slots.len() > 2 * self.evict.cur_len + 64 {
@@ -1352,6 +1448,7 @@ impl Arena {
         if let Some(at) = old.at {
             for &s in &old.slots {
                 if self.has(s, LIVE) && self.grouped(s) && self.order[s.i()].last_needed == at {
+                    self.unroom(s);
                     self.set(s, GROUPED, false);
                     self.file(s);
                 }
@@ -1361,6 +1458,14 @@ impl Arena {
         slots.clear();
         let cur = std::mem::replace(&mut self.evict.cur, Group { at: Some(t), slots });
         self.evict.prev = cur;
+        // The newest group's members, at their time, are the older group's
+        // now: its room with them.
+        let room = &mut self.evict.room;
+        debug_assert!(
+            room.parts[1].is_empty(),
+            "the older group's room went with it"
+        );
+        room.parts.swap(0, 1);
     }
 
     /// The eviction key of the resource of `s`: its band, then its value —
@@ -1437,7 +1542,19 @@ impl Arena {
             .flat_map(std::mem::take)
             .map(|k| k.3)
             .collect();
+        // The room's parts and keys read the table too: put again whole.
+        let roomed: Vec<Slot> = self
+            .evict
+            .room
+            .parts
+            .iter()
+            .flat_map(|parts| parts.values().flat_map(|set| set.iter().map(|&(_, s)| s)))
+            .collect();
+        self.evict.room = RoomIndex::default();
         self.valuation = v;
+        for &s in &roomed {
+            self.enroom(s);
+        }
         for &s in &filed {
             let (k, class, h) = (self.node_key(s.0), self.class(s), self.held(s));
             if let Some(h) = h {
@@ -1450,7 +1567,7 @@ impl Arena {
                 self.spares[kind as usize].insert(k);
             }
         }
-        filed.len() + spares.len()
+        filed.len() + spares.len() + roomed.len()
     }
 
     /// Whether the resource of `s` is of the floor.
@@ -1512,6 +1629,7 @@ impl Arena {
     /// its reach change.
     fn unfile(&mut self, s: Slot) {
         if self.grouped(s) {
+            self.unroom(s);
             return;
         }
         let Some(h) = self.held(s) else {
@@ -1528,6 +1646,7 @@ impl Arena {
     /// Files `s` again, once its copies or its key changed.
     fn file(&mut self, s: Slot) {
         if self.grouped(s) {
+            self.enroom(s);
             return;
         }
         let Some(h) = self.held(s) else {
@@ -1538,6 +1657,190 @@ impl Arena {
         let e = &mut self.evict;
         e.filed[w][class][h.i()].insert(k);
         e.idle[class] = e.idle[class].plus(idle);
+    }
+
+    /// Where `s` stands in the room ([`RoomIndex`]), if it is in it.
+    fn room_entry(&self, s: Slot) -> Option<RoomEntry> {
+        let f = self.flags[s.i()];
+        let held = LIVE | GROUPED | GPU;
+        if f & held != held || f & (TRANSIT | DRAWN | SWAP | FIRM) != 0 || self.is_floor(s) {
+            return None;
+        }
+        let o = self.order[s.i()];
+        let newest = o.last_needed == CUR || Some(o.last_needed) == self.evict.cur.at;
+        let class = self.class(s);
+        let weight = self.valuation.recency(class, level_index(o.level()));
+        Some((
+            (usize::from(!newest), (class, weight)),
+            (self.standing_key(s), s),
+            self.gpu[s.i()].bytes,
+            usize::from(self.cold[s.i()].want),
+        ))
+    }
+
+    /// Takes `s` out of the room, before what places it there changes.
+    fn unroom(&mut self, s: Slot) {
+        let Some(((g, part), k, bytes, want)) = self.room_entry(s) else {
+            return;
+        };
+        let room = &mut self.evict.room;
+        let set = room.parts[g].get_mut(&part);
+        let was = set.is_some_and(|set| set.remove(&k));
+        debug_assert!(
+            was,
+            "{:?}: a copy the room holds is in its part",
+            self.id[s.i()]
+        );
+        if room.parts[g].get(&part).is_some_and(BTreeSet::is_empty) {
+            room.parts[g].remove(&part);
+        }
+        let at = &mut room.bytes[part.0][want];
+        *at = at.minus(bytes);
+        room.len -= 1;
+    }
+
+    /// Puts `s` in the room, once what places it there changed.
+    fn enroom(&mut self, s: Slot) {
+        let Some(((g, part), k, bytes, want)) = self.room_entry(s) else {
+            return;
+        };
+        let room = &mut self.evict.room;
+        let fresh = room.parts[g].entry(part).or_default().insert(k);
+        debug_assert!(fresh, "{:?}: put in the room twice", self.id[s.i()]);
+        let at = &mut room.bytes[part.0][want];
+        *at = at.plus(bytes);
+        room.len += 1;
+    }
+
+    /// What the step wants of `s`, as the room counts its bytes: 0 for
+    /// nothing, else one past its urgency.
+    pub fn set_want(&mut self, s: Slot, want: usize) {
+        debug_assert!(want < ROOM_WANTS, "a want of the room's buckets");
+        let want = u8::try_from(want).unwrap_or(0);
+        if self.cold[s.i()].want == want {
+            return;
+        }
+        self.unroom(s);
+        self.cold[s.i()].want = want;
+        self.enroom(s);
+    }
+
+    /// By want, the GPU bytes of `class` the room holds.
+    pub fn room_bytes(&self, class: Class) -> &[Bytes; ROOM_WANTS] {
+        &self.evict.room.bytes[class]
+    }
+
+    /// How many copies the room holds.
+    pub fn room_len(&self) -> usize {
+        self.evict.room.len
+    }
+
+    /// The time the members of group `g` were last needed at.
+    fn group_time(&self, g: usize) -> Option<Micros> {
+        match g {
+            0 => self.evict.cur.at,
+            _ => self.evict.prev.at,
+        }
+    }
+
+    /// Whether a walk of `part` of group `g` could find two values tied
+    /// by the clamp: its recency term at the group's time and the largest
+    /// credit reaching [`VALUE_MASK`].
+    fn may_clamp(&self, g: usize, weight: u32) -> bool {
+        let t = self.group_time(g).unwrap_or(Micros::ZERO);
+        let top = super::value::Valuation::recency_at(t, weight) + self.valuation.credit_bound();
+        top >= u128::from(VALUE_MASK)
+    }
+
+    /// The room's copies of a class `class` takes, sorted by eviction key.
+    fn room_sorted(&self, class: impl Fn(Class) -> bool) -> Vec<(EvictKey, Slot)> {
+        let mut v: Vec<(EvictKey, Slot)> = self
+            .evict
+            .room
+            .parts
+            .iter()
+            .flat_map(|parts| parts.iter())
+            .filter(|((c, _), _)| class(*c))
+            .flat_map(|(_, set)| set.iter().map(|&(_, s)| (self.evict_key(s), s)))
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The next copy of the room in eviction order, of a class `class`
+    /// takes, after those `walk` visited; returns it with its eviction
+    /// key, and the parts it looked at. What left the room since the walk
+    /// began is not found; what entered it after its part was passed is
+    /// not either.
+    pub fn next_room(
+        &self,
+        walk: &mut RoomWalk,
+        class: impl Fn(Class) -> bool + Copy,
+    ) -> (Option<(EvictKey, Slot)>, usize) {
+        if matches!(walk, RoomWalk::Unstarted) {
+            let parts: Vec<(Part, Option<(EvictKey, Slot)>)> = (0..2)
+                .flat_map(|g| {
+                    self.evict.room.parts[g]
+                        .keys()
+                        .filter(|(c, _)| class(*c))
+                        .map(move |&p| ((g, p), None))
+                })
+                .collect();
+            *walk = if parts.iter().any(|&((g, (_, w)), _)| self.may_clamp(g, w)) {
+                let v = self.room_sorted(class);
+                let n = v.len();
+                let (found, looked) = self.next_room(&mut RoomWalk::Sorted(v.clone(), 0), class);
+                let at = found.map_or(n, |f| v.partition_point(|x| *x <= f));
+                *walk = RoomWalk::Sorted(v, at);
+                return (found, n + looked);
+            } else {
+                RoomWalk::Merged(parts)
+            };
+        }
+        match walk {
+            RoomWalk::Unstarted => (None, 0),
+            RoomWalk::Sorted(v, at) => {
+                // What left the room since the sort is passed over.
+                let mut looked = 0;
+                while let Some(&(k, s)) = v.get(*at) {
+                    *at += 1;
+                    looked += 1;
+                    if self.room_entry(s).is_some() {
+                        return (Some((k, s)), looked);
+                    }
+                }
+                (None, looked)
+            }
+            RoomWalk::Merged(parts) => {
+                let mut best: Option<(usize, Standing, Standing)> = None;
+                for (i, ((g, part), after)) in parts.iter().enumerate() {
+                    let Some(set) = self.evict.room.parts[*g].get(part) else {
+                        continue;
+                    };
+                    let head = match after {
+                        Some(a) => set
+                            .range((std::ops::Bound::Excluded(a), std::ops::Bound::Unbounded))
+                            .next(),
+                        None => set.first(),
+                    };
+                    let Some(&(sk, s)) = head else {
+                        continue;
+                    };
+                    let k = (self.evict_key(s), s);
+                    if best.as_ref().is_none_or(|b| k < b.2) {
+                        best = Some((i, (sk, s), k));
+                    }
+                }
+                let looked = parts.len();
+                match best {
+                    Some((i, standing, k)) => {
+                        parts[i].1 = Some(standing);
+                        (Some(k), looked)
+                    }
+                    None => (None, looked),
+                }
+            }
+        }
     }
 
     /// The idle bytes of `class`: on the GPU, filed, outside the floor.
@@ -1627,6 +1930,24 @@ impl Arena {
             }
         }
         idle == self.evict.idle
+    }
+
+    /// The room is exactly what a scan of the slots places in it, each
+    /// part ordered by standing key, and its bytes their sum by class and
+    /// want: checked by `audit` in debug builds.
+    pub fn room_consistent(&self) -> bool {
+        let mut parts: [RoomParts; 2] = Default::default();
+        let mut bytes = PerClass::splat([Bytes::ZERO; ROOM_WANTS]);
+        let mut len = 0;
+        for s in self.iter() {
+            if let Some(((g, part), k, b, want)) = self.room_entry(s) {
+                parts[g].entry(part).or_default().insert(k);
+                bytes[part.0][want] = bytes[part.0][want].plus(b);
+                len += 1;
+            }
+        }
+        let room = &self.evict.room;
+        room.parts == parts && room.bytes == bytes && room.len == len
     }
 
     /// The protected bytes, the GPU copies by epoch and the copies by
@@ -1843,14 +2164,26 @@ impl Arena {
         if self.has(s, m.bit()) == on {
             return;
         }
+        // The firm mark is the room's alone: nothing else reads it.
+        if m == Mark::Firm {
+            self.unroom(s);
+            self.set(s, FIRM, on);
+            self.enroom(s);
+            return;
+        }
         let before = self.protection_bytes(s);
         let tally = self.tally(s);
+        let room = matches!(m, Mark::Drawn | Mark::Swap);
         if m == Mark::Reach {
             self.unfile(s);
+        } else if room {
+            self.unroom(s);
         }
         self.set(s, m.bit(), on);
         if m == Mark::Reach {
             self.file(s);
+        } else if room {
+            self.enroom(s);
         }
         self.reprotect(s, before);
         self.retally(s, tally);
@@ -3225,5 +3558,342 @@ mod tests {
         };
         assert_eq!(walked, oracle.into_iter().collect::<Vec<_>>());
         assert!(a.evict_index_consistent());
+    }
+
+    /// The room as a scan finds it, each part's walk aside: the grouped
+    /// GPU copies outside transit, the drawn, the swaps, the firm marks and
+    /// the floor, of a class `class` takes, sorted by eviction key.
+    fn room_scanned(a: &Arena, class: impl Fn(Class) -> bool) -> Vec<(EvictKey, Slot)> {
+        let mut v: Vec<(EvictKey, Slot)> = a
+            .iter()
+            .filter(|&s| {
+                a.grouped(s)
+                    && a.has_gpu(s)
+                    && !a.has_transit(s)
+                    && !a.marked(s, Mark::Drawn)
+                    && !a.marked(s, Mark::Swap)
+                    && !a.marked(s, Mark::Firm)
+                    && !a.is_floor(s)
+                    && class(a.class(s))
+            })
+            .map(|s| (a.evict_key(s), s))
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The room walked whole, of a class `class` takes.
+    fn room_walked(a: &Arena, class: impl Fn(Class) -> bool + Copy) -> Vec<(EvictKey, Slot)> {
+        let mut walk = RoomWalk::default();
+        let mut out = Vec::new();
+        while let (Some(e), _) = a.next_room(&mut walk, class) {
+            out.push(e);
+        }
+        out
+    }
+
+    /// A specification whose recency weighs the drapes three times what it
+    /// weighs the rest, and the coarse levels half again: no one order of
+    /// standing keys is the eviction order across them.
+    fn uneven_recency() -> crate::spec::Specification {
+        use crate::spec::{Predicate, Rule, Term};
+        let mut spec = crate::spec::Specification::interactive();
+        spec.rules.push(Rule {
+            when: Predicate::Class(Class::Drape),
+            term: Term::Recency,
+            weight: 2_000,
+        });
+        spec.rules.push(Rule {
+            when: Predicate::LevelAtMost(2),
+            term: Term::Recency,
+            weight: 500,
+        });
+        spec
+    }
+
+    fn gpu_of(bytes: u64) -> Gpu {
+        Gpu {
+            gen: Generation(1),
+            bytes: Bytes(bytes),
+            epoch: 0,
+        }
+    }
+
+    /// One change the room reads, for its property test.
+    #[derive(Clone, Debug)]
+    enum RoomOp {
+        Make(u64),
+        Gpu(u64, u64),
+        Ungpu(u64),
+        Cpu(u64),
+        Uncpu(u64),
+        Transit(u64),
+        Untransit(u64),
+        Mark(u64, u8, bool),
+        Distance(u64, u32),
+        Prob(u64, u32),
+        Want(u64, usize),
+        Touch(u64),
+        Advance(u64, Vec<u64>),
+        Back(u64, Vec<u64>),
+        Valuation(bool),
+    }
+
+    fn room_op() -> impl proptest::strategy::Strategy<Value = RoomOp> {
+        use proptest::prelude::*;
+        let r = 0u64..24;
+        prop_oneof![
+            r.clone().prop_map(RoomOp::Make),
+            (r.clone(), 1u64..5_000).prop_map(|(i, b)| RoomOp::Gpu(i, b)),
+            r.clone().prop_map(RoomOp::Ungpu),
+            r.clone().prop_map(RoomOp::Cpu),
+            r.clone().prop_map(RoomOp::Uncpu),
+            r.clone().prop_map(RoomOp::Transit),
+            r.clone().prop_map(RoomOp::Untransit),
+            (r.clone(), 0u8..4, any::<bool>()).prop_map(|(i, m, on)| RoomOp::Mark(i, m, on)),
+            (r.clone(), 0u32..50).prop_map(|(i, d)| RoomOp::Distance(i, d)),
+            (r.clone(), 0u32..32_000).prop_map(|(i, p)| RoomOp::Prob(i, p)),
+            (r.clone(), 0usize..ROOM_WANTS).prop_map(|(i, w)| RoomOp::Want(i, w)),
+            r.clone().prop_map(RoomOp::Touch),
+            (1u64..40, proptest::collection::vec(r.clone(), 0..6))
+                .prop_map(|(dt, l)| RoomOp::Advance(dt, l)),
+            (1u64..5, proptest::collection::vec(r.clone(), 0..6))
+                .prop_map(|(dt, l)| RoomOp::Back(dt, l)),
+            any::<bool>().prop_map(RoomOp::Valuation),
+        ]
+    }
+
+    /// Plays `op` on `a` at `now` (moved by the steps that move time).
+    fn play(a: &mut Arena, l: &mut Ledger, now: &mut Micros, op: &RoomOp) {
+        let class_of = |i: u64| {
+            let n = Class::ALL.len() as u64;
+            Class::ALL[usize::try_from(i % n).unwrap_or(0)]
+        };
+        let res = |i: u64| match class_of(i) {
+            Class::Drape | Class::Overlay | Class::Sea => {
+                ResourceId::drape(crate::TileId(i), crate::LayerId(0), 3)
+            }
+            _ => mesh(i),
+        };
+        let slot = |a: &Arena, i: u64| a.find(res(i));
+        match *op {
+            RoomOp::Make(i) => {
+                let level = u32::try_from(i % 7).unwrap_or(0);
+                a.find_or_insert(res(i), class_of(i), level, *now);
+            }
+            RoomOp::Gpu(i, b) => {
+                if let Some(s) = slot(a, i).filter(|&s| !a.has_transit(s)) {
+                    a.put_gpu(s, l, gpu_of(b));
+                }
+            }
+            RoomOp::Ungpu(i) => {
+                if let Some(s) = slot(a, i) {
+                    a.take_gpu(s, l);
+                }
+            }
+            RoomOp::Cpu(i) => {
+                if let Some(s) = slot(a, i).filter(|&s| !a.has_cpu(s)) {
+                    let c = CpuCopy {
+                        gen: Generation(1),
+                        cost: Cost::flat(Bytes(64 + i)),
+                        epoch: 0,
+                        delivered_before: false,
+                    };
+                    a.put_cpu(s, l, c);
+                }
+            }
+            RoomOp::Uncpu(i) => {
+                if let Some(s) = slot(a, i) {
+                    a.take_cpu(s, l);
+                }
+            }
+            RoomOp::Transit(i) => {
+                if let Some(s) = slot(a, i).filter(|&s| !a.has_transit(s)) {
+                    a.put_transit(s, l, transit_of(i));
+                }
+            }
+            RoomOp::Untransit(i) => {
+                if let Some(s) = slot(a, i) {
+                    a.take_transit(s, l);
+                }
+            }
+            RoomOp::Mark(i, m, on) => {
+                let m = [Mark::Drawn, Mark::Swap, Mark::Firm, Mark::Reach][usize::from(m)];
+                if let Some(s) = slot(a, i) {
+                    a.mark(s, m, on);
+                }
+            }
+            RoomOp::Distance(i, d) => {
+                if let Some(s) = slot(a, i) {
+                    a.set_distance(s, d);
+                }
+            }
+            RoomOp::Prob(i, p) => {
+                if let Some(s) = slot(a, i) {
+                    a.set_place(s, crate::score::WantReason::Present, p, 0);
+                }
+            }
+            RoomOp::Want(i, w) => {
+                if let Some(s) = slot(a, i) {
+                    a.set_want(s, w);
+                }
+            }
+            RoomOp::Touch(i) => {
+                if let Some(s) = slot(a, i) {
+                    a.touch(s, *now);
+                }
+            }
+            RoomOp::Advance(dt, ref list) => {
+                let mut leavers: Vec<Slot> = list
+                    .iter()
+                    .filter_map(|&i| slot(a, i))
+                    .filter(|&s| a.is_newest(s))
+                    .collect();
+                leavers.sort_unstable();
+                leavers.dedup();
+                *now = now.plus(Micros(dt));
+                assert_eq!(a.advance(*now, &leavers), Advance::Moved);
+            }
+            RoomOp::Back(dt, ref list) => {
+                // A time gone back that names a resource, other than the
+                // older group's own (which a step would not go back to).
+                let back = Micros(now.0.saturating_sub(dt));
+                let named: Vec<Slot> = list.iter().filter_map(|&i| slot(a, i)).collect();
+                if back.0 == 0 || named.is_empty() || a.evict.prev.at == Some(back) {
+                    return;
+                }
+                *now = back;
+                a.regress();
+                for &s in &named {
+                    a.touch(s, *now);
+                }
+                a.settle(&mut Vec::new());
+            }
+            RoomOp::Valuation(uneven) => {
+                let spec = if uneven {
+                    uneven_recency()
+                } else {
+                    crate::spec::Specification::interactive()
+                };
+                a.set_valuation(super::super::value::Valuation::of(&spec, Some(1)));
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+        /// Through any churn of copies, marks, keys, wants, groups — time
+        /// on and back — and of the specification's table, the room the
+        /// arena keeps is what a scan of the slots finds, and its walk,
+        /// a merge of its parts' heads, is the scan sorted: whole, and for
+        /// one class alone.
+        #[test]
+        fn the_room_walk_is_the_sort_of_a_scan_through_any_churn(
+            ops in proptest::collection::vec(room_op(), 1..120),
+        ) {
+            let mut a = Arena::new(Some(1));
+            let mut l = Ledger::default();
+            let mut now = Micros(1_000);
+            a.set_valuation(super::super::value::Valuation::of(&uneven_recency(), Some(1)));
+            assert_eq!(a.advance(now, &[]), Advance::Moved);
+            for op in &ops {
+                play(&mut a, &mut l, &mut now, op);
+                proptest::prop_assert!(a.room_consistent(), "after {:?}", op);
+                proptest::prop_assert_eq!(room_walked(&a, |_| true), room_scanned(&a, |_| true));
+                let drapes = |c: Class| c == Class::Drape;
+                proptest::prop_assert_eq!(room_walked(&a, drapes), room_scanned(&a, drapes));
+            }
+        }
+    }
+
+    /// A walk of the room that the merge could not order — two values
+    /// clamped at [`VALUE_MASK`], tied, ordered by the finer and the
+    /// farther, which the standing key does not read — sorts what it
+    /// walks: the order is the scan's, not the parts'. The clamp is reached
+    /// at the largest recency weight after about twelve days of time
+    /// (2⁶² × 1 000 / (2³² − 1) µs).
+    #[test]
+    fn a_walk_where_the_clamp_could_tie_sorts_what_it_walks() {
+        use crate::spec::{Rule, Term};
+        let mut spec = crate::spec::Specification::interactive();
+        spec.rules.push(Rule::always(Term::Recency, u32::MAX));
+        let mut a = Arena::new(None);
+        let mut l = Ledger::default();
+        a.set_valuation(super::super::value::Valuation::of(&spec, None));
+        let days = Micros(13 * 24 * 3_600 * 1_000_000);
+        assert!(
+            super::super::value::Valuation::recency_at(days, u32::MAX) >= u128::from(VALUE_MASK),
+            "thirteen days at the largest weight clamp"
+        );
+        assert_eq!(a.advance(days, &[]), Advance::Moved);
+        // The smaller copy carries the larger credit, so the standing keys
+        // put the larger first; clamped, the farther goes first.
+        let small = a.find_or_insert(mesh(1), Class::TerrainMesh, 9, days);
+        let large = a.find_or_insert(mesh(2), Class::TerrainMesh, 9, days);
+        a.put_gpu(small, &mut l, gpu_of(10));
+        a.put_gpu(large, &mut l, gpu_of(1 << 30));
+        a.set_distance(small, 9);
+        a.set_distance(large, 1);
+        assert!(
+            a.standing_key(large) < a.standing_key(small),
+            "the standing order puts the larger copy first"
+        );
+        let scanned = room_scanned(&a, |_| true);
+        assert_eq!(
+            scanned.iter().map(|e| e.1).collect::<Vec<_>>(),
+            [small, large],
+            "clamped, the farther goes first"
+        );
+        let mut walk = RoomWalk::default();
+        let first = a.next_room(&mut walk, |_| true).0;
+        assert!(matches!(walk, RoomWalk::Sorted(..)), "the walk sorts");
+        assert_eq!(first, scanned.first().copied());
+        assert_eq!(room_walked(&a, |_| true), scanned);
+    }
+
+    /// The specification's table places the room's copies in its parts:
+    /// one part per class and group when recency weighs every class and
+    /// level alike, one per weight when it does not, and a change of the
+    /// table moves them, either way, the walk the scan sorted.
+    #[test]
+    fn a_new_table_moves_the_room_between_its_parts() {
+        let mut a = Arena::new(None);
+        let mut l = Ledger::default();
+        let now = Micros(1_000);
+        let even =
+            super::super::value::Valuation::of(&crate::spec::Specification::interactive(), None);
+        let uneven = super::super::value::Valuation::of(&uneven_recency(), None);
+        a.set_valuation(even.clone());
+        assert_eq!(a.advance(now, &[]), Advance::Moved);
+        for i in 0..12u64 {
+            let class = if i % 2 == 0 {
+                Class::Drape
+            } else {
+                Class::TerrainMesh
+            };
+            let r = if class == Class::Drape {
+                ResourceId::drape(crate::TileId(i), crate::LayerId(0), 3)
+            } else {
+                mesh(i)
+            };
+            let s = a.find_or_insert(r, class, u32::try_from(i % 5).unwrap(), now);
+            a.put_gpu(s, &mut l, gpu_of(100 + i));
+        }
+        let parts = |a: &Arena| a.evict.room.parts[0].len();
+        assert_eq!(parts(&a), 2, "even: one part per class");
+        assert_eq!(room_walked(&a, |_| true), room_scanned(&a, |_| true));
+        assert_eq!(
+            a.set_valuation(uneven),
+            12,
+            "every copy of the room placed again"
+        );
+        assert_eq!(parts(&a), 4, "uneven: the coarse levels apart, per class");
+        assert!(a.room_consistent());
+        assert_eq!(room_walked(&a, |_| true), room_scanned(&a, |_| true));
+        a.set_valuation(even);
+        assert_eq!(parts(&a), 2, "even again: one part per class");
+        assert!(a.room_consistent());
+        assert_eq!(room_walked(&a, |_| true), room_scanned(&a, |_| true));
     }
 }
