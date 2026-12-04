@@ -892,6 +892,43 @@ fn a_change_of_pressure_reads_again_only_the_wants_that_read_it() {
     p64.assert_held();
 }
 
+/// A change of the shedding of the optional classes reads again the wants
+/// of the tiles with water — whose seas it takes away or gives back — and
+/// no other: over a still view with no water, a thermal state that sheds
+/// and one that stops shedding are each a step within P6.4's bound, on the
+/// step they take effect. Red with the shedding finding those tiles by a
+/// walk of every tile of the view (W 1 578 on the step Serious begins,
+/// 1 481 of it downstream, against a bound of 256). The steps after it are
+/// not this test's: a room made there walks the held order, a debt P6.4
+/// lists and its own test guards.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
+)]
+fn a_change_of_shedding_reads_again_only_the_tiles_with_water() {
+    use tuile_budget::Thermal;
+    let mut sim = Sim::new(Profile::desktop(), 7);
+    settle(&mut sim, 10.0);
+    let mut p64 = P64::new(&sim);
+    for t in [
+        Thermal::Serious,
+        Thermal::Nominal,
+        Thermal::Critical,
+        Thermal::Nominal,
+    ] {
+        sim.thermal(t);
+        let (need, d) = sim.step(home());
+        p64.step(&sim, "shed", &need, &d);
+        let end = sim.now.plus(Micros::from_secs(2));
+        while sim.now < end {
+            let (need, d) = sim.step(home());
+            p64.step(&sim, "still", &need, &d);
+        }
+    }
+    p64.assert_held_in("shed");
+}
+
 /// P6.4's bound, checked step by step (see
 /// [`decide_work_grows_with_changes_not_with_the_view`]).
 struct P64 {
@@ -901,6 +938,9 @@ struct P64 {
     /// of its output, each at least a unit of work.
     drawn: Vec<tuile_budget::DrawItem>,
     pressure: tuile_budget::Pressure,
+    /// The thermal state of the step before: a change of it, like a change
+    /// of pressure, is one input whose effect is a set.
+    thermal: tuile_budget::Thermal,
     /// The decisions of the step before, counted in this step's #E.
     decided: u64,
     /// The imagery levels the step before moved, counted in this step's #E.
@@ -930,6 +970,7 @@ impl P64 {
             prev: None,
             drawn: Vec::new(),
             pressure: tuile_budget::Pressure::Normal,
+            thermal: tuile_budget::Thermal::Nominal,
             decided: 0,
             levels_moved: 0,
             since_prune: 0,
@@ -944,7 +985,7 @@ impl P64 {
     }
 
     fn step(&mut self, sim: &Sim, phase: &'static str, need: &NeedSet, d: &Decisions) {
-        use tuile_budget::{BudgetObserver, StepRecord, Thermal};
+        use tuile_budget::{BudgetObserver, StepRecord};
         self.meter.step(&StepRecord {
             step: self.steps,
             frame: sim.frame,
@@ -957,7 +998,7 @@ impl P64 {
             decisions: d,
             ledger: sim.budget.ledger(),
             pressure: sim.pressure_set,
-            thermal: Thermal::Nominal,
+            thermal: sim.thermal_set,
             decide_wall: None,
         });
         let w = u64::from(self.meter.signals().decide_work);
@@ -996,7 +1037,7 @@ impl P64 {
         // (W 687 for one delivery and one release). Debt, listed: the
         // exchange's held index covering the grouped holders.
         e += (d.deliver.len() + d.release.len()) as u64;
-        if sim.pressure_set != self.pressure {
+        if sim.pressure_set != self.pressure || sim.thermal_set != self.thermal {
             // A change of pressure is one input whose effect is a set: the
             // copies the new limits no longer hold are evicted and
             // released on that step, and the loads the new limits now have
@@ -1007,6 +1048,7 @@ impl P64 {
             // a unit. They count with the events of their step.
             e += (d.evict.len() + d.release.len() + d.start.len()) as u64;
             self.pressure = sim.pressure_set;
+            self.thermal = sim.thermal_set;
         }
         self.since_prune += e;
         let tracked = u64::from(d.stats.tracked);
@@ -1056,6 +1098,26 @@ impl P64 {
         }
         self.prev = Some(need.clone());
         self.steps += 1;
+    }
+
+    /// [`Self::assert_held`] on the steps of `phase` alone.
+    fn assert_held_in(&self, phase: &str) {
+        let over: Vec<String> = self
+            .over
+            .iter()
+            .filter(|o| o.0 == phase)
+            .map(|(ph, k, w, dn, e, tr, b)| {
+                format!("{ph} step {k}: W {w} > {b} (#ΔN {dn}, #E {e}, tracked {tr})")
+            })
+            .collect();
+        assert!(
+            over.is_empty(),
+            "{RED}: W_k over {}·(a·(#ΔN+#E)·log2(tracked+2)+b) (a {P64_A}, b {P64_B}) on {} \
+             {phase} steps: {}",
+            self.margin,
+            over.len(),
+            over.join("; ")
+        );
     }
 
     fn assert_held(&self) {

@@ -338,6 +338,22 @@ mod wants {
         need
     }
 
+    /// A change of the tiles with water changes the kept set of the tiles
+    /// that read the shedding, and what keeping it in order costs is filed
+    /// under its map: the step's work counts it.
+    #[test]
+    fn the_tiles_read_on_a_change_of_shedding_file_their_upkeep() {
+        let tiles: Vec<TileId> = (0..8u64)
+            .flat_map(|x| (0..8u64).map(move |y| t(4, x, y)))
+            .collect();
+        let mut r = Rig::interactive();
+        run(&mut r, &watery(&tiles, Some(Water::Open)), 3);
+        let kept: Vec<TileId> = tiles.iter().copied().step_by(2).collect();
+        let d = r.step(&watery(&kept, Some(Water::Open)));
+        let upkeep = d.stats.upkeep_by_map[tuile_budget::KeptMap::WantReaders as usize];
+        assert!(upkeep > 0, "no upkeep filed for the readers");
+    }
+
     /// The seas `ds` start.
     fn seas_started(ds: &[Decisions]) -> Vec<ResourceId> {
         ds.iter()

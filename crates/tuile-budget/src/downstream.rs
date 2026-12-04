@@ -367,6 +367,11 @@ pub(super) struct Downstream {
     /// Tiles whose wants read the deficit's dwell (`Budget::tile_wants`):
     /// the only ones a change of the restore cost in force reads again.
     deficit_readers: Set<TileId>,
+    /// Tiles whose wants read the shedding of the optional classes (those
+    /// with water, `Budget::tile_wants`): the only ones a change of
+    /// shedding reads again, where a walk of every tile of the view found
+    /// them.
+    shed_readers: Set<TileId>,
     /// The restore cost in force moved since the wants were read
     /// (`Budget::take_inputs`).
     repriced: bool,
@@ -572,6 +577,7 @@ struct StepLists {
     c_far: Changes<TileId, ()>,
     c_moved: Changes<TileId, ()>,
     c_deficit: Changes<TileId, ()>,
+    c_shed: Changes<TileId, ()>,
     c_floor: Changes<TileId, bool>,
     c_sel: Changes<TileId, TileSelection>,
     c_entries: Changes<(TileId, ResourceId, Role), ()>,
@@ -898,6 +904,10 @@ impl Downstream {
         by.file(KeptMap::HeldIrregular, self.held_irregular.take_upkeep());
         by.file(KeptMap::KeptEmpty, self.kept_empty.take_upkeep());
         by.file(KeptMap::Kids, self.support.kids.take_upkeep());
+        by.file(
+            KeptMap::WantReaders,
+            self.deficit_readers.take_upkeep() + self.shed_readers.take_upkeep(),
+        );
     }
 
     /// Drops the step's lists and batches and the indexes the next step
@@ -2012,14 +2022,8 @@ impl Budget {
             }
             if shed {
                 // A tile with water wants its seas, or no longer does.
-                self.walk(tiles.len());
-                add(
-                    &mut dirty,
-                    tiles
-                        .iter()
-                        .filter(|(_, tn)| tn.need.water.is_some())
-                        .map(|(t, _)| *t),
-                );
+                self.walk(self.down.shed_readers.len());
+                add(&mut dirty, self.down.shed_readers.keys().copied());
             }
         }
         // A tile's level and item are read by its quadtree parent too when
@@ -2080,6 +2084,9 @@ impl Budget {
             };
             if self.down.deficit_readers.contains_key(&t) != reads.deficit {
                 l.c_deficit.push((t, reads.deficit.then_some(())));
+            }
+            if self.down.shed_readers.contains_key(&t) != reads.shed {
+                l.c_shed.push((t, reads.shed.then_some(())));
             }
             let readers = &mut self.down.pressure_readers;
             let shifted = match (readers.binary_search(&t), reads.pressure) {
@@ -2145,6 +2152,7 @@ impl Budget {
         }
         self.down.wants.apply(&mut l.c_wants, |_| {});
         self.down.deficit_readers.apply(&mut l.c_deficit, |_| {});
+        self.down.shed_readers.apply(&mut l.c_shed, |_| {});
         // A zoom out's burst of readers does not keep its room.
         let readers = &mut self.down.pressure_readers;
         if readers.capacity() > 4 * readers.len() + 4 {
@@ -3871,7 +3879,7 @@ impl Budget {
     fn check_wants(&self, tiles: &SortedMap<TileId, TileNeed>) {
         let meshes_in = self.meshes_in(tiles);
         let mut want = Vec::new();
-        let (mut readers, mut deficit) = (Vec::new(), Vec::new());
+        let (mut readers, mut deficit, mut shed) = (Vec::new(), Vec::new(), Vec::new());
         let (mut drapes, mut put) = (Vec::new(), Vec::new());
         for (t, tn) in tiles.iter() {
             let item = self.down.drawn(ResourceId::Mesh(*t));
@@ -3891,6 +3899,9 @@ impl Budget {
             if reads.deficit {
                 deficit.push(*t);
             }
+            if reads.shed {
+                shed.push(*t);
+            }
             want.extend(put.iter().map(|(r, _, w)| (*r, *w)));
         }
         assert_eq!(
@@ -3901,6 +3912,11 @@ impl Budget {
         assert_eq!(
             kept_deficit, deficit,
             "the tiles kept as reading the deficit's dwell are those that do"
+        );
+        let kept_shed: Vec<TileId> = self.down.shed_readers.keys().copied().collect();
+        assert_eq!(
+            kept_shed, shed,
+            "the tiles kept as reading the shedding are those with water"
         );
         want.sort_unstable_by_key(|e| ByTile(e.0));
         let kept: Vec<(ResourceId, Want)> =
