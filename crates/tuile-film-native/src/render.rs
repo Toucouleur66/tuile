@@ -54,6 +54,13 @@ pub enum Tone {
 }
 
 /// What to render.
+///
+/// Its ground is always stitched: an order has no way to draw it otherwise.
+///
+/// ```compile_fail
+/// let mut order = tuile_film_native::Order::default();
+/// order.stitch = false;
+/// ```
 #[derive(Debug, Clone)]
 pub struct Order {
     /// First and last frame, inclusive; `None` for the whole film.

@@ -160,6 +160,18 @@ impl GroundDrawer {
 
     /// The ground `selected` draws, each tile prepared as `how` says, then
     /// stitched to its neighbours when `stitch`.
+    ///
+    /// Always stitched: there is no way to ask otherwise.
+    ///
+    /// ```compile_fail
+    /// fn unstitched(
+    ///     d: &mut tuile_bake::GroundDrawer,
+    ///     s: &tuile_bake::Selected,
+    ///     how: tuile_film::ground::Prepare,
+    /// ) {
+    ///     let _ = d.ground(s, how, false);
+    /// }
+    /// ```
     pub fn ground(&mut self, selected: &Selected, how: Prepare, stitch: bool) -> Ground {
         let started = tuile_core::metrics::stamp();
         if self.how != Some(how) {

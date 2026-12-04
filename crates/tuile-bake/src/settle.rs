@@ -266,6 +266,15 @@ pub enum SettleError {
 
 /// How the grounds are drawn: each tile prepared as `how` says, stitched to
 /// its neighbours when `stitch`.
+///
+/// The grounds are always stitched: there is no way to ask otherwise.
+///
+/// ```compile_fail
+/// let _ = tuile_bake::settle::Drawn {
+///     how: tuile_film::ground::Prepare::default(),
+///     stitch: false,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Drawn {
     pub how: Prepare,

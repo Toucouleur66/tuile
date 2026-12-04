@@ -304,6 +304,18 @@ pub struct Ground {
 impl Ground {
     /// The ground `stitching` draws for `selection`, as last planned
     /// ([`Stitching::frame`]). Tiles it does not hold are not ground.
+    ///
+    /// No public function draws a ground unstitched:
+    ///
+    /// ```compile_fail
+    /// use tuile_film::{ground::Ground, stitching::Stitching};
+    /// let _ = Ground::unstitched(&Stitching::default(), &[]);
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use tuile_film::{ground::Ground, stitching::Stitching};
+    /// let _ = Ground::built_with(&Stitching::default(), &[], false, |_, _| {});
+    /// ```
     pub fn of(stitching: &Stitching, selection: &[TileKey]) -> Self {
         Self::made_of(
             selection

@@ -928,6 +928,21 @@ impl Session {
     ///
     /// `None` for a packed session, and for a live one not asked to
     /// [keep the ground](Self::keep_ground).
+    ///
+    /// Always stitched: neither this nor [`Self::ground_as_it_came`] can
+    /// draw the ground otherwise.
+    ///
+    /// ```compile_fail
+    /// fn unstitched(s: &mut tuile_bake::Session, how: tuile_film::ground::Prepare) {
+    ///     let _ = s.ground(how, false);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// fn unstitched(s: &tuile_bake::Session, how: tuile_film::ground::Prepare) {
+    ///     let _ = s.ground_as_it_came(how, false);
+    /// }
+    /// ```
     pub fn ground(
         &mut self,
         how: tuile_film::ground::Prepare,
