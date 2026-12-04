@@ -1706,6 +1706,18 @@ pub async fn render(
 mod tests {
     use super::*;
 
+    /// **A render's order smooths its ground by default**: geometry, by the
+    /// shared bound — what the engine asks for when a spec says nothing.
+    #[test]
+    fn an_order_smooths_the_ground_by_default() {
+        assert_eq!(
+            Order::default().smooth,
+            Smooth::Geometry {
+                bound: tuile_film::smoothing::DEFAULT_BOUND_M
+            }
+        );
+    }
+
     /// A film coming down from 600 km to 2 km, its cameras by frame.
     fn descent() -> BTreeMap<u32, tuile_pack::BakedView> {
         (1..=60u32)
