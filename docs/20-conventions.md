@@ -45,7 +45,7 @@
 - Every public trait has tests; every parser is tested on real data.
 - **A green suite is not proof.** Write the test in the same change as the behaviour, then revert the behaviour and confirm the test fails. Say plainly what a test does not cover.
 - Never pipe a test, build or clippy run through `head` or `tail`: redirect the whole run to a file and grep it.
-- **Slow tests are tagged, not deleted.** A test that takes more than 10 s in a debug run and has no GPU or black-ground duty carries `#[ignore = "slow: <what it checks>, ~<N> s in debug; ..."]`, so `cargo nextest run` and the CI `test` job skip it; the `slow:` prefix tells it from the tests ignored for credentials, network, OS or as benches. Add it to the `slow` profile of `.config/nextest.toml` too, then run them all with `cargo nextest run --profile slow --run-ignored only --workspace`, or from GitHub Actions with the manually dispatched `slow-tests` workflow.
+- **Slow tests are tagged, not deleted.** A test that takes more than 10 s in a debug run and has no GPU or black-ground duty carries `#[ignore = "slow: <what it checks>, ~<N> s in debug; ..."]`, so `cargo nextest run` and the CI `test` job skip it; the `slow:` prefix tells it from the tests ignored for credentials, network, OS or as benches. Add it to the `slow` profile of `.config/nextest.toml` too, then run them all with `cargo nextest run --profile slow --run-ignored only --workspace`, or from GitHub Actions with the manually dispatched `slow-tests` workflow (the slow tests that do not render; the ones that render run automatically, see `gpu-tests` below).
 - **A wall-clock test runs alone.** A test that bounds a time it measures (a frame's cost on the render thread) measures the scheduler when the rest of the workspace runs beside it. Give it an override in `.config/nextest.toml` with `threads-required = "num-test-threads"`, so nextest runs nothing else while it runs, and `success-output = "final"`, so its measure is in every run's log; never loosen its bound to make a loaded run pass.
 - **A render is a picture**: when a run produces a render, open it and look at it. Renders go to `videos/` (gitignored), with their parameters in `videos/README.md`.
 
@@ -62,6 +62,8 @@ Jobs:
 6. `web-package`: the wasm build and bindings of `packages/tuile-viewer` (wasm-bindgen at the locked version), its typings, and a bundler build of `examples/web-viewer-vite`.
 7. `android`: the APK through `crates/tuile-viewer/android/build.sh` (a cross-build for `aarch64-linux-android`; no clippy there, so the lints of the android-only `cfg` code are not checked).
 8. `docs`: `cargo doc --workspace --no-deps` with `-D warnings`.
+
+Beside `ci.yml`, the `gpu-tests` workflow runs the slow headless GPU tests (`--run-ignored only`, filter from `scripts/slow-tests-filter.sh gpu`, rendered through lavapipe in the CI image) **automatically on every pull request and every push to main**, with the same concurrency scheme as `ci.yml` (a new push cancels the superseded run on a pull request). It stays manually dispatchable and is not a required check. It was manual-only once and rotted unseen; that is why it is automatic. The only slow tests still run by hand are those of the `slow-tests` workflow (manual dispatch, no render).
 
 Release workflows, on a `vX.Y.Z` tag: `release-apps.yml` (macOS, iOS, Android) and `release-crates.yml` (crates.io, behind the `CRATES_IO_PUBLISH` variable) — `docs/releasing.md`.
 
