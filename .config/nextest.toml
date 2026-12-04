@@ -37,6 +37,12 @@ filter = 'binary_id(tuile-wgpu::readback_ring) & test(=recording_a_frame_costs_t
 threads-required = "num-test-threads"
 success-output = "final"
 
+# The census of the ground a glide does not have prints one line a frame:
+# its numbers are the result, read passed or failed.
+[[profile.default.overrides]]
+filter = 'binary_id(tuile-wgpu::seam_census)'
+success-output = "final"
+
 [profile.ci]
 # Every failure of a run, not the first one only.
 fail-fast = false
