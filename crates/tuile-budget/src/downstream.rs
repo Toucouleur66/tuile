@@ -53,7 +53,8 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use super::decisions::{DrapeChoice, DrawItem, DrawSet, Role};
 use super::engine::{
-    DrapeLevel, ItemBufs, ItemStats, Job, Reach, TileSelection, Want, DRAPES, MESH, PLACE, WORN,
+    DrapeLevel, ItemBufs, ItemStats, Job, Reach, Reads, TileSelection, Want, DRAPES, MESH, PLACE,
+    WORN,
 };
 use super::held::{geometric_children, geometric_parent, morton, Morton};
 use super::need::Membership;
@@ -363,6 +364,12 @@ pub(super) struct Downstream {
     /// its end, 512 B); the entries an insertion or a removal shifts are
     /// counted in `work`.
     pressure_readers: Vec<TileId>,
+    /// Tiles whose wants read the deficit's dwell (`Budget::tile_wants`):
+    /// the only ones a change of the restore cost in force reads again.
+    deficit_readers: Set<TileId>,
+    /// The restore cost in force moved since the wants were read
+    /// (`Budget::take_inputs`).
+    repriced: bool,
     oracle: Option<u64>,
     /// Tiles whose levels asked the presence index; whose levels moved.
     levels_far: Set<TileId>,
@@ -493,6 +500,18 @@ pub(super) struct Downstream {
     step: StepLists,
 }
 
+/// What moved since the wants were read, besides the tiles named: what the
+/// wants pass reads again (`Budget::wants_pass`).
+#[derive(Clone, Copy, Debug)]
+struct WantsMoved {
+    /// The pressure, to or from `Normal`.
+    pressure: bool,
+    /// The optional classes' shedding.
+    shed: bool,
+    /// The restore cost in force, which prices the deficit's dwell.
+    price: bool,
+}
+
 /// A step's lists and batches, refilled in place.
 #[derive(Debug, Default)]
 struct StepLists {
@@ -552,6 +571,7 @@ struct StepLists {
     // The batches.
     c_far: Changes<TileId, ()>,
     c_moved: Changes<TileId, ()>,
+    c_deficit: Changes<TileId, ()>,
     c_floor: Changes<TileId, bool>,
     c_sel: Changes<TileId, TileSelection>,
     c_entries: Changes<(TileId, ResourceId, Role), ()>,
@@ -826,6 +846,12 @@ impl Downstream {
     /// Every unit is read again at the next step.
     pub fn everything_again(&mut self) {
         self.again = true;
+    }
+
+    /// The restore cost in force moved: the deficits it prices are read
+    /// again at the next step.
+    pub fn repriced(&mut self) {
+        self.repriced = true;
     }
 
     /// Whether the optional classes were shed when the wants were last
@@ -1311,7 +1337,12 @@ impl Budget {
         let pressure_moved =
             (self.down.pressure == Pressure::Normal) != (self.pressure == Pressure::Normal);
         let shed_moved = self.down.shedding != self.shedding;
-        self.wants_pass(tiles, full, pressure_moved, shed_moved, &mut l);
+        let moved = WantsMoved {
+            pressure: pressure_moved,
+            shed: shed_moved,
+            price: self.down.repriced,
+        };
+        self.wants_pass(tiles, full, moved, &mut l);
         self.refresh_pass(full, &mut l);
         #[cfg(debug_assertions)]
         self.check_wants(tiles);
@@ -1323,6 +1354,7 @@ impl Budget {
         self.down.oracle = oracle;
         self.down.ready = true;
         self.down.again = false;
+        self.down.repriced = false;
         self.down.step = l;
         Taken {
             full,
@@ -1931,17 +1963,22 @@ impl Budget {
 
     /// The wants of the tiles whose need, levels, mesh or mesh's item
     /// changed (every tile's when `all`, those that read the pressure when
-    /// `pressure` moved to or from `Normal`, those with water when the
-    /// optional classes' shedding `shed` moved); the resources whose want
+    /// it moved to or from `Normal`, those that read the deficit's dwell
+    /// when the restore cost pricing it moved, those with water when the
+    /// optional classes' shedding moved: `moved`); the resources whose want
     /// changed, into `l.wants`.
     fn wants_pass(
         &mut self,
         tiles: &SortedMap<TileId, TileNeed>,
         all: bool,
-        pressure: bool,
-        shed: bool,
+        moved: WantsMoved,
         l: &mut StepLists,
     ) {
+        let WantsMoved {
+            pressure,
+            shed,
+            price,
+        } = moved;
         l.wants.clear();
         let meshes_in = self.meshes_in(tiles);
         let mut dirty = std::mem::take(&mut l.wants_dirty);
@@ -1968,6 +2005,10 @@ impl Budget {
         } else {
             if pressure {
                 add(&mut dirty, self.down.pressure_readers.iter().copied());
+            }
+            if price {
+                self.walk(self.down.deficit_readers.len());
+                add(&mut dirty, self.down.deficit_readers.keys().copied());
             }
             if shed {
                 // A tile with water wants its seas, or no longer does.
@@ -2034,11 +2075,14 @@ impl Budget {
                 None => {
                     l.tile_wants.clear();
                     self.down.rewant_at.remove(&t);
-                    false
+                    Reads::default()
                 }
             };
+            if self.down.deficit_readers.contains_key(&t) != reads.deficit {
+                l.c_deficit.push((t, reads.deficit.then_some(())));
+            }
             let readers = &mut self.down.pressure_readers;
-            let shifted = match (readers.binary_search(&t), reads) {
+            let shifted = match (readers.binary_search(&t), reads.pressure) {
                 (Err(i), true) => {
                     readers.insert(i, t);
                     readers.len() - i
@@ -2100,6 +2144,7 @@ impl Budget {
             }
         }
         self.down.wants.apply(&mut l.c_wants, |_| {});
+        self.down.deficit_readers.apply(&mut l.c_deficit, |_| {});
         // A zoom out's burst of readers does not keep its room.
         let readers = &mut self.down.pressure_readers;
         if readers.capacity() > 4 * readers.len() + 4 {
@@ -3826,11 +3871,11 @@ impl Budget {
     fn check_wants(&self, tiles: &SortedMap<TileId, TileNeed>) {
         let meshes_in = self.meshes_in(tiles);
         let mut want = Vec::new();
-        let mut readers = Vec::new();
+        let (mut readers, mut deficit) = (Vec::new(), Vec::new());
         let (mut drapes, mut put) = (Vec::new(), Vec::new());
         for (t, tn) in tiles.iter() {
             let item = self.down.drawn(ResourceId::Mesh(*t));
-            if self.tile_wants(
+            let reads = self.tile_wants(
                 *t,
                 tn,
                 tiles,
@@ -3839,14 +3884,23 @@ impl Budget {
                 &mut drapes,
                 &mut put,
                 &mut None,
-            ) {
+            );
+            if reads.pressure {
                 readers.push(*t);
+            }
+            if reads.deficit {
+                deficit.push(*t);
             }
             want.extend(put.iter().map(|(r, _, w)| (*r, *w)));
         }
         assert_eq!(
             self.down.pressure_readers, readers,
             "the tiles kept as reading the pressure are those that do"
+        );
+        let kept_deficit: Vec<TileId> = self.down.deficit_readers.keys().copied().collect();
+        assert_eq!(
+            kept_deficit, deficit,
+            "the tiles kept as reading the deficit's dwell are those that do"
         );
         want.sort_unstable_by_key(|e| ByTile(e.0));
         let kept: Vec<(ResourceId, Want)> =
