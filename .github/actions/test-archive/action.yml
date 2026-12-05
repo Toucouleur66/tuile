@@ -2,8 +2,9 @@
 # Copyright (c) lapoule.dev
 name: Run tests from the test archive
 description: >-
-  Downloads the archive `.github/actions/test-build` made in an earlier job of
-  the same run and runs nextest on it: no compiler runs here. The checkout is
+  Gets the archive `.github/actions/test-build` made in an earlier job of the
+  same run from the runner's object store (`scripts/ci-store.py`) and runs
+  nextest on it: no compiler runs here. The checkout is
   the workspace the tests read (fixtures, .config/nextest.toml, scripts/);
   nextest maps the archive's workspace onto it. A test that reads a path
   baked at compile time (`env!("CARGO_MANIFEST_DIR")`) finds it because every
@@ -28,10 +29,17 @@ runs:
       uses: taiki-e/install-action@v2
       with:
         tool: nextest@0.9.148
-    - uses: actions/download-artifact@v4
-      with:
-        name: test-archive
-        path: ${{ runner.temp }}
+    # Without a bucket or credentials this fails with one line naming what
+    # the job must be given; there is no fallback to GitHub's artifacts.
+    - name: Get the archive from the runner's object store
+      shell: bash
+      run: |
+        for v in TUILE_CI_STORE_KEY_ID TUILE_CI_STORE_SECRET; do
+          [ -z "${!v:-}" ] || echo "::add-mask::${!v}"
+        done
+        python3 "$GITHUB_WORKSPACE/scripts/ci-store.py" get \
+          "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/test-archive.tar.zst" \
+          "$RUNNER_TEMP/test-archive.tar.zst"
     - shell: bash
       env:
         PROFILE: ${{ inputs.profile }}

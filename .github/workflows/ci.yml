@@ -32,7 +32,9 @@ concurrency:
 #
 # The tests are compiled ONCE, in `build`, into a nextest archive that `test`
 # and `gpu-tests` run without compiling (`.github/actions/test-build` and
-# `test-archive`). The other jobs are other compilations by nature (clippy and
+# `test-archive`). The archive (about 2.4 GB) goes through the runner's object
+# store (`scripts/ci-store.py`, the bucket named in `env` below), not GitHub's
+# artifacts, whose storage quota it exhausted. The other jobs are other compilations by nature (clippy and
 # rustdoc read metadata only, the MSRV toolchain, wasm32, aarch64-android) and
 # cannot use it. The graphics budget's simulation keeps its own release build
 # in `budget-sim.yml`: its tests are selected by `cfg(debug_assertions)`.
@@ -55,6 +57,12 @@ env:
   # the runner it lands on. Where a runner sets none (a hosted runner), cargo,
   # nextest and lavapipe each count the CPUs the job may use. Every Linux job
   # prints the three values and its CPU count (`.github/actions/linux-host`).
+  # The store of the test archive (`scripts/ci-store.py`): a bucket of its
+  # own, named by repository variables (the `vars` context does not reach a
+  # composite action). Its credentials, and its region when none is given,
+  # are the compile cache's, from the runner.
+  TUILE_CI_STORE_BUCKET: ${{ vars.TUILE_CI_STORE_BUCKET }}
+  TUILE_CI_STORE_REGION: ${{ vars.TUILE_CI_STORE_REGION }}
 
 jobs:
   # The checks that read the source, in one pass: commit messages,
@@ -105,6 +113,10 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
+      # The store client of the test archive: its signing against the S3 API
+      # reference's examples, and what it prints on a failure.
+      - name: ci-store's tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # After clippy: rustdoc reads the dependencies' metadata clippy has
       # just checked, so they are not checked twice.
@@ -118,8 +130,8 @@ jobs:
       - if: always()
         uses: ./.github/actions/sccache-stats
 
-  # The one build of the tests (`ci-test` profile, Cargo.toml), archived for
-  # `test` and `gpu-tests`; then the doc tests, which nextest cannot archive,
+  # The one build of the tests (`ci-test` profile, Cargo.toml), archived in
+  # the runner's object store for `test` and `gpu-tests`; then the doc tests, which nextest cannot archive,
   # on the libraries this build has just compiled.
   build:
     runs-on: tuile-linux
