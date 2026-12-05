@@ -53,19 +53,19 @@
 
 **The pull request's checks are the proof of a branch.** Push the branch, open the pull request as a draft, read its checks, and mark it ready for review when all of them are green. No other run stands in for them: not a remote builder's (`scripts/test-on-builder.sh`), not a local one. Before a push, `cargo fmt --all --check` is the one check to run by hand. A new test is seen failing there too: push it before the behaviour, read its failure at its own assertion in the `test` job, then push the behaviour.
 
-Jobs:
-1. `lint`: `cargo fmt --check` + `cargo clippy --workspace --all-targets -D warnings` (Linux, stable).
-2. `msrv`: check + clippy on Rust 1.97.1, the pinned `rust-version`.
-3. `test`: `cargo test --workspace` on `ubuntu-24.04` and `macos-latest`, `fail-fast: false`. The Linux image is pinned because it is also the Vulkan driver (lavapipe) the headless GPU tests render through; moving it is a deliberate change.
-4. `wasm-guard`: `cargo check --target wasm32-unknown-unknown` with `-D warnings` for every crate that claims wasm (budget, ground, core, web, wgpu, planetary, terrain, camera, atmosphere, film, film-gpu, ui), and clippy for the viewer's web shell.
-5. `web-package`: the wasm build and bindings of `packages/tuile-viewer` (wasm-bindgen at the locked version), its typings, and a bundler build of `examples/web-viewer-vite`.
-6. `android`: the APK through `crates/tuile-viewer/android/build.sh` (a cross-build for `aarch64-linux-android`; no clippy there, so the lints of the android-only `cfg` code are not checked).
-7. `docs`: `cargo doc --workspace --no-deps` with `-D warnings`.
+Jobs, staged so that a cheap failure costs one job: `static` runs first and alone; `build`, `wasm` and `msrv-android` start once it is green; `test` starts once `build` is.
+1. `static`: no assistant attribution in the pull request's commits, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo doc --workspace --no-deps` with `-D warnings` (Linux, stable).
+2. `build`: every test binary of the workspace, compiled **once**, in the `ci-test` profile, and packed into a nextest archive (`.github/actions/test-build`); then the doc tests, which nextest cannot archive. `ci-test` (`Cargo.toml`) is optimised like `release` but keeps debug assertions and overflow checks on, so it runs exactly the tests a debug build runs.
+3. `test`: the whole suite, run from that archive without compiling (`.github/actions/test-archive`), on Linux. The Linux image is pinned because it is also the Vulkan driver (lavapipe) the headless GPU tests render through; moving it is a deliberate change. The macOS job is paused, kept commented out in the workflow.
+4. `wasm`: `cargo check --target wasm32-unknown-unknown` with `-D warnings` for every crate that claims wasm (budget, ground, core, web, wgpu, planetary, terrain, camera, atmosphere, film, film-gpu, ui), clippy for the web shells, then the wasm build and bindings of `packages/tuile-viewer` (wasm-bindgen at the locked version), its typings, and a bundler build of `examples/web-viewer-vite`.
+5. `msrv-android`: the APK through `crates/tuile-viewer/android/build.sh` (a cross-build for `aarch64-linux-android`; no clippy there, so the lints of the android-only `cfg` code are not checked), then clippy on Rust 1.97.1, the pinned `rust-version`.
 
-Beside `ci.yml`, two workflows run **on every push to `main` and on demand, never on a pull request** — each is minutes of CPU on the self-hosted runners, and most pull requests touch neither:
+Every workflow states the size it runs at itself (`CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` and `LP_NUM_THREADS`, two each), so a job's memory and duration do not depend on what a runner happens to offer.
 
-- `gpu-tests`: the slow headless GPU tests (`--run-ignored only`, filter from `scripts/slow-tests-filter.sh gpu`, rendered through lavapipe in the CI image);
-- `budget-sim`: the graphics budget's simulation and property tests in release (10,000 property cases), golden decision digests checked on Linux as on the Mac that recorded them.
+Two suites run **on every push to `main` and on demand, never on a pull request** — each is minutes of CPU on the self-hosted runners, and most pull requests touch neither:
+
+- `gpu-tests`: the slow headless GPU tests (`--run-ignored only`, filter from `scripts/slow-tests-filter.sh gpu`, rendered through lavapipe in the CI image). On `main` it is a job of `ci.yml`, run from the archive `build` has just made; on demand it is the `gpu-tests.yml` workflow, which makes its own with the same action;
+- `budget-sim` (`budget-sim.yml`): the graphics budget's simulation and property tests in release (10,000 property cases), golden decision digests checked on Linux as on the Mac that recorded them, and the simulator's release-only tests (`aggressive`, `prediction`), which a debug build ignores.
 
 So a green pull request proves nothing about the slow renders or the budget's scenarios, digests and properties: a regression there is first seen on `main`, after the merge. A branch that touches what draws or the budget runs them on demand before it is marked ready for review, and links the runs in the pull request: `gh workflow run gpu-tests.yml --ref <branch>`, `gh workflow run budget-sim.yml --ref <branch>` (or Actions > the workflow > Run workflow, on the branch). Neither is a required check. They run on every push to `main` because a workflow nobody triggers rots unseen: `gpu-tests` was manual-only once and sat broken for days. The slow tests that do not render remain manual only (`slow-tests` workflow).
 
@@ -82,4 +82,4 @@ No Windows CI (to be added on demand), no bench in CI (criterion locally).
 
 ## Definition of "done"
 
-A feature is done when: green tests + clean clippy + green wasm-guard + up-to-date doc + criterion checked in the roadmap. Not before.
+A feature is done when: green tests + clean clippy + green `wasm` job + up-to-date doc + criterion checked in the roadmap. Not before.
