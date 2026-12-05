@@ -28,7 +28,7 @@ concurrency:
 #   build ──┬── test
 #           └── gpu-tests      (push to main only)
 #   wasm
-#   msrv-android
+#   android
 #
 # The tests are compiled ONCE, in `build`, into a nextest archive that `test`
 # and `gpu-tests` run without compiling (`.github/actions/test-build` and
@@ -59,9 +59,17 @@ env:
   LP_NUM_THREADS: 2
 
 jobs:
-  # The checks that read the source: commit messages, formatting, lints and
-  # rustdoc, in one pass. Beside the builds, not before them: nothing waits
-  # for it.
+  # The checks that read the source, in one pass: commit messages,
+  # formatting, lints and rustdoc on stable, then clippy again on the oldest
+  # compiler the workspace says it builds with (`rust-version`, pinned to a
+  # patch release): every other job runs on stable, so nothing else would
+  # notice a newer language feature creeping in. clippy type-checks every
+  # target, so no separate `cargo check`. The MSRV comes last: selecting its
+  # toolchain holds for the rest of the job. Beside the builds, not before
+  # them: nothing waits for it. The cargo-registry cache is keyed on the
+  # stable compiler it was restored with; the compilations themselves are
+  # sccache's, keyed per compiler, so the two toolchains evict nothing of
+  # each other's.
   static:
     runs-on: tuile-linux
     env:
@@ -103,6 +111,12 @@ jobs:
       # After clippy: rustdoc reads the dependencies' metadata clippy has
       # just checked, so they are not checked twice.
       - run: cargo doc --workspace --no-deps
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: msrv
+          components: clippy
+      - name: clippy on the MSRV toolchain
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - if: always()
         uses: ./.github/actions/sccache-stats
 
@@ -270,17 +284,11 @@ jobs:
       - if: always()
         uses: ./.github/actions/sccache-stats
 
-  # Two cross-checks that share nothing with the other jobs, in one job:
-  #   - the Android shell, as the device builds it (no host build compiles
-  #     that code): the APK through the same script a developer runs. The
-  #     hosted image carries the SDK and the NDK; `.github/actions/android-sdk`
-  #     installs them on the self-hosted runner;
-  #   - the oldest compiler the workspace says it builds with
-  #     (`rust-version`), pinned to a patch release: every other job runs on
-  #     stable, so nothing else would notice a newer language feature creeping
-  #     in. clippy type-checks every target, so no separate `cargo check`.
-  # Android first: selecting the MSRV toolchain holds for the rest of the job.
-  msrv-android:
+  # The Android shell, as the device builds it (no host build compiles that
+  # code): the APK through the same script a developer runs. The hosted image
+  # carries the SDK and the NDK; `.github/actions/android-sdk` installs them
+  # on the self-hosted runner.
+  android:
     runs-on: tuile-linux
     env:
       # The runner pod has no UTF-8 locale by default; the hosted image has.
@@ -311,11 +319,5 @@ jobs:
         run: cargo install cargo-ndk --locked
       - name: the APK
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" crates/tuile-viewer/android/build.sh
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: msrv
-          components: clippy
-      - name: clippy on the MSRV toolchain
-        run: cargo clippy --workspace --all-targets -- -D warnings
       - if: always()
         uses: ./.github/actions/sccache-stats

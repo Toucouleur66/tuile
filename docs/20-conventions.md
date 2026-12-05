@@ -2,7 +2,7 @@
 
 ## Rust
 
-- Edition 2021. MSRV pinned in the workspace `Cargo.toml` (`rust-version = "1.97"`, raised with the move to wgpu 30) and checked by its own CI job on a pinned patch release (`msrv`, Rust 1.97.1); every other job runs on stable.
+- Edition 2021. MSRV pinned in the workspace `Cargo.toml` (`rust-version = "1.97"`, raised with the move to wgpu 30) and checked in CI by clippy on a pinned patch release (`msrv`, Rust 1.97.1, the last steps of the `static` job); every other job runs on stable.
 - `cargo fmt` defaults; `clippy -D warnings` in CI.
 - Workspace lints: `unsafe_code = "deny"` everywhere — an exception carries its justification in a comment; `clippy::unwrap_used` and `clippy::panic` warn, so CI denies them, and tests are exempt (`clippy.toml`).
 - Errors: `thiserror` in the libs, `anyhow` allowed only in the binaries/examples.
@@ -53,12 +53,12 @@
 
 **The pull request's checks are the proof of a branch.** Push the branch, open the pull request as a draft, read its checks, and mark it ready for review when all of them are green. No other run stands in for them: not a remote builder's (`scripts/test-on-builder.sh`), not a local one. Before a push, `cargo fmt --all --check` is the one check to run by hand. A new test is seen failing there too: push it before the behaviour, read its failure at its own assertion in the `test` job, then push the behaviour.
 
-Five jobs on a pull request: `static`, `build`, `wasm` and `msrv-android` start together; `test` starts once `build` has made the archive it runs.
-1. `static`: no assistant attribution in the pull request's commits, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo doc --workspace --no-deps` with `-D warnings` (Linux, stable).
+Five jobs on a pull request: `static`, `build`, `wasm` and `android` start together; `test` starts once `build` has made the archive it runs.
+1. `static`: no assistant attribution in the pull request's commits, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo doc --workspace --no-deps` with `-D warnings` (Linux, stable); then `cargo clippy --workspace --all-targets -- -D warnings` again on Rust 1.97.1, the pinned `rust-version`, last because selecting that toolchain holds for the rest of the job.
 2. `build`: every test binary of the workspace, compiled **once**, in the `ci-test` profile, and packed into a nextest archive (`.github/actions/test-build`); then the doc tests, which nextest cannot archive. `ci-test` (`Cargo.toml`) is optimised like `release` but keeps debug assertions and overflow checks on, so it runs exactly the tests a debug build runs.
 3. `test`: the whole suite, run from that archive without compiling (`.github/actions/test-archive`), on Linux. The Linux image is pinned because it is also the Vulkan driver (lavapipe) the headless GPU tests render through; moving it is a deliberate change. The macOS job is paused, kept commented out in the workflow.
 4. `wasm`: `cargo check --target wasm32-unknown-unknown` with `-D warnings` for every crate that claims wasm (budget, ground, core, web, wgpu, planetary, terrain, camera, atmosphere, film, film-gpu, ui), clippy for the web shells, then the wasm build and bindings of `packages/tuile-viewer` (wasm-bindgen at the locked version), its typings, and a bundler build of `examples/web-viewer-vite`.
-5. `msrv-android`: the APK through `crates/tuile-viewer/android/build.sh` (a cross-build for `aarch64-linux-android`; no clippy there, so the lints of the android-only `cfg` code are not checked), then clippy on Rust 1.97.1, the pinned `rust-version`.
+5. `android`: the APK through `crates/tuile-viewer/android/build.sh` (a cross-build for `aarch64-linux-android`; no clippy there, so the lints of the android-only `cfg` code are not checked).
 
 Every workflow states the size it runs at itself (`CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` and `LP_NUM_THREADS`, two each), so a job's memory and duration do not depend on what a runner happens to offer.
 
