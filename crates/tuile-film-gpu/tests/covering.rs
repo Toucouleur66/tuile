@@ -128,7 +128,6 @@ fn render(squares: &[Square]) -> Option<Vec<u8>> {
             origin_ecef: square.origin,
             positions: &p,
             normals: &[],
-            lifts: &[],
             uvs: &uv,
             indices: &i,
             index_count: 6,

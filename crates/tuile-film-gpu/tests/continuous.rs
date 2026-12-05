@@ -83,7 +83,6 @@ fn film() -> Option<FilmGpu> {
                         origin_ecef: content.local_origin_ecef.to_array(),
                         positions: &le(&mesh.positions),
                         normals: &le(&normals),
-                        lifts: &[],
                         uvs: &le(&uvs),
                         indices: &le(&mesh.indices),
                         index_count: mesh.indices.len() as u32,
