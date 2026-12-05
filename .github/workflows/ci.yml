@@ -211,40 +211,11 @@ jobs:
   #         -p tuile-storage-foyer -p tuile-native-fetchers -p tuile-farm
   #         -p tuile-bake -p tuile-hydra
 
-  # The graphics budget's simulation and properties, in release: the
-  # scenarios are too slow unoptimised (they are ignored in debug builds),
-  # and the properties run at 10 000 cases here. The golden decision digests
-  # are checked on Linux as on the Mac that recorded them.
       - if: always()
         uses: ./.github/actions/sccache-stats
-  budget-sim:
-    runs-on: tuile-linux
-    env:
-      PROPTEST_CASES: 10000
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/linux-host
-      - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # sccache carries the compilation: no multi-GB target/ tarball, no
-          # executables from $CARGO_HOME/bin, and a red job still saves what it has.
-          cache-targets: false
-          cache-bin: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The budget is its own crate, `tuile-budget`; the imagery tests drive it
-      # through the core's traversal and stay in `tuile-core`.
-      - if: env.TUILE_CI_IMAGE != '1'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: nextest@0.9.148
-      # nextest, so the properties and the simulation run side by side rather
-      # than one binary after the other.
-      - run: cargo nextest run --profile ci --cargo-profile release -p tuile-budget --test budget_sim --test budget_properties --test budget_core --test budget_signals
-      - run: cargo nextest run --profile ci --cargo-profile release -p tuile-core --test budget_imagery
-      - if: always()
-        uses: ./.github/actions/sccache-stats
+
+  # The graphics budget's simulation and properties run in their own
+  # workflow, on main and on demand: `.github/workflows/budget-sim.yml`.
 
   wasm-guard:
     runs-on: tuile-linux
