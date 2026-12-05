@@ -28,7 +28,7 @@ concurrency:
 #   build ──┬── test
 #           └── gpu-tests      (push to main only)
 #   wasm
-#   android
+#   android                    (push to main only)
 #
 # The tests are compiled ONCE, in `build`, into a nextest archive that `test`
 # and `gpu-tests` run without compiling (`.github/actions/test-build` and
@@ -298,7 +298,9 @@ jobs:
   # code): the APK through the same script a developer runs. The hosted image
   # carries the SDK and the NDK; `.github/actions/android-sdk` installs them
   # on the self-hosted runner.
+  # On every push to main only: a pull request does not run it.
   android:
+    if: github.event_name == 'push'
     runs-on: tuile-linux
     env:
       # The runner pod has no UTF-8 locale by default; the hosted image has.
