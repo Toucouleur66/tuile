@@ -53,7 +53,7 @@
 
 **The pull request's checks are the proof of a branch.** Push the branch, open the pull request as a draft, read its checks, and mark it ready for review when all of them are green. No other run stands in for them: not a remote builder's (`scripts/test-on-builder.sh`), not a local one. Before a push, `cargo fmt --all --check` is the one check to run by hand. A new test is seen failing there too: push it before the behaviour, read its failure at its own assertion in the `test` job, then push the behaviour.
 
-Jobs, staged so that a cheap failure costs one job: `static` runs first and alone; `build`, `wasm` and `msrv-android` start once it is green; `test` starts once `build` is.
+Five jobs on a pull request: `static`, `build`, `wasm` and `msrv-android` start together; `test` starts once `build` has made the archive it runs.
 1. `static`: no assistant attribution in the pull request's commits, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo doc --workspace --no-deps` with `-D warnings` (Linux, stable).
 2. `build`: every test binary of the workspace, compiled **once**, in the `ci-test` profile, and packed into a nextest archive (`.github/actions/test-build`); then the doc tests, which nextest cannot archive. `ci-test` (`Cargo.toml`) is optimised like `release` but keeps debug assertions and overflow checks on, so it runs exactly the tests a debug build runs.
 3. `test`: the whole suite, run from that archive without compiling (`.github/actions/test-archive`), on Linux. The Linux image is pinned because it is also the Vulkan driver (lavapipe) the headless GPU tests render through; moving it is a deliberate change. The macOS job is paused, kept commented out in the workflow.

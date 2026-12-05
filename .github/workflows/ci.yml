@@ -21,13 +21,14 @@ concurrency:
 # the project's own Kubernetes cluster: one ephemeral pod per job, one job at
 # a time, 2 CPU / 8 GB, cargo and rustup caches kept between jobs. The build
 # machines behind it are paid for by the hour they are awake and are few, so
-# the graph below is made of few jobs, staged so that a cheap failure stops
-# the expensive ones before they start:
+# the graph below is made of few jobs. The four on the left start together;
+# only the runs from the test archive wait for the build that makes it:
 #
-#   static ──┬── build ──┬── test
-#            │           └── gpu-tests      (push to main only)
-#            ├── wasm
-#            └── msrv-android
+#   static
+#   build ──┬── test
+#           └── gpu-tests      (push to main only)
+#   wasm
+#   msrv-android
 #
 # The tests are compiled ONCE, in `build`, into a nextest archive that `test`
 # and `gpu-tests` run without compiling (`.github/actions/test-build` and
@@ -58,8 +59,9 @@ env:
   LP_NUM_THREADS: 2
 
 jobs:
-  # First and alone: the cheap checks. A formatting, lint, rustdoc or commit
-  # message failure costs this one job, never the build and the others.
+  # The checks that read the source: commit messages, formatting, lints and
+  # rustdoc, in one pass. Beside the builds, not before them: nothing waits
+  # for it.
   static:
     runs-on: tuile-linux
     env:
@@ -108,7 +110,6 @@ jobs:
   # `test` and `gpu-tests`; then the doc tests, which nextest cannot archive,
   # on the libraries this build has just compiled.
   build:
-    needs: static
     runs-on: tuile-linux
     steps:
       - uses: actions/checkout@v4
@@ -208,7 +209,6 @@ jobs:
   # Every crate that claims wasm, as the browser builds it, then the package a
   # page imports. One job: the same target and the same toolchain.
   wasm:
-    needs: static
     runs-on: tuile-linux
     steps:
       - uses: actions/checkout@v4
@@ -281,7 +281,6 @@ jobs:
   #     in. clippy type-checks every target, so no separate `cargo check`.
   # Android first: selecting the MSRV toolchain holds for the rest of the job.
   msrv-android:
-    needs: static
     runs-on: tuile-linux
     env:
       # The runner pod has no UTF-8 locale by default; the hosted image has.
