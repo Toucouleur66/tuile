@@ -10,6 +10,12 @@ description: >-
 runs:
   using: composite
   steps:
+    # The size the job runs at: the runner's own values of the three
+    # variables (ci.yml sets none), and the CPUs and memory the job may use.
+    - shell: bash
+      run: |
+        echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-unset} NEXTEST_TEST_THREADS=${NEXTEST_TEST_THREADS:-unset} LP_NUM_THREADS=${LP_NUM_THREADS:-unset}"
+        echo "nproc=$(nproc) cpu.max=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo none) memory.max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo none)"
     # The runner pod is the stock actions-runner image (Ubuntu 24.04, noble):
     # git, curl and sudo, nothing to compile with. The same noble archive as
     # the hosted ubuntu-24.04 image, so lavapipe is the same Mesa.

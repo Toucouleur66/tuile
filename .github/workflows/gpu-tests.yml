@@ -29,10 +29,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # The runner's size, as ci.yml states it: 2 CPU / 8 GB.
-  CARGO_BUILD_JOBS: 2
-  NEXTEST_TEST_THREADS: 2
-  LP_NUM_THREADS: 2
+  # The job's size is the runner's: see ci.yml.
 
 jobs:
   build:
