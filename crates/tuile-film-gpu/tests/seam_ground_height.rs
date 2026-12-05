@@ -413,6 +413,7 @@ const LIMB_RATCHETS: [(f64, f32); 2] = [(20.0, 4.3), (45.0, 2.5)];
 /// adds nothing to what the frame without it already shows. Two cases are
 /// held by [`LIMB_RATCHETS`] instead.
 #[test]
+#[ignore = "slow: gpu: fine tiles beside a coarser one read as beside their level, through the film, ~4 min under a software adapter"]
 fn fine_tiles_beside_a_coarser_one_read_as_beside_their_level() {
     let Some(gpu) = device() else { return };
     let fine = fine();

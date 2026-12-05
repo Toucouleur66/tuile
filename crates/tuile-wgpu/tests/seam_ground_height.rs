@@ -673,6 +673,7 @@ fn cameras() -> Vec<(&'static str, Camera, f64, f64)> {
 ///
 /// Before the lift the seams read up to 30/255 off.
 #[test]
+#[ignore = "slow: gpu: fine tiles beside a coarser one read as beside their level, ~90 s under a software adapter"]
 fn fine_tiles_beside_a_coarser_one_read_as_beside_their_level() {
     let Some(gpu) = gpu() else { return };
     let (mut worst, mut failed) = (Vec::new(), Vec::new());
@@ -729,6 +730,7 @@ fn fine_tiles_beside_a_coarser_one_read_as_beside_their_level() {
 /// under the closed-form air, the border tiles no further from the control
 /// than the geometry view is, and 1/255 at least, plus a tenth.
 #[test]
+#[ignore = "slow: gpu: the geometry view and the closed-form air read as the control, ~40 s under a software adapter"]
 fn the_geometry_view_and_the_closed_form_air_read_as_the_control() {
     let Some(gpu) = gpu() else { return };
     *FLAT_COLOUR.lock().expect("the colour") = [40, 70, 120];

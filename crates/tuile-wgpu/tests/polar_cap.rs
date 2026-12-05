@@ -329,6 +329,7 @@ fn close(a: [i32; 4], b: [i32; 4]) -> bool {
 }
 
 #[test]
+#[ignore = "slow: gpu: past the limit the polar cap is the row at the limit prolonged, at every level, ~14 s under a software adapter"]
 fn past_the_limit_the_cap_is_the_row_at_the_limit_prolonged_alike_at_every_level() {
     let Some(gpu) = gpu() else { return };
     let limit = MERCATOR_MAX_LAT.to_degrees();

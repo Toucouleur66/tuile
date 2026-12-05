@@ -286,6 +286,7 @@ fn the_host_reads_the_ground_it_sees() {
 /// the ground is still ground; the sun the host reads back is the one it
 /// set; turned off at a later frame, the sky goes.
 #[test]
+#[ignore = "slow: gpu: the host's atmosphere draws a sky and says where the sun is, ~35 s under a software adapter"]
 fn the_hosts_atmosphere_draws_a_sky_and_says_where_the_sun_is() {
     if !support::has_gpu() {
         eprintln!("no GPU: skipped");
@@ -355,6 +356,7 @@ fn the_hosts_atmosphere_draws_a_sky_and_says_where_the_sun_is() {
 /// A host may remove the atmosphere, and the flat light, at any frame: the
 /// globe keeps drawing, all ground, as it did with no atmosphere at all.
 #[test]
+#[ignore = "slow: gpu: removing the atmosphere and the light keeps the globe drawing, ~16 s under a software adapter"]
 fn removing_the_atmosphere_and_the_light_keeps_the_globe_drawing() {
     if !support::has_gpu() {
         eprintln!("no GPU: skipped");

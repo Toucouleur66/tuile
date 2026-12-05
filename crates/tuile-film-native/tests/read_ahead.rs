@@ -41,6 +41,7 @@ fn order() -> Order {
 /// A film of references draws what its store holds, the same pictures
 /// every time it is rendered.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "slow: gpu: a moving film of references is the same film every time, ~11 s under a software adapter"]
 async fn a_moving_film_of_references_is_the_same_film_every_time() {
     if !has_adapter() {
         eprintln!("no GPU adapter: skipped");
@@ -171,6 +172,7 @@ fn adapter_name() -> String {
 /// camera comes closer made the old way among them — and on the suite's
 /// adapter they are those the render made before it read ahead.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "slow: gpu: reading ahead changes no picture, ~20 s under a software adapter"]
 async fn reading_ahead_changes_no_picture() {
     if !has_adapter() {
         eprintln!("no GPU adapter: skipped");

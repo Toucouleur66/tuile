@@ -31,7 +31,10 @@ case "$kind" in
             printf '%s\n' "$tags" | grep '^orphan' >&2
             exit 1
         fi
-        printf '%s\n' "$tags" | cut -f2 | sort | uniq -d | sed 's/^/the name is tagged twice (the filter would match both): /' | { grep . >&2 && exit 1 || true; }
+        # One name tagged in two crates under the same kind is fine: the filter
+        # is meant to match both. Under both kinds, each filter would run the
+        # other kind's test.
+        printf '%s\n' "$tags" | grep -v '^orphan' | sort -u | cut -f2 | sort | uniq -d | sed 's/^/the name is tagged slow under both kinds (each filter would match both tests): /' | { grep . >&2 && exit 1 || true; }
         ;;
     cpu|gpu)
         names="$(printf '%s\n' "$tags" | awk -F'\t' -v k="$kind" '$1 == k { print $2 }' | sort -u)"
