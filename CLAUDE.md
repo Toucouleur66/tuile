@@ -119,6 +119,21 @@ the GitHub CLI) — never a branch silently based on another branch.
 - Stacks live in one repository: a contributor's PR from a fork cannot join a
   stack. It is rebased onto `main` and merged on its own.
 
+## Every pull request is labelled
+
+**A pull request gets its labels when it is opened** (`gh pr create --label …`):
+one for its kind and one for its workstream. Thirty open pull requests are read
+by filter, not one by one.
+
+- Reuse a label that exists (`gh label list`). When none fits, create one
+  (`gh label create`) rather than leave the pull request bare or bend a label
+  that means something else.
+- In use today: kind `fix`, `feat`, `test`, `docs`, `chore`, `ci`, `lab`;
+  workstream `bench`, `budget`, `ground`, `storage`, `film`; and `on-hold` for
+  what must not be merged for now, removed only on the owner's word.
+- A label is for navigation and proves nothing: a pull request that can go to
+  `main` is still one whose checks are green on its rebased head.
+
 ## A branch is proven by its pull request's checks
 
 **Push, open the pull request as a draft, and read its checks.** GitHub Actions
