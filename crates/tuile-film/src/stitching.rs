@@ -578,15 +578,15 @@ mod tests {
         // one height: no edge moves, and nothing is told.
         assert!(stitching.frame(&[south, north]).is_empty());
 
-        // With the coarse tile drawn, each fine one comes down to it — and
-        // the coarse one gains the vertex where the two fine ones meet.
+        // With the coarse tile drawn, it comes up to the fine ones, which
+        // stay where they are: only it is told — and it gains the vertex
+        // where the two fine ones meet.
         let told = stitching.frame(&[coarse, south, north]);
-        assert_eq!(told.len(), 3);
+        assert_eq!(told.len(), 1);
         let of = |key: TileKey| told.iter().find(|t| t.key == key).expect("told");
         // 5 m, and the few centimetres the coarse tile's straight edge is
         // under the curve of the Earth.
-        assert!((of(south).reach - 5.0).abs() < 0.1, "{}", of(south).reach);
-        assert!(of(south).mesh.is_none(), "it has the vertices it needs");
+        assert!((of(coarse).reach - 5.0).abs() < 0.1, "{}", of(coarse).reach);
         let gained = of(coarse).mesh.as_ref().expect("a vertex more");
         assert_eq!(gained.positions.len(), 5 * 12);
         assert_eq!(gained.index_count, 9);
@@ -595,11 +595,8 @@ mod tests {
         assert!(stitching.is_planned(&[coarse, south, north]));
         assert!(stitching.frame(&[coarse, south, north]).is_empty());
 
-        // The coarse tile no longer drawn: the fine ones go back.
-        let told = stitching.frame(&[south, north]);
-        assert_eq!(told.len(), 2);
-        assert!(told
-            .iter()
-            .all(|t| t.reach == 0.0 && t.strips[0] == [0.0; 4]));
+        // The coarse tile no longer drawn: the fine ones were never moved,
+        // and nothing is told.
+        assert!(stitching.frame(&[south, north]).is_empty());
     }
 }
