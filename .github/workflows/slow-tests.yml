@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright (c) lapoule.dev
 #
-# The tests tagged `#[ignore = "slow: ..."]`: the normal runs skip them, this
-# one runs them on demand (Actions > slow-tests > Run workflow). No schedule.
-# The ones that need no GPU; the rendering ones are `gpu-tests.yml`. Their
-# filterset is derived from the source (scripts/slow-tests-filter.sh).
+# The tests tagged `#[ignore = "slow: ..."]` that need no GPU, on demand
+# (Actions > slow-tests > Run workflow, or
+# `gh workflow run slow-tests.yml --ref <branch>`). No schedule.
+# The rendering ones are `gpu-tests.yml`. Their filterset is derived from the
+# source (scripts/slow-tests-filter.sh). The same test build as ci.yml
+# (`.github/actions/test-build`), then the run from its archive.
 name: slow-tests
 
 on:
@@ -13,21 +15,32 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  # The runner's size, as ci.yml states it: 2 CPU / 8 GB.
+  CARGO_BUILD_JOBS: 2
+  NEXTEST_TEST_THREADS: 2
+  LP_NUM_THREADS: 2
+
 jobs:
-  slow-tests:
+  build:
     runs-on: tuile-linux
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/linux-host
-      - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/test-build
+      - if: always()
+        uses: ./.github/actions/sccache-stats
+
+  slow-tests:
+    needs: build
+    runs-on: tuile-linux
+    steps:
+      - uses: actions/checkout@v4
+      - id: filter
+        run: echo "expr=$(scripts/slow-tests-filter.sh cpu)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/test-archive
         with:
-          shared-key: test
-          save-if: false
-      - if: env.TUILE_CI_IMAGE != '1'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: nextest@0.9.148
-      - run: cargo nextest run --profile slow --run-ignored only --workspace -E "$(scripts/slow-tests-filter.sh cpu)"
+          profile: slow
+          run-ignored: only
+          filter: ${{ steps.filter.outputs.expr }}

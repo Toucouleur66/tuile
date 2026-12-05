@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+name: Test build
+description: >-
+  The one build of the workspace's tests: every test binary, in the `ci-test`
+  profile (Cargo.toml: optimised, debug assertions and overflow checks on),
+  packed by nextest into one archive and uploaded as the artifact
+  `test-archive`. The jobs that run tests (`.github/actions/test-archive`)
+  download it instead of compiling. Leaves the compiled dependencies in
+  target/, so a step after it (the doc tests) reuses them.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/linux-host
+    - uses: ./.github/actions/rust-toolchain
+    - uses: Swatinem/rust-cache@v2
+      with:
+        # sccache carries the compilation: no multi-GB target/ tarball, no
+        # executables from $CARGO_HOME/bin, and a red job still saves what it has.
+        cache-targets: false
+        cache-bin: false
+        cache-on-failure: true
+        # The key the `test` job had: main's cache keeps serving.
+        shared-key: test
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - if: env.TUILE_CI_IMAGE != '1'
+      uses: taiki-e/install-action@v2
+      with:
+        tool: nextest@0.9.148
+    # The archive is zstd already: written once here, uploaded as it is (no
+    # second compression), and nothing else is copied out of target/.
+    - name: Build the tests and archive them
+      shell: bash
+      run: >-
+        cargo nextest archive --workspace --cargo-profile ci-test
+        --archive-file "$RUNNER_TEMP/test-archive.tar.zst"
+        && ls -l "$RUNNER_TEMP/test-archive.tar.zst"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: test-archive
+        path: ${{ runner.temp }}/test-archive.tar.zst
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        # A re-run of the job replaces the archive of the failed attempt.
+        overwrite: true

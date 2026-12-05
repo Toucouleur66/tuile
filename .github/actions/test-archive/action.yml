@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+name: Run tests from the test archive
+description: >-
+  Downloads the archive `.github/actions/test-build` made in an earlier job of
+  the same run and runs nextest on it: no compiler runs here. The checkout is
+  the workspace the tests read (fixtures, .config/nextest.toml, scripts/);
+  nextest maps the archive's workspace onto it. A test that reads a path
+  baked at compile time (`env!("CARGO_MANIFEST_DIR")`) finds it because every
+  tuile-linux job checks out at the same path as the build job did.
+inputs:
+  profile:
+    description: The nextest profile (`ci`, `slow`)
+    default: ci
+  run-ignored:
+    description: nextest's --run-ignored (`default`, `only`, `all`)
+    default: default
+  filter:
+    description: The nextest filterset (-E)
+    default: all()
+runs:
+  using: composite
+  steps:
+    # lavapipe for the render tests (the CI image has it).
+    - uses: ./.github/actions/linux-host
+    - uses: ./.github/actions/rust-toolchain
+    - if: env.TUILE_CI_IMAGE != '1'
+      uses: taiki-e/install-action@v2
+      with:
+        tool: nextest@0.9.148
+    - uses: actions/download-artifact@v4
+      with:
+        name: test-archive
+        path: ${{ runner.temp }}
+    - shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        RUN_IGNORED: ${{ inputs.run-ignored }}
+        FILTER: ${{ inputs.filter }}
+      run: >-
+        cargo nextest run
+        --archive-file "$RUNNER_TEMP/test-archive.tar.zst"
+        --workspace-remap "$GITHUB_WORKSPACE"
+        --profile "$PROFILE" --run-ignored "$RUN_IGNORED" -E "$FILTER"

@@ -17,11 +17,25 @@ concurrency:
   group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.head_ref) || 'ci-main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Where the Linux jobs run. `tuile-linux` is a self-hosted runner scale set
-# (ARC, on the project's own Kubernetes cluster): one ephemeral pod per job,
-# one job at a time, 4 CPU / 16 GiB (beside the cluster's control plane: a
-# build that needs more is OOMKilled in its own pod, never the node's
-# problem), cargo and rustup caches kept between jobs.
+# Where the Linux jobs run. `tuile-linux` is a self-hosted runner scale set on
+# the project's own Kubernetes cluster: one ephemeral pod per job, one job at
+# a time, 2 CPU / 8 GB, cargo and rustup caches kept between jobs. The build
+# machines behind it are paid for by the hour they are awake and are few, so
+# the graph below is made of few jobs, staged so that a cheap failure stops
+# the expensive ones before they start:
+#
+#   static ──┬── build ──┬── test
+#            │           └── gpu-tests      (push to main only)
+#            ├── wasm
+#            └── msrv-android
+#
+# The tests are compiled ONCE, in `build`, into a nextest archive that `test`
+# and `gpu-tests` run without compiling (`.github/actions/test-build` and
+# `test-archive`). The other jobs are other compilations by nature (clippy and
+# rustdoc read metadata only, the MSRV toolchain, wasm32, aarch64-android) and
+# cannot use it. The graphics budget's simulation keeps its own release build
+# in `budget-sim.yml`: its tests are selected by `cfg(debug_assertions)`.
+#
 # A pull request from a FORK runs there too (the GitHub-hosted runners are
 # locked by the account's billing). The repository is public, so that is a
 # stranger's code on our cluster: the repository setting "approval for all
@@ -35,18 +49,31 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # The runner is 2 CPU / 8 GB, and the workflow says so itself rather than
+  # trusting the pod's environment: two compilations or links at once, two
+  # tests at once, two lavapipe rasterizer threads. Every job was measured
+  # to hold in 8 GB at these values (the pull request that set them).
+  CARGO_BUILD_JOBS: 2
+  NEXTEST_TEST_THREADS: 2
+  LP_NUM_THREADS: 2
 
 jobs:
-  # No assistant attribution in the history: every commit of a pull request
-  # goes through the same check as the local hook (`.githooks/commit-msg`).
-  commit-messages:
-    if: github.event_name == 'pull_request'
+  # First and alone: the cheap checks. A formatting, lint, rustdoc or commit
+  # message failure costs this one job, never the build and the others.
+  static:
     runs-on: tuile-linux
+    env:
+      RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          # The whole history only where the commit messages are read.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      # No assistant attribution in the history: every commit of a pull
+      # request goes through the same check as the local hook
+      # (`.githooks/commit-msg`).
       - name: Refuse commits that carry an assistant attribution
+        if: github.event_name == 'pull_request'
         run: |
           status=0
           for c in $(git rev-list ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}); do
@@ -57,11 +84,6 @@ jobs:
             fi
           done
           exit $status
-
-  lint:
-    runs-on: tuile-linux
-    steps:
-      - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-host
       - uses: ./.github/actions/rust-toolchain
         with:
@@ -76,91 +98,63 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-
-  # The oldest compiler the workspace says it builds with (`rust-version`),
-  # pinned to a patch release: every other job runs on stable, so nothing
-  # else would notice a newer language feature creeping in.
+      # After clippy: rustdoc reads the dependencies' metadata clippy has
+      # just checked, so they are not checked twice.
+      - run: cargo doc --workspace --no-deps
       - if: always()
         uses: ./.github/actions/sccache-stats
-  msrv:
+
+  # The one build of the tests (`ci-test` profile, Cargo.toml), archived for
+  # `test` and `gpu-tests`; then the doc tests, which nextest cannot archive,
+  # on the libraries this build has just compiled.
+  build:
+    needs: static
     runs-on: tuile-linux
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/linux-host
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: msrv
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # sccache carries the compilation: no multi-GB target/ tarball, no
-          # executables from $CARGO_HOME/bin, and a red job still saves what it has.
-          cache-targets: false
-          cache-bin: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo check --workspace --all-targets
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - uses: ./.github/actions/test-build
+      - run: cargo test --workspace --doc --profile ci-test
       - if: always()
         uses: ./.github/actions/sccache-stats
 
-  # The whole suite, on Linux. Each test runs in its own process under
-  # nextest, and the slowest start first (`.config/nextest.toml`). The tests
-  # that take minutes of lavapipe each are tagged `slow:` and run on demand
-  # (`slow-tests` and `gpu-tests` workflows, docs/20-conventions.md), so one
-  # runner is enough. The matrix keeps its single `workspace` entry so the
-  # job's name, `test (ubuntu-24.04, workspace)`, does not change.
+  # The whole suite, on Linux, from the archive. Each test runs in its own
+  # process under nextest, and the slowest start first (`.config/nextest.toml`).
+  # The tests that take minutes of lavapipe each are tagged `slow:` and run on
+  # main and on demand (`gpu-tests` below, the `gpu-tests` and `slow-tests`
+  # workflows, docs/20-conventions.md).
+  # The runner image is pinned (ubuntu-24.04's Mesa), because it is also the
+  # Vulkan driver the GPU tests render through: on 2026-10-25 ubuntu-26.04's
+  # lavapipe died with SIGSEGV in `tuile-film-gpu`'s headless and atmosphere
+  # tests. Moving the image is a deliberate change, made with the driver it
+  # brings.
   test:
-    name: test (ubuntu-24.04, ${{ matrix.shard.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        shard:
-          - name: workspace
-            scope: --workspace
-            filter: all()
-            doc: true
-    # Pinned, not `ubuntu-latest`: the GPU tests render through lavapipe,
-    # so the Linux image is also the Vulkan driver. On 2026-10-25
-    # `ubuntu-latest` moved from ubuntu-24.04 (Mesa 25.2.8) to
-    # ubuntu-26.04 (Mesa 26.0.8), whose lavapipe dies with SIGSEGV in
-    # `tuile-film-gpu`'s headless and atmosphere tests. Moving the image
-    # is a deliberate change, made here with the driver it brings.
+    needs: build
     runs-on: tuile-linux
     env:
       # A GPU test that finds no adapter fails instead of passing empty.
       TUILE_REQUIRE_GPU: 1
-      # File and line in every backtrace, without the variables' types no
-      # debugger reads here: smaller objects, faster links, a smaller cache.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/linux-host
-      - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/test-archive
+
+  # The slow tests that render (`slow: gpu:`), on every push to main, from the
+  # same archive. Never on a pull request: a branch that touches what draws
+  # runs them on demand (`gh workflow run gpu-tests.yml --ref <branch>`).
+  gpu-tests:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: tuile-linux
+    env:
+      TUILE_REQUIRE_GPU: 1
+    steps:
+      - uses: actions/checkout@v4
+      - id: filter
+        run: echo "expr=$(scripts/slow-tests-filter.sh gpu)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/test-archive
         with:
-          # sccache carries the compilation: no multi-GB target/ tarball, no
-          # executables from $CARGO_HOME/bin, and a red job still saves what it has.
-          cache-targets: false
-          cache-bin: false
-          cache-on-failure: true
-          # The key the single `test` job had: main's cache keeps serving.
-          shared-key: test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: env.TUILE_CI_IMAGE != '1'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: nextest@0.9.148
-      # Software Vulkan rasterizer so the headless wgpu render tests run on
-      # Linux CI. The tray icon needs no system library: it speaks D-Bus.
-      - if: env.TUILE_CI_IMAGE != '1'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
-      - run: cargo nextest run --profile ci ${{ matrix.shard.scope }} -E '${{ matrix.shard.filter }}'
-      # nextest does not run doc-tests.
-      - if: matrix.shard.doc
-        run: cargo test --workspace --doc
+          profile: slow
+          run-ignored: only
+          filter: ${{ steps.filter.outputs.expr }}
 
   # On macOS, the tests whose outcome can depend on the platform, and only
   # those; everything else runs on Linux only. Kept here:
@@ -211,13 +205,10 @@ jobs:
   #         -p tuile-storage-foyer -p tuile-native-fetchers -p tuile-farm
   #         -p tuile-bake -p tuile-hydra
 
-      - if: always()
-        uses: ./.github/actions/sccache-stats
-
-  # The graphics budget's simulation and properties run in their own
-  # workflow, on main and on demand: `.github/workflows/budget-sim.yml`.
-
-  wasm-guard:
+  # Every crate that claims wasm, as the browser builds it, then the package a
+  # page imports. One job: the same target and the same toolchain.
+  wasm:
+    needs: static
     runs-on: tuile-linux
     steps:
       - uses: actions/checkout@v4
@@ -239,8 +230,6 @@ jobs:
       # stopped building in August and nothing said so until October.
       # `-D warnings` because a warning only seen on wasm is seen by nobody.
       - name: cargo check (wasm32, -D warnings)
-        env:
-          RUSTFLAGS: -D warnings
         run: >-
           cargo check --target wasm32-unknown-unknown
           -p tuile-budget
@@ -264,27 +253,8 @@ jobs:
       # WebGPU or for WebGL2, never both.
       - run: cargo clippy --target wasm32-unknown-unknown -p tuile-bevy-viewer --features webgpu -- -D warnings
       - run: cargo clippy --target wasm32-unknown-unknown -p tuile-bevy-viewer --features webgl2 -- -D warnings
-
-  # The package a page imports: the wasm build and its bindings, the
-  # typings checked by tsc, and a bundler that ships the worker and the wasm.
-      - if: always()
-        uses: ./.github/actions/sccache-stats
-  web-package:
-    runs-on: tuile-linux
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/linux-host
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # sccache carries the compilation: no multi-GB target/ tarball, no
-          # executables from $CARGO_HOME/bin, and a red job still saves what it has.
-          cache-targets: false
-          cache-bin: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The package a page imports: the wasm build and its bindings, the
+      # typings checked by tsc, and a bundler that ships the worker and the wasm.
       - name: wasm-bindgen at the locked version
         run: |
           version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
@@ -297,15 +267,21 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npm run build
-
       - if: always()
         uses: ./.github/actions/sccache-stats
 
-  # The Android shell, as the device builds it: no host build ever compiles
-  # that code. Clippy on the target, then the APK through the same script a
-  # developer runs. The hosted image carries the SDK and the NDK;
-  # `.github/actions/android-sdk` installs them on the self-hosted runner.
-  android:
+  # Two cross-checks that share nothing with the other jobs, in one job:
+  #   - the Android shell, as the device builds it (no host build compiles
+  #     that code): the APK through the same script a developer runs. The
+  #     hosted image carries the SDK and the NDK; `.github/actions/android-sdk`
+  #     installs them on the self-hosted runner;
+  #   - the oldest compiler the workspace says it builds with
+  #     (`rust-version`), pinned to a patch release: every other job runs on
+  #     stable, so nothing else would notice a newer language feature creeping
+  #     in. clippy type-checks every target, so no separate `cargo check`.
+  # Android first: selecting the MSRV toolchain holds for the rest of the job.
+  msrv-android:
+    needs: static
     runs-on: tuile-linux
     env:
       # The runner pod has no UTF-8 locale by default; the hosted image has.
@@ -336,23 +312,11 @@ jobs:
         run: cargo install cargo-ndk --locked
       - name: the APK
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" crates/tuile-viewer/android/build.sh
-
-  docs:
-    runs-on: tuile-linux
-    env:
-      RUSTDOCFLAGS: -D warnings
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/linux-host
       - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@v2
         with:
-          # sccache carries the compilation: no multi-GB target/ tarball, no
-          # executables from $CARGO_HOME/bin, and a red job still saves what it has.
-          cache-targets: false
-          cache-bin: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo doc --workspace --no-deps
+          toolchain: msrv
+          components: clippy
+      - name: clippy on the MSRV toolchain
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - if: always()
         uses: ./.github/actions/sccache-stats

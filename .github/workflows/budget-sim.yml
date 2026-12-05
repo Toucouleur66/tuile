@@ -13,6 +13,11 @@
 #   gh workflow run budget-sim.yml --ref <branch>
 #
 # (or Actions > budget-sim > Run workflow, on that branch). Not a required check.
+#
+# The one exception to the single test build of ci.yml: the tests run here are
+# selected by `cfg(debug_assertions)` (release-only scenarios, ignored when the
+# assertions are on), so they need a build with the assertions off, which the
+# shared `ci-test` build, made to run the same tests as a debug build, is not.
 name: budget-sim
 
 on:
@@ -32,6 +37,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # The runner's size, as ci.yml states it: 2 CPU / 8 GB.
+  CARGO_BUILD_JOBS: 2
+  NEXTEST_TEST_THREADS: 2
+  LP_NUM_THREADS: 2
 
 jobs:
   budget-sim:
