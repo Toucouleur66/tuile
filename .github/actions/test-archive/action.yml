@@ -8,7 +8,11 @@ description: >-
   the workspace the tests read (fixtures, .config/nextest.toml, scripts/);
   nextest maps the archive's workspace onto it. A test that reads a path
   baked at compile time (`env!("CARGO_MANIFEST_DIR")`) finds it because every
-  tuile-linux job checks out at the same path as the build job did.
+  tuile-linux job checks out at the same path as the build job did. The
+  binaries are another matter: the archive is unpacked somewhere else, so a
+  test that runs a binary of its package reads the place nextest gives at
+  run time (`NEXTEST_BIN_EXE_<name>`) before the one cargo fixed at compile
+  time (`env!("CARGO_BIN_EXE_<name>")`), which is the build job's.
 inputs:
   profile:
     description: The nextest profile (`ci`, `slow`)
