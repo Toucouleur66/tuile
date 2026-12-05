@@ -766,6 +766,35 @@ class FailFastAndSayWhere(unittest.TestCase):
         self.assertNotIn("127.0.0.1", text)
         self.assertNotIn("leaky", text)
 
+    def test_a_handshake_that_fails_closes_its_socket(self):
+        # A TLS socket owns the descriptor of the socket it wraps: closing
+        # the plain one after a failed handshake would close nothing.
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        made = []
+        real_context = ci_store.ssl.create_default_context
+
+        def context_that_keeps_its_sockets():
+            context = real_context()
+            wrap = context.wrap_socket
+
+            def wrap_and_keep(*args, **kwargs):
+                made.append(wrap(*args, **kwargs))
+                return made[-1]
+
+            context.wrap_socket = wrap_and_keep
+            return context
+
+        with mock.patch.object(ci_store.ssl, "create_default_context",
+                               context_that_keeps_its_sockets):
+            code, _, _ = self.run_main(["check", "o/r/1/check"],
+                                       self.env(listener.getsockname()[1]))
+        self.assertEqual(code, 1)
+        self.assertEqual(len(made), 3)
+        self.assertEqual([tls.fileno() for tls in made], [-1, -1, -1])
+
     def test_every_address_is_tried(self):
         closed = []
         for _ in range(2):

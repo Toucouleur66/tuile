@@ -382,18 +382,20 @@ def _connect(store):
             sock.settimeout(store.connect_timeout)
             sock.connect(address)
             phase = "TLS handshake"
-            tls = context.wrap_socket(sock, server_hostname=store.hostname,
-                                      do_handshake_on_connect=False)
-            tls.settimeout(store.connect_timeout)
-            tls.do_handshake()
+            # The TLS socket takes the descriptor over: from here it is the
+            # one to close, the plain socket holds nothing any more.
+            sock = context.wrap_socket(sock, server_hostname=store.hostname,
+                                       do_handshake_on_connect=False)
+            sock.settimeout(store.connect_timeout)
+            sock.do_handshake()
         except _CONNECTION_ERRORS as error:
             sock.close()
             failure = (phase, error)
             continue
-        tls.settimeout(store.io_timeout)
+        sock.settimeout(store.io_timeout)
         conn = http.client.HTTPSConnection(store.host, timeout=store.io_timeout,
                                            context=context, blocksize=CHUNK)
-        conn.sock = tls
+        conn.sock = sock
         return conn
     raise PhaseError(failure[0], failure[1], tried=len(infos))
 
