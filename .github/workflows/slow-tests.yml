@@ -22,6 +22,7 @@ env:
   # The test archive's store: see ci.yml.
   TUILE_CI_STORE_BUCKET: ${{ vars.TUILE_CI_STORE_BUCKET }}
   TUILE_CI_STORE_REGION: ${{ vars.TUILE_CI_STORE_REGION }}
+  TUILE_CI_STORE_ENDPOINT: ${{ vars.TUILE_CI_STORE_ENDPOINT }}
 
 jobs:
   build:
