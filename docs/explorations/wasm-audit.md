@@ -15,11 +15,11 @@ a deployment for this revision.
 
 | Implementation | Build / CI | Tests on the host | Verdict |
 |---|---|---|---|
-| `tuile-viewer` web shell (`src/web`) and the npm package | `wasm-guard` clippy, `web-package` build + Vite build | options, decode scheduler, imagery bookkeeping | **keep**: the one browser viewer |
-| `tuile-web` (transport, `postMessage` protocol, wire) | `wasm-guard` check + clippy | wire round trips, patience | **keep** |
-| `tuile-wgpu` (WebGPU and WebGL2 through wgpu) | `wasm-guard` check + clippy | native GPU tests | **keep** |
-| `tuile-core`, `-planetary`, `-terrain`, `-camera`, `-atmosphere`, `-ui` | `wasm-guard` check under `-D warnings` | native | **keep** |
-| `tuile-film`, `tuile-film-gpu` | `wasm-guard` check | native | **keep**: checked for wasm, no browser consumer since the film page left |
+| `tuile-viewer` web shell (`src/web`) and the npm package | the CI `wasm` job: clippy, the package build and the Vite build | options, decode scheduler, imagery bookkeeping | **keep**: the one browser viewer |
+| `tuile-web` (transport, `postMessage` protocol, wire) | the CI `wasm` job: check + clippy | wire round trips, patience | **keep** |
+| `tuile-wgpu` (WebGPU and WebGL2 through wgpu) | the CI `wasm` job: check + clippy | native GPU tests | **keep** |
+| `tuile-core`, `-planetary`, `-terrain`, `-camera`, `-atmosphere`, `-ui` | the CI `wasm` job: check under `-D warnings` | native | **keep** |
+| `tuile-film`, `tuile-film-gpu` | the CI `wasm` job: check | native | **keep**: checked for wasm, no browser consumer since the film page left |
 | texcomp (git dependency, tag v0.2.0) | built into the package | in its own repository | **keep**; see L10 for its notice |
 
 Removed since the first audit: `tuile-film-web` and `tuile-pack-worker` (`a14cc95f`),

@@ -1,60 +1,59 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright (c) lapoule.dev
 #
-# The tests tagged `#[ignore = "slow: gpu: ..."]`: the normal runs skip them,
-# this one runs them on every push to main and on demand, never on a pull
-# request: it is minutes of a software rasterizer on the self-hosted runners
-# for each run. A branch that touches what draws proves it before it is merged:
+# The tests tagged `#[ignore = "slow: gpu: ..."]`, on demand for a branch:
 #
 #   gh workflow run gpu-tests.yml --ref <branch>
 #
-# (or Actions > gpu-tests > Run workflow, on that branch). It once was
-# manual-only and sat broken, unseen, for days: a workflow nobody triggers is
-# not a check, which is why every push to main runs it. Not a required check,
-# and no path filter (a renderer breaks from any crate).
-# The slow tests that render, through lavapipe (Mesa software Vulkan), as the
-# `test` job of ci.yml does; the others are `slow-tests.yml`. Their
-# filterset is derived from the source (scripts/slow-tests-filter.sh).
+# (or Actions > gpu-tests > Run workflow, on that branch). On every push to
+# main they run as the `gpu-tests` job of ci.yml, from that run's test build;
+# never on a pull request: they are minutes of a software rasterizer on the
+# self-hosted runners for each run. A branch that touches what draws proves
+# them here before it is merged. Not a required check.
+# The same two steps as ci.yml: the one test build (`.github/actions/test-build`),
+# then the run from its archive, rendered through lavapipe (Mesa software
+# Vulkan). The filterset is derived from the source (scripts/slow-tests-filter.sh).
 name: gpu-tests
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
-# Runs on main share one group and are not cancelled while running; a
-# dispatched run on a branch cancels the one before it on the same branch.
+# A new dispatch on a branch cancels the one before it on the same branch.
 concurrency:
   group: gpu-tests-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  # The runner's size, as ci.yml states it: 2 CPU / 8 GB.
+  CARGO_BUILD_JOBS: 2
+  NEXTEST_TEST_THREADS: 2
+  LP_NUM_THREADS: 2
+
 jobs:
+  build:
+    runs-on: tuile-linux
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/test-build
+      - if: always()
+        uses: ./.github/actions/sccache-stats
+
   gpu-tests:
+    needs: build
     runs-on: tuile-linux
     env:
       TUILE_REQUIRE_GPU: 1
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/linux-host
-      - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - id: filter
+        run: echo "expr=$(scripts/slow-tests-filter.sh gpu)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/test-archive
         with:
-          # Same settings and key as the `test` job of ci.yml, so the registry
-          # and the sccache setup it saved on main serve this build too.
-          cache-targets: false
-          cache-bin: false
-          shared-key: test
-          save-if: false
-      - if: env.TUILE_CI_IMAGE != '1'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: nextest@0.9.148
-      - if: env.TUILE_CI_IMAGE != '1'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
-      - run: cargo nextest run --profile slow --run-ignored only --workspace -E "$(scripts/slow-tests-filter.sh gpu)"
+          profile: slow
+          run-ignored: only
+          filter: ${{ steps.filter.outputs.expr }}

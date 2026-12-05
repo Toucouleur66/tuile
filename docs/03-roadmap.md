@@ -51,7 +51,7 @@ Deliverables:
 
 Acceptance criteria:
 - [x] `cargo test --workspace` green on Linux and macOS (CI `test`), with traversal coverage on a hand-crafted mini-tileset.
-- [x] `cargo check --target wasm32-unknown-unknown -p tuile-core` green (CI `wasm-guard`, with every other wasm crate, `-D warnings`).
+- [x] `cargo check --target wasm32-unknown-unknown -p tuile-core` green (CI `wasm` job, with every other wasm crate, `-D warnings`).
 - [ ] The viewer correctly displays the b3dm AND glTF 1.1 fixtures without jitter at max zoom — no committed fixtures, no interactive tileset viewer.
 - [ ] No frame > 33 ms attributable to decode — decode runs off the frame (`Offload`: thread pool, decode workers); no automated frame-time check for tilesets.
 - [x] Zero `unwrap()`/`panic!` in the core's production paths — `clippy::unwrap_used` and `clippy::panic` are workspace lints, denied in CI.

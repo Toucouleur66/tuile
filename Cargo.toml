@@ -189,6 +189,32 @@ lto = "thin"
 debug = "line-tables-only"
 split-debuginfo = "packed"
 
+# The CI's single test build (`.github/actions/test-build`): every test binary
+# of the workspace, built once and run by the test jobs from a nextest archive.
+#
+# Optimised like `release`, so the tests spend their time testing rather than
+# in unoptimised code, but with `debug-assertions` and overflow checks ON: the
+# set of tests that run is selected by `cfg(debug_assertions)` (the budget's
+# release-only scenarios are ignored and its debug-only comparisons run, the
+# budget's ancestry checks are compiled in), so this build runs exactly the
+# tests a `dev` build runs. Plain `release` would silently run another suite.
+#
+# What it drops is what makes a link heavy on a small runner: no LTO, and no
+# debug info in the dependencies (wgpu, naga, the -sys crates). The
+# workspace's own crates keep line tables, so a failing test's backtrace still
+# names our files and lines.
+[profile.ci-test]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true
+lto = false
+incremental = false
+debug = "line-tables-only"
+split-debuginfo = "off"
+
+[profile.ci-test.package."*"]
+debug = false
+
 # `pmtiles` with public accessors for directory entries and header sections
 # (lapoule-dev fork, branch `tuile-accessors`, one commit on top of v0.24.0).
 # The tile store's projections read an archive's directories and fetch tile
