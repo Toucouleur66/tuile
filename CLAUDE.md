@@ -140,9 +140,15 @@ run has exited green in ninety seconds having executed no step at all.
 - The test seen failing (below) is seen failing in the same place: push the
   test before the behaviour, read its failure at its own assertion in the `test`
   job, cancel the rest of that run, then push the behaviour.
-- The slow tests, and the slow tests that render, have their own workflows, run
-  on demand on a branch: `gh workflow run slow-tests.yml --ref <branch>` and
-  `gh workflow run gpu-tests.yml --ref <branch>`.
+- A pull request's checks do not run the slow tests, the GPU tests
+  (`gpu-tests.yml`) or the graphics budget's simulation (`budget-sim.yml`):
+  the last two run on every push to `main`, after the merge. A green pull
+  request therefore proves nothing about the slow renders or the budget's
+  scenarios, digests and 10,000-case properties. A branch that touches what
+  draws or the budget runs them on demand, before it is marked ready, and links
+  the runs in the pull request: `gh workflow run gpu-tests.yml --ref <branch>`,
+  `gh workflow run budget-sim.yml --ref <branch>`, and for the slow tests that
+  do not render `gh workflow run slow-tests.yml --ref <branch>`.
 - `scripts/test-on-builder.sh` gives a look at a change from a remote machine.
   Nothing it prints stands in for the checks.
 

@@ -113,7 +113,7 @@ There is NO generic FFI facade: each facade is specialized for its host.
 
 The milestones above never planned these; they shipped because a consumer needed them, and they are part of the foundation every mode shares:
 
-- **The graphics budget** (`core::budget`): one pure, deterministic decision per step for viewers and films alike; CI simulates it (`budget-sim`). Design and invariants: `docs/explorations/graphics-budget-*.md`.
+- **The graphics budget** (`core::budget`): one pure, deterministic decision per step for viewers and films alike; CI simulates it on main and on demand (`budget-sim`). Design and invariants: `docs/explorations/graphics-budget-*.md`.
 - **Four viewer shells of one application** (`tuile-viewer`): desktop (with a macOS application bundle), iOS, Android, web (`packages/tuile-viewer`, WebGPU with a WebGL2 fallback, its geometry server in a worker).
 - **Embedding**: `ViewerHost` (`16-embedding-the-viewer.md`), `frame_host`, and `tuile-wgpu`'s `HostPass` for engines that own the frame.
 - **Films**: record (`tuile-tape`), bake once (`tuile-bake`, `tuile-pack`), render often (`tuile-film`, `tuile-film-gpu`, `tuile-film-native`), on a farm (`tuile-farm`, `22-film-jobs.md`); colour harmonisation (`tuile-radiometry`, `18-color-harmonization.md`); sky, sun and moon (`tuile-atmosphere`, `19-sky-atmosphere.md`, `21-sky-sun-moon.md`).
