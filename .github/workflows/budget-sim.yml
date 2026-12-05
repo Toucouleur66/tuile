@@ -69,5 +69,9 @@ jobs:
       # than one binary after the other.
       - run: cargo nextest run --profile ci --cargo-profile release -p tuile-budget --test budget_sim --test budget_properties --test budget_core --test budget_signals
       - run: cargo nextest run --profile ci --cargo-profile release -p tuile-core --test budget_imagery
+      # The budget simulator's own release-only scenarios (`tuile-budget-sim`):
+      # a sequence that shows no hole when drawn at once, and the views-ahead
+      # prediction's error, reproducibility and late selection.
+      - run: cargo nextest run --profile ci --cargo-profile release -p tuile-budget-sim --test aggressive --test prediction
       - if: always()
         uses: ./.github/actions/sccache-stats
