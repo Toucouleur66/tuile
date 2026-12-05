@@ -60,7 +60,7 @@ Five jobs on a pull request: `static`, `build`, `wasm` and `android` start toget
 4. `wasm`: `cargo check --target wasm32-unknown-unknown` with `-D warnings` for every crate that claims wasm (budget, ground, core, web, wgpu, planetary, terrain, camera, atmosphere, film, film-gpu, ui), clippy for the web shells, then the wasm build and bindings of `packages/tuile-viewer` (wasm-bindgen at the locked version), its typings, and a bundler build of `examples/web-viewer-vite`.
 5. `android`: the APK through `crates/tuile-viewer/android/build.sh` (a cross-build for `aarch64-linux-android`; no clippy there, so the lints of the android-only `cfg` code are not checked).
 
-Every workflow states the size it runs at itself (`CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` and `LP_NUM_THREADS`, two each), so a job's memory and duration do not depend on what a runner happens to offer.
+No workflow sets the size it runs at: `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` and `LP_NUM_THREADS` are the runner's own, from its environment, so a job runs at the size of the runner it lands on; where a runner sets none (a hosted runner), cargo, nextest and lavapipe each count the CPUs the job may use. Every Linux job prints the three values and its CPU count in its first step (`.github/actions/linux-host`).
 
 Two suites run **on every push to `main` and on demand, never on a pull request** — each is minutes of CPU on the self-hosted runners, and most pull requests touch neither:
 

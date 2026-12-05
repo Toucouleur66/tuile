@@ -19,7 +19,7 @@ concurrency:
 
 # Where the Linux jobs run. `tuile-linux` is a self-hosted runner scale set on
 # the project's own Kubernetes cluster: one ephemeral pod per job, one job at
-# a time, 2 CPU / 8 GB, cargo and rustup caches kept between jobs. The build
+# a time, cargo and rustup caches kept between jobs. The build
 # machines behind it are paid for by the hour they are awake and are few, so
 # the graph below is made of few jobs. The four on the left start together;
 # only the runs from the test archive wait for the build that makes it:
@@ -50,13 +50,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # The runner is 2 CPU / 8 GB, and the workflow says so itself rather than
-  # trusting the pod's environment: two compilations or links at once, two
-  # tests at once, two lavapipe rasterizer threads. Every job was measured
-  # to hold in 8 GB at these values (the pull request that set them).
-  CARGO_BUILD_JOBS: 2
-  NEXTEST_TEST_THREADS: 2
-  LP_NUM_THREADS: 2
+  # No size here: CARGO_BUILD_JOBS, NEXTEST_TEST_THREADS and LP_NUM_THREADS
+  # are the runner's own, from its environment, so a job runs at the size of
+  # the runner it lands on. Where a runner sets none (a hosted runner), cargo,
+  # nextest and lavapipe each count the CPUs the job may use. Every Linux job
+  # prints the three values and its CPU count (`.github/actions/linux-host`).
 
 jobs:
   # The checks that read the source, in one pass: commit messages,
