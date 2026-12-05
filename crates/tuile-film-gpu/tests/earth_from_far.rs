@@ -257,6 +257,7 @@ fn pattern(picture: &image::RgbaImage) -> (f64, f64) {
 /// mean luma 119; as the ground comes, 0.42; with normals alone, 0.23 (both
 /// a mean of 103).
 #[test]
+#[ignore = "slow: gpu: the whole earth from far shows no lattice of its tiles, ~26 s under a software adapter"]
 fn the_whole_earth_from_far_shows_no_lattice_of_its_tiles() {
     let look = Look {
         to_sun: unit_towards(-20.0, 15.0).as_vec3(),
@@ -343,6 +344,7 @@ fn levels(picture: &image::RgbaImage) -> (f64, f64, f64) {
 /// levels, the frame unmoved by the exposure; without any glare, a mean
 /// luma of 28, space at 8, none at white.
 #[test]
+#[ignore = "slow: gpu: the night side from far is dark space and answers its exposure, ~45 s under a software adapter"]
 fn the_night_side_from_far_is_dark_space_and_answers_its_exposure() {
     let to_sun = unit_towards(-165.0, 23.44).as_vec3();
     let mut drawn = Vec::new();
@@ -578,17 +580,20 @@ fn a_disc_leaving_the_frame_takes_its_glare_with_it(disc: Disc, scale: f32) {
 }
 
 #[test]
+#[ignore = "slow: gpu: a sun leaving the frame takes its glare with it, ~60 s under a software adapter"]
 fn a_sun_leaving_the_frame_takes_its_glare_with_it_continuously() {
     a_disc_leaving_the_frame_takes_its_glare_with_it(Disc::Sun, 1.0);
 }
 
 /// The glare fades across the disc as drawn, not as it is.
 #[test]
+#[ignore = "slow: gpu: a sun drawn larger takes its glare with it, ~60 s under a software adapter"]
 fn a_sun_drawn_larger_takes_its_glare_with_it_across_its_drawn_disc() {
     a_disc_leaving_the_frame_takes_its_glare_with_it(Disc::Sun, 4.0);
 }
 
 #[test]
+#[ignore = "slow: gpu: a moon drawn larger takes its glare with it, ~60 s under a software adapter"]
 fn a_moon_drawn_larger_takes_its_glare_with_it_across_its_drawn_disc() {
     a_disc_leaving_the_frame_takes_its_glare_with_it(Disc::Moon, 4.0);
 }

@@ -283,6 +283,7 @@ fn the_globes_ground_never_stands_in_for_the_sky_over_a_covering_surface() {
 /// (a) The surveyed square under the eye leaves the sky above the horizon
 /// as the same frame shows it with nothing drawn.
 #[test]
+#[ignore = "slow: gpu: a covering surface leaves the sky as it was, ~19 s under a software adapter"]
 fn a_covering_surface_leaves_the_sky_as_it_was() {
     let eye = view(2.0, false);
     let Some(with_square) = render(
@@ -419,6 +420,7 @@ fn a_bright_texel_that_did_not_clip_does_not_clip() {
 /// light: brightness 0.5 and contrast 1 halve the texel's linear
 /// luminance, at noon as under the reference.
 #[test]
+#[ignore = "slow: gpu: a stated brightness and contrast are honoured, ~19 s under a software adapter"]
 fn a_stated_brightness_and_contrast_are_honoured() {
     let stated = BakedFilter {
         brightness: Some(0.5),

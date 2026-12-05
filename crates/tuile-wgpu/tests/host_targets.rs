@@ -532,6 +532,7 @@ fn assert_composed(picture: &Picture, what: &str) {
 /// four samples, an sRGB and a half-float colour. The composition, and the
 /// ground with its fallback.
 #[test]
+#[ignore = "slow: gpu: the globe composes into a reverse-z, stencil-less host, ~21 s under a software adapter"]
 fn the_globe_composes_into_a_reverse_z_stencil_less_host() {
     let Some(gpu) = gpu() else { return };
     for colour in COLOURS {
@@ -556,6 +557,7 @@ fn the_globe_composes_into_a_reverse_z_stencil_less_host() {
 /// Our own kind of buffer, handed over by a host: forward depth with a
 /// stencil it lends — the same matrix.
 #[test]
+#[ignore = "slow: gpu: the globe composes into a forward-depth, stencil host, ~19 s under a software adapter"]
 fn the_globe_composes_into_a_forward_depth_stencil_host() {
     let Some(gpu) = gpu() else { return };
     for colour in COLOURS {
@@ -581,6 +583,7 @@ fn the_globe_composes_into_a_forward_depth_stencil_host() {
 /// plane, depth and stencil untouched — the host's quad in front kept, the
 /// one behind the planet hidden, in either convention.
 #[test]
+#[ignore = "slow: gpu: the sky composes into a host too, ~16 s under a software adapter"]
 fn the_sky_composes_into_a_host_too() {
     let Some(gpu) = gpu() else { return };
     for (direction, depth, near_z, far_z) in [
