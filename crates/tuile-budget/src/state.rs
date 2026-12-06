@@ -1935,14 +1935,20 @@ impl Arena {
         let reach = wanted_ahead
             .filter(|_| within)
             .map(|_| (Reverse(o.level()), self.id[s.i()]));
+        // A decoded copy newer than the GPU's is no double of it: it is
+        // the picture of the new epoch on its way there (a change of
+        // imagery), and the only one.
+        let doubled = f & GPU != 0 && !self.refreshes_gpu(s);
         let spare = if f & CPU == 0 || f & TRANSIT != 0 {
             None
-        } else if f & GPU != 0 && f & (DRAWN | SWAP) != 0 {
+        } else if doubled && f & (DRAWN | SWAP) != 0 {
             Some(Spare::Shown)
         } else if f & WANTED == 0 {
             None
-        } else if f & GPU != 0 {
+        } else if doubled {
             Some(Spare::Double)
+        } else if f & GPU != 0 && f & (DRAWN | SWAP) != 0 {
+            Some(Spare::Present)
         } else if ahead == Some(Ahead::Preload) {
             Some(Spare::Preload)
         } else {
@@ -2579,6 +2585,18 @@ impl Arena {
         self.retally(s, tally);
         self.note(s, Change::GPU);
         Some(g)
+    }
+
+    /// Whether the decoded copy of `s` is of a newer epoch than its GPU
+    /// copy: not a double of what the GPU holds but what replaces it, after
+    /// a change of imagery. Releasing it as a double — first, for costing
+    /// nothing — left the old picture on the GPU and read the new one
+    /// again at once, for as long as the tier was full (#484).
+    pub fn refreshes_gpu(&self, s: Slot) -> bool {
+        match (self.cpu(s), self.gpu(s)) {
+            (Some(c), Some(g)) => g.epoch < c.epoch,
+            _ => false,
+        }
     }
 
     /// The decoded copy, if it is of the current epoch.
