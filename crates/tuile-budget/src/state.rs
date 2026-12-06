@@ -2691,6 +2691,34 @@ mod tests {
         assert_eq!(a.iter().count(), 2);
     }
 
+    /// #484: after a change of imagery the decoded copy is of a newer epoch
+    /// than the GPU's: what replaces it, not a double of it.
+    #[test]
+    fn a_decoded_copy_of_a_newer_epoch_is_no_double_of_the_gpu_copy() {
+        let mut a = Arena::default();
+        let mut l = Ledger::default();
+        a.advance(Micros(5), &[]);
+        let s = a.find_or_insert(mesh(1), Class::Drape, 3, Micros(5));
+        let gpu = |epoch| Gpu {
+            gen: Generation(1),
+            bytes: Bytes(10),
+            epoch,
+        };
+        let cpu = |epoch| CpuCopy {
+            gen: Generation(2),
+            cost: Cost::flat(Bytes(8)),
+            epoch,
+            delivered_before: false,
+        };
+        a.put_cpu(s, &mut l, cpu(1));
+        assert!(!a.refreshes_gpu(s), "nothing on the GPU to replace");
+        a.put_gpu(s, &mut l, gpu(0));
+        assert!(a.refreshes_gpu(s), "the new picture, the old one shown");
+        a.take_cpu(s, &mut l);
+        a.put_cpu(s, &mut l, cpu(0));
+        assert!(!a.refreshes_gpu(s), "the same picture twice: a double");
+    }
+
     #[test]
     fn the_flags_carry_the_optional_fields() {
         let mut a = Arena::default();
