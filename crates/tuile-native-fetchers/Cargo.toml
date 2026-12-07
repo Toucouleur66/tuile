@@ -44,4 +44,7 @@ tempfile = { workspace = true }
 # Constructing the middleware error the cache layer actually produces, and a
 # real transport error to hide inside it.
 anyhow = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "sync"] }
+# An HTTP/2 origin that stops answering, for the dead-connection tests.
+h2 = "0.4"
+http = "1"

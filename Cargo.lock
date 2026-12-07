@@ -10119,6 +10119,8 @@ dependencies = [
  "async-trait",
  "bytes",
  "foyer",
+ "h2",
+ "http",
  "http-cache",
  "http-cache-reqwest",
  "metrics",

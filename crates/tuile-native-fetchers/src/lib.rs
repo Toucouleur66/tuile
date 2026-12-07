@@ -244,6 +244,44 @@ pub struct NativeFetchError(String);
 /// `TUILE_FETCHES` alongside it when both should move.
 pub const CONNECTIONS_PER_HOST: usize = 64;
 
+/// How a connection whose peer stopped answering is found out.
+#[derive(Debug, Clone, Copy)]
+struct Liveness {
+    /// How often an HTTP/2 connection with requests in flight is pinged.
+    ping_every: Duration,
+    /// How long the ping's answer may take before the connection is dropped.
+    ping_timeout: Duration,
+    /// The idle time after which the kernel probes a connection (HTTP/1.1
+    /// has no ping of its own).
+    tcp_keepalive: Duration,
+}
+
+/// A dead connection costs its requests fifteen seconds at most, not their
+/// whole timeout over and over.
+const LIVENESS: Liveness = Liveness {
+    ping_every: Duration::from_secs(10),
+    ping_timeout: Duration::from_secs(5),
+    tcp_keepalive: Duration::from_secs(30),
+};
+
+/// `builder`, its connections watched as `l` says.
+///
+/// An HTTP/2 connection carries every request to its host. One left dead —
+/// a phone back from sleep, a change of network, a path that drops packets
+/// without a reset — stays in the pool, since a request that times out
+/// resets its stream and not the connection: the next request rides the
+/// same one and times out in turn, and nothing loads until the kernel gives
+/// the socket up, minutes later. The ping finds it out and drops it, and the
+/// next request opens another. It runs only while requests are in flight:
+/// an idle client sends nothing.
+fn watched(builder: reqwest::ClientBuilder, l: Liveness) -> reqwest::ClientBuilder {
+    builder
+        .http2_keep_alive_interval(l.ping_every)
+        .http2_keep_alive_timeout(l.ping_timeout)
+        .http2_keep_alive_while_idle(false)
+        .tcp_keepalive(l.tcp_keepalive)
+}
+
 /// Keep-alive connections a client holds per host: `TUILE_HTTP_IDLE_PER_HOST`
 /// when it is a positive number, [`CONNECTIONS_PER_HOST`] otherwise. Read once
 /// per process.
@@ -395,7 +433,7 @@ impl NativeHttp {
     /// Builds the transport with everything stated explicitly.
     pub async fn with_transport(cfg: TransportConfig) -> Result<Self, NativeFetchError> {
         let cache = build_cache(&cfg.cache).await?;
-        let mut builder = reqwest::Client::builder()
+        let mut builder = watched(reqwest::Client::builder(), LIVENESS)
             .user_agent(concat!("tuile/", env!("CARGO_PKG_VERSION")))
             // Saturate the fiber: keep many keep-alive connections per host so
             // parallel tile/imagery requests don't serialize on the pool —
@@ -898,6 +936,114 @@ async fn build_cache(cfg: &CacheConfig) -> Result<HybridCache<String, Vec<u8>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An HTTP/2 origin (cleartext, prior knowledge) on a local port whose
+    /// first connection stops answering — its requests, its pings — once
+    /// `freeze` is sent, and stays open; the connections after it answer.
+    /// Returns its URL, the count of connections accepted, and `freeze`.
+    async fn freezing_origin() -> (
+        Url,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        use std::sync::atomic::Ordering;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let at = listener.local_addr().expect("address");
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = accepted.clone();
+        let (freeze, frozen) = tokio::sync::oneshot::channel::<()>();
+        let mut frozen = Some(frozen);
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    return;
+                };
+                counted.fetch_add(1, Ordering::SeqCst);
+                let mut frozen = frozen.take();
+                tokio::spawn(async move {
+                    let Ok(mut conn) = h2::server::handshake(socket).await else {
+                        return;
+                    };
+                    loop {
+                        let next = match frozen.as_mut() {
+                            Some(f) => tokio::select! {
+                                r = conn.accept() => r,
+                                // Held, never polled again: no answer, no
+                                // ping acknowledged, no close.
+                                _ = f => return std::future::pending().await,
+                            },
+                            None => conn.accept().await,
+                        };
+                        let Some(Ok((_, mut respond))) = next else {
+                            return;
+                        };
+                        let answer = http::Response::builder().status(200).body(());
+                        let Ok(answer) = answer else { return };
+                        if let Ok(mut body) = respond.send_response(answer, false) {
+                            let _ = body.send_data(Bytes::from_static(b"a tile"), true);
+                        }
+                    }
+                });
+            }
+        });
+        let url = Url::parse(&format!("http://{at}/tile")).expect("url");
+        (url, accepted, freeze)
+    }
+
+    /// Three requests to an origin whose connection dies after the first:
+    /// whether each was answered.
+    async fn three_requests(client: &reqwest::Client) -> ([bool; 3], usize) {
+        let (url, accepted, freeze) = freezing_origin().await;
+        let ask = || async { client.get(url.clone()).send().await.is_ok() };
+        let first = ask().await;
+        freeze.send(()).expect("the origin runs");
+        let second = ask().await;
+        let third = ask().await;
+        let n = accepted.load(std::sync::atomic::Ordering::SeqCst);
+        ([first, second, third], n)
+    }
+
+    /// The fault the watch is for: without it, a request that times out on a
+    /// dead HTTP/2 connection leaves the connection in the pool, and the
+    /// next request rides it and times out too.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_dead_http2_connection_unwatched_takes_every_request() {
+        let client = reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .timeout(Duration::from_millis(400))
+            .build()
+            .expect("client");
+        let (answered, connections) = three_requests(&client).await;
+        assert_eq!(answered, [true, false, false]);
+        assert_eq!(connections, 1, "the dead connection is the only one");
+    }
+
+    /// Watched, the dead connection is dropped within the ping's interval
+    /// and timeout — long before the request's own timeout — and the next
+    /// request opens another.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_dead_http2_connection_is_dropped_and_the_next_request_answered() {
+        let quick = Liveness {
+            ping_every: Duration::from_millis(100),
+            ping_timeout: Duration::from_millis(100),
+            tcp_keepalive: LIVENESS.tcp_keepalive,
+        };
+        let client = watched(reqwest::Client::builder(), quick)
+            .http2_prior_knowledge()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("client");
+        let started = std::time::Instant::now();
+        let (answered, connections) = three_requests(&client).await;
+        assert_eq!(answered, [true, false, true]);
+        assert_eq!(connections, 2, "a new connection after the dead one");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the request on the dead connection ended with it, not at its timeout"
+        );
+    }
 
     /// An origin on a local port: each path answers as its name says, once
     /// a connection, and is counted.
