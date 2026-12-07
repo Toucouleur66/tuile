@@ -103,8 +103,13 @@ fn targets() -> [Target; 4] {
     ]
 }
 
+/// Where the pictures go: the target's scratch directory, made if it is not
+/// there. Cargo makes it when it builds the tests; run from a test archive,
+/// the tests are on a machine that built nothing and have to make it.
 fn out_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&dir).expect("the pictures' directory");
+    dir
 }
 
 /// The ground is there from the first frame: the backdrop covers the planet
