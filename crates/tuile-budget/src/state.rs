@@ -2268,14 +2268,20 @@ impl Arena {
         let reach = wanted_ahead
             .filter(|_| within)
             .map(|_| (Reverse(o.level()), self.id[s.i()]));
+        // A decoded copy newer than the GPU's is no double of it: it is
+        // the picture of the new epoch on its way there (a change of
+        // imagery), and the only one.
+        let doubled = f & GPU != 0 && !self.refreshes_gpu(s);
         let spare = if f & CPU == 0 || f & TRANSIT != 0 {
             None
-        } else if f & GPU != 0 && f & (DRAWN | SWAP) != 0 {
+        } else if doubled && f & (DRAWN | SWAP) != 0 {
             Some(Spare::Shown)
         } else if f & WANTED == 0 {
             None
-        } else if f & GPU != 0 {
+        } else if doubled {
             Some(Spare::Double)
+        } else if f & GPU != 0 && f & (DRAWN | SWAP) != 0 {
+            Some(Spare::Present)
         } else if ahead == Some(Ahead::Preload) {
             Some(Spare::Preload)
         } else {
@@ -2914,6 +2920,18 @@ impl Arena {
         Some(g)
     }
 
+    /// Whether the decoded copy of `s` is of a newer epoch than its GPU
+    /// copy: not a double of what the GPU holds but what replaces it, after
+    /// a change of imagery. Releasing it as a double — first, for costing
+    /// nothing — left the old picture on the GPU and read the new one
+    /// again at once, for as long as the tier was full (#484).
+    pub fn refreshes_gpu(&self, s: Slot) -> bool {
+        match (self.cpu(s), self.gpu(s)) {
+            (Some(c), Some(g)) => g.epoch < c.epoch,
+            _ => false,
+        }
+    }
+
     /// The decoded copy, if it is of the current epoch.
     pub fn fresh_cpu(&self, s: Slot, epoch: u64) -> Option<CpuCopy> {
         self.cpu(s).filter(|c| c.epoch == epoch)
@@ -3004,6 +3022,34 @@ mod tests {
         assert_eq!(a.cold(s2).failures, 0, "the old state does not leak");
         assert_eq!(a.find(mesh(2)), Some(s1));
         assert_eq!(a.iter().count(), 2);
+    }
+
+    /// #484: after a change of imagery the decoded copy is of a newer epoch
+    /// than the GPU's: what replaces it, not a double of it.
+    #[test]
+    fn a_decoded_copy_of_a_newer_epoch_is_no_double_of_the_gpu_copy() {
+        let mut a = Arena::default();
+        let mut l = Ledger::default();
+        a.advance(Micros(5), &[]);
+        let s = a.find_or_insert(mesh(1), Class::Drape, 3, Micros(5));
+        let gpu = |epoch| Gpu {
+            gen: Generation(1),
+            bytes: Bytes(10),
+            epoch,
+        };
+        let cpu = |epoch| CpuCopy {
+            gen: Generation(2),
+            cost: Cost::flat(Bytes(8)),
+            epoch,
+            delivered_before: false,
+        };
+        a.put_cpu(s, &mut l, cpu(1));
+        assert!(!a.refreshes_gpu(s), "nothing on the GPU to replace");
+        a.put_gpu(s, &mut l, gpu(0));
+        assert!(a.refreshes_gpu(s), "the new picture, the old one shown");
+        a.take_cpu(s, &mut l);
+        a.put_cpu(s, &mut l, cpu(0));
+        assert!(!a.refreshes_gpu(s), "the same picture twice: a double");
     }
 
     #[test]
