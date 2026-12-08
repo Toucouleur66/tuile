@@ -263,6 +263,9 @@ pub struct GpuContext {
     /// loader is allowed to ask for — reads it from here rather than agreeing
     /// with a constant.
     pub imagery_slots: u32,
+    /// Whether renderers hold ground pipelines without the sea's code. See
+    /// [`Self::with_ground_without_sea`].
+    pub(crate) ground_without_sea: bool,
     /// How this context holds imagery: the consumer's plan, RGBA8 unless it
     /// chose otherwise. See [`Self::with_imagery_plan`].
     imagery_plan: ImageryPlan,
@@ -488,6 +491,7 @@ impl GpuContext {
             sea_derive,
             imagery: Mutex::new(ImageryTextures::default()),
             imagery_slots,
+            ground_without_sea: false,
             imagery_plan: ImageryPlan::RGBA8,
             texture_caps: GpuTextureCaps::default(),
             compressor: None,
@@ -505,13 +509,6 @@ impl GpuContext {
         self.adapter.as_ref()
     }
 
-    /// Holds imagery as `plan` says: the consumer's
-    /// [`ImageryCompression`] resolved against its adapter
-    /// ([`crate::plan_for`]), on a device created with the features it named.
-    ///
-    /// A plan whose format this device was not created to sample falls back
-    /// to RGBA8 — the plan is what [`Self::imagery_plan`] then reports, and
-    /// what the consumer hands its loader. Off, the default, changes nothing.
     /// Stages the frame's writes on GL as on the other native backends: one
     /// encoder of copies out of small mapped chunks, in place of a queue
     /// write — and the EGL context made current — per buffer written. For a
@@ -523,6 +520,25 @@ impl GpuContext {
         self
     }
 
+    /// Has the renderers made on this context hold a second set of ground
+    /// pipelines, compiled without the sea's code, and draw with it while no
+    /// sea is set ([`crate::TileRenderer::set_sea`]). The picture is the
+    /// same: with no sea the code's result is thrown away — but a GPU that
+    /// runs both sides of a branch pays for it at every pixel (40 % of the
+    /// draw on an Adreno 540, OpenGL ES). Costs the making of those
+    /// pipelines; off, the default, changes nothing.
+    pub fn with_ground_without_sea(mut self) -> Self {
+        self.ground_without_sea = true;
+        self
+    }
+
+    /// Holds imagery as `plan` says: the consumer's
+    /// [`ImageryCompression`] resolved against its adapter
+    /// ([`crate::plan_for`]), on a device created with the features it named.
+    ///
+    /// A plan whose format this device was not created to sample falls back
+    /// to RGBA8 — the plan is what [`Self::imagery_plan`] then reports, and
+    /// what the consumer hands its loader. Off, the default, changes nothing.
     pub fn with_imagery_plan(mut self, plan: ImageryPlan) -> Self {
         self.set_imagery_plan(plan);
         self
@@ -840,7 +856,28 @@ mod tests {
     /// The assembled source for a given budget, which is what the backend
     /// actually compiles.
     fn ground(slots: u32) -> String {
-        crate::renderer::ground_wgsl(slots)
+        crate::renderer::ground_wgsl(slots, true)
+    }
+
+    /// **The ground without the sea is the ground, but for `sea_here`
+    /// answering no water at once**: the same bindings, so the same pipeline
+    /// layouts, and nothing else of the picture touched.
+    #[test]
+    fn the_ground_without_the_sea_differs_by_one_line() {
+        let wet = ground(tuile_core::raster::MIN_IMAGERY_SLOTS);
+        let dry = crate::renderer::ground_wgsl(tuile_core::raster::MIN_IMAGERY_SLOTS, false);
+        let differing: Vec<(&str, &str)> = wet
+            .lines()
+            .zip(dry.lines())
+            .filter(|(w, d)| w != d)
+            .collect();
+        assert_eq!(wet.lines().count(), dry.lines().count());
+        assert_eq!(differing.len(), 1, "{differing:?}");
+        assert_eq!(differing[0].0.trim(), "");
+        assert_eq!(differing[0].1.trim(), "if (true) { return vec4f(0.0); }");
+        // The line is the first of `sea_here`.
+        let at = dry.find("if (true) { return vec4f(0.0); }").unwrap();
+        assert!(dry[..at].trim_end().ends_with("fp: f32) -> vec4f {"));
     }
 
     /// **Every slot the budget allows is declared, and every declared slot is

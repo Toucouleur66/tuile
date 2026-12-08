@@ -359,6 +359,7 @@ fn sea_uv(uv: vec2f) -> vec2f {
 }
 
 fn sea_here(uv: vec2f, world: vec3f, albedo: vec3f, eye: vec3f, sun: vec3f, fp: f32) -> vec4f {
+    //#SEA_HERE
     let texel = textureSampleLevel(sea_tex, base_samp, sea_uv(uv), 0.0);
     let depth = sea_depth_of(texel.a);
     if (sea.anchor.w == 0.0 || depth <= 0.0) { return vec4f(0.0); }
