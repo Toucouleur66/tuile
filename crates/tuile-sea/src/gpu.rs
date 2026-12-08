@@ -44,7 +44,7 @@ pub fn mask_texture(
             return coverage.to_vec();
         }
         let mut texels = vec![0u8; coverage.len() * 4];
-        for (texel, c) in texels.chunks_exact_mut(4).zip(coverage) {
+        for (texel, c) in texels.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
             texel[3] = *c;
         }
         texels
