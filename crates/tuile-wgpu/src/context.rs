@@ -505,13 +505,6 @@ impl GpuContext {
         self.adapter.as_ref()
     }
 
-    /// Holds imagery as `plan` says: the consumer's
-    /// [`ImageryCompression`] resolved against its adapter
-    /// ([`crate::plan_for`]), on a device created with the features it named.
-    ///
-    /// A plan whose format this device was not created to sample falls back
-    /// to RGBA8 — the plan is what [`Self::imagery_plan`] then reports, and
-    /// what the consumer hands its loader. Off, the default, changes nothing.
     /// Stages the frame's writes on GL as on the other native backends: one
     /// encoder of copies out of small mapped chunks, in place of a queue
     /// write — and the EGL context made current — per buffer written. For a
@@ -523,6 +516,13 @@ impl GpuContext {
         self
     }
 
+    /// Holds imagery as `plan` says: the consumer's
+    /// [`ImageryCompression`] resolved against its adapter
+    /// ([`crate::plan_for`]), on a device created with the features it named.
+    ///
+    /// A plan whose format this device was not created to sample falls back
+    /// to RGBA8 — the plan is what [`Self::imagery_plan`] then reports, and
+    /// what the consumer hands its loader. Off, the default, changes nothing.
     pub fn with_imagery_plan(mut self, plan: ImageryPlan) -> Self {
         self.set_imagery_plan(plan);
         self
