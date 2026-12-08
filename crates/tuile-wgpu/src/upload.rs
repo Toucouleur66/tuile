@@ -31,11 +31,34 @@
 //! ring, and GL's mapped buffers are emulated — unmapping a chunk uploads the
 //! whole chunk, used or not. The batching of the encoder and its single
 //! submit holds there too.
+//!
+//! # GL, when the host asks for the belt
+//!
+//! A write left on the queue is not free on EGL: wgpu makes the context
+//! current around each call into GL and lets go of it after, and a queue
+//! write is two such calls (its staging buffer made, then flushed). A frame
+//! that restitches and rebases its tiles makes hundreds. Where making the
+//! context current is dear — the Android emulator, where it is a round trip
+//! to the host: 58 % of the frame's thread while panning (2026-12-08) — a
+//! native host asks for the belt on GL too ([`Uploads::staged_on_gl`]): the
+//! writes of a frame are then copies recorded on one encoder, out of chunks
+//! small enough ([`GL_CHUNK_BYTES`]) that uploading one whole costs less
+//! than the calls it replaces. Not the default, and never on the web.
 
 use crate::ops::OpCounters;
 
 /// Bytes of one staging chunk: a frame's uploads fit in a few.
 pub(crate) const CHUNK_BYTES: u64 = 4 << 20;
+
+/// Bytes of a frame's first staging chunk on GL, where unmapping a chunk
+/// uploads all of it: a frame's buffer writes fit, and a frame that writes
+/// little uploads little.
+pub(crate) const GL_CHUNK_BYTES: u64 = 256 << 10;
+
+/// Bytes of the chunks a frame on GL takes once its first is full: a frame
+/// that uploads textures. Each chunk is a call into GL to unmap and another
+/// to map again, so they are few and large.
+pub(crate) const GL_SPILL_BYTES: u64 = 2 << 20;
 
 /// What a frame has recorded and not yet submitted.
 pub(crate) struct Uploads {
@@ -47,10 +70,32 @@ pub(crate) struct Uploads {
 impl Uploads {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let belt = match device.adapter_info().backend {
-            wgpu::Backend::Metal | wgpu::Backend::Vulkan | wgpu::Backend::Dx12 => Some(Belt::new()),
+            wgpu::Backend::Metal | wgpu::Backend::Vulkan | wgpu::Backend::Dx12 => {
+                Some(Belt::new(CHUNK_BYTES, None))
+            }
             _ => None,
         };
         Self { belt, cmd: None }
+    }
+
+    /// [`Self::new`], with the belt on GL too (see the module): for a native
+    /// host whose GL makes each call dear. Unchanged on every other backend,
+    /// and on the web, whose GL cannot map a buffer for writing.
+    pub(crate) fn staged_on_gl(device: &wgpu::Device) -> Self {
+        let mut uploads = Self::new(device);
+        if uploads.belt.is_none()
+            && device.adapter_info().backend == wgpu::Backend::Gl
+            && !cfg!(target_arch = "wasm32")
+        {
+            uploads.belt = Some(Belt::new(GL_CHUNK_BYTES, Some(GL_SPILL_BYTES)));
+        }
+        uploads
+    }
+
+    /// Whether this is GL with the belt the host asked for: where a buffer
+    /// made is a call into GL worth sparing.
+    pub(crate) fn spares_buffers(&self) -> bool {
+        self.belt.as_ref().is_some_and(|b| b.spill_bytes.is_some())
     }
 
     /// The frame's encoder, opened on first use.
@@ -216,6 +261,12 @@ struct Belt {
     free: Vec<Chunk>,
     back: std::sync::mpsc::Sender<Chunk>,
     returned: std::sync::mpsc::Receiver<Chunk>,
+    /// Bytes of a chunk made for a write that fits in one.
+    chunk_bytes: u64,
+    /// Where chunks are of two sizes (GL): the bytes of one made while the
+    /// frame already holds a chunk. The smallest free chunk that fits is then
+    /// the one taken, so a small frame does not unmap a large chunk.
+    spill_bytes: Option<u64>,
 }
 
 struct Chunk {
@@ -224,9 +275,11 @@ struct Chunk {
 }
 
 impl Belt {
-    fn new() -> Self {
+    fn new(chunk_bytes: u64, spill_bytes: Option<u64>) -> Self {
         let (back, returned) = std::sync::mpsc::channel();
         Self {
+            chunk_bytes,
+            spill_bytes,
             active: Vec::new(),
             closed: Vec::new(),
             free: Vec::new(),
@@ -248,10 +301,32 @@ impl Belt {
             Some(i) => i,
             None => {
                 self.free.extend(self.returned.try_iter());
-                let chunk = match self.free.iter().position(fits) {
+                let found = match self.spill_bytes {
+                    None => self.free.iter().position(fits),
+                    // The first chunk of a frame is the smallest that fits;
+                    // the ones after it the largest, to be few.
+                    Some(_) => {
+                        let first = self.active.is_empty();
+                        let candidates = self.free.iter().enumerate().filter(|(_, c)| fits(c));
+                        if first {
+                            candidates
+                                .min_by_key(|(_, c)| c.buffer.size())
+                                .map(|(i, _)| i)
+                        } else {
+                            candidates
+                                .max_by_key(|(_, c)| c.buffer.size())
+                                .map(|(i, _)| i)
+                        }
+                    }
+                };
+                let chunk = match found {
                     Some(i) => self.free.swap_remove(i),
                     None => {
-                        let bytes = CHUNK_BYTES.max(size.next_multiple_of(align));
+                        let whole = match self.spill_bytes {
+                            Some(spill) if !self.active.is_empty() => spill,
+                            _ => self.chunk_bytes,
+                        };
+                        let bytes = whole.max(size.next_multiple_of(align));
                         OpCounters::add(&ops.buffers_created, 1);
                         OpCounters::add(&ops.staging_allocs, 1);
                         OpCounters::add(&ops.staging_bytes, bytes);
