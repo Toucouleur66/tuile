@@ -703,36 +703,51 @@ pub fn reproject_to_geographic(
     let sh = (y1 - y0).max(1e-15);
     let denom_x = (w - 1).max(1) as f64;
     let denom_y = (h - 1).max(1) as f64;
-    let mut rgba8 = vec![0u8; (w * h * 4) as usize];
-    for row in 0..h {
-        let lat = rect.north - (row as f64 / denom_y) * (rect.north - rect.south);
-        for col in 0..w {
+    // A projection's x is its longitude's alone and its y its latitude's
+    // ([`Projection::to_normalized`]): the source texels a column reads and
+    // those a row reads are found once each, not once a texel — the texels
+    // are the ones a texel-by-texel walk writes.
+    let columns: Vec<Span> = (0..w)
+        .map(|col| {
             let lon = rect.west + (col as f64 / denom_x) * (rect.east - rect.west);
-            let (mx, my) = projection.to_normalized(Geodetic {
+            let (mx, _) = projection.to_normalized(Geodetic {
                 lon,
-                lat,
+                lat: 0.0,
                 height: 0.0,
             });
-            let su = ((mx - x0) / sw).clamp(0.0, 1.0);
-            let sv = ((my - y0) / sh).clamp(0.0, 1.0);
-            let px = bilinear((src.width, src.height, pixels), su, sv);
-            let di = ((row * w + col) * 4) as usize;
-            rgba8[di..di + 4].copy_from_slice(&px);
+            span(((mx - x0) / sw).clamp(0.0, 1.0), src.width)
+        })
+        .collect();
+    let mut rgba8 = vec![0u8; (w * h * 4) as usize];
+    for (row, out) in rgba8.chunks_exact_mut((w * 4) as usize).enumerate() {
+        let lat = rect.north - (row as f64 / denom_y) * (rect.north - rect.south);
+        let (_, my) = projection.to_normalized(Geodetic {
+            lon: 0.0,
+            lat,
+            height: 0.0,
+        });
+        let rows = span(((my - y0) / sh).clamp(0.0, 1.0), src.height);
+        for (texel, column) in out.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
+            texel.copy_from_slice(&blend(src.width, pixels, *column, rows));
         }
     }
     DecodedTexture::from_rgba8(w, h, rgba8)
 }
 
-/// Samples RGBA8 pixels `(width, height, pixels)` at `(u, v)`.
-fn bilinear((width, height, pixels): (u32, u32, &[u8]), u: f64, v: f64) -> [u8; 4] {
-    let fx = u * (width.saturating_sub(1)) as f64;
-    let fy = v * (height.saturating_sub(1)) as f64;
-    let x0 = fx.floor() as u32;
-    let y0 = fy.floor() as u32;
-    let x1 = (x0 + 1).min(width - 1);
-    let y1 = (y0 + 1).min(height - 1);
-    let tx = (fx - x0 as f64) as f32;
-    let ty = (fy - y0 as f64) as f32;
+/// The two texels a coordinate falls between along an axis, and how far
+/// from the first.
+type Span = (u32, u32, f32);
+
+/// The [`Span`] of `u` in \[0, 1\] along an axis of `n` texels.
+fn span(u: f64, n: u32) -> Span {
+    let f = u * (n.saturating_sub(1)) as f64;
+    let a = f.floor() as u32;
+    let b = (a + 1).min(n - 1);
+    (a, b, (f - a as f64) as f32)
+}
+
+/// The four texels of `pixels` (`width` a row) at `column` and `row`, mixed.
+fn blend(width: u32, pixels: &[u8], (x0, x1, tx): Span, (y0, y1, ty): Span) -> [u8; 4] {
     let texel = |x: u32, y: u32| {
         let i = ((y * width + x) * 4) as usize;
         [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
@@ -749,6 +764,11 @@ fn bilinear((width, height, pixels): (u32, u32, &[u8]), u: f64, v: f64) -> [u8; 
     let top = mix(texel(x0, y0), texel(x1, y0), tx);
     let bottom = mix(texel(x0, y1), texel(x1, y1), tx);
     mix(top, bottom, ty)
+}
+
+/// Samples RGBA8 pixels `(width, height, pixels)` at `(u, v)`.
+fn bilinear((width, height, pixels): (u32, u32, &[u8]), u: f64, v: f64) -> [u8; 4] {
+    blend(width, pixels, span(u, width), span(v, height))
 }
 
 /// Per-vertex UVs mapping ECEF positions **linearly** into a geographic
@@ -1921,9 +1941,102 @@ pub fn mip_chain(src: &DecodedTexture) -> Vec<DecodedTexture> {
         };
         let width = (prev.width / 2).max(1);
         let height = (prev.height / 2).max(1);
-        let next = imageops::resize(&view, width, height, imageops::FilterType::Triangle);
-        levels.push(DecodedTexture::from_rgba8(width, height, next.into_raw()));
+        // A level of even sides, every level of a power-of-two tile: halved
+        // by the filter written for it, the same texels in a fraction of
+        // the time. Any other goes through `image`.
+        let next = match halved(prev.width, prev.height, view.as_raw()) {
+            Some(texels) => texels,
+            None => {
+                imageops::resize(&view, width, height, imageops::FilterType::Triangle).into_raw()
+            }
+        };
+        levels.push(DecodedTexture::from_rgba8(width, height, next));
     }
+}
+
+/// What one texel of a halved axis reads: its first source texel, the
+/// weights of those it reads, and how many they are.
+type Taps = (usize, [f32; 4], usize);
+
+/// The taps of an axis of `n` texels halved: `image`'s `Triangle` at a ratio
+/// of two, computed as it computes them (`imageops::sample`) so the texels
+/// are its own — over four source texels, fewer at an edge.
+fn halving_taps(n: u32) -> Vec<Taps> {
+    (0..n / 2)
+        .map(|out| {
+            let centre = (out as f32 + 0.5) * 2.0;
+            let left = ((centre - 2.0).floor() as i64).clamp(0, i64::from(n) - 1);
+            let right = ((centre + 2.0).ceil() as i64).clamp(left + 1, i64::from(n));
+            let centre = centre - 0.5;
+            let mut weights = [0.0f32; 4];
+            let count = (right - left) as usize;
+            let mut sum = 0.0f32;
+            for (i, w) in weights.iter_mut().enumerate().take(count) {
+                let x = ((left + i as i64) as f32 - centre) / 2.0;
+                *w = if x.abs() < 1.0 { 1.0 - x.abs() } else { 0.0 };
+                sum += *w;
+            }
+            for w in weights.iter_mut().take(count) {
+                *w /= sum;
+            }
+            (left as usize, weights, count)
+        })
+        .collect()
+}
+
+/// RGBA8 `pixels` of `width` × `height` at half the size, as
+/// `imageops::resize` with `Triangle` makes them — rows first, in floats,
+/// then columns, rounded once. `None` unless each side is even or one texel
+/// (which stays one).
+fn halved(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
+    let halves = |n: u32| n == 1 || n.is_multiple_of(2);
+    if !halves(width) || !halves(height) || pixels.len() != (width * height * 4) as usize {
+        return None;
+    }
+    let row = (width * 4) as usize;
+    let out_h = (height / 2).max(1) as usize;
+    let out_w = (width / 2).max(1) as usize;
+    // Rows.
+    let mut tall = vec![0.0f32; row * out_h];
+    if height == 1 {
+        for (t, p) in tall.iter_mut().zip(pixels) {
+            *t = f32::from(*p);
+        }
+    } else {
+        for (out, (top, weights, count)) in tall.chunks_exact_mut(row).zip(halving_taps(height)) {
+            for (i, w) in weights.iter().enumerate().take(count) {
+                let src = &pixels[(top + i) * row..(top + i + 1) * row];
+                for (t, p) in out.iter_mut().zip(src) {
+                    *t += f32::from(*p) * w;
+                }
+            }
+        }
+    }
+    // Columns.
+    let near = |t: f32| t.clamp(0.0, 255.0).round() as u8;
+    let mut out = vec![0u8; out_w * out_h * 4];
+    if width == 1 {
+        for (o, t) in out.iter_mut().zip(&tall) {
+            *o = near(*t);
+        }
+        return Some(out);
+    }
+    let taps = halving_taps(width);
+    for (out, src) in out.chunks_exact_mut(out_w * 4).zip(tall.chunks_exact(row)) {
+        for (texel, (left, weights, count)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&taps) {
+            let mut t = [0.0f32; 4];
+            for (i, w) in weights.iter().enumerate().take(*count) {
+                let p = &src[(left + i) * 4..(left + i) * 4 + 4];
+                for c in 0..4 {
+                    t[c] += p[c] * w;
+                }
+            }
+            for c in 0..4 {
+                texel[c] = near(t[c]);
+            }
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -2922,6 +3035,100 @@ mod tests {
             "{:?}",
             uvs[1]
         );
+    }
+
+    /// Texels that follow no pattern, the same at every run.
+    fn noise(width: u32, height: u32, seed: u32) -> Vec<u8> {
+        let mut x = seed.wrapping_mul(2_654_435_761).max(1);
+        (0..width * height * 4)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x >> 11) as u8
+            })
+            .collect()
+    }
+
+    /// **A level halved here is the level `image` makes**: the filter
+    /// written for halving is its `Triangle`, texel for texel — on squares,
+    /// on strips, down to one texel, and on flat extremes.
+    #[test]
+    fn a_halved_level_is_the_one_image_resizes() {
+        use image::{imageops, ImageBuffer, Rgba};
+        for (i, (w, h)) in [
+            (256, 256),
+            (512, 256),
+            (64, 128),
+            (8, 8),
+            (4, 2),
+            (2, 2),
+            (2, 1),
+            (1, 2),
+            (16, 1),
+            (1, 16),
+            (6, 10),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for texels in [noise(w, h, i as u32 + 1), vec![255u8; (w * h * 4) as usize]] {
+                let view = ImageBuffer::<Rgba<u8>, _>::from_raw(w, h, texels.as_slice()).unwrap();
+                let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+                let theirs = imageops::resize(&view, nw, nh, imageops::FilterType::Triangle);
+                let ours = halved(w, h, &texels).expect("even sides halve");
+                assert_eq!(ours, theirs.into_raw(), "{w}x{h}");
+            }
+        }
+        // Odd sides are left to `image`.
+        assert!(halved(5, 4, &noise(5, 4, 9)).is_none());
+    }
+
+    /// **A texture reprojected is the texture a texel-by-texel walk makes**:
+    /// finding a column's and a row's source texels once each changes none.
+    #[test]
+    fn a_reprojection_is_the_texel_by_texel_one() {
+        let (w, h) = (64u32, 48u32);
+        let src = DecodedTexture::from_rgba8(w, h, noise(w, h, 7));
+        let rect = GeoRect {
+            west: 0.10,
+            south: 0.78,
+            east: 0.13,
+            north: 0.80,
+        };
+        for projection in [Projection::WebMercator, Projection::Geographic] {
+            let (x0, y1) = projection.to_normalized(Geodetic {
+                lon: rect.west,
+                lat: rect.south,
+                height: 0.0,
+            });
+            let (x1, y0) = projection.to_normalized(Geodetic {
+                lon: rect.east,
+                lat: rect.north,
+                height: 0.0,
+            });
+            // A source a little wider than the rectangle, so some texels clamp.
+            let extent = (x0 + 0.0002, y0 - 0.0003, x1 + 0.0004, y1 - 0.0001);
+            let got = reproject_to_geographic(&src, extent, &rect, projection);
+            let pixels = src.rgba8().unwrap();
+            let mut want = vec![0u8; (w * h * 4) as usize];
+            for row in 0..h {
+                let lat = rect.north - (row as f64 / (h - 1) as f64) * (rect.north - rect.south);
+                for col in 0..w {
+                    let lon = rect.west + (col as f64 / (w - 1) as f64) * (rect.east - rect.west);
+                    let (mx, my) = projection.to_normalized(Geodetic {
+                        lon,
+                        lat,
+                        height: 0.0,
+                    });
+                    let su = ((mx - extent.0) / (extent.2 - extent.0)).clamp(0.0, 1.0);
+                    let sv = ((my - extent.1) / (extent.3 - extent.1)).clamp(0.0, 1.0);
+                    let di = ((row * w + col) * 4) as usize;
+                    want[di..di + 4].copy_from_slice(&bilinear((w, h, pixels), su, sv));
+                }
+            }
+            assert_eq!(got.rgba8().unwrap(), want.as_slice());
+        }
     }
 
     #[test]
