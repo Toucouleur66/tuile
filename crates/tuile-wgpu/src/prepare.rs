@@ -601,6 +601,33 @@ impl PreparedTile {
             for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
                 let (cut, lifts) =
                     tuile_core::stitch::drawn_with_lifts(mesh, self.origin_ecef, plan);
+                if gpu.spares_buffers() {
+                    // GL with staged writes: the cut mesh written over the
+                    // buffers it had where it fits, and into buffers with
+                    // room to spare where it does not — a seam that moves
+                    // again finds them. The bytes counted are the buffers'.
+                    let vertices = vertices_of(&cut, &lifts);
+                    let v: &[u8] = bytemuck::cast_slice(&vertices);
+                    let i: &[u8] = bytemuck::cast_slice(&cut.indices);
+                    if v.len() as u64 <= prepared.vertex_buf.size()
+                        && i.len() as u64 <= prepared.index_buf.size()
+                    {
+                        gpu.write_buffer(&prepared.vertex_buf, 0, v);
+                        gpu.write_buffer(&prepared.index_buf, 0, i);
+                    } else {
+                        let before =
+                            (prepared.vertex_buf.size() + prepared.index_buf.size()) as usize;
+                        prepared.vertex_buf =
+                            spare_buffer(gpu, "tuile vertices", wgpu::BufferUsages::VERTEX, v);
+                        prepared.index_buf =
+                            spare_buffer(gpu, "tuile indices", wgpu::BufferUsages::INDEX, i);
+                        self.gpu_bytes = self.gpu_bytes
+                            + (prepared.vertex_buf.size() + prepared.index_buf.size()) as usize
+                            - before;
+                    }
+                    prepared.index_count = cut.indices.len() as u32;
+                    continue;
+                }
                 let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, &cut, &lifts);
                 self.gpu_bytes = self.gpu_bytes + bytes
                     - (prepared.vertex_buf.size() + prepared.index_buf.size()) as usize;
@@ -1918,6 +1945,25 @@ fn materials(
 /// `mesh`'s vertex and index buffers, and their bytes: each vertex with
 /// its lift from `lifts` (`tuile_core::stitch::drawn_with_lifts`), zero past its
 /// end — a mesh no pin moved, any mesh that is not ground.
+/// A buffer holding `bytes` with an eighth more room, for a mesh that will
+/// be cut again a few vertices larger ([`GpuContext::spares_buffers`]).
+fn spare_buffer(
+    gpu: &GpuContext,
+    label: &str,
+    usage: wgpu::BufferUsages,
+    bytes: &[u8],
+) -> wgpu::Buffer {
+    let size = (bytes.len() as u64 + bytes.len() as u64 / 8).next_multiple_of(256);
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.write_buffer(&buffer, 0, bytes);
+    buffer
+}
+
 fn mesh_buffers(
     gpu: &GpuContext,
     mesh: &DecodedMesh,
