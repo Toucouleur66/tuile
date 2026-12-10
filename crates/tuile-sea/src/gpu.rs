@@ -36,18 +36,22 @@ pub fn mask_texture(
     one_channel: bool,
 ) -> (wgpu::Texture, wgpu::TextureView, u32, usize) {
     use tuile_core::ground::WaterMask;
-    let texel = |c: u8| {
+    // The coverage as it is where one channel holds it; in the alpha of
+    // texels with no colour where four do — written in place, no vector a
+    // texel.
+    let texels_of = |coverage: &[u8]| -> Vec<u8> {
         if one_channel {
-            vec![c]
-        } else {
-            vec![0, 0, 0, c]
+            return coverage.to_vec();
         }
+        let mut texels = vec![0u8; coverage.len() * 4];
+        for (texel, c) in texels.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
+            texel[3] = *c;
+        }
+        texels
     };
     let (side, texels): (u32, Vec<u8>) = match mask {
-        WaterMask::Uniform(coverage) => (1, texel(*coverage)),
-        WaterMask::Grid { side, coverage } => {
-            (*side, coverage.iter().flat_map(|c| texel(*c)).collect())
-        }
+        WaterMask::Uniform(coverage) => (1, texels_of(&[*coverage])),
+        WaterMask::Grid { side, coverage } => (*side, texels_of(coverage)),
     };
     let format = if one_channel {
         wgpu::TextureFormat::R8Unorm
