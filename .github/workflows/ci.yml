@@ -26,7 +26,8 @@ concurrency:
 #
 #   static
 #   build ──┬── test
-#           └── gpu-tests      (push to main only)
+#           ├── gpu-tests      (push to main only)
+#           └── budget-sim     (push to main only)
 #   wasm
 #   android                    (push to main only)
 #
@@ -36,8 +37,17 @@ concurrency:
 # store (`scripts/ci-store.py`, the bucket named in `env` below), not GitHub's
 # artifacts, whose storage quota it exhausted. The other jobs are other compilations by nature (clippy and
 # rustdoc read metadata only, the MSRV toolchain, wasm32, aarch64-android) and
-# cannot use it. The graphics budget's simulation keeps its own release build
-# in `budget-sim.yml`: its tests are selected by `cfg(debug_assertions)`.
+# cannot use it.
+#
+# The graphics budget's simulation cannot run from that archive: its tests
+# are selected by `cfg(debug_assertions)`, and the budget's own checks, which
+# the assertions compile in, rebuild its state at every step and count in a
+# step's work (the properties then take minutes each and the work bounds do
+# not hold). On main, `build` therefore makes a second, small archive beside
+# the first, the budget's seven test binaries in the `ci-budget` profile
+# (Cargo.toml: `ci-test` with the assertions off in the budget's two crates,
+# every other crate as `ci-test` has it), and `budget-sim` runs it: no job
+# but `build` compiles a test.
 #
 # A pull request from a FORK runs there too (the GitHub-hosted runners are
 # locked by the account's billing). The repository is public, so that is a
@@ -136,12 +146,15 @@ jobs:
 
   # The one build of the tests (`ci-test` profile, Cargo.toml), archived in
   # the runner's object store for `test` and `gpu-tests`; then the doc tests, which nextest cannot archive,
-  # on the libraries this build has just compiled.
+  # on the libraries this build has just compiled. On a push to main it also
+  # makes the budget simulation's archive, for `budget-sim` below.
   build:
     runs-on: tuile-linux
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/test-build
+        with:
+          budget: ${{ github.event_name == 'push' }}
       - run: cargo test --workspace --doc --profile ci-test
       - if: always()
         uses: ./.github/actions/sccache-stats
@@ -184,6 +197,24 @@ jobs:
           profile: slow
           run-ignored: only
           filter: ${{ steps.filter.outputs.expr }}
+
+  # The graphics budget's simulation and properties (10,000 cases), on every
+  # push to main, from the budget's archive `build` has made: the scenarios,
+  # the golden decision digests, the properties, the imagery tests that drive
+  # the budget through the core's traversal, and the simulator's own
+  # scenarios. Never on a pull request: a branch that touches the budget runs
+  # them on demand (`gh workflow run budget-sim.yml --ref <branch>`).
+  budget-sim:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: tuile-linux
+    env:
+      PROPTEST_CASES: 10000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/test-archive
+        with:
+          archive: budget-archive
 
   # On macOS, the tests whose outcome can depend on the platform, and only
   # those; everything else runs on Linux only. Kept here:

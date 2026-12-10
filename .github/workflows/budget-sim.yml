@@ -1,35 +1,30 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright (c) lapoule.dev
 #
-# The graphics budget's simulation and properties, in release: the scenarios
-# are too slow unoptimised (they are ignored in debug builds), and the
-# properties run at 10 000 cases here. The golden decision digests are checked
-# on Linux as on the Mac that recorded them.
-#
-# On every push to main and on demand, never on a pull request: it is minutes
-# of CPU on the self-hosted runners for each run, and most pull requests do not
-# touch the budget. A branch that does proves it before it is merged:
+# The graphics budget's simulation and properties, on demand for a branch:
 #
 #   gh workflow run budget-sim.yml --ref <branch>
 #
-# (or Actions > budget-sim > Run workflow, on that branch). Not a required check.
+# (or Actions > budget-sim > Run workflow, on that branch). On every push to
+# main they run as the `budget-sim` job of ci.yml, from the archive that run's
+# `build` has made; never on a pull request: they are minutes of CPU on the
+# self-hosted runners for each run, and most pull requests do not touch the
+# budget. A branch that does proves it here before it is merged. Not a
+# required check.
 #
-# The one exception to the single test build of ci.yml: the tests run here are
-# selected by `cfg(debug_assertions)` (release-only scenarios, ignored when the
-# assertions are on), so they need a build with the assertions off, which the
-# shared `ci-test` build, made to run the same tests as a debug build, is not.
+# The same two steps as ci.yml, with the same actions: the budget's archive
+# alone (`.github/actions/test-build` with `budget`, the `ci-budget` profile
+# of Cargo.toml), then the run from it at 10,000 property cases. The golden
+# decision digests are checked on Linux as on the Mac that recorded them.
 name: budget-sim
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
-# Runs on main share one group per ref and are not cancelled while running;
-# a dispatched run on a branch cancels the one before it on the same branch.
+# A new dispatch on a branch cancels the one before it on the same branch.
 concurrency:
   group: budget-sim-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -38,37 +33,30 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   # The job's size is the runner's: see ci.yml.
+  # The test archive's store: see ci.yml.
+  TUILE_CI_STORE_BUCKET: ${{ vars.TUILE_CI_STORE_BUCKET }}
+  TUILE_CI_STORE_REGION: ${{ vars.TUILE_CI_STORE_REGION }}
+  TUILE_CI_STORE_ENDPOINT: ${{ vars.TUILE_CI_STORE_ENDPOINT }}
 
 jobs:
+  build:
+    runs-on: tuile-linux
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/test-build
+        with:
+          tests: false
+          budget: true
+      - if: always()
+        uses: ./.github/actions/sccache-stats
+
   budget-sim:
+    needs: build
     runs-on: tuile-linux
     env:
       PROPTEST_CASES: 10000
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/linux-host
-      - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/test-archive
         with:
-          # sccache carries the compilation: no multi-GB target/ tarball, no
-          # executables from $CARGO_HOME/bin, and a red job still saves what it has.
-          cache-targets: false
-          cache-bin: false
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The budget is its own crate, `tuile-budget`; the imagery tests drive it
-      # through the core's traversal and stay in `tuile-core`.
-      - if: env.TUILE_CI_IMAGE != '1'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: nextest@0.9.148
-      # nextest, so the properties and the simulation run side by side rather
-      # than one binary after the other.
-      - run: cargo nextest run --profile ci --cargo-profile release -p tuile-budget --test budget_sim --test budget_properties --test budget_core --test budget_signals
-      - run: cargo nextest run --profile ci --cargo-profile release -p tuile-core --test budget_imagery
-      # The budget simulator's own release-only scenarios (`tuile-budget-sim`):
-      # a sequence that shows no hole when drawn at once, and the views-ahead
-      # prediction's error, reproducibility and late selection.
-      - run: cargo nextest run --profile ci --cargo-profile release -p tuile-budget-sim --test aggressive --test prediction
-      - if: always()
-        uses: ./.github/actions/sccache-stats
+          archive: budget-archive

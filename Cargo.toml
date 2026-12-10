@@ -215,6 +215,30 @@ split-debuginfo = "off"
 [profile.ci-test.package."*"]
 debug = false
 
+# The graphics budget's simulation, built beside the single test build (the
+# `build` job of ci.yml on main, `budget-sim.yml` on demand): `ci-test` with
+# the debug assertions OFF in the budget's two crates, and nothing else
+# changed.
+#
+# The simulation's scenarios and its 10,000-case properties are selected by
+# `cfg(debug_assertions)` (ignored when the assertions are on), and the
+# budget's own checks, which the assertions compile in, rebuild its state
+# from scratch at every step and count in a step's work: under `ci-test` a
+# property takes minutes instead of seconds and the work bounds do not hold.
+# Every other crate keeps `ci-test`'s settings to the letter, so what this
+# profile compiles that `ci-test` has not is the budget.
+[profile.ci-budget]
+inherits = "ci-test"
+
+[profile.ci-budget.package."*"]
+debug = false
+
+[profile.ci-budget.package.tuile-budget]
+debug-assertions = false
+
+[profile.ci-budget.package.tuile-budget-sim]
+debug-assertions = false
+
 # `pmtiles` with public accessors for directory entries and header sections
 # (lapoule-dev fork, branch `tuile-accessors`, one commit on top of v0.24.0).
 # The tile store's projections read an archive's directories and fetch tile
