@@ -505,6 +505,17 @@ impl GpuContext {
         self.adapter.as_ref()
     }
 
+    /// Stages the frame's writes on GL as on the other native backends: one
+    /// encoder of copies out of small mapped chunks, in place of a queue
+    /// write — and the EGL context made current — per buffer written. For a
+    /// host on OpenGL ES where that is what a moving frame costs (the Android
+    /// emulator; see `upload`). Does nothing on another backend. Called before
+    /// anything is written: the writes recorded so far would be lost.
+    pub fn with_staged_writes_on_gl(mut self) -> Self {
+        self.uploads = Mutex::new(crate::upload::Uploads::staged_on_gl(&self.device));
+        self
+    }
+
     /// Holds imagery as `plan` says: the consumer's
     /// [`ImageryCompression`] resolved against its adapter
     /// ([`crate::plan_for`]), on a device created with the features it named.
@@ -630,6 +641,14 @@ impl GpuContext {
             offset,
             bytes,
         );
+    }
+
+    /// Whether a buffer is worth writing over rather than making again: GL
+    /// with staged writes ([`Self::with_staged_writes_on_gl`]), where making
+    /// one is two calls into GL and writing one is a copy on the frame's
+    /// encoder.
+    pub(crate) fn spares_buffers(&self) -> bool {
+        self.uploads.lock().expect("uploads").spares_buffers()
     }
 
     /// A buffer holding `bytes`, written in the frame's uploads: what
