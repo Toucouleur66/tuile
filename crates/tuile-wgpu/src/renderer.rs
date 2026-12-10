@@ -70,7 +70,8 @@ const OWNED: u32 = 1;
 /// it, so the ground is never bare.
 const REPLACED: u32 = 2;
 
-pub struct TileRenderer {
+/// The pipelines the ground is drawn with: one set a shader module.
+struct Ground {
     pipeline: wgpu::RenderPipeline,
     /// Draws without touching depth — see [`TileRenderer::render_background`].
     background: wgpu::RenderPipeline,
@@ -85,6 +86,17 @@ pub struct TileRenderer {
     replacing: wgpu::RenderPipeline,
     replacing_fallback: wgpu::RenderPipeline,
     wireframe: Option<wgpu::RenderPipeline>,
+}
+
+pub struct TileRenderer {
+    /// The ground's pipelines, the sea's code in them.
+    ground: Ground,
+    /// The same without the sea's code, drawn with while no sea is set —
+    /// where the context asked for them
+    /// ([`GpuContext::with_ground_without_sea`]).
+    dry: Option<Ground>,
+    /// Whether a sea is set ([`Self::set_sea`]).
+    sea_set: std::sync::atomic::AtomicBool,
     lines: wgpu::RenderPipeline,
     /// The physical atmosphere: its tables, uniform and sky-view, and when
     /// they are worked out again. See [`TileRenderer::set_sky`].
@@ -144,8 +156,15 @@ impl TileRenderer {
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("tuile ground"),
-                source: wgpu::ShaderSource::Wgsl(ground_wgsl(gpu.imagery_slots).into()),
+                source: wgpu::ShaderSource::Wgsl(ground_wgsl(gpu.imagery_slots, true).into()),
             });
+        let dry_shader = gpu.ground_without_sea.then(|| {
+            gpu.device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("tuile ground, no sea"),
+                    source: wgpu::ShaderSource::Wgsl(ground_wgsl(gpu.imagery_slots, false).into()),
+                })
+        });
         // The physical atmosphere: the ground reads its tables (group 3),
         // the sky its sky-view besides.
         let ground_air_bgl =
@@ -256,13 +275,15 @@ impl TileRenderer {
                 Pass::Backdrop => wgpu::StencilFaceState::IGNORE,
             }
         }
-        let make_pipeline = |polygon_mode: wgpu::PolygonMode, kind: Pass| {
+        let make_pipeline = |shader: &wgpu::ShaderModule,
+                             polygon_mode: wgpu::PolygonMode,
+                             kind: Pass| {
             gpu.device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("tuile tiles"),
                     layout: Some(&layout),
                     vertex: wgpu::VertexState {
-                        module: &shader,
+                        module: shader,
                         entry_point: Some("vs_main"),
                         compilation_options: Default::default(),
                         buffers: &[Some(Vertex::LAYOUT)],
@@ -352,7 +373,7 @@ impl TileRenderer {
                         ..Default::default()
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &shader,
+                        module: shader,
                         entry_point: Some("fs_main"),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
@@ -366,17 +387,22 @@ impl TileRenderer {
                     cache: None,
                 })
         };
-        let pipeline = make_pipeline(wgpu::PolygonMode::Fill, Pass::Solid);
-        let background = make_pipeline(wgpu::PolygonMode::Fill, Pass::Backdrop);
-        let layers = make_pipeline(wgpu::PolygonMode::Fill, Pass::Layers);
-        let fallback = make_pipeline(wgpu::PolygonMode::Fill, Pass::Fallback);
-        let replacing = make_pipeline(wgpu::PolygonMode::Fill, Pass::Replacing);
-        let replacing_fallback = make_pipeline(wgpu::PolygonMode::Fill, Pass::ReplacingFallback);
-        let wireframe = gpu
-            .device
-            .features()
-            .contains(wgpu::Features::POLYGON_MODE_LINE)
-            .then(|| make_pipeline(wgpu::PolygonMode::Line, Pass::Solid));
+        let fill = wgpu::PolygonMode::Fill;
+        let ground_of = |shader: &wgpu::ShaderModule| Ground {
+            pipeline: make_pipeline(shader, fill, Pass::Solid),
+            background: make_pipeline(shader, fill, Pass::Backdrop),
+            layers: make_pipeline(shader, fill, Pass::Layers),
+            fallback: make_pipeline(shader, fill, Pass::Fallback),
+            replacing: make_pipeline(shader, fill, Pass::Replacing),
+            replacing_fallback: make_pipeline(shader, fill, Pass::ReplacingFallback),
+            wireframe: gpu
+                .device
+                .features()
+                .contains(wgpu::Features::POLYGON_MODE_LINE)
+                .then(|| make_pipeline(shader, wgpu::PolygonMode::Line, Pass::Solid)),
+        };
+        let ground = ground_of(&shader);
+        let dry = dry_shader.as_ref().map(ground_of);
 
         let line_shader = gpu
             .device
@@ -547,13 +573,9 @@ impl TileRenderer {
         });
 
         Self {
-            pipeline,
-            replacing,
-            replacing_fallback,
-            background,
-            layers,
-            fallback,
-            wireframe,
+            ground,
+            dry,
+            sea_set: std::sync::atomic::AtomicBool::new(false),
             lines,
             sky: sky_state,
             ground_air_bg,
@@ -585,10 +607,21 @@ impl TileRenderer {
             None => tuile_sea::SeaUniform::default(),
         };
         queue.write_buffer(&self.sea_buf, 0, bytemuck::bytes_of(&uniform));
+        self.sea_set
+            .store(sea.is_some(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The pipelines this frame's ground is drawn with: those without the
+    /// sea's code while no sea is set, where the context asked for them.
+    fn ground(&self) -> &Ground {
+        match &self.dry {
+            Some(dry) if !self.sea_set.load(std::sync::atomic::Ordering::Relaxed) => dry,
+            _ => &self.ground,
+        }
     }
 
     pub fn has_wireframe(&self) -> bool {
-        self.wireframe.is_some()
+        self.ground.wireframe.is_some()
     }
 
     /// Uploads the per-frame view uniform — and, for the sky, its inverse
@@ -764,7 +797,7 @@ impl TileRenderer {
         tiles: impl Iterator<Item = &'t PreparedTile>,
     ) {
         pass.set_stencil_reference(OWNED);
-        pass.set_pipeline(&self.fallback);
+        pass.set_pipeline(&self.ground().fallback);
         pass.set_bind_group(0, &self.view_bg, &[]);
         pass.set_bind_group(3, &self.ground_air_bg, &[]);
         for tile in tiles {
@@ -787,7 +820,7 @@ impl TileRenderer {
         tiles: impl Iterator<Item = &'t PreparedTile>,
     ) {
         pass.set_stencil_reference(OWNED);
-        pass.set_pipeline(&self.background);
+        pass.set_pipeline(&self.ground().background);
         pass.set_bind_group(0, &self.view_bg, &[]);
         pass.set_bind_group(3, &self.ground_air_bg, &[]);
         for tile in tiles {
@@ -814,9 +847,10 @@ impl TileRenderer {
         tiles: impl Iterator<Item = &'t PreparedTile>,
         wireframe: bool,
     ) {
-        let (solid, wireframing) = match (wireframe, &self.wireframe) {
+        let ground = self.ground();
+        let (solid, wireframing) = match (wireframe, &ground.wireframe) {
             (true, Some(wf)) => (wf, true),
-            _ => (&self.pipeline, false),
+            _ => (&ground.pipeline, false),
         };
         // Every first pass, then every later one. Grouping by pipeline rather
         // than by mesh is not an optimisation here, it is the correctness: a
@@ -843,7 +877,7 @@ impl TileRenderer {
         // A wireframe is not a surface and has no layers to add; drawing them
         // would fill the lines back in.
         if !wireframing && tiles.iter().any(|t| t.needs_more_passes()) {
-            pass.set_pipeline(&self.layers);
+            pass.set_pipeline(&ground.layers);
             for tile in &tiles {
                 pass.set_bind_group(1, &tile.tile_bg, &[]);
                 for mesh in &tile.meshes {
@@ -877,8 +911,11 @@ impl TileRenderer {
         pass.set_bind_group(0, &self.view_bg, &[]);
         pass.set_bind_group(3, &self.ground_air_bg, &[]);
         for (pipeline, tiles) in [
-            (&self.replacing, tiles.collect::<Vec<_>>()),
-            (&self.replacing_fallback, fallback.collect::<Vec<_>>()),
+            (&self.ground().replacing, tiles.collect::<Vec<_>>()),
+            (
+                &self.ground().replacing_fallback,
+                fallback.collect::<Vec<_>>(),
+            ),
         ] {
             pass.set_pipeline(pipeline);
             for tile in tiles {
@@ -986,7 +1023,12 @@ impl TileRenderer {
 /// Public so a test — or a translator aiming at another shading language — can
 /// ask for exactly what the backend compiles, rather than reassembling it and
 /// hoping the order matches.
-pub fn ground_wgsl(slots: u32) -> String {
+///
+/// Without the sea, `sea_here` answers no water at once and the sea's surface
+/// is not in the fragment stage at all: what a renderer draws with while no
+/// sea is set ([`GpuContext::with_ground_without_sea`]). The bindings are
+/// the same, so are the pipeline layouts.
+pub fn ground_wgsl(slots: u32, with_sea: bool) -> String {
     let air = format!(
         "{}{}\n{}\n{}",
         tuile_atmosphere::hillaire::wgsl_bindings(3),
@@ -1039,7 +1081,15 @@ pub fn ground_wgsl(slots: u32) -> String {
                 &format!("{:?}", tuile_core::stitch::BAND)
             )
             .replace("//#IMAGERY_BINDINGS", &bindings)
-            .replace("//#IMAGERY_SAMPLES", samples.trim_start()),
+            .replace("//#IMAGERY_SAMPLES", samples.trim_start())
+            .replace(
+                "//#SEA_HERE",
+                if with_sea {
+                    ""
+                } else {
+                    "if (true) { return vec4f(0.0); }"
+                }
+            ),
     )
 }
 
