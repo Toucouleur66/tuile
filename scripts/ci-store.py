@@ -26,6 +26,10 @@ when a file would need more than 10,000 parts), TUILE_CI_STORE_PARALLEL (4
 parts in flight), TUILE_CI_STORE_CONNECT_TIMEOUT (10 s per address, TCP and
 TLS) and TUILE_CI_STORE_IO_TIMEOUT (120 s per read or write).
 
+The workflows name none of these: they are the runner's, from its
+environment, so that a pull request from a fork, which is given no repository
+variable and no secret, finds the store like any other run.
+
 The bucket is the archives' own, never the compile cache's. The credentials
 and the region may be the compile cache's (SCCACHE_REGION, AWS_*, as
 `.github/actions/linux-host` exports them); the endpoint never is, since

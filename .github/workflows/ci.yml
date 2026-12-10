@@ -54,7 +54,9 @@ concurrency:
 # stranger's code on our cluster: the repository setting "approval for all
 # outside collaborators" must stay on (a maintainer reads the diff and
 # approves each run), and a fork's job never gets the sccache of the runner
-# (`.github/actions/linux-host`). The stock runner image carries no
+# (`.github/actions/linux-host`). It does get the test archive's store,
+# where it writes and reads its own run's archive, under its run id. The
+# stock runner image carries no
 # compiler: `.github/actions/linux-host` installs what the hosted image has
 # (and does nothing on a hosted runner). Not moved: macOS (no macOS in a
 # Linux pod).
@@ -67,16 +69,17 @@ env:
   # the runner it lands on. Where a runner sets none (a hosted runner), cargo,
   # nextest and lavapipe each count the CPUs the job may use. Every Linux job
   # prints the three values and its CPU count (`.github/actions/linux-host`).
-  # The store of the test archive (`scripts/ci-store.py`): a bucket of its
-  # own, named by repository variables (the `vars` context does not reach a
-  # composite action). Its credentials, and its region when none is given,
-  # are the compile cache's, from the runner. The endpoint is optional: with
-  # none the bucket is reached at its own host name; with one it is reached
-  # by path on that host, which is what a runner needs when its outbound
-  # connections are allowed by host name and the bucket's own is not listed.
-  TUILE_CI_STORE_BUCKET: ${{ vars.TUILE_CI_STORE_BUCKET }}
-  TUILE_CI_STORE_REGION: ${{ vars.TUILE_CI_STORE_REGION }}
-  TUILE_CI_STORE_ENDPOINT: ${{ vars.TUILE_CI_STORE_ENDPOINT }}
+  # No store here either. The store of the test archive
+  # (`scripts/ci-store.py`) is the runner's, like the job's size: a bucket of
+  # its own whose place (bucket, region, endpoint) and credentials are in the
+  # runner's environment (TUILE_CI_STORE_*). Naming it here from repository
+  # variables broke every pull request from a fork: GitHub gives such a run
+  # no repository variable and no secret, so the variables came out empty,
+  # over whatever the runner had, and `build` failed in ten seconds. The
+  # endpoint is optional: with none the bucket is reached at its own host
+  # name; with one it is reached by path on that host, which is what a runner
+  # needs when its outbound connections are allowed by host name and the
+  # bucket's own is not listed.
 
 jobs:
   # The checks that read the source, in one pass: commit messages,
