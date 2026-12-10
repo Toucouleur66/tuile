@@ -203,7 +203,7 @@ Budget::decide (tuile-budget)     ── pure and deterministic: what to load, c
    └──► Evict                    ──► the consumer releases after the draw that stops using it
 ```
 
-Traversal and budget are pure functions of their inputs (tree, views, residency, arrivals, platform signals) — no I/O, no clock inside. That is what makes them testable, portable and replayable (`core::determinism`, the budget simulation run by the `budget-sim` workflow).
+Traversal and budget are pure functions of their inputs (tree, views, residency, arrivals, platform signals) — no I/O, no clock inside. That is what makes them testable, portable and replayable (`core::determinism`, the budget simulation run by the `budget-sim` job of the CI).
 
 ## Imagery formats: the consumer's choice (shipped)
 

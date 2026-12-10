@@ -155,9 +155,9 @@ run has exited green in ninety seconds having executed no step at all.
 - The test seen failing (below) is seen failing in the same place: push the
   test before the behaviour, read its failure at its own assertion in the `test`
   job, cancel the rest of that run, then push the behaviour.
-- A pull request's checks do not run the slow tests, the GPU tests
-  (`gpu-tests.yml`) or the graphics budget's simulation (`budget-sim.yml`):
-  the last two run on every push to `main`, after the merge. A green pull
+- A pull request's checks do not run the slow tests, the GPU tests or the
+  graphics budget's simulation: the last two are jobs of `ci.yml` on every
+  push to `main` (`gpu-tests`, `budget-sim`), after the merge. A green pull
   request therefore proves nothing about the slow renders or the budget's
   scenarios, digests and 10,000-case properties. A branch that touches what
   draws or the budget runs them on demand, before it is marked ready, and links
