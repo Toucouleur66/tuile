@@ -27,9 +27,10 @@ runs:
     - uses: ./.github/actions/linux-host
     # The store first: a store that refuses the archive fails the job in
     # seconds, not after the build. Its bucket is TUILE_CI_STORE_BUCKET (the
-    # workflow's, from a repository variable), never the compile cache's; its
-    # credentials and region may be the compile cache's that linux-host
-    # exports (the script's header has the order). Without a bucket or
+    # runner's, from its environment, like its credentials), never the
+    # compile cache's; where the runner gives the store no credentials or
+    # region of its own, the compile cache's that linux-host exports are
+    # used (the script's header has the order). Without a bucket or
     # credentials this fails with one line naming what the job must be given.
     # No fallback to GitHub's artifacts, whose quota the archive exhausted.
     - name: Check the runner's object store
