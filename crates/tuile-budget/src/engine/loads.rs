@@ -452,12 +452,15 @@ impl Budget {
         st: &mut BudgetStats,
     ) {
         let mut run = StartRun::default();
+        // The starts run before the deliveries: a delivery out of every
+        // need found by neither last step is looked for again.
+        self.scratch.no_transit_exchange = false;
         let mut claims = std::mem::take(&mut self.scratch.claims);
         self.claims_in(eff, jobs, &mut claims, st);
         let mut next = claims.iter().copied().peekable();
         for &i in loads {
             while let Some(c) = next.next_if(|c| *c < i) {
-                self.claim(eff, jobs, c, &mut run, d, st);
+                self.claim(eff, jobs, c, wants, &mut run, d, st);
             }
             let Some((key, _, w)) = jobs.get(i as usize) else {
                 continue;
@@ -467,7 +470,7 @@ impl Budget {
             );
         }
         for c in next {
-            self.claim(eff, jobs, c, &mut run, d, st);
+            self.claim(eff, jobs, c, wants, &mut run, d, st);
         }
         self.scratch.claims = claims;
         let places = (self.cfg.request_heap as usize).saturating_sub(loads.len());
@@ -514,11 +517,13 @@ impl Budget {
     /// a start (#484). Admitted, it is held; refused, it stays what it was
     /// — a copy the tier may release, last — and asks again at the next
     /// step.
+    #[allow(clippy::too_many_arguments)]
     fn claim(
         &mut self,
         eff: &Eff,
         jobs: &[(PriorityKey, Job, Want)],
         place: u32,
+        wants: Wants<'_>,
         run: &mut StartRun,
         d: &mut Decisions,
         st: &mut BudgetStats,
@@ -533,7 +538,7 @@ impl Budget {
             return;
         }
         let copy = self.arena.cpu_bytes(s);
-        if self.present_has_decoded_room(eff, w, copy, run, d, st) {
+        if self.present_has_decoded_room(eff, w, copy, wants, run, d, st) {
             self.arena.admit(s, true);
             if let Some(u) = run.present_decoded.as_mut() {
                 *u = u.plus(copy);
@@ -672,7 +677,8 @@ impl Budget {
             let known = self.arena.find(*r).and_then(|s| self.arena.landed(s));
             self.start_decoded(*r, class, w.level, known)
         };
-        if !preload && !eff.batch && !self.present_has_decoded_room(eff, w, copy, run, d, st) {
+        if !preload && !eff.batch && !self.present_has_decoded_room(eff, w, copy, wants, run, d, st)
+        {
             return Tried::Own;
         }
         let source = match key.tier {
@@ -801,11 +807,17 @@ impl Budget {
     /// tier smaller than a copy never leaves the view without ground. A
     /// hole or the floor takes the room of the copies of strictly lower
     /// urgency waiting decoded, lowest value first, until its own fits.
+    /// Before that, any start of the present need takes the room of the
+    /// deliveries out of every need (`exchange_transit`), as a delivery of
+    /// it takes their credit: a copy in transit is held by the gate, and
+    /// no timer withdraws it.
+    #[allow(clippy::too_many_arguments)]
     fn present_has_decoded_room(
         &mut self,
         eff: &Eff,
         w: &Want,
         copy: Bytes,
+        wants: Wants<'_>,
         run: &mut StartRun,
         d: &mut Decisions,
         st: &mut BudgetStats,
@@ -829,10 +841,25 @@ impl Budget {
         if fits(used) {
             return true;
         }
+        let held = |b: &Budget| {
+            let held = b.arena.held_decoded();
+            Class::ALL.iter().fold(Bytes::ZERO, |x, c| x.plus(held[*c]))
+        };
+        let mut used = used;
+        while !fits(used) {
+            let before = held(self);
+            if !self.exchange_transit(wants, d, st) {
+                break;
+            }
+            used = used.minus(before.minus(held(self)));
+        }
+        run.present_decoded = Some(used);
+        if fits(used) {
+            return true;
+        }
         if w.urgency > Urgency::Hole {
             return false;
         }
-        let mut used = used;
         let mut after = None;
         while !fits(used) {
             let Some(k) = self.arena.next_spare(Spare::Present, after.as_ref()) else {

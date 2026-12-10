@@ -165,10 +165,12 @@ impl Budget {
     /// handed to the consumer and not yet drawn, the one out of the need
     /// the longest, then the lowest resource. It is withdrawn — the
     /// exchange, recorded as [`CancelReason::Exchanged`] — and its bytes
-    /// leave the credit in the same step. A delivery out of the need is
-    /// never withdrawn while nothing waits for its credit. Returns whether
+    /// leave the credit in the same step. A start of the present need that
+    /// the decoded gate refuses takes the room it holds the same way
+    /// (`present_has_decoded_room`). A delivery out of the need is never
+    /// withdrawn while nothing waits for its credit or its room. Returns whether
     /// one was withdrawn; a step with none to withdraw does not look again.
-    fn exchange_transit(
+    pub(super) fn exchange_transit(
         &mut self,
         wants: Wants<'_>,
         d: &mut Decisions,
