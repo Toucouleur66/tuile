@@ -163,9 +163,11 @@ impl Budget {
     }
 
     /// Cancels the loads unanswered past their timeout. Nothing else is
-    /// cancelled by time: a load or a delivery out of every need goes on
-    /// until a load or a delivery of the present need waits for its place
-    /// (`exchange_load`, `exchange_transit`).
+    /// cancelled by time: a load out of every need goes on until a load of
+    /// the present need waits for its slot and the one out of the need is
+    /// expected to finish later than it (`exchange_load`); a delivery out
+    /// of every need, until a delivery or a start of the present need
+    /// waits for its credit or its room (`exchange_transit`).
     pub(super) fn cancel(
         &mut self,
         now: Micros,
@@ -285,16 +287,22 @@ impl Budget {
     /// Its class's network slots all taken, a wanted load — of the present
     /// need or a preload: a load out of every need is worth less than any
     /// want — takes the slot of a load out of every need
-    /// ([`Self::exchangeable`]):
-    /// the one out of the need the longest, then the lowest resource. That
-    /// load is cancelled — the exchange, recorded as
-    /// [`CancelReason::Exchanged`] — and its slot is free in the same step.
-    /// A load out of the need goes on for as long as nothing waits for its
-    /// slot: one that comes back into the need before then was never
-    /// cancelled, and nothing is lost to a turn of the camera. A class
-    /// with nothing to exchange is not looked at again in the step.
+    /// ([`Self::exchangeable`]) that is expected to finish later than the
+    /// wanted load would ([`Self::outlasts`]): the one out of the need the
+    /// longest, then the lowest resource. That load is cancelled — the
+    /// exchange, recorded as [`CancelReason::Exchanged`] — and its slot is
+    /// free in the same step. A load out of the need that will land first
+    /// keeps its slot: cancelling it would throw away what it has carried
+    /// for a slot its landing frees sooner, and its tile, if the camera
+    /// comes back, would be fetched whole again. A load out of the need
+    /// goes on for as long as nothing waits for its slot: one that comes
+    /// back into the need before then was never cancelled, and nothing is
+    /// lost to a turn of the camera. Only the loads in flight are looked
+    /// at — as many as the quotas let, whatever the view holds — and a
+    /// class with nothing to exchange is not looked at again in the step.
     fn exchange_load(
         &mut self,
+        now: Micros,
         class: Class,
         wants: Wants<'_>,
         run: &mut StartRun,
@@ -304,12 +312,11 @@ impl Budget {
         if run.no_exchange[class] {
             return;
         }
-        st.work = st.work.saturating_add(sat_u32(self.arena.active().len()));
         let a = &self.arena;
+        let mut walked = 0usize;
         let victim = a
-            .active()
-            .iter()
-            .copied()
+            .loading_slots()
+            .inspect(|_| walked += 1)
             .filter(|&s| {
                 a.class(s) == class
                     && matches!(
@@ -320,9 +327,11 @@ impl Budget {
                         }
                     )
                     && self.exchangeable(s, wants)
+                    && self.outlasts(s, now)
             })
             .filter_map(|s| a.cold(s).unneeded_since().map(|u| (u, a.id(s), s)))
             .min();
+        st.work = st.work.saturating_add(sat_u32(walked));
         let Some((_, r, s)) = victim else {
             run.no_exchange[class] = true;
             return;
@@ -337,6 +346,35 @@ impl Budget {
         st.cancels[CancelReason::Exchanged.index()] += 1;
         st.wasted_starts[class] += 1;
         st.levels.wasted[class][level_index(self.arena.level(s))] += 1;
+    }
+
+    /// Whether the network load in `s` is expected to finish later than a
+    /// load of its class started `now` would. A load is expected to take
+    /// the restore cost from the network in force — the specification's,
+    /// or the network measured (`Budget::measure`, recorded with the step)
+    /// — scaled from the reference size to its class's size ahead: the one
+    /// in `s` ends at its start plus that, the wanted one at `now` plus
+    /// that. Of one class the two costs are equal, so the load in `s`
+    /// outlasts the wanted one exactly when it has already run past its
+    /// own: a stalled or a long load, which gives way at once. One that
+    /// will land first keeps its slot. No timer: the expectation is read
+    /// from the step's inputs, and moves with the network measured.
+    fn outlasts(&self, s: Slot, now: Micros) -> bool {
+        let Load::Loading { started, .. } = self.arena.load(s) else {
+            return false;
+        };
+        started.plus(self.expected_load(self.arena.class(s))) <= now
+    }
+
+    /// What a network load of `class` is expected to take: the restore
+    /// cost from the network in force, for the reference size, scaled to
+    /// the class's size ahead (`ahead_size`).
+    fn expected_load(&self, class: Class) -> Micros {
+        let per_ref = self.costed.params.restore.remote;
+        let ref_bytes = self.spec.params.ref_bytes.0.max(1);
+        let size = self.ahead_size(class).0 .0;
+        let us = u128::from(per_ref.0) * u128::from(size) / u128::from(ref_bytes);
+        Micros(u64::try_from(us).unwrap_or(u64::MAX))
     }
 
     /// The envelope's reserve this step (E2), into `eff`: per class, what
@@ -661,10 +699,11 @@ impl Budget {
         // What the GPU and the decoded tier will hold of it.
         let size = self.ahead_size(class);
         // A network load wanted at all — a preload too — first takes the
-        // slot of a load out of every need: worth less than any want.
+        // slot of a load out of every need that would land after it: worth
+        // less than any want.
         let network = !matches!(key.tier, Tier::Stored | Tier::Derived);
         if network && !eff.batch && self.in_flight[class] >= eff.quota[class] {
-            self.exchange_load(class, wants, run, d, st);
+            self.exchange_load(now, class, wants, run, d, st);
         }
         if preload && !eff.batch && !self.preload_has_place(eff, key, class, size, run) {
             return Tried::Lane;
