@@ -1105,26 +1105,57 @@ mod cancellation {
         assert!(!started(&ds, mesh(a)));
     }
 
-    /// I5: its class's slots all taken, a load of the present need takes
-    /// the slot of a load out of every need at once — the exchange — and
-    /// starts in the same step.
+    /// I5: its class's slots all taken, a load out of every need that will
+    /// land before a load of the present need started now would keeps its
+    /// slot: cancelling it would throw away what it has carried, and its
+    /// tile, back in view, would be fetched whole again. It gives its slot
+    /// in exchange the first step it outlasts the waiting load — once it
+    /// has run the time a load of its class is expected to take, the
+    /// restore cost from the network in force scaled to the class's size
+    /// (here the reference size: nothing has landed) — and the waiting load
+    /// starts in that step. Red with the exchange taking the slot at once:
+    /// a's load cancelled the step after it started, one frame in.
     #[test]
-    fn a_needed_load_takes_the_slot_of_one_out_of_the_need_at_once() {
+    fn a_load_out_of_the_need_keeps_its_slot_until_it_would_land_after_a_needed_one() {
         let mut c = Rig::interactive_config();
         c.max_in_flight[Class::TerrainMesh] = 1;
         let mut r = Rig::new(c);
         let (a, b) = (t(3, 0, 0), t(3, 4, 4));
+        let start = r.now;
         let ga = r
             .step(&drawn(&[a]))
             .start
             .first()
             .map(|s| s.gen)
             .expect(RED);
-        let d = r.step(&drawn(&[b]));
-        assert_eq!(d.cancel, vec![(mesh(a), ga)], "{RED}");
-        assert!(d.start.iter().any(|s| s.resource == mesh(b)));
-        assert_eq!(d.stats.cancels[CancelReason::Exchanged as usize], 1);
-        assert!(d.stats.in_flight[Class::TerrainMesh] <= 1);
+        let expected = r.b.restore_costs().remote;
+        let timeout = r.b.config().load_timeout;
+        let mut exchanged = None;
+        while r.now < start.plus(timeout) {
+            let at = r.now;
+            let d = r.step(&drawn(&[b]));
+            let b_started = d.start.iter().any(|s| s.resource == mesh(b));
+            if d.cancel.is_empty() {
+                assert!(!b_started, "b started with a's slot taken, at {at:?}");
+                continue;
+            }
+            assert_eq!(d.cancel, vec![(mesh(a), ga)]);
+            assert_eq!(d.stats.cancels[CancelReason::Exchanged as usize], 1);
+            assert!(b_started, "b did not take the slot a gave");
+            assert!(d.stats.in_flight[Class::TerrainMesh] <= 1);
+            exchanged = Some(at);
+            break;
+        }
+        let at = exchanged.expect("a's load never gave its slot to b's");
+        assert!(
+            at >= start.plus(expected),
+            "{RED}: a's load, expected to land before b's, was exchanged at {at:?}"
+        );
+        assert!(
+            at < start.plus(expected).plus(r.dt),
+            "a's load outlasted b's from {:?} and kept its slot until {at:?}",
+            start.plus(expected)
+        );
     }
 
     /// I5: a delivery out of every need is withdrawn only when a delivery
@@ -1189,7 +1220,9 @@ mod generations {
     /// I5, C25: a stale generation is never delivered.
     #[test]
     fn a_stale_generation_is_never_delivered() {
-        // One slot: a's load gives it to b's, then b's back to a's again.
+        // One slot: a's load gives it to b's, then b's back to a's again,
+        // each once it would land after the one waiting (well within a
+        // second, under the load timeout).
         let mut c = Rig::interactive_config();
         c.max_in_flight[Class::TerrainMesh] = 1;
         let mut r = Rig::new(c);
@@ -1200,11 +1233,13 @@ mod generations {
             .first()
             .map(|s| s.gen)
             .expect(RED);
-        r.step(&drawn(&[b]));
+        let ds = r.idle_for(&drawn(&[b]), Micros::from_secs(1));
+        assert!(started(&ds, mesh(b)), "b took a's slot");
         let g2 = r
-            .step(&drawn(&[a]))
-            .start
-            .first()
+            .idle_for(&drawn(&[a]), Micros::from_secs(1))
+            .iter()
+            .flat_map(|d| &d.start)
+            .find(|s| s.resource == mesh(a))
             .map(|s| s.gen)
             .expect("restarted");
         assert_ne!(g1, g2);
