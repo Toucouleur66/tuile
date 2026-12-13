@@ -1153,6 +1153,27 @@ fn a_band_part_way_folds_nothing_over_its_seam() {
     let after = plan_for(&now);
     assert!(before.sides != after.sides, "the band has somewhere to go");
     assert!(!after.pins[2].is_empty(), "the east side is pinned");
+    // And how far, measured: beside the coarse tile `fine` is the finest at
+    // its east edge, which stays; beside the children the edge goes to
+    // their ground. A millimetre here is a band with nowhere to go, which
+    // no picture of the morph can tell from one that does not morph.
+    let step = |plan: &stitch::Stitch| {
+        plan.sides[2]
+            .iter()
+            .map(|knot| Vec3::from(knot.delta).length())
+            .fold(0.0f32, f32::max)
+    };
+    assert!(
+        step(&before) < 1.0,
+        "the east edge moved {} m beside the coarse tile",
+        step(&before)
+    );
+    assert!(
+        step(&after) > 0.9 * RISE,
+        "the band carries {} m beside the children, not their {} m",
+        step(&after),
+        RISE
+    );
 
     let content = content_for(fine, steps_of(fine));
     let origin = content.local_origin_ecef;
