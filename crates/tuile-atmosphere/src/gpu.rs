@@ -530,7 +530,7 @@ pub const MOON_SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Fl
 pub const MOON_SURFACE_LEVELS: u32 = 5;
 
 /// 32-bit floats: a night's light is ten orders of magnitude under a
-/// day's, under what half floats hold. Read by hand (`lut_bilinear`): not
+/// day's, under what half floats hold. Read by hand (`lut_cell`): not
 /// filterable everywhere.
 pub const LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
