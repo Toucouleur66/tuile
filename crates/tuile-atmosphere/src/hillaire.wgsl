@@ -19,7 +19,7 @@
 //
 // `hillaire::wgsl_bindings` writes them.
 //
-// The tables are 32-bit floats, read by `lut_bilinear`: a night's light is
+// The tables are 32-bit floats, read by hand (`lut_cell`): a night's light is
 // ten orders of magnitude under a day's, and half floats flush it to steps
 // a picture shows as blocks.
 //
@@ -198,18 +198,63 @@ fn medium(height: f32) -> Medium {
 
 // A table read between its texels, by hand: 32-bit float textures are not
 // filterable everywhere. Clamped to the edge texels, as a clamped sampler.
-fn lut_bilinear(t: texture_2d<f32>, uv: vec2f) -> vec4f {
-    let size = vec2f(textureDimensions(t));
+//
+// One reader a table, each naming its texture: a texture handed to a
+// function as an argument kills the SPIR-V compiler of Mali's Vulkan driver
+// r54p1 (Pixel 8, Android 16: a null pointer under
+// `spir2lir::image_addr_is_yuv`, in compute and in render pipelines alike),
+// and a crash in a driver takes the process with it.
+struct LutCell {
+    i: vec2i,
+    j: vec2i,
+    f: vec2f,
+}
+
+fn lut_cell(texels: vec2u, uv: vec2f) -> LutCell {
+    let size = vec2f(texels);
     let x = clamp(uv * size - 0.5, vec2f(0.0), size - 1.0);
-    let i = vec2i(floor(x));
-    let f = x - floor(x);
-    let top = vec2i(size) - 1;
-    let j = min(i + 1, top);
-    let a = textureLoad(t, i, 0);
-    let b = textureLoad(t, vec2i(j.x, i.y), 0);
-    let c = textureLoad(t, vec2i(i.x, j.y), 0);
-    let d = textureLoad(t, j, 0);
+    var c: LutCell;
+    c.i = vec2i(floor(x));
+    c.f = x - floor(x);
+    c.j = min(c.i + 1, vec2i(size) - 1);
+    return c;
+}
+
+fn lut_mix(f: vec2f, a: vec4f, b: vec4f, c: vec4f, d: vec4f) -> vec4f {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+fn transmittance_bilinear(uv: vec2f) -> vec4f {
+    let c = lut_cell(textureDimensions(transmittance_lut), uv);
+    return lut_mix(
+        c.f,
+        textureLoad(transmittance_lut, c.i, 0),
+        textureLoad(transmittance_lut, vec2i(c.j.x, c.i.y), 0),
+        textureLoad(transmittance_lut, vec2i(c.i.x, c.j.y), 0),
+        textureLoad(transmittance_lut, c.j, 0),
+    );
+}
+
+fn irradiance_bilinear(uv: vec2f) -> vec4f {
+    let c = lut_cell(textureDimensions(irradiance_lut), uv);
+    return lut_mix(
+        c.f,
+        textureLoad(irradiance_lut, c.i, 0),
+        textureLoad(irradiance_lut, vec2i(c.j.x, c.i.y), 0),
+        textureLoad(irradiance_lut, vec2i(c.i.x, c.j.y), 0),
+        textureLoad(irradiance_lut, c.j, 0),
+    );
+}
+
+fn multi_scattering_bilinear(uv: vec2f) -> vec4f {
+    let c = lut_cell(textureDimensions(multi_scattering_lut), uv);
+    return lut_mix(
+        c.f,
+        textureLoad(multi_scattering_lut, c.i, 0),
+        textureLoad(multi_scattering_lut, vec2i(c.j.x, c.i.y), 0),
+        textureLoad(multi_scattering_lut, vec2i(c.i.x, c.j.y), 0),
+        textureLoad(multi_scattering_lut, c.j, 0),
+    );
 }
 
 fn uv_from_unit(x: vec2f, size: vec2f) -> vec2f {
@@ -260,7 +305,7 @@ fn transmittance(height: f32, mu: f32) -> vec3f {
         m = clamp(((LUT_RADIUS + height) * mu + t) / top, -1.0, 1.0);
         h = atmosphere.shape.y;
     }
-    return lut_bilinear(transmittance_lut, transmittance_uv(h, m)).rgb;
+    return transmittance_bilinear(transmittance_uv(h, m)).rgb;
 }
 
 // How much of a body's disc, of angular radius `rho`, stands over the
@@ -293,12 +338,12 @@ fn body_light(height: f32, mu: f32, rho: f32) -> vec3f {
 // `mu_s`, per unit of it outside the air: `LutAtmosphere::level_irradiance`.
 fn level_irradiance(height: f32, mu_s: f32) -> vec3f {
     let x = vec2f(clamp(mu_s * 0.5 + 0.5, 0.0, 1.0), sqrt(clamp(height / atmosphere.shape.y, 0.0, 1.0)));
-    return lut_bilinear(irradiance_lut, uv_from_unit(x, IRRADIANCE_SIZE)).rgb;
+    return irradiance_bilinear(uv_from_unit(x, IRRADIANCE_SIZE)).rgb;
 }
 
 fn multi_scattering(height: f32, mu_s: f32) -> vec3f {
     let x = vec2f(clamp(mu_s * 0.5 + 0.5, 0.0, 1.0), clamp(height / atmosphere.shape.y, 0.0, 1.0));
-    return lut_bilinear(multi_scattering_lut, uv_from_unit(x, MULTI_SCATTERING_SIZE)).rgb;
+    return multi_scattering_bilinear(uv_from_unit(x, MULTI_SCATTERING_SIZE)).rgb;
 }
 
 fn rayleigh_phase(c: f32) -> f32 {
