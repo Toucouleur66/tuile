@@ -52,9 +52,9 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
         air *= marched;
     }
     if (marched < 1.0) {
-        var tabled = lut_bilinear(sky_view_lut, sky_view_uv_of(nl, atmosphere.sun.xyz)).rgb;
+        var tabled = sky_view_bilinear(sky_view_uv_of(nl, atmosphere.sun.xyz)).rgb;
         if (atmosphere.moon.w > 0.0) {
-            tabled += lut_bilinear(moon_view_lut, sky_view_uv_of(nl, atmosphere.moon.xyz)).rgb
+            tabled += moon_view_bilinear(sky_view_uv_of(nl, atmosphere.moon.xyz)).rgb
                 * atmosphere.moon.w;
         }
         air += tabled * (1.0 - marched);
@@ -549,4 +549,27 @@ fn air_graded(air: vec3f) -> vec3f {
 // (`SkyLook::air_veil`): all of it as the sky, none of it left as it is.
 fn veil_graded(veil: vec3f) -> vec3f {
     return mix(veil, air_graded(veil), atmosphere.bodies.z);
+}
+
+// The sky-view tables' readers (`lut_cell`).
+fn sky_view_bilinear(uv: vec2f) -> vec4f {
+    let c = lut_cell(textureDimensions(sky_view_lut), uv);
+    return lut_mix(
+        c.f,
+        textureLoad(sky_view_lut, c.i, 0),
+        textureLoad(sky_view_lut, vec2i(c.j.x, c.i.y), 0),
+        textureLoad(sky_view_lut, vec2i(c.i.x, c.j.y), 0),
+        textureLoad(sky_view_lut, c.j, 0),
+    );
+}
+
+fn moon_view_bilinear(uv: vec2f) -> vec4f {
+    let c = lut_cell(textureDimensions(moon_view_lut), uv);
+    return lut_mix(
+        c.f,
+        textureLoad(moon_view_lut, c.i, 0),
+        textureLoad(moon_view_lut, vec2i(c.j.x, c.i.y), 0),
+        textureLoad(moon_view_lut, vec2i(c.i.x, c.j.y), 0),
+        textureLoad(moon_view_lut, c.j, 0),
+    );
 }
