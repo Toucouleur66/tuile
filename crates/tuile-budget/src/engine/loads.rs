@@ -418,12 +418,13 @@ impl Budget {
         }
         // The loads in flight, by what wants them now: the present need's
         // are pending, the preloads' are counted for the decoded tier
-        // (`envelope_use`).
+        // (`envelope_use`). Only the loads in flight are looked at: the
+        // active slots keep those that ended until the prune, a step at
+        // rest would pay for them.
         let mut preloads = PerClass::splat(0u32);
-        for &s in a.active() {
-            if !a.loading(s) {
-                continue;
-            }
+        let mut looked = 0usize;
+        for s in a.loading_slots() {
+            looked += 1;
             let (r, c) = (a.id(s), a.class(s));
             match wants.get(&r) {
                 Some(w) if is_preload(w.urgency, r) => preloads[c] = preloads[c].saturating_add(1),
@@ -432,9 +433,7 @@ impl Budget {
             }
         }
         self.preloads_loading = preloads;
-        st.work = st
-            .work
-            .saturating_add(sat_u32(jobs.len() + a.active().len()));
+        st.work = st.work.saturating_add(sat_u32(jobs.len() + looked));
         self.envelope.observe(&self.spec.params.envelope, pending);
         self.ahead = pending;
         eff.env = PerClass::from_fn(|c| self.envelope.reserve(c));

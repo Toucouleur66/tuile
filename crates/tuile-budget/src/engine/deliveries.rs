@@ -168,8 +168,10 @@ impl Budget {
     /// leave the credit in the same step. A start of the present need that
     /// the decoded gate refuses takes the room it holds the same way
     /// (`present_has_decoded_room`). A delivery out of the need is never
-    /// withdrawn while nothing waits for its credit or its room. Returns whether
-    /// one was withdrawn; a step with none to withdraw does not look again.
+    /// withdrawn while nothing waits for its credit or its room. Only the
+    /// deliveries in transit are looked at — as many as the credit lets,
+    /// whatever the view holds. Returns whether one was withdrawn; a step
+    /// with none to withdraw does not look again.
     pub(super) fn exchange_transit(
         &mut self,
         wants: Wants<'_>,
@@ -179,15 +181,13 @@ impl Budget {
         if self.scratch.no_transit_exchange {
             return false;
         }
-        st.work = st.work.saturating_add(sat_u32(self.arena.active().len()));
         let a = &self.arena;
         let victim = a
-            .active()
-            .iter()
-            .copied()
-            .filter(|&s| a.has_transit(s) && self.exchangeable(s, wants))
+            .transit_slots()
+            .filter(|&s| self.exchangeable(s, wants))
             .filter_map(|s| a.cold(s).unneeded_since().map(|u| (u, a.id(s), s)))
             .min();
+        st.work = st.work.saturating_add(sat_u32(a.transits_len()));
         let Some((_, r, s)) = victim else {
             self.scratch.no_transit_exchange = true;
             return false;

@@ -2657,6 +2657,11 @@ impl Arena {
         self.transit.keys().map(|n| self.id[Slot(*n).i()])
     }
 
+    /// The slots with a copy in transit.
+    pub fn transit_slots(&self) -> impl Iterator<Item = Slot> + '_ {
+        self.transit.keys().map(|&i| Slot(i))
+    }
+
     /// How many resources have a copy in transit.
     pub fn transits_len(&self) -> usize {
         self.transit.len()
