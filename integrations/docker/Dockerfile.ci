@@ -7,13 +7,16 @@
 #
 #   - the apt packages of .github/actions/linux-host and the -sys crates
 #     (build-essential, cmake, pkg-config, ALSA, udev, Wayland, xkbcommon),
-#     lavapipe (mesa-vulkan-drivers, libvulkan1) for the GPU tests;
+#     lavapipe (mesa-vulkan-drivers, libvulkan1) for the GPU tests, valgrind
+#     for the jobs that count instructions;
 #   - JDK 17, the Android SDK (platform 35, build-tools 35.0.0), the NDK
 #     27.3.13750724: the versions of .github/actions/android-sdk;
 #   - rustup, the stable toolchain pinned by version number and the MSRV
-#     toolchain beside it, clippy and rustfmt, the wasm32-unknown-unknown and
-#     aarch64-linux-android targets;
-#   - cargo-nextest, sccache, cargo-ndk, all pinned.
+#     toolchain beside it, clippy and rustfmt on both, the
+#     wasm32-unknown-unknown and aarch64-linux-android targets, and
+#     x86_64-unknown-none on the MSRV toolchain (the no_std check of a
+#     repository that pins it);
+#   - cargo-nextest, cargo-deny, sccache, cargo-ndk, all pinned.
 #
 # Built twice by scripts/build-ci-images.sh, from this one file, differing only
 # by BASE_IMAGE and CI_USER:
@@ -64,7 +67,7 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
        ca-certificates curl git sudo build-essential cmake pkg-config python3 zstd xz-utils \
        libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev \
-       mesa-vulkan-drivers libvulkan1 vulkan-tools \
+       mesa-vulkan-drivers libvulkan1 vulkan-tools valgrind \
     && rm -rf /var/lib/apt/lists/* \
     # lavapipe must be there and answer: its ICD, and a device in vulkaninfo.
     && ls /usr/share/vulkan/icd.d/lvp_icd*.json \
@@ -119,14 +122,16 @@ RUN curl -fsSL -o /tmp/rustup-init \
        --default-toolchain "${RUST_VERSION}" \
        --component clippy --component rustfmt --target wasm32-unknown-unknown \
     && CARGO_HOME=/opt/cargo /opt/cargo/bin/rustup toolchain install "${RUST_MSRV}" \
-       --profile minimal --component clippy \
+       --profile minimal --component clippy --component rustfmt \
+       --target x86_64-unknown-none \
     && rm /tmp/rustup-init \
     # The proxies out of CARGO_HOME, onto the PATH of everybody.
     && cp -a /opt/cargo/bin/. /usr/local/bin/ \
     && rm -rf /opt/cargo "${RUSTUP_HOME}/downloads" "${RUSTUP_HOME}/tmp" \
     && chmod -R a+rX "${RUSTUP_HOME}" \
     && rustc --version && cargo --version && cargo fmt --version && cargo clippy --version \
-    && rustc +${RUST_MSRV} --version
+    && rustc +${RUST_MSRV} --version && cargo +${RUST_MSRV} fmt --version \
+    && rustup target list --installed --toolchain "${RUST_MSRV}" | grep -qx x86_64-unknown-none
 
 # cargo-nextest at CI's version (ci.yml, nextest@0.9.148), pinned by checksum.
 ARG NEXTEST_VERSION=0.9.148
@@ -137,6 +142,18 @@ RUN curl -fsSL -o /tmp/nextest.tar.gz \
     && tar -xzf /tmp/nextest.tar.gz -C /usr/local/bin cargo-nextest \
     && rm /tmp/nextest.tar.gz \
     && cargo nextest --version
+
+# cargo-deny, pinned by checksum: the pod has no Docker, so a job cannot run
+# the check from a container action.
+ARG CARGO_DENY_VERSION=0.22.3
+ARG CARGO_DENY_SHA256=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+RUN curl -fsSL -o /tmp/cargo-deny.tar.gz \
+       "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+    && echo "${CARGO_DENY_SHA256}  /tmp/cargo-deny.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/cargo-deny.tar.gz -C /usr/local/bin --strip-components=1 \
+       "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny" \
+    && rm /tmp/cargo-deny.tar.gz \
+    && cargo deny --version
 
 # cargo-ndk and the Rust target of the Android shell.
 # cargo-ndk is built from source at a pinned version (about 15 s on the builder;
@@ -155,8 +172,8 @@ RUN sh /usr/local/share/tuile/sccache-install.sh
 
 # What is in the image, for the workflows to read and for whoever debugs a job.
 ARG IMAGE_VARIANT=ci
-RUN printf 'rust=%s\nrust_msrv=%s\nnextest=%s\nrustup=%s\ncargo_ndk=%s\nandroid_platform=%s\nandroid_build_tools=%s\nandroid_ndk=%s\nvariant=%s\n' \
-       "${RUST_VERSION}" "${RUST_MSRV}" "${NEXTEST_VERSION}" "${RUSTUP_VERSION}" "${CARGO_NDK_VERSION}" \
+RUN printf 'rust=%s\nrust_msrv=%s\nnextest=%s\ncargo_deny=%s\nrustup=%s\ncargo_ndk=%s\nandroid_platform=%s\nandroid_build_tools=%s\nandroid_ndk=%s\nvariant=%s\n' \
+       "${RUST_VERSION}" "${RUST_MSRV}" "${NEXTEST_VERSION}" "${CARGO_DENY_VERSION}" "${RUSTUP_VERSION}" "${CARGO_NDK_VERSION}" \
        "${ANDROID_PLATFORM}" "${ANDROID_BUILD_TOOLS}" "${ANDROID_NDK}" "${IMAGE_VARIANT}" \
        > /usr/local/share/tuile/ci-image.env
 ENV TUILE_CI_IMAGE=1
