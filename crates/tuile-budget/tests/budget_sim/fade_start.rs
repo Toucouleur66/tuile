@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use tuile_budget::{Decisions, FadeDuring, FadeStart, LayerId, Micros, ResourceId};
+use tuile_budget::{Decisions, DrawItem, FadeDuring, FadeStart, LayerId, Micros, ResourceId};
 
 use super::detmath;
 use super::scenarios::home;
@@ -102,9 +102,19 @@ struct Measure {
     fading: u64,
     /// The most starts one mesh and layer was showing at once.
     piled_most: u32,
+    /// The levels the picture was drawn under its need once the camera had
+    /// rested as long as a fade asks (`FadeStart::DEFAULT.rest`), and on
+    /// the last step: what is between them landed late, at rest.
+    under_at_rest: Option<u32>,
+    under_last: u32,
 }
 
 impl Measure {
+    /// Whether a picture landed late on the camera at rest.
+    fn landed_late(&self) -> bool {
+        self.under_at_rest.is_some_and(|u| u > self.under_last)
+    }
+
     fn add(&mut self, d: &Decisions, still: bool, seen: &mut BTreeSet<(ResourceId, LayerId, u64)>) {
         self.steps += 1;
         self.still += u32::from(still);
@@ -187,10 +197,21 @@ fn measure(sim: &mut Sim, secs: f64, script: &dyn Fn(f64) -> Camera) -> Measure 
     let mut last = None;
     let end = sim.now.plus(Micros((secs * 1e6) as u64));
     let t0 = sim.now.0 as f64 / 1e6;
+    let rest = FadeStart::DEFAULT.rest.expect("a fade asks for rest");
+    let mut moved = sim.now;
     while sim.now < end {
-        let cam = script(sim.now.0 as f64 / 1e6 - t0);
+        let now = sim.now;
+        let cam = script(now.0 as f64 / 1e6 - t0);
         let (_, d) = sim.step(cam);
         m.add(&d, last == Some(cam), &mut seen);
+        if last != Some(cam) {
+            moved = now;
+            m.under_at_rest = None;
+        } else if now.since(moved) >= rest {
+            m.under_at_rest
+                .get_or_insert(d.stats.deficit.under_levels());
+        }
+        m.under_last = d.stats.deficit.under_levels();
         last = Some(cam);
     }
     m
@@ -235,6 +256,46 @@ fn hands(start: FadeStart, fade: Option<Micros>) -> [(&'static str, Measure); 4]
         ("the 10 s after a stop", stopped),
         ("a jump, then 10 s still", jumped),
     ]
+}
+
+/// The same hand, stopped after each of several times of tilt and turn,
+/// the ten seconds after each stop counted: whether a picture is late at
+/// the instant of one stop is the network's luck, and no law of the fade.
+fn stops(start: FadeStart) -> Vec<(f64, Measure)> {
+    [5.0, 6.0, 7.0, 8.0, 10.0, 12.0]
+        .into_iter()
+        .map(|secs| {
+            let mut sim = settled(start, None);
+            let _ = measure(&mut sim, secs, &tilt_and_turn);
+            let stop = tilt_and_turn(secs);
+            (secs, measure(&mut sim, 10.0, &|_| stop))
+        })
+        .collect()
+}
+
+/// The items drawn at each step of ten seconds of tilt and turn, the
+/// crossfade on or off from the hand's first step. Both settle with it
+/// off: a fade while the view settles is the rule's own, and the pictures
+/// it keeps a moment longer are another state for the hand to start from.
+fn drawn_under_the_hand(start: FadeStart, seed: u64, fading: bool) -> Vec<Vec<DrawItem>> {
+    let mut p = Profile::handheld_viewer().fading_from(start);
+    let fade = std::mem::replace(&mut p.budget.imagery_fade, Micros::ZERO);
+    assert!(fade > Micros::ZERO, "the crossfade is on by default");
+    let mut sim = Sim::new(p, seed);
+    let at = tilt_and_turn(0.0);
+    sim.run(1.0, &|_| at);
+    sim.run_to_rest(at, 30.0);
+    if fading {
+        sim.budget.set_imagery_fade(fade);
+    }
+    let mut items = Vec::new();
+    let end = sim.now.plus(Micros::from_secs(10));
+    let t0 = sim.now.0 as f64 / 1e6;
+    while sim.now < end {
+        let (_, d) = sim.step(tilt_and_turn(sim.now.0 as f64 / 1e6 - t0));
+        items.push(d.draw.items);
+    }
+    items
 }
 
 /// The rules compared.
@@ -321,7 +382,9 @@ fn fade_start_report() {
 /// no drape beside a worn one at any step, as with the crossfade off — and
 /// the pictures that land once it has stopped, or on ground it jumped to,
 /// still fade in, each mesh in one fade at a time and never from a
-/// picture as sharp or sharper.
+/// picture as sharp or sharper. A stop after which nothing lands late has
+/// nothing to fade: the hand is stopped at several instants, every stop
+/// with a late picture fades it, and most of them have one.
 /// Red where a fade is asked of every change: the same hands keep most of
 /// the screen inside a fade for as long as they move (lapoule-dev/tuile#449).
 #[test]
@@ -343,32 +406,42 @@ fn a_moving_hand_starts_no_fade_and_a_landing_at_rest_still_fades() {
             "{hand}: a fade under a moving hand: {m:?}"
         );
     }
-    for (hand, m) in [stopped, jumped] {
-        assert!(m.started > 0, "{hand}: no landing faded at rest: {m:?}");
+    let stops = stops(FadeStart::DEFAULT);
+    let late = stops.iter().filter(|(_, m)| m.landed_late()).count();
+    assert!(
+        2 * late > stops.len(),
+        "pictures landed late after {late} stops of {}: the scenario proves nothing",
+        stops.len()
+    );
+    assert!(jumped.1.landed_late(), "nothing landed late on new ground");
+    let stopped = (stopped.0.to_string(), stopped.1);
+    let jumped = (jumped.0.to_string(), jumped.1);
+    let stops = stops
+        .into_iter()
+        .map(|(secs, m)| (format!("a stop after {secs} s"), m));
+    for (hand, m) in [stopped, jumped].into_iter().chain(stops) {
+        assert!(
+            m.started > 0 || !m.landed_late(),
+            "{hand}: no landing faded at rest: {m:?}"
+        );
         assert_eq!(
             (m.from_finer, m.from_equal),
             (0, 0),
             "{hand}: a fade from a picture as sharp or sharper: {m:?}"
         );
-        assert_eq!(m.piled_most, 1, "{hand}: two fades on a mesh: {m:?}");
+        assert!(m.piled_most <= 1, "{hand}: two fades on a mesh: {m:?}");
     }
     // The rule only ever leaves a fade out: under the hand, every step
     // draws the items of a run with the crossfade off.
-    let drawn = |start: FadeStart, fade: Option<Micros>| {
-        let mut sim = settled(start, fade);
-        let mut items = Vec::new();
-        let end = sim.now.plus(Micros::from_secs(10));
-        let t0 = sim.now.0 as f64 / 1e6;
-        while sim.now < end {
-            let (_, d) = sim.step(tilt_and_turn(sim.now.0 as f64 / 1e6 - t0));
-            items.push(d.draw.items);
-        }
-        items
-    };
-    let by_default = drawn(FadeStart::DEFAULT, None);
-    let off = drawn(FadeStart::EVERY_CHANGE, Some(Micros::ZERO));
-    let differs = by_default.iter().zip(&off).position(|(a, b)| a != b);
-    assert_eq!(differs, None, "not the draw set of a run with the fade off");
+    for seed in [7, 1, 2, 3, 4, 5, 6, 8] {
+        let by_default = drawn_under_the_hand(FadeStart::DEFAULT, seed, true);
+        let off = drawn_under_the_hand(FadeStart::DEFAULT, seed, false);
+        let differs = by_default.iter().zip(&off).position(|(a, b)| a != b);
+        assert_eq!(
+            differs, None,
+            "seed {seed}: not the draw set of a run with the fade off"
+        );
+    }
     // What the rule replaces, on the same hands.
     let [turn, pinched, ..] = hands(FadeStart::EVERY_CHANGE, None);
     for (hand, m) in [turn, pinched] {

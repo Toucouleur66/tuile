@@ -30,7 +30,8 @@ crate::labelled::labelled! {
     pub enum CancelReason {
         /// Out of every need, its network slot or its delivery credit given
         /// to a load or a delivery of the present need that waited for one
-        /// (I5): the exchange, never a timer.
+        /// (I5) — a load's once it is expected to finish later than the
+        /// one waiting: the exchange, never a timer.
         Exchanged => "exchanged",
         /// Unanswered past the load timeout (§11.3).
         Timeout => "timeout",
