@@ -710,9 +710,10 @@ fn stitched_tiles_show_no_seam_with_no_skirt_at_all() {
 
 /// The scene of a change of level beside a seam: a level-5 tile, `fine`,
 /// beside a level-4 tile of two chords (`coarse`), which is then replaced by
-/// its children, following the curve of the Earth as `fine` does. Stitched,
-/// `fine`'s east edge is first on the chords, kilometres under the curve; it
-/// has to come back up.
+/// its children, whose source puts the ground [`RISE`] higher than `fine`'s
+/// does ([`ground_of`]). Stitched, `fine` is first the finest at its east
+/// edge and keeps it; beside the children, of its level and later by place,
+/// the children decide and its edge has to go up to their ground.
 fn a_change_of_level() -> (TileId, TileId, Vec<TileId>) {
     let coarse = TileId::from_terrain(4, 17, 10);
     let fine = TileId::from_terrain(5, 33, 21);
@@ -731,11 +732,42 @@ fn steps_of(tile: TileId) -> usize {
     }
 }
 
+/// How much higher the source of the children of [`a_change_of_level`]
+/// puts the ground than `fine`'s, metres.
+///
+/// Two levels of a source never state the same ground, and since the finest
+/// tile with a vertex at a point decides it (`tuile_core::stitch`), that
+/// difference is the only thing that moves an edge of a tile beside a
+/// neighbour of its level: on a perfect ellipsoid both put their shared
+/// vertices at the same place, the edge does not move and the band has
+/// nowhere to go. Kilometres, as a coarse chord once moved it, so that the
+/// band is seen to go (the stripes are a few kilometres apart).
+const RISE: f32 = 4_000.0;
+
+/// The height every vertex of `tile` is given in [`a_change_of_level`]:
+/// [`RISE`] for the children of `coarse`, sea level for the others.
+fn ground_of(tile: TileId) -> f32 {
+    if a_change_of_level().2.contains(&tile) {
+        RISE
+    } else {
+        0.0
+    }
+}
+
+/// [`content_for`], every vertex `height` metres above the ellipsoid.
+fn content_at(tile: TileId, steps: usize, height: f32) -> DecodedTileContent {
+    let rect = rect_of(tile);
+    let mut grid = grid_mesh(&rect, steps);
+    grid.header.min_height = height;
+    grid.header.max_height = height;
+    to_ground(&grid, &rect)
+}
+
 /// A tile of [`a_change_of_level`] wearing stripes across it, east to
 /// west, a few kilometres apart: where a vertex of the band is drawn shows in the picture, which
 /// plain ground under a fixed normal does not.
 fn striped(tile: TileId) -> DecodedTileContent {
-    let mut c = content_for(tile, steps_of(tile));
+    let mut c = content_at(tile, steps_of(tile), ground_of(tile));
     for mesh in &mut c.meshes {
         mesh.material.base_color_texture = None;
     }
@@ -789,6 +821,12 @@ fn void_in(data: &[u8]) -> u64 {
 /// as a function of the eye's distance to the seam
 /// (`tuile_wgpu::prepare::morphed`): the screen-space error the traversal
 /// refines on, read there.
+///
+/// The finest tile with a vertex at a point decides it, so a tile's edge
+/// moves only where a finer tile — or one of its level later by place —
+/// states the ground there otherwise than it does: the step the band
+/// carries here is the new neighbours' source's own ground ([`RISE`]), not
+/// a chord of the coarse tile that left, which no longer moves `fine`.
 ///
 /// The camera comes from where the change happened towards the seam, stops
 /// part-way, and the GPU read-back shows the intermediate state — not the
@@ -1086,7 +1124,7 @@ fn a_band_part_way_folds_nothing_over_its_seam() {
     let plan_for = |tiles: &[TileId]| -> stitch::Stitch {
         let held: Vec<(TileId, DecodedTileContent)> = tiles
             .iter()
-            .map(|t| (*t, content_for(*t, steps_of(*t))))
+            .map(|t| (*t, content_at(*t, steps_of(*t), ground_of(*t))))
             .collect();
         let edges: Vec<stitch::Edges> = held.iter().map(|(_, c)| stitch::Edges::of(c)).collect();
         let drawn: Vec<stitch::Tile<'_>> = held
@@ -1115,6 +1153,27 @@ fn a_band_part_way_folds_nothing_over_its_seam() {
     let after = plan_for(&now);
     assert!(before.sides != after.sides, "the band has somewhere to go");
     assert!(!after.pins[2].is_empty(), "the east side is pinned");
+    // And how far, measured: beside the coarse tile `fine` is the finest at
+    // its east edge, which stays; beside the children the edge goes to
+    // their ground. A millimetre here is a band with nowhere to go, which
+    // no picture of the morph can tell from one that does not morph.
+    let step = |plan: &stitch::Stitch| {
+        plan.sides[2]
+            .iter()
+            .map(|knot| Vec3::from(knot.delta).length())
+            .fold(0.0f32, f32::max)
+    };
+    assert!(
+        step(&before) < 1.0,
+        "the east edge moved {} m beside the coarse tile",
+        step(&before)
+    );
+    assert!(
+        step(&after) > 0.9 * RISE,
+        "the band carries {} m beside the children, not their {} m",
+        step(&after),
+        RISE
+    );
 
     let content = content_for(fine, steps_of(fine));
     let origin = content.local_origin_ecef;

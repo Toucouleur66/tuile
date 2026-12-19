@@ -146,14 +146,18 @@ async fn what_the_next_frames_need_is_made_before_they_need_it() {
 /// back, bit for bit. Recorded again when the seams closed without skirts:
 /// tile origins on their lattice point and pinned shared edges move 5 to 13
 /// pixels of each picture by one level of 255, no pixel black, the six
-/// read-ahead settings still alike.
+/// read-ahead settings still alike. Recorded again when the finest tile
+/// with a vertex at a point came to decide it: every edge of this film is
+/// between a tile of its own terrain and one cut out of its parent's, and
+/// the shared edges are now where the tile of its own terrain puts them,
+/// the six settings still alike.
 const BEFORE_READING_AHEAD: &[u64] = &[
-    0x33e45f643386f0fd,
-    0x9ddc81b08bda9f73,
-    0x01ed291826649ae4,
-    0xbcfd9d49516f91f7,
-    0x2f2c9510083e65f6,
-    0x07e5cb2519e2fbfc,
+    0x90678bd4ca05cef8,
+    0x502788c812b769e4,
+    0xd40409b0b879f2e3,
+    0x8534ec285c592f73,
+    0xa350360be29a57ca,
+    0xc8efd7f82f0bb579,
 ];
 
 fn adapter_name() -> String {
