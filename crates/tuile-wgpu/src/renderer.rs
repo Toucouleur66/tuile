@@ -1017,7 +1017,7 @@ pub fn ground_wgsl(slots: u32) -> String {
             crate::context::IMAGERY_BINDING_0 + slot
         ));
         samples.push_str(&format!(
-            "    ground = layer(ground, img{slot}, in.uv, {slot}u);\n"
+            "    ground = layer(ground, img{slot}, in.uv, {slot}u, under);\n"
         ));
     }
     // The sea's uniform sits beside the view in group 0, its surface after
