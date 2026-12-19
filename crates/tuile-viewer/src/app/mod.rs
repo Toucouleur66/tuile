@@ -654,7 +654,7 @@ impl App {
                 last_stated: None,
             },
             watch: pacing::Watch {
-                had_holes: false,
+                ground: pacing::GroundWatch::default(),
                 last_traversals: 0,
                 last_altitude: None,
                 silent_passes: 0,
