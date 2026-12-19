@@ -3025,4 +3025,243 @@ mod tests {
             );
         }
     }
+
+    /// A small generator, seeded: the same cases on every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+
+        /// True one time in `n`.
+        fn one_in(&mut self, n: u64) -> bool {
+            self.next() % n == 0
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// The cells a view wants under `root`, `(level, x, y)`: a quadtree cut
+    /// at random, at most `depth` levels below it.
+    fn wanted(dice: &mut Dice, root: (u32, u64, u64), depth: u32) -> Vec<(u32, u64, u64)> {
+        let mut out = Vec::new();
+        let mut open = vec![root];
+        while let Some((level, x, y)) = open.pop() {
+            let deeper = level < root.0 + depth && (level == root.0 || !dice.one_in(3));
+            if deeper {
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    open.push((level + 1, 2 * x + dx, 2 * y + dy));
+                }
+            } else {
+                out.push((level, x, y));
+            }
+        }
+        out
+    }
+
+    /// What a frame draws for `wanted` today: each cell that has landed as
+    /// itself, and for each that has not, the nearest ancestor resident —
+    /// a level drawn at random between the root and the cell — drawn whole,
+    /// as an interactive host's stand-in is.
+    fn drawn_for(dice: &mut Dice, wanted: &[(u32, u64, u64)], root: u32) -> Vec<(u32, u64, u64)> {
+        let mut drawn = Vec::new();
+        for &(level, x, y) in wanted {
+            if level == root || !dice.one_in(3) {
+                drawn.push((level, x, y));
+            } else {
+                let up = 1 + dice.below(u64::from(level - root)) as u32;
+                drawn.push((level - up, x >> up, y >> up));
+            }
+        }
+        drawn.sort_unstable();
+        drawn.dedup();
+        drawn
+    }
+
+    /// A drawn side on its line of the grid: whether a meridian, which
+    /// line, its stretch at `DEEP`, and its surface's vertices as a vertex
+    /// stage hands them to the rasteriser against `render`, by place along
+    /// the line.
+    struct SideDrawn {
+        tile: usize,
+        side: usize,
+        line: (bool, u64),
+        stretch: (u64, u64),
+        points: Vec<(f64, Vec3)>,
+    }
+
+    fn sides_drawn(made: &[Made], render: DVec3) -> Vec<SideDrawn> {
+        let mut out = Vec::new();
+        for (n, (level, x, y, content)) in made.iter().enumerate() {
+            let shift = DEEP - level;
+            let (x0, y0, one) = (x << shift, y << shift, 1u64 << shift);
+            let (model, fine) = placed(content.local_origin_ecef, render);
+            let mesh = &content.meshes[0];
+            let uvs = mesh.uvs.as_ref().expect("uvs");
+            for side in 0..4 {
+                let (line, stretch) = match side {
+                    0 => ((true, x0), (y0, y0 + one)),
+                    1 => ((false, y0), (x0, x0 + one)),
+                    2 => ((true, x0 + one), (y0, y0 + one)),
+                    _ => ((false, y0 + one), (x0, x0 + one)),
+                };
+                let mut points: Vec<(f64, Vec3)> = mesh
+                    .positions
+                    .iter()
+                    .zip(uvs)
+                    .filter_map(|(p, uv)| {
+                        let (across, along) = place(side, *uv);
+                        (across.abs() < ON_THE_EDGE).then(|| {
+                            let at = stretch.0 as f64 + f64::from(along) * one as f64;
+                            (at, (Vec3::from(*p) + model) + fine)
+                        })
+                    })
+                    .collect();
+                points.sort_by(|a, b| a.0.total_cmp(&b.0));
+                points.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+                out.push(SideDrawn {
+                    tile: n,
+                    side,
+                    line,
+                    stretch,
+                    points,
+                });
+            }
+        }
+        out
+    }
+
+    /// What is wrong with the ground `made` draws as one surface over
+    /// `root`: cells that overlap or leave part of it bare, and inner sides
+    /// whose stretch no drawn side faces, or faces with other vertices.
+    fn not_one_surface(made: &[Made], root: (u32, u64, u64), render: DVec3) -> Vec<String> {
+        let mut wrong = Vec::new();
+        // The cells tile the root: no two overlap, and their areas sum to
+        // its own.
+        let deepest = made.iter().map(|m| m.0).max().unwrap_or(root.0);
+        let area = |level: u32| 1u128 << (2 * (deepest - level));
+        let total: u128 = made.iter().map(|m| area(m.0)).sum();
+        if total != area(root.0) {
+            wrong.push(format!(
+                "the cells cover {total} of the root's {}",
+                area(root.0)
+            ));
+        }
+        for (i, a) in made.iter().enumerate() {
+            for b in &made[i + 1..] {
+                let (fine, coarse) = if a.0 >= b.0 { (a, b) } else { (b, a) };
+                let up = fine.0 - coarse.0;
+                if (fine.1 >> up, fine.2 >> up) == (coarse.1, coarse.2) {
+                    wrong.push(format!(
+                        "{:?} overlaps {:?}",
+                        (coarse.0, coarse.1, coarse.2),
+                        (fine.0, fine.1, fine.2)
+                    ));
+                }
+            }
+        }
+        // Every inner side is met, all along it, by sides facing it with
+        // the same vertices, to the bit.
+        let shift = DEEP - root.0;
+        let (rx, ry, rone) = (root.1 << shift, root.2 << shift, 1u64 << shift);
+        let outer = |line: (bool, u64)| {
+            if line.0 {
+                line.1 == rx || line.1 == rx + rone
+            } else {
+                line.1 == ry || line.1 == ry + rone
+            }
+        };
+        let sides = sides_drawn(made, render);
+        for s in &sides {
+            if outer(s.line) {
+                continue;
+            }
+            let facing: Vec<&SideDrawn> = sides
+                .iter()
+                .filter(|o| o.line == s.line && o.side == (s.side + 2) % 4)
+                .filter(|o| o.stretch.0.max(s.stretch.0) < o.stretch.1.min(s.stretch.1))
+                .collect();
+            let met: u64 = facing
+                .iter()
+                .map(|o| o.stretch.1.min(s.stretch.1) - o.stretch.0.max(s.stretch.0))
+                .sum();
+            let cell = |n: usize| (made[n].0, made[n].1, made[n].2);
+            if met < s.stretch.1 - s.stretch.0 {
+                wrong.push(format!(
+                    "side {} of {:?} is met over {met} of {}",
+                    s.side,
+                    cell(s.tile),
+                    s.stretch.1 - s.stretch.0
+                ));
+                continue;
+            }
+            for o in facing {
+                let (from, to) = (o.stretch.0.max(s.stretch.0), o.stretch.1.min(s.stretch.1));
+                let within = |p: &&(f64, Vec3)| (from as f64..=to as f64).contains(&p.0);
+                let mine: Vec<Vec3> = s.points.iter().filter(within).map(|p| p.1).collect();
+                let theirs: Vec<Vec3> = o.points.iter().filter(within).map(|p| p.1).collect();
+                if mine != theirs {
+                    wrong.push(format!(
+                        "side {} of {:?} and side {} of {:?} differ",
+                        s.side,
+                        cell(s.tile),
+                        o.side,
+                        cell(o.tile)
+                    ));
+                }
+            }
+        }
+        wrong
+    }
+
+    /// [`not_one_surface`] of the cells `drawn` over `root`, each made over
+    /// [`relief`] and stitched as a frame draws them.
+    fn one_surface_of(drawn: &[(u32, u64, u64)], root: (u32, u64, u64)) -> Vec<String> {
+        let made: Vec<Made> = drawn
+            .iter()
+            .map(|&(level, x, y)| (level, x, y, tile(level, x, y, 4, None)))
+            .collect();
+        let made = stitched(&on_the_lattice(made));
+        let render = made[0].3.local_origin_ecef + DVec3::new(311.37, -122.71, 905.123);
+        not_one_surface(&made, root, render)
+    }
+
+    /// **The ground a frame draws is one surface, whatever has landed.**
+    /// Over cuts of a quadtree at random, each wanted cell landed or not —
+    /// one that has not drawn by an ancestor up to every level above it —
+    /// the drawn cells tile the ground they stand for, each once, and every
+    /// side inside it is met all along by the sides facing it, with the
+    /// same vertices handed to the rasteriser to the bit.
+    #[test]
+    fn whatever_has_landed_the_drawn_ground_is_one_surface() {
+        let mut dice = Dice(0x5eed);
+        let root = (13, X >> 1, Y >> 1);
+        let mut failed = Vec::new();
+        for case in 0..60 {
+            let wanted = wanted(&mut dice, root, 3);
+            // Every cell landed: the cut itself is one surface.
+            let all = one_surface_of(&wanted, root);
+            assert!(all.is_empty(), "case {case}, all landed: {all:?}");
+            let drawn = drawn_for(&mut dice, &wanted, root.0);
+            let wrong = one_surface_of(&drawn, root);
+            if !wrong.is_empty() {
+                failed.push(format!("case {case}, drawn {drawn:?}: {wrong:?}"));
+            }
+        }
+        let kinds = ["overlaps", "is met over", "differ", "the cells cover"]
+            .map(|k| (k, failed.iter().filter(|f| f.contains(k)).count()));
+        assert!(
+            failed.is_empty(),
+            "{} cases of 60 are not one surface ({kinds:?}); the first: {}",
+            failed.len(),
+            failed[0]
+        );
+    }
 }
