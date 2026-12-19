@@ -380,6 +380,12 @@ pub struct Metrics {
     /// Ground the traversal drew nothing on while releasing what covered it.
     /// Should be zero on a globe; above zero is a hole.
     pub gaps: Gauge,
+    /// Tiles the last pass refined past while their children's volumes were
+    /// a guess ([`crate::traversal::TraversalOutput::unsettled`]): content
+    /// still to land whose heights may change what the next pass selects.
+    /// Zero once every volume the selection was priced on is the one it
+    /// keeps: a still camera's selection then holds.
+    pub tiles_unsettled: Gauge,
 
     // --- Loading ---
     pub loads_started: Counter,

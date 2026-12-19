@@ -561,6 +561,7 @@ impl Drop for Gone {
             &m.reach_gap_milli,
             &m.within_reach_tiles,
             &m.gaps,
+            &m.tiles_unsettled,
             &m.resident_bytes,
             &m.imagery_bytes,
             &m.tiles3d_selected,
@@ -2436,6 +2437,7 @@ impl State {
         m.tiles_culled.set(u64::from(self.out.stats.culled));
         m.tiles_selected.set(d.draw.items.len() as u64);
         m.gaps.set(u64::from(self.out.stats.gaps));
+        m.tiles_unsettled.set(self.out.unsettled.len() as u64);
         m.selected_by_level.clear();
         for item in &d.draw.items {
             m.selected_by_level.inc(tree.level(item.mesh.tile()));
