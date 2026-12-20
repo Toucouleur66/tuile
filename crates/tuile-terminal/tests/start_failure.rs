@@ -101,7 +101,9 @@ fn a_start_that_fails_leaves_its_reason_on_the_main_screen() {
 
     assert!(!status.success(), "a failed start exits non-zero");
     let heard = heard.lock().expect("bytes").clone();
-    let mut screen = vt100::Parser::new(24.try_into().unwrap(), 100.try_into().unwrap(), 0);
+    let rows = std::num::NonZeroU16::new(24).expect("rows");
+    let cols = std::num::NonZeroU16::new(100).expect("cols");
+    let mut screen = vt100::Parser::new(rows, cols, 0);
     screen.process(&heard);
     let shown = screen.screen().contents();
     assert!(
