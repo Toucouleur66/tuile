@@ -32,6 +32,7 @@ pub mod stack;
 pub mod stitch;
 pub mod storage;
 pub mod stored;
+pub mod sun_map;
 pub mod surface;
 pub mod template;
 pub mod texels;
