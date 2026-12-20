@@ -152,6 +152,8 @@ pub(crate) struct RawCredential {
     pub name: String,
     #[serde(default)]
     pub header: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

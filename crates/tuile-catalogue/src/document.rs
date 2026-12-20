@@ -274,7 +274,7 @@ fn refuse_missing_footprints(sources: Vec<Source>) -> (Vec<Source>, Vec<Refusal>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entry::{Kind, Level, Permission, Reader, VerticalDatum};
+    use crate::entry::{Carried, Kind, Level, Permission, Reader, VerticalDatum};
 
     const EXAMPLE: &str = include_str!("../example-catalogue.toml");
 
@@ -429,6 +429,41 @@ mod tests {
             "{TEMPLATE}template = \"https://t.example.org/{{z}}/{{x}}/{{y}}\"\ncredential = {{ name = \"my key\" }}\n"
         ));
         assert_eq!(lower.field.as_deref(), Some("credential.name"));
+    }
+
+    /// A credential travels in a header unless the entry names a query
+    /// parameter; both at once, or a parameter that is not a name, is
+    /// refused.
+    #[test]
+    fn a_credential_travels_in_a_header_or_the_query() {
+        let source = |credential: &str| {
+            let text = format!(
+                "schema_version = 1\n[[source]]\nid = \"example.keyed\"\nname = \"Keyed\"\n\
+                 {TEMPLATE}template = \"https://t.example.org/{{z}}/{{x}}/{{y}}\"\n\
+                 licence = \"CC0-1.0\"\nattribution = \"Keyed\"\ncredential = {credential}\n"
+            );
+            read(&text).catalogue.get("example.keyed").cloned()
+        };
+        let header = source("{ name = \"KEY\" }").expect("header");
+        assert_eq!(
+            header.credential.expect("credential").carried,
+            Carried::Header("Authorization".to_owned())
+        );
+        let query = source("{ name = \"KEY\", query = \"key\" }").expect("query");
+        assert_eq!(
+            query.credential.expect("credential").carried,
+            Carried::Query("key".to_owned())
+        );
+        let both = refusal_of(&format!(
+            "{TEMPLATE}template = \"https://t.example.org/{{z}}/{{x}}/{{y}}\"\n\
+             credential = {{ name = \"KEY\", header = \"X-Key\", query = \"key\" }}\n"
+        ));
+        assert_eq!(both.field.as_deref(), Some("credential.query"));
+        let spaced = refusal_of(&format!(
+            "{TEMPLATE}template = \"https://t.example.org/{{z}}/{{x}}/{{y}}\"\n\
+             credential = {{ name = \"KEY\", query = \"a key\" }}\n"
+        ));
+        assert_eq!(spaced.field.as_deref(), Some("credential.query"));
     }
 
     /// The order of preference: a level below the generic readers given a
