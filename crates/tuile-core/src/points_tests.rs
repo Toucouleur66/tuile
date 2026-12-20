@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-//! Every fixture is written here from the formats' descriptions: a pnts
-//! tile through `tuile_pnts::encode`, a glb chunk by chunk. No file of
-//! anyone's is read.
+//! Every fixture is written here from the formats' descriptions (a pnts
+//! tile through `tuile_pnts::encode`, a glb chunk by chunk, a compressed
+//! stream by the decoder's own encoder), but one: a compressed tile of the
+//! reference encoder, from tuile-pnts' fixtures (source and licence there).
 
 use super::*;
 use crate::content::{decode, ContentHints, DecodedTileContent};
@@ -297,25 +298,254 @@ fn a_gltf_points_primitive_is_a_point_cloud() {
     assert_eq!(intensity.components, 1);
 }
 
-/// A compressed point primitive is refused by its extension's name,
-/// whether the compression sits on the primitive or on a buffer view.
+/// A meshopt-compressed point primitive is refused by its extension's name.
 #[test]
-fn compressed_gltf_points_are_refused_by_name() {
-    let draco = points_glb(
-        serde_json::json!({ "extensions": { "KHR_draco_mesh_compression": { "bufferView": 0, "attributes": {} } } }),
-        serde_json::json!({}),
-    );
-    let err = decode(&draco, &hints(DMat4::IDENTITY, DVec3::ZERO, 0.0)).expect_err("refused");
-    assert!(
-        err.to_string().contains("KHR_draco_mesh_compression"),
-        "{err}"
-    );
+fn meshopt_gltf_points_are_refused_by_name() {
     let meshopt = points_glb(
         serde_json::json!({}),
         serde_json::json!({ "EXT_meshopt_compression": { "buffer": 0, "byteLength": 16, "byteStride": 8, "count": 2, "mode": "ATTRIBUTES" } }),
     );
     let err = decode(&meshopt, &hints(DMat4::IDENTITY, DVec3::ZERO, 0.0)).expect_err("refused");
     assert!(err.to_string().contains("EXT_meshopt_compression"), "{err}");
+}
+
+const CLOUD: usize = 300;
+const POSITION_BITS: i32 = 14;
+
+/// A cloud the compressed and the plain glb both carry: float positions
+/// over a 20 m box, RGBA8 colours, a u16 intensity.
+fn cloud_values() -> (Vec<[f32; 3]>, Vec<[u8; 4]>, Vec<u16>) {
+    let mut state = 0x9e37_79b9_u32;
+    let mut next = move || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state >> 8
+    };
+    let unit = |v: u32| v as f32 / (1u32 << 24) as f32;
+    (0..CLOUD)
+        .map(|i| {
+            (
+                [
+                    unit(next()) * 20.0 - 10.0,
+                    unit(next()) * 20.0 - 10.0,
+                    unit(next()) * 5.0,
+                ],
+                [next() as u8, (next() >> 8) as u8, (next() >> 16) as u8, 255],
+                (i * 11) as u16,
+            )
+        })
+        .fold(
+            (Vec::new(), Vec::new(), Vec::new()),
+            |(mut p, mut c, mut n), (a, b, d)| {
+                p.push(a);
+                c.push(b);
+                n.push(d);
+                (p, c, n)
+            },
+        )
+}
+
+/// The cloud as a compressed stream, sequential (0) or kd-tree (1):
+/// POSITION is attribute 0, COLOR_0 1, _INTENSITY 2.
+fn compressed_cloud(method: i32) -> Vec<u8> {
+    use draco_core::{
+        DataType, EncoderBuffer, EncoderOptions, GeometryAttributeType, PointAttribute, PointCloud,
+        PointCloudEncoder,
+    };
+    let (positions, colours, intensity) = cloud_values();
+    let mut pc = PointCloud::new();
+    pc.set_num_points(CLOUD);
+    let mut add = |kind, components, data_type, normalized, bytes: Vec<u8>| {
+        let mut a = PointAttribute::new();
+        a.init(kind, components, data_type, normalized, CLOUD);
+        a.buffer_mut().write(0, &bytes);
+        pc.add_attribute(a)
+    };
+    let position = add(
+        GeometryAttributeType::Position,
+        3,
+        DataType::Float32,
+        false,
+        positions
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect(),
+    );
+    add(
+        GeometryAttributeType::Color,
+        4,
+        DataType::Uint8,
+        true,
+        colours.iter().flatten().copied().collect(),
+    );
+    add(
+        GeometryAttributeType::Generic,
+        1,
+        DataType::Uint16,
+        false,
+        intensity.iter().flat_map(|v| v.to_le_bytes()).collect(),
+    );
+    let mut options = EncoderOptions::new();
+    options.set_encoding_method(method);
+    options.set_attribute_int(position, "quantization_bits", POSITION_BITS);
+    let mut encoder = PointCloudEncoder::new();
+    encoder.set_point_cloud(pc);
+    let mut out = EncoderBuffer::new();
+    encoder.encode(&options, &mut out).expect("encode");
+    out.data().to_vec()
+}
+
+/// The cloud as a glb POINTS primitive: plain, or `stream` with its
+/// accessors pointing at no view, as the compression extension has them.
+fn cloud_glb(stream: Option<&[u8]>) -> Vec<u8> {
+    let (positions, colours, intensity) = cloud_values();
+    let mut bin = Vec::new();
+    let (views, accessor_view, extension) = match stream {
+        Some(stream) => {
+            bin.extend_from_slice(stream);
+            (
+                serde_json::json!([{ "buffer": 0, "byteOffset": 0, "byteLength": stream.len() }]),
+                [None, None, None],
+                serde_json::json!({ "KHR_draco_mesh_compression": {
+                    "bufferView": 0,
+                    "attributes": { "POSITION": 0, "COLOR_0": 1, "_INTENSITY": 2 } } }),
+            )
+        }
+        None => {
+            bin.extend(positions.iter().flatten().flat_map(|v| v.to_le_bytes()));
+            let c = bin.len();
+            bin.extend(colours.iter().flatten());
+            let n = bin.len();
+            bin.extend(intensity.iter().flat_map(|v| v.to_le_bytes()));
+            (
+                serde_json::json!([
+                    { "buffer": 0, "byteOffset": 0, "byteLength": c },
+                    { "buffer": 0, "byteOffset": c, "byteLength": n - c },
+                    { "buffer": 0, "byteOffset": n, "byteLength": bin.len() - n }
+                ]),
+                [Some(0), Some(1), Some(2)],
+                serde_json::json!({}),
+            )
+        }
+    };
+    let accessor = |view: Option<usize>, component: u32, normalized: bool, kind: &str| {
+        let mut a = serde_json::json!({
+            "componentType": component, "normalized": normalized, "count": CLOUD, "type": kind });
+        if let Some(v) = view {
+            a["bufferView"] = v.into();
+        }
+        a
+    };
+    let json = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "extensionsUsed": ["KHR_draco_mesh_compression"],
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{
+            "mode": 0,
+            "attributes": { "POSITION": 0, "COLOR_0": 1, "_INTENSITY": 2 },
+            "extensions": extension }] }],
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": views,
+        "accessors": [
+            accessor(accessor_view[0], 5126, false, "VEC3"),
+            accessor(accessor_view[1], 5121, true, "VEC4"),
+            accessor(accessor_view[2], 5123, false, "SCALAR")
+        ]
+    });
+    glb(&json, &bin)
+}
+
+fn cloud_of(glb: &[u8]) -> DecodedPoints {
+    let mut content = decode(glb, &hints(DMat4::IDENTITY, DVec3::ZERO, 0.0)).expect("decode");
+    assert!(content.meshes.is_empty());
+    content.points.remove(0)
+}
+
+/// Half a step of the positions' grid over at most 20 m, and the rounding
+/// of the encoder's f32 arithmetic (three operations) and of each decoded
+/// position's own f32 (one): see the twin tests of tuile-pnts.
+fn position_bound() -> f64 {
+    let (range, magnitude) = (20.0, 10.0);
+    let step = range / f64::from((1u32 << POSITION_BITS) - 1);
+    step / 2.0 + 4.0 * f64::from(f32::EPSILON) * (magnitude + range)
+}
+
+/// A compressed glTF point primitive decodes to its plain twin's cloud: the
+/// same colours and intensities exactly, positions within their grid; in
+/// order for a sequential stream, paired by content for a kd-tree one.
+#[test]
+fn a_compressed_gltf_point_primitive_decodes_to_its_twin() {
+    let twin = cloud_of(&cloud_glb(None));
+    let sequential = cloud_of(&cloud_glb(Some(&compressed_cloud(0))));
+    assert_eq!(sequential.colours, twin.colours);
+    assert_eq!(sequential.column("_INTENSITY"), twin.column("_INTENSITY"));
+    for (a, b) in sequential.positions.iter().zip(&twin.positions) {
+        assert!(
+            (local(*a) - local(*b)).abs().max_element() <= position_bound(),
+            "{a:?} {b:?}"
+        );
+    }
+    let kd = cloud_of(&cloud_glb(Some(&compressed_cloud(1))));
+    assert_eq!(kd.len(), CLOUD);
+    let (twin_colours, kd_colours) = (
+        twin.colours.as_ref().expect("colours"),
+        kd.colours.as_ref().expect("colours"),
+    );
+    let Values::U16(twin_intensity) = &twin.column("_INTENSITY").unwrap().values else {
+        panic!("a u16 column");
+    };
+    let Values::U16(kd_intensity) = &kd.column("_INTENSITY").unwrap().values else {
+        panic!("a u16 column");
+    };
+    // The intensities are distinct: each pairs a decoded point with its twin.
+    for (i, n) in kd_intensity.iter().enumerate() {
+        let j = twin_intensity
+            .iter()
+            .position(|m| m == n)
+            .expect("its twin");
+        assert_eq!(kd_colours[i], twin_colours[j]);
+        let gap = (local(kd.positions[i]) - local(twin.positions[j]))
+            .abs()
+            .max_element();
+        assert!(gap <= position_bound(), "point {i}: {gap}");
+    }
+}
+
+/// A compressed primitive whose accessors count more points than its
+/// stream holds is refused, never read past the stream.
+#[test]
+fn a_compressed_primitive_must_match_its_accessors() {
+    let stream = compressed_cloud(0);
+    let mut glb_bytes = cloud_glb(Some(&stream));
+    let needle = format!("\"count\":{CLOUD}");
+    let more = format!("\"count\":{}", CLOUD + 1);
+    let json_end = 20 + u32::from_le_bytes(glb_bytes[12..16].try_into().unwrap()) as usize;
+    let text = String::from_utf8(glb_bytes[20..json_end].to_vec()).unwrap();
+    let edited = text.replacen(&needle, &more, 1);
+    assert_ne!(text, edited);
+    // The same length after trimming one pad space keeps the chunk aligned.
+    let edited = edited.trim_end().to_owned();
+    let pad = (json_end - 20) - edited.len();
+    glb_bytes.splice(
+        20..json_end,
+        format!("{edited}{}", " ".repeat(pad)).into_bytes(),
+    );
+    let err = decode(&glb_bytes, &hints(DMat4::IDENTITY, DVec3::ZERO, 0.0)).expect_err("refused");
+    assert!(err.to_string().contains("compressed"), "{err}");
+}
+
+/// A cut stream inside a glb is a named error, not an empty cloud.
+#[test]
+fn a_cut_compressed_primitive_is_an_error() {
+    let stream = compressed_cloud(0);
+    let err = decode(
+        &cloud_glb(Some(&stream[..stream.len() / 2])),
+        &hints(DMat4::IDENTITY, DVec3::ZERO, 0.0),
+    )
+    .expect_err("refused");
+    assert!(err.to_string().contains("compressed"), "{err}");
 }
 
 #[test]
