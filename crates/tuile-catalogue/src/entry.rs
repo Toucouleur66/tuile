@@ -9,10 +9,10 @@
 //! | `id` | stable identifier, `[a-z0-9][a-z0-9._-]*`, at most 128 characters |
 //! | `name` | what a person reads |
 //! | `kind` | `imagery`, `map`, `overlay` (drawn above a base), `terrain`, `tileset` (3D Tiles) |
-//! | `reader` | how it is read, by level (see the crate): `tile-template`, `quantized-mesh`, `3d-tiles`; `asset-service`; `connector` |
+//! | `reader` | how it is read, by level (see the crate): `tile-template`, `tilejson`, `quantized-mesh`, `3d-tiles`; `asset-service`; `connector` |
 //! | `body` | the body it lies on: `earth` (the default), `moon`, `mars` |
 //! | `template`, `level_format`, `subdomains`, `params`, `crs`, `tile_size` | a tile template's, see [`tuile_core::template`]; `level_format` is `decimal` or `zero-padded-N`; `crs` 3857 or 4326, never assumed; `tile_size` 256 unless said |
-//! | `url` | the document a `quantized-mesh` (`layer.json`) or `3d-tiles` (`tileset.json`) reader starts from |
+//! | `url` | the document a `tilejson`, `quantized-mesh` (`layer.json`) or `3d-tiles` (`tileset.json`) reader starts from; a `tilejson` entry may give `tile_size` for a document that does not |
 //! | `asset` | the asset service's number for the asset |
 //! | `connector`, `options` | a connector's name and its options, text |
 //! | `vertical_datum` | a terrain's: `ellipsoid` (WGS 84 ellipsoidal heights) or `EPSG:<code>` of a vertical reference; required, never guessed |
@@ -97,6 +97,10 @@ pub enum Level {
 pub enum Reader {
     /// A tile URL template.
     TileTemplate(TemplateReader),
+    /// Tiles described by a TileJSON document
+    /// ([`tuile_core::tilejson`]): the template, levels and bounds are the
+    /// document's; `tile_size` stands where it gives none.
+    TileJson { url: Url, tile_size: u32 },
     /// Quantized-mesh terrain from its `layer.json`.
     QuantizedMesh { url: Url },
     /// 3D Tiles from its `tileset.json`.
@@ -114,9 +118,10 @@ impl Reader {
     /// Its level.
     pub fn level(&self) -> Level {
         match self {
-            Self::TileTemplate(_) | Self::QuantizedMesh { .. } | Self::Tiles3d { .. } => {
-                Level::Generic
-            }
+            Self::TileTemplate(_)
+            | Self::TileJson { .. }
+            | Self::QuantizedMesh { .. }
+            | Self::Tiles3d { .. } => Level::Generic,
             Self::AssetService { .. } => Level::AssetService,
             Self::Connector { .. } => Level::Connector,
         }
@@ -457,6 +462,16 @@ fn read_reader(raw: &RawSource) -> Result<Reader, Fault> {
             only(&TEMPLATE_FIELDS)?;
             read_template(raw).map(Reader::TileTemplate)
         }
+        "tilejson" => {
+            only(&["url", "tile_size"])?;
+            let text = raw.url.as_deref().ok_or_else(|| {
+                Fault::at("url", "the reader starts from a TileJSON document's URL")
+            })?;
+            Ok(Reader::TileJson {
+                url: url_at("url", text)?,
+                tile_size: read_tile_size(raw.tile_size)?,
+            })
+        }
         "quantized-mesh" | "3d-tiles" => {
             only(&["url"])?;
             let text = raw
@@ -486,7 +501,7 @@ fn read_reader(raw: &RawSource) -> Result<Reader, Fault> {
         other => Err(Fault::at(
             "reader",
             format!(
-                "{other:?} is not a reader: tile-template, quantized-mesh, 3d-tiles, \
+                "{other:?} is not a reader: tile-template, tilejson, quantized-mesh, 3d-tiles, \
                  asset-service or connector"
             ),
         )),
@@ -565,6 +580,19 @@ fn read_template(raw: &RawSource) -> Result<TemplateReader, Fault> {
     })
 }
 
+/// A tile's size in pixels: 256 unless said.
+fn read_tile_size(given: Option<u32>) -> Result<u32, Fault> {
+    let tile_size = given.unwrap_or(256);
+    if (1..=4096).contains(&tile_size) {
+        Ok(tile_size)
+    } else {
+        Err(Fault::at(
+            "tile_size",
+            format!("{tile_size} pixels is not a tile size"),
+        ))
+    }
+}
+
 fn read_level_format(text: Option<&str>) -> Result<LevelFormat, Fault> {
     let bad = |t: &str| {
         Fault::at(
@@ -617,6 +645,7 @@ fn secret_free<S: AsRef<str>>(field: &str, names: impl Iterator<Item = S>) -> Re
 fn check_kind_and_reader(kind: Kind, reader: &Reader) -> Result<(), Fault> {
     let fits = match reader {
         Reader::TileTemplate(_) => kind.is_raster(),
+        Reader::TileJson { .. } => kind.is_raster() || kind == Kind::Terrain,
         Reader::QuantizedMesh { .. } => kind == Kind::Terrain,
         Reader::Tiles3d { .. } => kind == Kind::Tileset,
         Reader::AssetService { .. } | Reader::Connector { .. } => true,
