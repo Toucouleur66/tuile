@@ -167,17 +167,74 @@ pub(crate) fn lighting(
     Ok(crate::lighting::chosen(flag.or(page), kept))
 }
 
+/// What a session says before it starts about how the picture looks: the
+/// lighting, the clock, the air's tuning and how the imagery is held on the
+/// GPU. **One construction**, for the window and for a shell without one (the
+/// terminal): the same flags and the same host give the same look.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Scene {
+    pub compression: tuile_wgpu::ImageryCompression,
+    pub encode_level: u32,
+    pub lighting: crate::lighting::Lighting,
+    pub clock: tuile_atmosphere::ClockSettings,
+    pub air: tuile_atmosphere::AirTuning,
+}
+
+/// What the flags said, each `None` or default where they said nothing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SceneFlags {
+    pub compression: Option<tuile_wgpu::ImageryCompression>,
+    pub encode_level: Option<u32>,
+    pub lighting: Option<crate::lighting::Lighting>,
+    pub clock: tuile_atmosphere::ClockSettings,
+}
+
+/// What the person's last session left: the choices of the menu.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Kept {
+    pub compression: Option<tuile_wgpu::ImageryCompression>,
+    pub lighting: Option<crate::lighting::Lighting>,
+}
+
+impl Kept {
+    /// Read from the files the window keeps them in.
+    pub(crate) fn read() -> Self {
+        Self {
+            compression: super::compression_kept(),
+            lighting: super::lighting_kept(),
+        }
+    }
+}
+
+/// The scene's settings: the flags, else the host's settings page, else what
+/// was kept, else the defaults; the environment's air and pinned instant.
+pub(crate) fn scene(
+    flags: SceneFlags,
+    host: &dyn crate::host::Host,
+    kept: &Kept,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Scene, String> {
+    Ok(Scene {
+        compression: imagery_compression(flags.compression, host, || kept.compression)?,
+        encode_level: imagery_encode_level(flags.encode_level, host)?,
+        lighting: lighting(flags.lighting, host, || kept.lighting)?,
+        clock: clock_in(flags.clock, env).map_err(|e| e.to_string())?,
+        air: tuile_atmosphere::AirTuning::from_lookup(env).map_err(|e| e.to_string())?,
+    })
+}
+
 /// The scene's clock: what the command line said (`--time`, `--time-offset`,
 /// `--time-rate`), or — where it named no instant — `TUILE_LIT_AT`, UTC
 /// seconds since the Unix epoch, a session pinned to a stated moment for
 /// comparing two runs. Neither: the present, in real time.
-pub(crate) fn clock(
+pub(crate) fn clock_in(
     flags: tuile_atmosphere::ClockSettings,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> anyhow::Result<tuile_atmosphere::ClockSettings> {
     if flags.start != tuile_atmosphere::Start::Now {
         return Ok(flags);
     }
-    if let Ok(pinned) = std::env::var("TUILE_LIT_AT") {
+    if let Some(pinned) = env("TUILE_LIT_AT") {
         let seconds: f64 = pinned
             .trim()
             .parse()
@@ -235,6 +292,46 @@ pub fn pinned_level(default: u32) -> Option<u32> {
 mod tests {
     use super::*;
     use tuile_wgpu::ImageryCompression;
+
+    /// **The window and a shell without one resolve the look alike**: the
+    /// shell (`offscreen::from_command_line`) and the window
+    /// (`native::session`) both call [`scene`], so what the person's last
+    /// session kept — the menu's lighting — and the environment's pinned
+    /// instant reach both. The values, not the pixels, are compared: the
+    /// lighting kept on is on, with no flag, as it is in the window (a shell
+    /// that read only its flags drew the ground unlit); a flag still wins.
+    #[test]
+    fn the_scene_is_resolved_alike_by_every_front_end() {
+        let kept = Kept {
+            compression: Some(ImageryCompression::Auto),
+            lighting: Some(crate::lighting::Lighting::On),
+        };
+        let none = |_: &str| None;
+        let from = |flags: SceneFlags, kept: &Kept| scene(flags, &Page(None), kept, &none).unwrap();
+        let said = from(SceneFlags::default(), &kept);
+        assert_eq!(said.lighting, crate::lighting::Lighting::On);
+        assert_eq!(said.compression, ImageryCompression::Auto);
+        // Nothing said, nothing kept: the viewers' defaults, lighting off.
+        let bare = from(SceneFlags::default(), &Kept::default());
+        assert_eq!(bare.lighting, crate::lighting::Lighting::Off);
+        assert_eq!(bare.compression, ImageryCompression::Off);
+        assert_eq!(bare.encode_level, tuile_wgpu::DEFAULT_ENCODE_LEVEL);
+        assert_eq!(bare.air, tuile_atmosphere::AirTuning::default());
+        // A flag wins over what was kept.
+        let flagged = from(
+            SceneFlags {
+                lighting: Some(crate::lighting::Lighting::Off),
+                ..SceneFlags::default()
+            },
+            &kept,
+        );
+        assert_eq!(flagged.lighting, crate::lighting::Lighting::Off);
+        // The pinned instant of the environment reaches the clock, unless
+        // the flags named one.
+        let pinned = |name: &str| (name == "TUILE_LIT_AT").then(|| "1750000000".to_owned());
+        let at = scene(SceneFlags::default(), &Page(None), &kept, &pinned).unwrap();
+        assert_eq!(at.clock.start, tuile_atmosphere::Start::At(1_750_000_000.0));
+    }
 
     /// A machine whose settings page holds `page`, if anything.
     struct Page(Option<&'static str>);

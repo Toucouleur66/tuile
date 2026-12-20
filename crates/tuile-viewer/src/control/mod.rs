@@ -535,6 +535,10 @@ impl Headless {
                     rate: 0.0,
                 },
                 imagery_compression: start.imagery_compression,
+                // The baseline, named: a run's pictures do not move with a
+                // person's settings or the environment.
+                imagery_encode_level: tuile_wgpu::DEFAULT_ENCODE_LEVEL,
+                air: tuile_atmosphere::AirTuning::default(),
                 controls: true,
             },
             rig: start.eyes.rig(),
