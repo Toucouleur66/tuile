@@ -26,6 +26,7 @@ const HTTP_NOT_FOUND: u16 = 404;
 pub struct TemplateUpstream<F> {
     template: String,
     fetcher: F,
+    max_bytes: Option<u64>,
 }
 
 impl<F: TileFetcher> TemplateUpstream<F> {
@@ -33,7 +34,14 @@ impl<F: TileFetcher> TemplateUpstream<F> {
         Self {
             template: template.into(),
             fetcher,
+            max_bytes: None,
         }
+    }
+
+    /// Bounds an answer to `max_bytes`; a longer one is an error.
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = Some(max_bytes);
+        self
     }
 
     pub fn url(&self, level: u8, x: u32, y: u32) -> Result<Url, UpstreamError> {
@@ -44,6 +52,19 @@ impl<F: TileFetcher> TemplateUpstream<F> {
             .replace("{y}", &y.to_string());
         Url::parse(&s).map_err(|e| UpstreamError(format!("{s}: {e}")))
     }
+
+    /// `bytes`, unless the answer is longer than the bound. The error names
+    /// the two sizes and never the URL, which may carry what a source asks
+    /// for in it.
+    fn within_bound(&self, bytes: Bytes) -> Result<Bytes, UpstreamError> {
+        match self.max_bytes {
+            Some(max) if bytes.len() as u64 > max => Err(UpstreamError(format!(
+                "the source's answer is {} bytes, past the bound of {max}",
+                bytes.len()
+            ))),
+            _ => Ok(bytes),
+        }
+    }
 }
 
 #[async_trait]
@@ -52,7 +73,7 @@ impl<F: TileFetcher> Upstream for TemplateUpstream<F> {
         let url = self.url(level, x, y)?;
         match self.fetcher.fetch(&url).await {
             Ok(bytes) if bytes.is_empty() => Ok(None),
-            Ok(bytes) => Ok(Some(bytes)),
+            Ok(bytes) => self.within_bound(bytes).map(Some),
             Err(FetchError::NotFound(_))
             | Err(FetchError::Status {
                 status: HTTP_NOT_FOUND,
