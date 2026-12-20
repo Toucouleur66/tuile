@@ -45,13 +45,20 @@ impl ViewerHost for Failing {
 }
 
 /// Run as the child of itself it is the terminal over [`Failing`]; run by
-/// `cargo test`, it is the proof.
+/// `cargo test` or nextest, it lists and runs the proof.
 fn main() {
     if std::env::var_os("TUILE_FAILING_START_CHILD").is_some() {
         tuile_terminal::main(Failing)
     }
-    a_start_that_fails_leaves_its_reason_on_the_main_screen();
-    println!("test a_start_that_fails_leaves_its_reason_on_the_main_screen ... ok");
+    let args = libtest_mimic::Arguments::from_args();
+    let trials = vec![libtest_mimic::Trial::test(
+        "a_start_that_fails_leaves_its_reason_on_the_main_screen",
+        || {
+            a_start_that_fails_leaves_its_reason_on_the_main_screen();
+            Ok(())
+        },
+    )];
+    libtest_mimic::run(&args, trials).exit()
 }
 
 fn a_start_that_fails_leaves_its_reason_on_the_main_screen() {
