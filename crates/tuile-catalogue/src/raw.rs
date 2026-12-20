@@ -111,6 +111,8 @@ pub(crate) struct RawSource {
     pub accuracy: Option<RawAccuracy>,
     #[serde(default)]
     pub capture: Option<RawCapture>,
+    #[serde(default)]
+    pub date: Option<RawDate>,
 
     // Reserved for a server.
     #[serde(default)]
@@ -184,4 +186,32 @@ pub(crate) struct RawCapture {
     #[serde(default, rename = "view:sun_elevation")]
     pub sun_elevation: Option<f64>,
     pub documented_by: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawDate {
+    pub asked_by: String,
+    #[serde(default)]
+    pub param: Option<String>,
+    #[serde(default)]
+    pub pick: Option<String>,
+    #[serde(default)]
+    pub within: Option<String>,
+    #[serde(default)]
+    pub vintage: Vec<RawVintage>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawVintage {
+    pub value: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub published: Option<String>,
+    #[serde(default)]
+    pub captured: Option<String>,
+    #[serde(default)]
+    pub metadata: Option<String>,
 }

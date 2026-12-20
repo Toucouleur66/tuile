@@ -14,6 +14,7 @@
 //! | `fallback` | a raster layer: the id of the source drawn where it has nothing, shallower than its first level or outside its box; the host's base layer when absent |
 //! | `content` | a tileset: its 3D Tiles content formats (`b3dm`, `i3dm`, `pnts`, `cmpt`, `glb`, `gltf`), so a host lists one it cannot draw as not yet drawable |
 //! | `in_account` | an `asset-service` entry: `false` when the asset is not yet added to the account the credential belongs to |
+//! | `[source.date]` | the vintages it serves, how one is asked for (`asked_by`: `param`, `layers`, `time`) and the pick rule: see [`crate::date`] |
 //! | `reader` | how it is read, by level (see the crate): `tile-template`, `tilejson`, `wms`, `quantized-mesh`, `3d-tiles`; `asset-service`; `connector` |
 //! | `body` | the body it lies on: `earth` (the default), `moon`, `mars` |
 //! | `template`, `level_format`, `subdomains`, `params`, `crs`, `tile_size` | a tile template's, see [`tuile_core::template`]; `level_format` is `decimal` or `zero-padded-N`; `crs` 3857 or 4326, never assumed; `tile_size` 256 unless said |
@@ -39,6 +40,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::date::{read_date, Asked, DateDimension};
 use tuile_core::raster::{template_tiling, LevelFormat, TileTemplate, TilingScheme};
 use tuile_core::wms::{GetMap, WmsVersion};
 use url::Url;
@@ -363,6 +365,9 @@ pub struct Source {
     pub docs: Option<Url>,
     pub accuracy: Option<Accuracy>,
     pub capture: Option<Capture>,
+    /// The vintages it serves and how one is asked for
+    /// ([`crate::date`]).
+    pub date: Option<DateDimension>,
     /// A server's: its revision of the entry, when it was withdrawn, how it
     /// holds the tiles. Kept as given.
     pub revision: Option<String>,
@@ -410,6 +415,17 @@ impl Source {
         let kind = Kind::read(&raw.kind).map_err(|e| Fault::at("kind", e))?;
         let body = read_body(raw.body.as_deref())?;
         let reader = read_reader(&raw)?;
+        let date = raw
+            .date
+            .as_ref()
+            .map(|d| {
+                let words = match &reader {
+                    Reader::TileTemplate(t) => t.template.param_names(),
+                    _ => Vec::new(),
+                };
+                read_date(d, |w| words.contains(&w), matches!(reader, Reader::Wms(_)))
+            })
+            .transpose()?;
         let content = read_content(kind, raw.content.clone())?;
         if raw.in_account.is_some() && reader.level() != Level::AssetService {
             return Err(Fault::at(
@@ -456,6 +472,7 @@ impl Source {
             docs: raw.docs.as_deref().map(|d| url_at("docs", d)).transpose()?,
             accuracy: raw.accuracy.map(read_accuracy).transpose()?,
             capture: raw.capture.map(read_capture).transpose()?,
+            date,
             revision: raw.revision,
             retired_at: raw
                 .retired_at
@@ -469,6 +486,26 @@ impl Source {
     /// The level of its reader.
     pub fn level(&self) -> Level {
         self.reader.level()
+    }
+
+    /// Its reader asking for vintage `index` of its date dimension; its
+    /// reader as it is for a source with none, or an index past the last.
+    pub fn reader_for(&self, index: usize) -> Reader {
+        let (Some(date), mut reader) = (&self.date, self.reader.clone()) else {
+            return self.reader.clone();
+        };
+        let Some(vintage) = date.vintages.get(index) else {
+            return reader;
+        };
+        match (&date.asked, &mut reader) {
+            (Asked::Param(name), Reader::TileTemplate(t)) => {
+                t.template = t.template.clone().with_param(name, &vintage.value);
+            }
+            (Asked::Layers, Reader::Wms(get)) => get.layers.clone_from(&vintage.value),
+            (Asked::Time, Reader::Wms(get)) => get.time = Some(vintage.value.clone()),
+            _ => {}
+        }
+        reader
     }
 
     /// What drawing it asks beyond the readers and grids every host has
@@ -787,6 +824,19 @@ fn read_template(raw: &RawSource) -> Result<TemplateReader, Fault> {
     secret_free("params", params.keys())?;
     for (name, value) in &params {
         template = template.with_param(name, value);
+    }
+    // A dated template's word is filled by the vintage chosen: checked here
+    // with the first.
+    if let Some(date) = &raw.date {
+        if let (Some(name), Some(first)) = (&date.param, date.vintage.first()) {
+            if params.contains_key(name) {
+                return Err(Fault::at(
+                    "params",
+                    format!("{name} is the date's word: a vintage fills it"),
+                ));
+            }
+            template = template.with_param(name, &first.value);
+        }
     }
     secret_free("template", template.param_names().into_iter())?;
     secret_free("template", query_names(text).iter())?;
