@@ -384,7 +384,7 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         requests: queue,
         remembers: false,
         clock: start.clock,
-        air: start.air.clone(),
+        air: start.air,
         pinned_level,
         profile,
         retries,
