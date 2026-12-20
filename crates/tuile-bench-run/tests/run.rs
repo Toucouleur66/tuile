@@ -6,7 +6,7 @@
 //! flown, every drawn frame encoded, the film read back.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -135,6 +135,7 @@ struct Ran {
 fn run(
     dir: &Path,
     settings: &EncodeSettings,
+    hold: Option<Hold>,
     capture: impl FnOnce(CaptureSettings) -> CaptureSettings + Send + 'static,
 ) -> Option<Ran> {
     let _alone = ALONE
@@ -168,6 +169,10 @@ fn run(
             while run.flying() && steps < 600 {
                 run.step();
                 steps += 1;
+            }
+            // Every frame of the flight is drawn: a held sink may go on.
+            if let Some(hold) = &hold {
+                hold.open();
             }
             let verdict = run.capture_verdict().expect("a verdict");
             let report = reports
@@ -207,7 +212,7 @@ fn settings(dir: &Path, encoder: Encoder) -> EncodeSettings {
 fn the_software_film_holds_one_sample_per_drawn_frame() {
     let dir = tempfile::tempdir().expect("dir");
     let settings = settings(dir.path(), Encoder::Software);
-    let Some(ran) = run(dir.path(), &settings, |c| c) else {
+    let Some(ran) = run(dir.path(), &settings, None, |c| c) else {
         return;
     };
     let verdict = &ran.verdict;
@@ -232,7 +237,7 @@ fn the_software_film_holds_one_sample_per_drawn_frame() {
 fn the_hardware_film_holds_one_sample_per_drawn_frame() {
     let dir = tempfile::tempdir().expect("dir");
     let settings = settings(dir.path(), Encoder::Hardware);
-    let Some(ran) = run(dir.path(), &settings, |c| c) else {
+    let Some(ran) = run(dir.path(), &settings, None, |c| c) else {
         return;
     };
     let verdict = &ran.verdict;
@@ -254,7 +259,7 @@ fn every_drawn_frame_reaches_the_encoder_at_its_index() {
     let recorder = Recorder::default();
     let handed = Arc::clone(&recorder.handed);
     let settings = settings(dir.path(), Encoder::Recorder(recorder));
-    let Some(ran) = run(dir.path(), &settings, |c| c) else {
+    let Some(ran) = run(dir.path(), &settings, None, |c| c) else {
         return;
     };
     assert_eq!(agree(&ran.report, &ran.verdict), Vec::<String>::new());
@@ -268,18 +273,57 @@ fn every_drawn_frame_reaches_the_encoder_at_its_index() {
     );
 }
 
-/// A sink held up on one frame: the frames behind it find no slot.
+/// A hold a run's sink waits on until the run has drawn its last frame.
+/// The wait has a deadline so that a render that waits for the sink fails
+/// the test instead of hanging it; the deadline is not what is measured.
+#[derive(Clone, Default)]
+struct Hold(Arc<(Mutex<Held>, Condvar)>);
+
+#[derive(Default)]
+struct Held {
+    open: bool,
+    expired: bool,
+}
+
+/// Far beyond any run of these tests.
+const HOLD_DEADLINE: Duration = Duration::from_secs(120);
+
+impl Hold {
+    fn wait(&self) {
+        let (held, opened) = &*self.0;
+        let guard = held.lock().expect("hold");
+        let (mut guard, waited) = opened
+            .wait_timeout_while(guard, HOLD_DEADLINE, |h| !h.open)
+            .expect("hold");
+        if waited.timed_out() {
+            guard.expired = true;
+        }
+    }
+
+    fn open(&self) {
+        let (held, opened) = &*self.0;
+        held.lock().expect("hold").open = true;
+        opened.notify_all();
+    }
+
+    fn expired(&self) -> bool {
+        self.0 .0.lock().expect("hold").expired
+    }
+}
+
+/// A sink held up on one frame until the run has drawn its last: the
+/// frames behind it find no slot, however fast or slow the render is.
 struct Stall {
     inner: Box<dyn FrameSink>,
-    stall: Duration,
-    once: bool,
+    hold: Option<Hold>,
 }
 
 impl FrameSink for Stall {
     fn accept(&mut self, frame: u64, rgba: &[u8], size: (u32, u32)) {
-        if !self.once && frame >= 25 {
-            self.once = true;
-            std::thread::sleep(self.stall);
+        if frame >= 25 {
+            if let Some(hold) = self.hold.take() {
+                hold.wait();
+            }
         }
         self.inner.accept(frame, rgba, size);
     }
@@ -292,28 +336,36 @@ impl FrameSink for Stall {
 }
 
 /// **A frame not captured is a placeholder at its own index**: with the
-/// buffer unable to grow and the sink held up, frames are refused; the film
-/// still has one sample per drawn frame, and one placeholder per frame
-/// refused or lost.
+/// buffer unable to grow and the sink held from frame 25 until the run's
+/// last frame is drawn, the frames behind it are refused; the film still
+/// has one sample per drawn frame, and one placeholder per frame refused or
+/// lost. The hold is counted in frames, not timed: a sleep of fixed length
+/// forced nothing on a machine whose render drew fewer frames during it
+/// than the buffer has slots.
 #[test]
 fn a_frame_not_captured_keeps_its_place_in_the_film() {
     let dir = tempfile::tempdir().expect("dir");
     let mut settings = settings(dir.path(), Encoder::Software);
     // No room to grow beyond the depth the pre-roll derives.
     settings.readback_bytes_max = 0;
-    let Some(ran) = run(dir.path(), &settings, |made| {
+    let hold = Hold::default();
+    let held = hold.clone();
+    let Some(ran) = run(dir.path(), &settings, Some(hold.clone()), move |made| {
         let inner = Arc::clone(&made.sink);
         CaptureSettings::new(made.readback_bytes_max, move |role| match role {
             SinkRole::Probe => inner(role),
             SinkRole::Run => Box::new(Stall {
                 inner: inner(role),
-                stall: Duration::from_secs(2),
-                once: false,
+                hold: Some(held.clone()),
             }),
         })
     }) else {
         return;
     };
+    assert!(
+        !hold.expired(),
+        "the render waited for the held sink: the hold ran to its deadline"
+    );
     let verdict = &ran.verdict;
     assert!(
         verdict.frames_refused + verdict.frames_lost > 0,
