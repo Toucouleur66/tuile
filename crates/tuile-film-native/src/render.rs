@@ -1393,11 +1393,17 @@ pub async fn render(
                     let t = Instant::now();
                     // The tile's water, when its terrain source states it:
                     // the sea a frame states is drawn there, derived with
-                    // the neighbours found by the tile's place in the tree.
+                    // the neighbours found by the tile's own place in the
+                    // tree — not its source's. A tile cut from a stored
+                    // ancestor (the film refined past the store's level) is
+                    // a quadrant of it, and its neighbours lie at its own
+                    // level. Under the source's coord the four quadrants
+                    // were one tile, lending each other the wrong edges: a
+                    // shore along every cut, and squares of mismatched tone
+                    // over a lagoon.
                     let water = mesh.water.as_ref().map(|mask| tuile_film_gpu::SeaTileIn {
                         mask,
-                        coord: terrain_of
-                            .map(|(level, x, y)| (u32::from(level), u64::from(x), u64::from(y))),
+                        coord: terrain_of.map(|_| TileId(tile.id()).terrain_coord()),
                     });
                     gpu.enter_with_sea(
                         key,
