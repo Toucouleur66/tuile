@@ -122,14 +122,6 @@ pub(crate) fn string<'v>(value: &'v Value, path: &Path) -> Result<&'v str> {
     }
 }
 
-/// A boolean.
-pub(crate) fn boolean(value: &Value, path: &Path) -> Result<bool> {
-    match value {
-        Value::Bool(b) => Ok(*b),
-        _ => wrong(path, "a boolean", value),
-    }
-}
-
 /// One of a closed list of words.
 pub(crate) fn word<T: Copy>(
     value: &Value,
