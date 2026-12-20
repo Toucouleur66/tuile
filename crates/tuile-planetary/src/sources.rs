@@ -181,6 +181,14 @@ impl ImageryProvider for Held<dyn ImageryProvider> {
         self.0.stored(out)
     }
 
+    fn terms(&self) -> tuile_core::raster::ImageryTerms {
+        self.0.terms()
+    }
+
+    async fn attribution(&self, view: tuile_core::raster::GeoRect, level: u32) -> Option<String> {
+        self.0.attribution(view, level).await
+    }
+
     async fn fetch_tile_bytes(
         &self,
         coord: tuile_core::raster::ImageryCoord,

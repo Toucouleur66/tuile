@@ -23,6 +23,14 @@ the key and the session to every request beneath. [`IonSources`] answers
 ([`Attribution::credit`]: the words, the logo and the link out of each
 attribution's HTML).
 
+An imagery asset served as external 2D map tiles (`externalType`
+`GOOGLE_2D_MAPS`, see `map_tiles`) carries a session and its expiry: the
+provider (`MapTilesImagery`) renews it before it lapses by asking the endpoint
+again, states the service's terms as data (`ImageryProvider::terms`: kept only
+as the response headers allow, never prefetched, never mixed with another
+provider's maps) and answers the viewport's attribution
+(`ImageryProvider::attribution`).
+
 Tokens are never stored in any repository; pass them in (CLI flag, env
 var read by the caller). Attribution strings returned by ion must be
 displayed by consumers ([`Attribution`]).

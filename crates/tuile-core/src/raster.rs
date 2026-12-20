@@ -1557,6 +1557,74 @@ pub fn bake_imagery(content: &mut DecodedTileContent, max_size: u32) {
     content.imagery.clear();
 }
 
+/// How long a provider's terms let its tiles be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Storage {
+    /// Kept as the store's own policy says.
+    #[default]
+    Unrestricted,
+    /// Kept only for the lifetime the origin's caching headers state, and
+    /// never past it: a tile with no stated lifetime is not stored, a stale
+    /// copy is not served in place of an answer, and an absence is not
+    /// remembered (its lifetime would be the store's, not the origin's).
+    OriginHeadersOnly,
+}
+
+/// Whether a provider's tiles may be fetched before they are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Prefetch {
+    #[default]
+    Allowed,
+    /// Only what is on screen is fetched: nothing ahead of the camera, nothing
+    /// to warm a store.
+    Forbidden,
+}
+
+/// Whether a provider's imagery may share a scene with another provider's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mixing {
+    #[default]
+    Open,
+    /// Not with the imagery or maps of any other provider.
+    Exclusive,
+}
+
+/// What a provider's tiles are drawn as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layer {
+    /// A ground in its own right.
+    #[default]
+    Base,
+    /// Transparent, drawn over a base (labels, say).
+    Overlay,
+}
+
+/// The terms a provider's tiles come under, as data: what a store, a
+/// prefetcher and a scene validator read, so none of them has to know which
+/// provider it is looking at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ImageryTerms {
+    pub storage: Storage,
+    pub prefetch: Prefetch,
+    pub mixing: Mixing,
+    pub layer: Layer,
+}
+
+impl ImageryTerms {
+    /// Whether a tile fetched with this `ttl` may be put in a store.
+    pub fn may_store(&self, ttl: Option<std::time::Duration>) -> bool {
+        match self.storage {
+            Storage::Unrestricted => true,
+            Storage::OriginHeadersOnly => ttl.is_some_and(|t| !t.is_zero()),
+        }
+    }
+
+    /// Whether a copy past its lifetime may be served.
+    pub fn may_serve_stale(&self) -> bool {
+        self.storage == Storage::Unrestricted
+    }
+}
+
 /// An imagery source: a tiling scheme plus tile fetching+decoding.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -1574,6 +1642,18 @@ pub trait ImageryProvider: Send + Sync {
     /// address means a different picture on each side of a change.
     fn generation(&self) -> u64 {
         0
+    }
+
+    /// The terms the tiles come under. Unrestricted, for the usual provider.
+    fn terms(&self) -> ImageryTerms {
+        ImageryTerms::default()
+    }
+
+    /// The credit the provider requires for what `view` shows at `level`,
+    /// when it depends on the view. `None` when there is none to state.
+    async fn attribution(&self, view: GeoRect, level: u32) -> Option<String> {
+        let _ = (view, level);
+        None
     }
 
     /// The tile's bytes **as served** — JPEG or PNG, still encoded — with the
@@ -1770,6 +1850,14 @@ impl<P: ImageryProvider> ImageryProvider for CachedImagery<P> {
         self.store.stored(&format!("img/{}", self.namespace), out)
     }
 
+    fn terms(&self) -> ImageryTerms {
+        self.inner.terms()
+    }
+
+    async fn attribution(&self, view: GeoRect, level: u32) -> Option<String> {
+        self.inner.attribution(view, level).await
+    }
+
     async fn fetch_tile_bytes(&self, coord: ImageryCoord) -> Result<Fetched<Bytes>, RasterError> {
         let key = self.key(coord);
         let m = crate::metrics::metrics();
@@ -1792,9 +1880,13 @@ impl<P: ImageryProvider> ImageryProvider for CachedImagery<P> {
         match self.inner.fetch_tile_bytes(coord).await {
             Ok(fetched) => {
                 m.store_bytes_fetched.add(fetched.value.len() as u64);
-                self.store
-                    .put(&key, fetched.value.clone(), fetched.ttl)
-                    .await;
+                // Read after the fetch: a provider that opens on its first
+                // fetch states its terms only once it is open.
+                if self.inner.terms().may_store(fetched.ttl) {
+                    self.store
+                        .put(&key, fetched.value.clone(), fetched.ttl)
+                        .await;
+                }
                 Ok(fetched)
             }
             // The provider says there is nothing here. Remember that, or every
@@ -1803,19 +1895,22 @@ impl<P: ImageryProvider> ImageryProvider for CachedImagery<P> {
             Err(RasterError::Fetch(FetchError::NotFound(url))) => {
                 m.imagery_absent.inc();
                 tracing::debug!(z = coord.level, x = coord.x, y = coord.y, "imagery absent");
-                self.store
-                    .put(
-                        &key,
-                        crate::storage::ABSENT,
-                        Some(crate::storage::ABSENCE_TTL),
-                    )
-                    .await;
+                if self.inner.terms().storage == Storage::Unrestricted {
+                    self.store
+                        .put(
+                            &key,
+                            crate::storage::ABSENT,
+                            Some(crate::storage::ABSENCE_TTL),
+                        )
+                        .await;
+                }
                 Err(RasterError::Fetch(FetchError::NotFound(url)))
             }
             // The origin could not answer (offline, a timeout, a 5xx): the
             // copy past its lifetime, if the store kept one, is the picture
             // there is. Served as is; the next fetch that reaches the origin
             // replaces it.
+            Err(e) if !self.inner.terms().may_serve_stale() => Err(e),
             Err(e) => match self.store.get_stale(&key).await {
                 Some(bytes) if !crate::storage::is_absent(&bytes) => {
                     m.store_hits.inc();
@@ -3285,6 +3380,76 @@ mod tests {
         assert_eq!(got.value, Bytes::from_static(b"old-picture"));
         assert!(futures_executor::block_on(provider.fetch_tile_bytes(absent)).is_err());
         assert!(futures_executor::block_on(provider.fetch_tile_bytes(coord(3, 0, 0))).is_err());
+    }
+
+    /// Any provider, under terms that let its tiles be kept only as long as
+    /// the origin's headers state.
+    struct HeadersOnly<P>(P);
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    impl<P: ImageryProvider> ImageryProvider for HeadersOnly<P> {
+        fn tiling_scheme(&self) -> TilingScheme {
+            self.0.tiling_scheme()
+        }
+        fn terms(&self) -> ImageryTerms {
+            ImageryTerms {
+                storage: Storage::OriginHeadersOnly,
+                ..ImageryTerms::default()
+            }
+        }
+        async fn fetch_tile_bytes(&self, c: ImageryCoord) -> Result<Fetched<Bytes>, RasterError> {
+            self.0.fetch_tile_bytes(c).await
+        }
+    }
+
+    /// Under header-only terms a tile is stored when the origin stated a
+    /// lifetime, and not when it said nothing: the store's own policy is not
+    /// the origin's.
+    #[test]
+    fn header_only_terms_store_only_a_stated_lifetime() {
+        let stated = Some(std::time::Duration::from_secs(600));
+        for (ttl, writes) in [(stated, 1), (None, 0), (Some(std::time::Duration::ZERO), 0)] {
+            let store = Arc::new(MemStore::default());
+            let provider = CachedImagery::new(
+                HeadersOnly(CountingImagery {
+                    calls: Mutex::new(0),
+                    ttl,
+                }),
+                store.clone(),
+                "test",
+            );
+            futures_executor::block_on(provider.fetch_tile_bytes(coord(3, 4, 5))).expect("fetch");
+            assert_eq!(store.writes.lock().expect("lock").len(), writes, "{ttl:?}");
+        }
+    }
+
+    /// Under header-only terms an origin that cannot answer is not covered
+    /// for by a copy past its lifetime, and an absence is not remembered.
+    #[test]
+    fn header_only_terms_never_serve_stale_nor_remember_absence() {
+        let store = Arc::new(MemStore::default());
+        let provider = CachedImagery::new(HeadersOnly(OfflineImagery), store.clone(), "test");
+        let old = coord(3, 4, 5);
+        store
+            .expired
+            .lock()
+            .expect("lock")
+            .insert(provider.key(old), Bytes::from_static(b"old-picture"));
+        assert!(futures_executor::block_on(provider.fetch_tile_bytes(old)).is_err());
+        assert!(store.writes.lock().expect("lock").is_empty());
+    }
+
+    /// Unrestricted terms are the default: nothing changes for a provider
+    /// that states none.
+    #[test]
+    fn the_default_terms_restrict_nothing() {
+        let terms = ImageryTerms::default();
+        assert!(terms.may_store(None));
+        assert!(terms.may_serve_stale());
+        assert_eq!(terms.prefetch, Prefetch::Allowed);
+        assert_eq!(terms.mixing, Mixing::Open);
+        assert_eq!(terms.layer, Layer::Base);
     }
 
     #[test]
