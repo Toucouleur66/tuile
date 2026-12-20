@@ -196,16 +196,16 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
     // order of a failed start): where each frame's time went. On stderr,
     // never stdout, which stays free for what a script reads.
     // `--stats off` asks for no figures, here as on the screen.
-    if let Some(report) = exit_report(&stream).filter(|_| options.stats != StatsMode::Off) {
+    if let Some(report) = exit_report(&stream, options.stats) {
         let _ = writeln!(std::io::stderr(), "{report}");
     }
     Ok(())
 }
 
 /// What is written on stderr when the session ends: the output and adapter,
-/// then the stages. Nothing when no frame was sent.
-fn exit_report(stream: &Stream) -> Option<String> {
-    (stream.stats.frames > 0).then(|| {
+/// then the stages. Nothing when no frame was sent, nor under `--stats off`.
+fn exit_report(stream: &Stream, asked: StatsMode) -> Option<String> {
+    (stream.stats.frames > 0 && asked != StatsMode::Off).then(|| {
         format!(
             "{} on {}: {}",
             stream.output.name(),
@@ -707,12 +707,17 @@ mod tests {
     #[test]
     fn the_exit_report_names_the_output_and_the_stages() {
         let mut stream = stream();
-        assert_eq!(exit_report(&stream), None);
+        assert_eq!(exit_report(&stream, StatsMode::Compact), None);
         stream.stats.note(FrameTimes {
             size: (640, 480),
             ..FrameTimes::default()
         });
-        let report = exit_report(&stream).expect("a report");
+        assert_eq!(
+            exit_report(&stream, StatsMode::Off),
+            None,
+            "--stats off asks for no figures"
+        );
+        let report = exit_report(&stream, StatsMode::Compact).expect("a report");
         assert!(
             report.starts_with("APC graphics on a test adapter: "),
             "{report}"
