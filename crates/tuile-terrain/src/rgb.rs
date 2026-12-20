@@ -98,7 +98,7 @@ impl RgbEncoding {
 }
 
 fn code(r: u8, g: u8, b: u8) -> u32 {
-    u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+    (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
 }
 
 /// One image tile's pixels, as their 24-bit codes: exact, and half the size
