@@ -234,15 +234,19 @@ different flight: its runs do not compare with the old ones.
 - Nothing is overwritten.
 - There is no index file. Readers list by prefix with `/` as delimiter. This
   avoids races between parallel runs.
-- A reader that cannot list the bucket itself (the comparison page) reads the
-  store through two requests, answered alike by the page's development
-  server, from a directory, and by the worker in front of the bucket:
-  - `GET <store>/_list?prefix=<key prefix>` returns
-    `{ "prefix", "prefixes": [...], "objects": [{ "key", "size" }] }`: one
-    level under the prefix, `/` as delimiter;
-  - `GET <store>/<key>` returns the object and honours `Range`.
+- The comparison page does not read the store: the edge worker in front of
+  the bucket reads each run's `session.mcap` by ranged reads of its bucket
+  binding and answers the page through a read-only API,
+  `integrations/bench/web/shared/api.ts`:
+  - `GET /api/v1/scenarios`, `GET /api/v1/runs?scenario=&digest=`: listed by
+    prefix, finished runs only (told by the two reads above);
+  - `GET /api/v1/run/<scenario>/<digest>/<version>/<run>` and below it the
+    run's timeline and `/anomalies` by windows of 3600 steps, its flight, and
+    the `/video` access units from the key frame at or before a frame.
 
-  Both are read-only. There is no other route into the store.
+  The page's development server answers the same API from a directory, with
+  the worker's own code. No route serves an object by its key, and no route
+  writes.
 
 All to be written (L11).
 
@@ -810,13 +814,15 @@ The summary also carries `schema` (1), `run` (`<run-id>`), `valid`,
 `/anomalies`, its totals: `detectors`: {name: {`frames_flagged`, `pixels`,
 `events`, `magnitude_max`}}.
 
-**What the page reads.** The page reads the session file only, by ranged
-reads: the footer and the summary section (§3.2), then the manifest and the
-summary records, then the chunks that hold `/anomalies`, `/viewer/pace` and
+**What the page reads.** The page reads a run through the worker's API
+(§3.2); the worker reads the session file only, by ranged reads: the footer
+and the summary section (§3.2), then the manifest and the summary records,
+then the chunks that hold `/anomalies`, `/viewer/pace`, `/viewer/frame` and
 `/flight/*`, found through the summary's chunk indexes. The `holes` strip
 reads the `holes` rows, the `download_delay` strip the `download_delay` rows
 (`magnitude`, and `events` for the count waiting), the others the detector of
-their name. Pictures are read from `/video`, from a key frame forward.
+their name. Pictures are read from `/video`, from a key frame forward, and
+decoded by the page.
 
 ### 3.8 The scenario file
 
@@ -1059,10 +1065,10 @@ computed from the lifecycle read from the session's topics (§3.6).
     that point is shown as "no frame at this instant", which is itself
     information.
 - **Frame-exact video.** `/video` has no B-frames and a key frame every
-  `gop` drawn frames, and message *n* is drawn frame *n* (§3.4). The page
-  reads it from the session by ranged reads, decodes by message with the
-  browser's video decoder API from the key frame at or before the frame it
-  shows, and computes the diff in a shader on the two decoded frames. The stack is: top = before, middle = diff,
+  `gop` drawn frames, and message *n* is drawn frame *n* (§3.4). The worker
+  reads it from the session by ranged reads and sends the page the access
+  units from the key frame at or before the frame it shows; the page decodes
+  them by message with the browser's video decoder API, and computes the diff in a shader on the two decoded frames. The stack is: top = before, middle = diff,
   bottom = new. Each run gets its anomaly strip.
 
 ## 7. Lots

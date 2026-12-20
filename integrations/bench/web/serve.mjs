@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-// Development server: the built page (dist/, `astro build`), and a store root
-// read-only with byte ranges and prefix listing, on localhost.
+// Development server: the built page (dist/, `astro build`), and the worker's
+// API (/api/v1, shared/api.ts) answered by the worker's own code from a store
+// root, read-only, on localhost.
 //
 //   node serve.mjs [store-root] [--port 8099]
 //
@@ -11,7 +12,7 @@
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveUnder, serveFile, storeMiddleware } from './lib-files.mjs';
+import { apiMiddleware, resolveUnder, serveFile } from './lib-files.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -20,7 +21,7 @@ const port = portAt >= 0 ? Number(args[portAt + 1]) : 8099;
 const positional = args.filter((a, i) => !a.startsWith('--') && (portAt < 0 || i !== portAt + 1));
 const store = resolve(positional[0] ?? resolve(here, 'sample-store'));
 const dist = resolve(here, 'dist');
-const fromStore = storeMiddleware(store);
+const fromStore = apiMiddleware(store);
 
 const server = createServer((req, res) =>
   fromStore(req, res, async () => {

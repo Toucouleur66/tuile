@@ -6,8 +6,9 @@
 // ground, so an anomaly is read against the motion that caused it. They come
 // from the session's flight (flight.ts); a session without it has none. Pure.
 
-import type { Segment } from './flight.ts';
-import type { Timeline } from './session.ts';
+import type { Segment, Timeline } from '../../shared/timeline.ts';
+
+export { validateSegments } from '../../shared/timeline.ts';
 
 export interface Track {
   id: string;
@@ -26,19 +27,6 @@ export function trackValues(tl: Timeline, t: Track): number[] | undefined {
   return tl[t.key];
 }
 
-/** Check the segments: ordered, each with a kind (any name: the composer grows kinds) and start <= end. Throws a readable error. */
-export function validateSegments(segments: unknown): Segment[] {
-  if (!Array.isArray(segments)) throw new Error('timeline: segments must be an array');
-  let last = -Infinity;
-  for (const s of segments as Partial<Segment>[]) {
-    if (!s || typeof s.kind !== 'string' || s.kind === '') throw new Error('timeline: a segment needs a kind');
-    const { start_s: a, end_s: b } = s;
-    if (!(typeof a === 'number' && typeof b === 'number' && Number.isFinite(a) && Number.isFinite(b) && a <= b)) throw new Error('timeline: a segment needs start_s <= end_s');
-    if (a < last - 1e-9) throw new Error('timeline: segments must be in order');
-    last = b;
-  }
-  return segments as Segment[];
-}
 
 /** The segment holding tape instant `t` (its end belongs to the next one, the last segment keeps its end), or null. */
 export function segmentAt(segments: Segment[] | undefined, t: number): Segment | null {

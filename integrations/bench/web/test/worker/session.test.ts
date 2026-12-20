@@ -1,26 +1,28 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-// The run's timeline derived from its session.mcap, read through the range
-// reader over a store in memory.
+// A run's timeline as the page builds it: the worker reads the session.mcap
+// from a bucket in memory and answers the API; the page assembles the
+// timeline from the windows it is given (src/lib/client.ts,
+// shared/timeline.ts).
 
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import type { SessionInput } from '../samples/session-writer.ts';
-import { readManifest } from '../src/lib/manifest.ts';
-import { openSession, readTimeline, type Timeline } from '../src/lib/session.ts';
-import { readSummary } from '../src/lib/summary.ts';
-import { memoryStore } from './memory-store.ts';
-import { anomaliesFor, FRAMES, MANIFEST, session } from './sessions.ts';
+import type { SessionInput } from '../../samples/session-writer.ts';
+import { type Timeline } from '../../shared/timeline.ts';
+import { loadRun } from '../../src/lib/client.ts';
+import { readManifest } from '../../worker/src/mcap/manifest.ts';
+import { openSession } from '../../worker/src/mcap/session.ts';
+import { readSummary } from '../../worker/src/mcap/summary.ts';
+import { apiFetch } from './api-harness.ts';
+import { memoryBucket } from './memory-bucket.ts';
+import { anomaliesFor, FRAMES, session } from './sessions.ts';
 
-async function open(over: Partial<SessionInput> = {}) {
-  const { fetch, served } = memoryStore({ 'r/session.mcap': await session(over) });
-  return { s: await openSession('/store/r/session.mcap', fetch), served };
-}
+const KEY = 'runs/s/d/v1/r1';
 
 async function derive(over: Partial<SessionInput> = {}): Promise<Timeline> {
-  const { s } = await open(over);
-  return readTimeline(s, MANIFEST, await readSummary(s.reader));
+  const { bucket } = memoryBucket({ [`${KEY}/session.mcap`]: await session(over) });
+  return (await loadRun(KEY, apiFetch(bucket))).timeline;
 }
 
 test('the timeline of a session: drawn frames from /viewer/pace, wall instants from /viewer/frame by step', async () => {
@@ -41,8 +43,7 @@ test('the timeline of a session: drawn frames from /viewer/pace, wall instants f
 
 test('the strips come in the summary\'s detector order, the default without a summary', async () => {
   assert.deepEqual((await derive()).detector_order, ['flicker', 'holes', 'download_delay', 'texture_change', 'vertex_change']);
-  const { s } = await open({ summary: undefined });
-  assert.deepEqual((await readTimeline(s, MANIFEST, await readSummary(s.reader))).detector_order, ['holes', 'download_delay', 'flicker', 'texture_change', 'vertex_change']);
+  assert.deepEqual((await derive({ summary: undefined })).detector_order, ['holes', 'download_delay', 'flicker', 'texture_change', 'vertex_change']);
 });
 
 test('the anomalies are read from /anomalies, one row per frame per detector; unknown detectors and fields ignored', async () => {
@@ -80,18 +81,21 @@ test('a session lacking a required topic is refused with a readable error', asyn
 });
 
 test('a message version the page does not read is refused, naming it', async () => {
-  await assert.rejects(derive({ version: 2 }), /\/viewer\/frame version 2 is not one this page reads \(it reads 1\)/);
+  // The page asks for the timeline, the anomalies and the flight at once: the
+  // first topic refused names itself.
+  await assert.rejects(derive({ version: 2 }), /\/[a-z/]+ version 2 is not one this page reads \(it reads 1\)/);
 });
 
 test('the manifest and the summary are metadata records reached through the summary section; an unknown record schema is refused', async () => {
-  const { s, served } = await open();
+  const { bucket, served } = memoryBucket({ [`${KEY}/session.mcap`]: await session() });
+  const s = await openSession(bucket, KEY);
   const before = served.bytes;
   const m = await readManifest(s.reader);
   assert.equal(m?.scenario.name, 's');
-  assert.equal((await readSummary(s.reader) as { run: string }).run, 'r1');
+  assert.equal(((await readSummary(s.reader)) as { run: string }).run, 'r1');
   // One small ranged read each, nothing of the data section's chunks.
   assert.equal(served.whole, 0);
   assert.ok(served.bytes - before < 2000, `records cost ${served.bytes - before} bytes`);
-  const other = await open({ recordSchema: '2' });
-  await assert.rejects(readManifest(other.s.reader), /schema 2: this page reads schema 1/);
+  const other = memoryBucket({ [`${KEY}/session.mcap`]: await session({ recordSchema: '2' }) });
+  await assert.rejects(async () => readManifest((await openSession(other.bucket, KEY)).reader), /schema 2: this page reads schema 1/);
 });

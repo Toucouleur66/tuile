@@ -7,7 +7,7 @@
 # wrangler.generated.toml, which is what is deployed. No account identifier,
 # bucket name or domain is kept in the repository. See worker/README.md.
 name = "tuile-bench"
-main = "worker/src/index.js"
+main = "worker/src/index.ts"
 compatibility_date = "2026-04-01"
 
 # No public development route: the worker answers only on its custom domain,

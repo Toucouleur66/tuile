@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-// File serving with byte ranges and prefix listing over a directory, using
-// node's own modules only. Used by the development server, `astro dev` and the
-// sample generator.
+// File serving with byte ranges, prefix listing over a directory, and the
+// worker's API answered from a directory. Used by the development server,
+// `astro dev` and the sample generator.
 
 import { createReadStream } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
-import { parseRange } from './worker/src/range.js';
+import { open, readdir, stat } from 'node:fs/promises';
+import { parseRange } from './range.mjs';
 import { extname, join, normalize, sep } from 'node:path';
 
 const TYPES = {
@@ -89,23 +89,72 @@ export async function listPrefix(root, prefix) {
 }
 
 /**
- * Answer the store's two requests (`/store/_list?prefix=`, `/store/<key>`)
- * from the directory `root`; anything else goes to `next`. A connect-style
- * middleware, for `astro dev` and the development server.
+ * The worker's object-store binding over the directory `root`, read-only:
+ * `head`, a ranged `get` and `list` by prefix with a delimiter, as the
+ * platform's binding answers them (worker/src/env.ts, `Bucket`). A key that
+ * escapes the directory is not in it.
  */
-export function storeMiddleware(root) {
+export function directoryBucket(root) {
+  const file = async (key) => {
+    const full = resolveUnder(root, key);
+    if (full === null) return null;
+    try {
+      const info = await stat(full);
+      return info.isFile() ? { full, size: info.size } : null;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    async head(key) {
+      const f = await file(key);
+      return f && { size: f.size };
+    },
+    async get(key, options) {
+      const f = await file(key);
+      if (!f) return null;
+      const handle = await open(f.full, 'r');
+      try {
+        const offset = options?.range?.offset ?? 0;
+        const length = Math.max(0, Math.min(options?.range?.length ?? f.size, f.size - offset));
+        const bytes = new Uint8Array(length);
+        await handle.read(bytes, 0, length, offset);
+        return { size: f.size, arrayBuffer: async () => bytes.buffer };
+      } finally {
+        await handle.close();
+      }
+    },
+    async list({ prefix, delimiter }) {
+      const dir = prefix.endsWith(delimiter) || prefix === '' ? prefix : prefix.slice(0, prefix.lastIndexOf(delimiter) + 1);
+      const listing = await listPrefix(root, dir);
+      const under = (k) => k.startsWith(prefix);
+      return {
+        delimitedPrefixes: (listing?.prefixes ?? []).filter(under),
+        objects: (listing?.objects ?? []).filter((o) => under(o.key)),
+        truncated: false,
+      };
+    },
+  };
+}
+
+/**
+ * Answer the worker's API (`/api/v1/...`, shared/api.ts) from the directory
+ * `root`, with the worker's own code over `directoryBucket(root)`; anything
+ * else goes to `next`. No access check: it listens on localhost only. A
+ * connect-style middleware, for `astro dev` and the development server.
+ */
+export function apiMiddleware(root) {
+  const bucket = directoryBucket(root);
+  const env = { BUCKET: bucket, ASSETS: { fetch: async () => new Response('not found', { status: 404 }) } };
   return async (req, res, next) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    const path = decodeURIComponent(url.pathname);
-    if (!path.startsWith('/store/')) return next();
-    if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405).end();
-    if (path === '/store/_list') {
-      const listing = await listPrefix(root, url.searchParams.get('prefix') ?? '');
-      if (listing === null) return void res.writeHead(400).end('bad prefix');
-      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(listing));
-    }
-    const full = resolveUnder(root, path.slice('/store/'.length));
-    if (full === null) return void res.writeHead(400).end('bad path');
-    await serveFile(req, res, full);
+    if (url.pathname !== '/api/v1' && !url.pathname.startsWith('/api/v1/')) return next();
+    if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405, { allow: 'GET, HEAD' }).end();
+    const { api } = await import('./worker/src/index.ts');
+    const answer = await api(env, url);
+    const headers = Object.fromEntries(answer.headers.entries());
+    const body = Buffer.from(await answer.arrayBuffer());
+    res.writeHead(answer.status, { ...headers, 'cache-control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : body);
   };
 }
