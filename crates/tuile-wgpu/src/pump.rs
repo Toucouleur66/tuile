@@ -319,6 +319,29 @@ pub const LANDING_MORPH_SECONDS: f32 = 0.25;
 
 /// Whether two tiles of the grid touch — share a side or a corner, or
 /// overlap — given as level, x, y.
+/// Whether `tile` is still stood in for: an ancestor serving it is drawn
+/// whole over it this frame. Tiles that came late — asked for before they
+/// were on the GPU — are the ground there once none is: an ancestor cut to
+/// what is missing (`tuile_core::stitch::plan_cut`) draws nothing where
+/// they are, so they are the ground from the frame they are drawn, and the
+/// bands beside them go by the clock from that frame. `stand_ins` are the
+/// frame's ancestors standing in and the tiles each serves; `located` the
+/// tiles drawn as ground, `plans` their stitches in the same order.
+fn stood_in_whole(
+    tile: TileId,
+    stand_ins: &[(TileId, &[TileId])],
+    located: &[(TileId, (u32, u64, u64))],
+    plans: &[tuile_core::stitch::Stitch],
+) -> bool {
+    stand_ins.iter().any(|(ancestor, serves)| {
+        serves.contains(&tile)
+            && located
+                .iter()
+                .zip(plans)
+                .any(|((drawn, _), plan)| drawn == ancestor && plan.cut.is_none())
+    })
+}
+
 fn touches(a: (u32, u64, u64), b: (u32, u64, u64)) -> bool {
     let level = a.0.max(b.0);
     let span = |t: (u32, u64, u64)| {
@@ -662,14 +685,14 @@ impl ContentPump {
                 tuile_core::stitch::plan_cut(&tiles, &meshes, (2, 1), tuile_core::stitch::BAND)
             };
             let continuous = setting == Some(Morphing::Continuous);
-            // Tiles that came late — asked for before they were on the GPU —
-            // now the ground there: no ancestor drawn stands in for them.
-            let standing_in = |tile: &TileId| {
-                self.draw
-                    .items
-                    .iter()
-                    .any(|i| i.role == Role::Fallback && i.serves.contains(tile))
-            };
+            let stand_ins: Vec<(TileId, &[TileId])> = self
+                .draw
+                .items
+                .iter()
+                .filter(|i| i.role == Role::Fallback)
+                .map(|i| (i.mesh.tile(), i.serves.as_slice()))
+                .collect();
+            let standing_in = |tile: &TileId| stood_in_whole(*tile, &stand_ins, &located, &plans);
             let late: Vec<(u32, u64, u64)> = located
                 .iter()
                 .filter(|(id, _)| self.late.contains(id) && !standing_in(id))
@@ -2292,6 +2315,37 @@ impl Resolution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A tile that landed late beside a stand-in cut to nothing is the
+    /// ground at once.** Its ancestor still stands in for it in the frame
+    /// it lands — the draw set says so — but is cut to what is missing,
+    /// and nothing of it is missing there: the tile is no longer stood in
+    /// for, it counts as late, and the bands beside it go by the clock.
+    /// The same ancestor drawn whole still stands in for it, and a tile it
+    /// does not serve is never stood in for by it.
+    #[test]
+    fn a_late_tile_beside_a_stand_in_cut_to_nothing_is_the_ground() {
+        use tuile_core::stitch::{Cut, Stitch};
+        let ancestor = TileId::from_terrain(4, 17, 10);
+        let child = TileId::from_terrain(5, 34, 20);
+        let other = TileId::from_terrain(5, 33, 21);
+        let children = [child];
+        let stand_ins = [(ancestor, &children[..])];
+        let located = [(ancestor, (4, 17, 10)), (child, (5, 34, 20))];
+        let cut = Stitch {
+            cut: Some(Cut {
+                cell: (4, 17, 10),
+                band: tuile_core::stitch::BAND,
+                pieces: Vec::new(),
+            }),
+            ..Stitch::default()
+        };
+        let plans = [cut, Stitch::default()];
+        assert!(!stood_in_whole(child, &stand_ins, &located, &plans));
+        let whole = [Stitch::default(), Stitch::default()];
+        assert!(stood_in_whole(child, &stand_ins, &located, &whole));
+        assert!(!stood_in_whole(other, &stand_ins, &located, &whole));
+    }
 
     /// **The encode lane's share** (CB6): the deadline's blocks when the
     /// host set them; else its time over the cost of a block — a quarter
