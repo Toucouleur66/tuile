@@ -31,12 +31,12 @@ use crate::template::TileTemplate;
 #[derive(Debug, thiserror::Error)]
 pub enum TileJsonError {
     #[error("TileJSON at {url}: {message}")]
-    Invalid { url: Url, message: String },
+    Invalid { url: Box<Url>, message: String },
     #[error("TileJSON at {url}: {source}")]
     Fetch {
-        url: Url,
+        url: Box<Url>,
         #[source]
-        source: crate::fetch::FetchError,
+        source: Box<crate::fetch::FetchError>,
     },
 }
 
@@ -96,7 +96,7 @@ impl TileJson {
     /// The document `bytes`, served at `url`.
     pub fn parse(url: &Url, bytes: &[u8]) -> Result<Self, TileJsonError> {
         let invalid = |message: String| TileJsonError::Invalid {
-            url: url.clone(),
+            url: Box::new(url.clone()),
             message,
         };
         let raw: Raw = serde_json::from_slice(bytes).map_err(|e| invalid(e.to_string()))?;
@@ -141,8 +141,8 @@ impl TileJson {
             .fetch(url)
             .await
             .map_err(|source| TileJsonError::Fetch {
-                url: url.clone(),
-                source,
+                url: Box::new(url.clone()),
+                source: Box::new(source),
             })?;
         Self::parse(url, &bytes)
     }
