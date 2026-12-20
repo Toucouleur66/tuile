@@ -833,9 +833,17 @@ mod tests {
         );
     }
 
+    /// A rendering at the defaults, its ground's smoothing stated: off,
+    /// the order's default when [`FROZEN_DEFAULT_LOOK`] was recorded, so the
+    /// frozen name stays the name of this very rendering. The order's default
+    /// since (geometry) is another picture, another name: see
+    /// `a_film_is_kept_under_its_packs_and_its_look_and_not_under_its_frames`.
     fn rendering() -> Rendering {
         Rendering {
-            order: Order::default(),
+            order: Order {
+                smooth: tuile_film::smoothing::Smooth::Off,
+                ..Order::default()
+            },
             codec: None,
             bitrate: 12_000_000,
             sun: None,
@@ -1062,6 +1070,10 @@ mod tests {
             |r| r.order.look.towns.passage.width = 4.0,
             |r| r.order.look.towns.colour_kelvin = 3000.0,
             |r| r.order.look.towns.lights_exponent = 2.0,
+            // The ground's smoothing is of the picture: the order's default
+            // (geometry) names a film of its own, as shading does.
+            |r| r.order.smooth = Order::default().smooth,
+            |r| r.order.smooth = tuile_film::smoothing::Smooth::Shading,
             |r| r.order.look.reflectance = 5.0,
             |r| r.order.look.atmosphere = Some(tuile_film::AtmosphereParams::default()),
             |r| {

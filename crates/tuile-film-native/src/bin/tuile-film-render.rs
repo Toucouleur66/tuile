@@ -38,10 +38,10 @@
 //!   --holes               a probe: paint magenta what shows through a gap
 //!                         in the ground, and count the pixels it touches
 //!   --smooth <off|shading|geometry>
-//!                         PROTOTYPE (exploration terrain-smoothing): off,
-//!                         the mesh as it comes (the default); shading, a
-//!                         normal a vertex and no vertex moved; geometry,
-//!                         each triangle cut in four on a curved patch
+//!                         off, the mesh as it comes, lit smooth; shading,
+//!                         a normal a vertex and no vertex moved; geometry
+//!                         (the default, as the engine's), each triangle
+//!                         cut in four on a curved patch
 //!   --smooth-strength <0..1>  how much of a vertex's normal a face takes
 //!   --smooth-bound <m>    geometry: the furthest a new vertex may be from
 //!                         the source's flat triangle (default 2)
@@ -526,14 +526,7 @@ async fn main() -> Result<(), Error> {
     }
     let bound: f32 = value("--smooth-bound")
         .map_or(Ok(tuile_film::smoothing::DEFAULT_BOUND_M), |b| b.parse())?;
-    order.smooth = match value("--smooth").as_deref() {
-        None | Some("off") => tuile_film::smoothing::Smooth::Off,
-        Some("shading") => tuile_film::smoothing::Smooth::Shading,
-        Some("geometry") => tuile_film::smoothing::Smooth::Geometry { bound },
-        Some(other) => {
-            return Err(format!("--smooth is off, shading or geometry, not {other}").into())
-        }
-    };
+    order.smooth = smooth_asked(value("--smooth").as_deref(), bound)?;
     if let Some(strength) = value("--smooth-strength") {
         order.smooth_strength = strength.parse()?;
     }
@@ -1619,6 +1612,18 @@ fn said(grade: &FilmGrade) -> String {
     out
 }
 
+/// The ground's smoothing a render is asked for by `--smooth`, new vertices
+/// lifted by `bound` metres at most.
+fn smooth_asked(name: Option<&str>, bound: f32) -> Result<tuile_film::smoothing::Smooth, Error> {
+    use tuile_film::smoothing::Smooth;
+    match name {
+        None | Some("geometry") => Ok(Smooth::Geometry { bound }),
+        Some("off") => Ok(Smooth::Off),
+        Some("shading") => Ok(Smooth::Shading),
+        Some(other) => Err(format!("--smooth is off, shading or geometry, not {other}").into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1631,6 +1636,25 @@ mod tests {
                 .find(|(n, _)| *n == name)
                 .map(|(_, v)| (*v).to_string())
         }
+    }
+
+    /// **A render smooths its ground unless told otherwise**: geometry, by
+    /// the shared bound, as the engine's renders have since they were
+    /// sewn (`RenderSpec`'s default).
+    #[test]
+    fn with_no_smoothing_named_the_ground_is_smoothed_by_geometry() {
+        use tuile_film::smoothing::{Smooth, DEFAULT_BOUND_M};
+        assert_eq!(
+            smooth_asked(None, DEFAULT_BOUND_M).unwrap(),
+            Smooth::Geometry {
+                bound: DEFAULT_BOUND_M
+            }
+        );
+        assert_eq!(
+            smooth_asked(Some("off"), DEFAULT_BOUND_M).unwrap(),
+            Smooth::Off
+        );
+        assert!(smooth_asked(Some("bumpy"), DEFAULT_BOUND_M).is_err());
     }
 
     #[test]

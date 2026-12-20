@@ -82,9 +82,9 @@ pub struct Order {
     pub skirts: bool,
     /// A probe: paint magenta what shows through a gap in the ground.
     pub holes: bool,
-    /// PROTOTYPE (terrain smoothing): how the ground is smoothed, how much
-    /// of a vertex's normal a face takes (0 to 1), and whether the mesh is
-    /// drawn as lines.
+    /// How the ground is smoothed (geometry by the shared bound unless
+    /// said, as the engine's renders), how much of a vertex's normal a
+    /// face takes (0 to 1), and whether the mesh is drawn as lines.
     pub smooth: Smooth,
     pub smooth_strength: f32,
     pub wire: bool,
@@ -171,7 +171,9 @@ impl Default for Order {
             look: Look::default(),
             skirts: true,
             holes: false,
-            smooth: Smooth::Off,
+            smooth: Smooth::Geometry {
+                bound: tuile_film::smoothing::DEFAULT_BOUND_M,
+            },
             smooth_strength: 1.0,
             wire: false,
             stereo: None,
@@ -1705,6 +1707,18 @@ pub async fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A render's order smooths its ground by default**: geometry, by the
+    /// shared bound — what the engine asks for when a spec says nothing.
+    #[test]
+    fn an_order_smooths_the_ground_by_default() {
+        assert_eq!(
+            Order::default().smooth,
+            Smooth::Geometry {
+                bound: tuile_film::smoothing::DEFAULT_BOUND_M
+            }
+        );
+    }
 
     /// A film coming down from 600 km to 2 km, its cameras by frame.
     fn descent() -> BTreeMap<u32, tuile_pack::BakedView> {
