@@ -137,6 +137,8 @@ impl GeoRect {
     }
 }
 
+pub use crate::template::{LevelFormat, TileTemplate};
+
 /// The latitude Web Mercator stops at, `2·atan(e^π) − π/2` — the one that
 /// makes the projected world square.
 ///
@@ -231,6 +233,24 @@ impl TilingScheme {
             minimum_level: 0,
             maximum_level: 19,
         }
+    }
+
+    /// The same grid, its tiles `pixels` wide: 512 for a server that cuts
+    /// its tiles so. The level a drape picks follows the texels a tile
+    /// carries, so a 512-pixel tile is chosen one level shallower than a
+    /// 256-pixel one for the same sharpness.
+    #[must_use]
+    pub fn with_tile_size(mut self, pixels: u32) -> Self {
+        self.tile_size = pixels.max(1);
+        self
+    }
+
+    /// The same grid, served from level `shallowest` to level `deepest`.
+    #[must_use]
+    pub fn with_levels(mut self, shallowest: u32, deepest: u32) -> Self {
+        self.minimum_level = shallowest.min(deepest);
+        self.maximum_level = deepest;
+        self
     }
 
     /// How many tiles span the world at `level`, as `(columns, rows)`.
@@ -1630,24 +1650,12 @@ pub fn template_namespace(template: &str) -> String {
     format!("imagery-template-{}", address_key(template))
 }
 
-/// A template's tiles are found by `{z}`, `{x}` and `{y}`: all three, and
-/// an absolute URL once they are filled in — or the sentence that says
-/// which is missing, `what` naming the template.
+/// A template's tiles are found by a level, a column and a row — `{z}`,
+/// `{x}` and `{y}`, or any word [`TileTemplate`] reads as one of them — every
+/// word filled in, and an absolute URL once they are: or the sentence that
+/// says what is missing, `what` naming the template.
 pub fn check_template(what: &str, template: &str) -> Result<(), String> {
-    for name in ["{z}", "{x}", "{y}"] {
-        if !template.contains(name) {
-            return Err(format!(
-                "{what} {template:?} names no {name}: a template names {{z}}, {{x}} and {{y}}"
-            ));
-        }
-    }
-    let probe = template
-        .replace("{z}", "0")
-        .replace("{x}", "0")
-        .replace("{y}", "0");
-    url::Url::parse(probe.trim())
-        .map(|_| ())
-        .map_err(|e| format!("{what} {probe:?} is not a URL: {e}"))
+    TileTemplate::parse(template).check(what)
 }
 
 /// The grid a template's tiles are cut on — web-mercator unless
@@ -1664,35 +1672,36 @@ pub fn template_tiling(geographic: bool, max_level: Option<u32>) -> TilingScheme
     scheme
 }
 
-/// URL-template imagery provider: expands `{z}/{x}/{y}` against any
-/// [`TileFetcher`] and decodes JPEG/PNG. `tuile-cesium-ion`'s
+/// URL-template imagery provider: expands a [`TileTemplate`] against any
+/// [`TileFetcher`] and decodes JPEG/PNG/WebP. `tuile-cesium-ion`'s
 /// `ImageryEndpoint::tile_url` produces exactly such URLs.
 pub struct TemplateProvider<F> {
-    template: String,
+    template: TileTemplate,
     fetcher: Arc<F>,
     scheme: TilingScheme,
 }
 
 impl<F: TileFetcher> TemplateProvider<F> {
+    /// The template `template`, read as [`TileTemplate::parse`] reads it.
     pub fn new(template: impl Into<String>, fetcher: Arc<F>, scheme: TilingScheme) -> Self {
+        Self::from_template(TileTemplate::parse(&template.into()), fetcher, scheme)
+    }
+
+    /// A template already read and filled in: its level format, its
+    /// subdomains, its named parameters.
+    pub fn from_template(template: TileTemplate, fetcher: Arc<F>, scheme: TilingScheme) -> Self {
         Self {
-            template: template.into(),
+            template,
             fetcher,
             scheme,
         }
     }
 
-    /// The URL a tile is fetched from: `{z}`, `{x}` and `{y}` replaced by the
-    /// coord's level, column and row, wherever they sit — in the path, or in
-    /// the query string of a key-value tile service.
+    /// The URL a tile is fetched from: the template's words filled in for
+    /// the coord, wherever they sit — in the path, or in the query string of
+    /// a key-value tile service.
     pub fn tile_url(&self, c: ImageryCoord) -> Result<Url, RasterError> {
-        Ok(Url::parse(
-            &self
-                .template
-                .replace("{z}", &c.level.to_string())
-                .replace("{x}", &c.x.to_string())
-                .replace("{y}", &c.y.to_string()),
-        )?)
+        Ok(Url::parse(&self.template.url(c, &self.scheme))?)
     }
 }
 
@@ -3416,6 +3425,34 @@ mod tests {
             url.as_str(),
             "https://tiles.example/wmts?LAYER=a&TILEMATRIX=19&TILEROW=193067&TILECOL=263008&FORMAT=image/jpeg"
         );
+    }
+
+    /// A filled-in template — its level written in two digits, the row from
+    /// the south edge — is what the provider fetches, on a grid of 512-pixel
+    /// tiles from level 2.
+    #[test]
+    fn a_provider_fetches_what_its_filled_template_names() {
+        let scheme = TilingScheme::web_mercator()
+            .with_tile_size(512)
+            .with_levels(2, 14);
+        assert_eq!(
+            (scheme.tile_size, scheme.minimum_level, scheme.maximum_level),
+            (512, 2, 14)
+        );
+        let template = TileTemplate::parse("https://tiles.example/{Layer}/{z}/{x}/{-y}.webp")
+            .with_level_format(LevelFormat::ZeroPadded { digits: 2 })
+            .with_param("Layer", "relief");
+        let provider =
+            TemplateProvider::from_template(template, Arc::new(crate::fetch::FsFetcher), scheme);
+        assert_eq!(provider.tiling_scheme().tile_size, 512);
+        let url = provider
+            .tile_url(ImageryCoord {
+                level: 3,
+                x: 2,
+                y: 1,
+            })
+            .expect("a well-formed url");
+        assert_eq!(url.as_str(), "https://tiles.example/relief/03/2/6.webp");
     }
 
     /// A 1×1 solid texture as a shareable layer source.
