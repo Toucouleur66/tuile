@@ -62,12 +62,17 @@
 //! no finer tile is drawn within it, otherwise its quadrants, down to where
 //! a finer drawn tile begins — and cuts its mesh along their sides
 //! ([`clipped`]): every triangle crossing a side is split on it, the new
-//! vertex on the triangle's own edge, so each piece is the ancestor's
-//! surface exactly, over exactly its cell. Each piece is a tile of the plan
-//! — its level, its place, the level of its data the ancestor's — so its
-//! sides are put on one line with the finer tiles beside it like any other
-//! side. The ground drawn is the drawn tiles' ground, each place by one
-//! surface: none twice, none left bare, nothing landed hidden.
+//! vertex at the triangle's height there, on the meridian or parallel the
+//! side is — each piece is the ancestor's surface over exactly its cell,
+//! placed about its own origin as a tile of its size is. Each piece is a
+//! tile of the plan — its level, its place, the level of its data the
+//! ancestor's — so its sides are put on one line with the finer tiles
+//! beside it like any other side, with one difference: a vertex the cut
+//! made is on a chord of the ancestor's mesh, not a point its data states,
+//! and never decides against a tile of finer data passing there
+//! (`Grid::finer_through`). The ground drawn is the drawn tiles' ground,
+//! each place by one surface: none twice, none left bare, none turned over,
+//! nothing landed hidden.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -727,6 +732,10 @@ type LineKey = (bool, u64);
 
 struct Grid<'a> {
     tiles: &'a [Tile<'a>],
+    /// Which tiles are pieces a cut made of a tile standing in
+    /// ([`plan_cut`]): their vertices on a side are where the cut crossed
+    /// their mesh, on its chords, and state no ground of their own.
+    pieces: &'a [bool],
     round: u64,
     band: f64,
     /// Points where tiles meet, once worked out.
@@ -741,6 +750,38 @@ impl Grid<'_> {
     fn key(&self, n: usize) -> Key {
         let t = &self.tiles[n];
         (t.level, t.source, t.y, t.x)
+    }
+
+    /// Whether tile `n` is a piece of a cut ([`plan_cut`]).
+    fn is_piece(&self, n: usize) -> bool {
+        self.pieces.get(n).copied().unwrap_or(false)
+    }
+
+    /// Where the ground is at `pos` on `line` when the tile `n` would say
+    /// it and is a piece of a cut ([`plan_cut`]), and a tile of finer data
+    /// passes there: that tile's side, as it is drawn between its own
+    /// vertices. A piece's vertex on a side is where the cut crossed a chord
+    /// of its coarse mesh — hundreds of metres off the ground for a tile
+    /// stood in from levels up — and never decides against finer data; the
+    /// finest of those tiles does, and the piece is put on it. `None`
+    /// otherwise: the piece's own vertex holds.
+    fn finer_through(&self, n: usize, line: (bool, u64), pos: f64, slack: f64) -> Option<DVec3> {
+        if !self.is_piece(n) {
+            return None;
+        }
+        let source = self.tiles[n].source;
+        let (o, side, stretch) = self
+            .covering(line, pos, slack)
+            .into_iter()
+            .filter(|(o, ..)| self.tiles[*o].source > source)
+            .max_by_key(|(o, side, _)| (self.key(*o), *side))?;
+        let at = if line.0 || pos >= stretch.0 as f64 {
+            pos
+        } else {
+            pos + self.round as f64
+        };
+        let along = (at - stretch.0 as f64) / (stretch.1 - stretch.0) as f64;
+        self.tiles[o].edges.on(side, along.clamp(0.0, 1.0))
     }
 
     /// Where a point of a line is along a side lying on it.
@@ -804,7 +845,13 @@ impl Grid<'_> {
                 }
             }
         }
-        let at = best.and_then(|(_, n, side, along)| self.tiles[n].edges.on(side, along));
+        // A piece's corner is where the cut crossed its mesh: a tile of
+        // finer data with a side through the point decides there.
+        let at = best.and_then(|(_, n, side, along)| {
+            self.finer_through(n, (true, x), y as f64, 0.0)
+                .or_else(|| self.finer_through(n, (false, y), x as f64, 0.0))
+                .or_else(|| self.tiles[n].edges.on(side, along))
+        });
         self.met.borrow_mut().insert((x, y), at);
         at
     }
@@ -1032,8 +1079,12 @@ impl<'g, 'a> Book<'g, 'a> {
         let said = here
             .iter()
             .max_by_key(|m| (grid.key(m.tile), std::cmp::Reverse(m.pos.to_bits())))?;
-        let at = grid.tiles[said.tile].edges.on(said.side, said.along)?;
         let slack = here.iter().map(|m| m.slack).fold(0.0, f64::max);
+        // Unless the finest is a piece of a cut, and finer data passes here.
+        let at = match grid.finer_through(said.tile, line, said.pos, slack) {
+            Some(at) => at,
+            None => grid.tiles[said.tile].edges.on(said.side, said.along)?,
+        };
         let covering = grid.covering(line, said.pos, slack);
         let normal = Self::mean_normal(grid, line, said.pos, &covering);
         Some(Self::pin(at, normal, covering.iter().map(|c| c.0), grid))
@@ -1177,6 +1228,17 @@ fn finest_mean(said: &[Said]) -> Vec3 {
 /// one the corrections will be applied with ([`BAND`]): a corner's reaches
 /// that far along its sides too.
 pub fn plan(tiles: &[Tile<'_>], roots: (u64, u64), band: f32) -> Vec<Stitch> {
+    plan_with_pieces(tiles, &[], roots, band)
+}
+
+/// [`plan`], `pieces` saying which tiles are pieces of a cut
+/// (`Grid::finer_through`); a tile past its end is none.
+fn plan_with_pieces(
+    tiles: &[Tile<'_>],
+    pieces: &[bool],
+    roots: (u64, u64),
+    band: f32,
+) -> Vec<Stitch> {
     let (round, top) = (roots.0 << DEEP, roots.1 << DEEP);
     let span = |tile: &Tile<'_>, side: usize| -> Option<Span> {
         if !tile.edges.whole(side) {
@@ -1208,6 +1270,7 @@ pub fn plan(tiles: &[Tile<'_>], roots: (u64, u64), band: f32) -> Vec<Stitch> {
     }
     let grid = Grid {
         tiles,
+        pieces,
         round,
         band: f64::from(band).max(f64::MIN_POSITIVE),
         met: Default::default(),
@@ -1263,11 +1326,37 @@ pub fn plan(tiles: &[Tile<'_>], roots: (u64, u64), band: f32) -> Vec<Stitch> {
                 book.find(at_line, stretch.0 as f64 + along * whole, whole)
                     .and_then(|index| book.point(at_line, index))
             };
-            let (knots, inserts) = strip(
+            // Beside a piece of a cut, a place is one where the book has one
+            // point: this side takes a vertex at each point of the others it
+            // has none at, and at no other — the same decision both sides of
+            // the line make, whatever their lengths, so that they end with
+            // the same points. A cut puts vertices at exact fractions of a
+            // side (a half, a quarter), a hair from where a tile's own
+            // quantised vertices are (16384/32767): told apart there by the
+            // book and not by a side, a side kept its own and the other's
+            // too, and the two sides had different vertices.
+            let by_the_book = grid.is_piece(n) || others.iter().any(|o| grid.is_piece(o.0));
+            let index_of = |along: f64| book.find(at_line, stretch.0 as f64 + along * whole, whole);
+            let mine: std::collections::HashSet<usize> = tile.edges.sides[side]
+                .iter()
+                .filter_map(|post| index_of(f64::from(post.along)))
+                .collect();
+            let mut taken = mine.clone();
+            let theirs: Vec<f64> = if by_the_book {
+                theirs
+                    .into_iter()
+                    .filter(|along| *along > 0.0 && *along < 1.0)
+                    .filter(|along| index_of(*along).is_some_and(|index| taken.insert(index)))
+                    .collect()
+            } else {
+                theirs
+            };
+            let (knots, inserts) = strip_at(
                 tile.edges,
                 side,
                 &|along| point_at(along).map(|p| p.at),
                 &theirs,
+                if by_the_book { 0.0 } else { SAME_PLACE },
             );
             // The pins: one a vertex of the side once split, exact about
             // this tile's origin — or none, if one place has no point.
@@ -1306,21 +1395,34 @@ fn strip(
     target: &dyn Fn(f64) -> Option<DVec3>,
     theirs: &[f64],
 ) -> (Vec<Knot>, Vec<Insert>) {
+    strip_at(edges, side, target, theirs, SAME_PLACE)
+}
+
+/// [`strip`], two places nearer than `same` along the side one; with
+/// `same` zero, every place of `theirs` is taken as given — told apart by
+/// the book already.
+fn strip_at(
+    edges: &Edges,
+    side: usize,
+    target: &dyn Fn(f64) -> Option<DVec3>,
+    theirs: &[f64],
+    same: f64,
+) -> (Vec<Knot>, Vec<Insert>) {
     let posts = &edges.sides[side];
     let mut wanted: Vec<f64> = theirs
         .iter()
         .copied()
-        .filter(|along| *along > SAME_PLACE && *along < 1.0 - SAME_PLACE)
+        .filter(|along| *along > same && *along < 1.0 - same)
         .collect();
     wanted.sort_by(f64::total_cmp);
-    wanted.dedup_by(|b, a| *b - *a < SAME_PLACE);
+    wanted.dedup_by(|b, a| *b - *a < same.max(f64::MIN_POSITIVE));
     let mut inserts: Vec<Insert> = Vec::new();
     for along in wanted {
         let own = posts.partition_point(|p| f64::from(p.along) < along);
         let near = |i: usize| {
             posts
                 .get(i)
-                .is_some_and(|p| (f64::from(p.along) - along).abs() < SAME_PLACE)
+                .is_some_and(|p| (f64::from(p.along) - along).abs() < same)
         };
         if near(own) || (own > 0 && near(own - 1)) {
             continue;
@@ -1693,10 +1795,16 @@ fn piece_rect(cell: TileCell, piece: TileCell) -> ([f32; 2], [f32; 2], f32) {
 
 /// A mesh being cut: its vertices, as they are added.
 struct Cutting {
-    positions: Vec<[f32; 3]>,
+    /// About the origin, in `f64`: a vertex the cut makes is placed exactly,
+    /// and rounded once, about its own piece's origin ([`clipped`]).
+    positions: Vec<DVec3>,
     normals: Option<Vec<[f32; 3]>>,
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
+    /// The origin the positions are about, and the tile's cell: where on
+    /// the globe a texture coordinate is (`Cutting::placed`).
+    origin: DVec3,
+    cell: TileCell,
 }
 
 impl Cutting {
@@ -1720,10 +1828,19 @@ impl Cutting {
         let t = (f64::from(c) - f64::from(ua[axis])) / (f64::from(ub[axis]) - f64::from(ua[axis]));
         let lerp = |p: f32, q: f32| (f64::from(p) + (f64::from(q) - f64::from(p)) * t) as f32;
         let (pa, pb) = (self.positions[a as usize], self.positions[b as usize]);
-        self.positions
-            .push(std::array::from_fn(|k| lerp(pa[k], pb[k])));
         let mut uv = [lerp(ua[0], ub[0]), lerp(ua[1], ub[1])];
         uv[axis] = c;
+        // On the tile's own side — an edge of its border cut across — the
+        // vertex stays on that edge, as the tile's own vertices there are:
+        // it is the tile's side, met by its neighbours as any side is.
+        let on_its_side =
+            (0..2).any(|k| k != axis && ua[k] == ub[k] && (ua[k] == 0.0 || ua[k] == 1.0));
+        let on_the_chord = pa.lerp(pb, t);
+        self.positions.push(if on_its_side {
+            on_the_chord
+        } else {
+            self.placed(on_the_chord, uv)
+        });
         self.uvs.push(uv);
         if let Some(normals) = self.normals.as_mut() {
             let (na, nb) = (
@@ -1735,6 +1852,27 @@ impl Cutting {
         let index = self.positions.len() as u32 - 1;
         made.insert((a, b), index);
         index
+    }
+
+    /// A vertex made on a chord of the mesh, about the origin, put where its
+    /// texture coordinates are on the globe at the chord's height. A chord of
+    /// a tile stood in from levels up spans hundreds of kilometres, and its
+    /// middle is tens of metres off the meridian and parallel its texture
+    /// coordinates name: a piece's side made there would be pulled across
+    /// onto the tile beside it — sideways, by more than the thin triangles a
+    /// cut makes along it are wide, which turns them over. Put on its place,
+    /// it only rises or falls to the ground beside it.
+    fn placed(&self, on_the_chord: DVec3, uv: [f32; 2]) -> DVec3 {
+        use crate::geo::{ecef_to_geodetic, geodetic_to_ecef, Geodetic};
+        let (level, x, y) = self.cell;
+        let span = std::f64::consts::PI / libm::exp2(f64::from(level));
+        let height = ecef_to_geodetic(self.origin + on_the_chord).height;
+        let at = geodetic_to_ecef(Geodetic {
+            lon: -std::f64::consts::PI + (x as f64 + f64::from(uv[0])) * span,
+            lat: -std::f64::consts::FRAC_PI_2 + (y as f64 + 1.0 - f64::from(uv[1])) * span,
+            height,
+        });
+        at - self.origin
     }
 
     /// Every triangle crossing the line where texture coordinate `axis` is
@@ -1779,14 +1917,20 @@ impl Cutting {
 /// it — about the same origin, each in its piece's own texture coordinates.
 ///
 /// The cut is the mesh's own geometry: every triangle crossing a piece's
-/// side is split where its edges cross that side, the new vertex on the
-/// edge, so a piece's surface is the tile's, exactly, and two pieces that
-/// share a side share its vertices to the bit (one mesh is cut, then shared
-/// out). A triangle goes to the piece its middle is in; one in none of them
+/// side is split where its edges cross that side, the new vertex at the
+/// edge's height, on the place on the globe its texture coordinates name
+/// (`Cutting::placed`) — a piece's surface is the tile's, its sides on
+/// their meridians and parallels — and two pieces that share a side share
+/// its vertices to the bit (one mesh is cut, then shared out). A triangle goes to the piece its middle is in; one in none of them
 /// — ground a finer tile draws — is dropped. A skirt hung from a side goes
 /// with the stretch of side it hangs from. Empty for a mesh with no texture
 /// coordinates, which cannot be told where it is.
-pub fn clipped(mesh: &DecodedMesh, cell: TileCell, pieces: &[TileCell]) -> Vec<DecodedMesh> {
+pub fn clipped(
+    mesh: &DecodedMesh,
+    origin: DVec3,
+    cell: TileCell,
+    pieces: &[TileCell],
+) -> Vec<(DVec3, DecodedMesh)> {
     let Some(uvs) = &mesh.uvs else {
         return Vec::new();
     };
@@ -1795,10 +1939,16 @@ pub fn clipped(mesh: &DecodedMesh, cell: TileCell, pieces: &[TileCell]) -> Vec<D
         .map(|piece| piece_rect(cell, *piece))
         .collect();
     let mut cutting = Cutting {
-        positions: mesh.positions.clone(),
+        positions: mesh
+            .positions
+            .iter()
+            .map(|p| Vec3::from(*p).as_dvec3())
+            .collect(),
         normals: mesh.normals.clone(),
         uvs: uvs.clone(),
         indices: mesh.indices.clone(),
+        origin,
+        cell,
     };
     for axis in 0..2 {
         let mut lines: Vec<f32> = rects
@@ -1841,11 +1991,37 @@ pub fn clipped(mesh: &DecodedMesh, cell: TileCell, pieces: &[TileCell]) -> Vec<D
                 indices: Vec::with_capacity(indices.len()),
                 material: mesh.material,
             };
+            // The piece's own origin: on the lattice by the middle of its
+            // vertices, as a tile of its size would have one — its vertices
+            // rounded once, about it, to well under a millimetre, where
+            // about the tile's own, kilometres away for a tile stood in from
+            // levels up, they would be rounded by up to half a metre: more
+            // than the thin triangles a cut leaves along a side are high.
+            let used: Vec<u32> = {
+                let mut seen = vec![false; cutting.positions.len()];
+                indices
+                    .iter()
+                    .copied()
+                    .filter(|i| !std::mem::replace(&mut seen[*i as usize], true))
+                    .collect()
+            };
+            let middle = used
+                .iter()
+                .map(|i| cutting.positions[*i as usize])
+                .sum::<DVec3>()
+                / used.len().max(1) as f64;
+            let at = if used.is_empty() {
+                origin
+            } else {
+                on_lattice(origin + middle)
+            };
+            let shift = origin - at;
             for i in indices {
                 let slot = &mut index[i as usize];
                 if *slot == u32::MAX {
                     *slot = out.positions.len() as u32;
-                    out.positions.push(cutting.positions[i as usize]);
+                    out.positions
+                        .push((cutting.positions[i as usize] + shift).as_vec3().to_array());
                     if let (Some(to), Some(from)) = (out.normals.as_mut(), &cutting.normals) {
                         to.push(from[i as usize]);
                     }
@@ -1856,7 +2032,7 @@ pub fn clipped(mesh: &DecodedMesh, cell: TileCell, pieces: &[TileCell]) -> Vec<D
                 }
                 out.indices.push(*slot);
             }
-            out
+            (at, out)
         })
         .collect()
 }
@@ -1865,19 +2041,23 @@ pub fn clipped(mesh: &DecodedMesh, cell: TileCell, pieces: &[TileCell]) -> Vec<D
 /// ([`clipped`]) split, pinned and moved by its own plan, every correction
 /// in its vertices — [`displaced`]'s arithmetic — in its own texture
 /// coordinates, with its cell.
-pub fn drawn_pieces(mesh: &DecodedMesh, origin: DVec3, cut: &Cut) -> Vec<(TileCell, DecodedMesh)> {
+pub fn drawn_pieces(
+    mesh: &DecodedMesh,
+    origin: DVec3,
+    cut: &Cut,
+) -> Vec<(TileCell, DVec3, DecodedMesh)> {
     let cells: Vec<TileCell> = cut.pieces.iter().map(|p| p.0).collect();
-    clipped(mesh, cut.cell, &cells)
+    clipped(mesh, origin, cut.cell, &cells)
         .into_iter()
         .zip(&cut.pieces)
-        .map(|(piece, (cell, stitch))| {
-            let mut drawn = drawn_mesh(&piece, origin, stitch);
+        .map(|((at, piece), (cell, stitch))| {
+            let mut drawn = drawn_mesh(&piece, at, stitch);
             if let Some(uvs) = &drawn.uvs {
                 for (p, uv) in drawn.positions.iter_mut().zip(uvs) {
                     *p = (Vec3::from(*p) + stitch.offset(*uv, cut.band)).to_array();
                 }
             }
-            (*cell, drawn)
+            (*cell, at, drawn)
         })
         .collect()
 }
@@ -1897,15 +2077,20 @@ fn assembled(mesh: &DecodedMesh, origin: DVec3, cut: &Cut) -> DecodedMesh {
         indices: Vec::new(),
         material: mesh.material,
     };
-    for (cell, piece) in drawn_pieces(mesh, origin, cut) {
-        let (us, vs, s) = piece_rect(cut.cell, cell);
+    for (at, piece) in drawn_cut(mesh, origin, cut) {
         let base = out.positions.len() as u32;
-        out.positions.extend_from_slice(&piece.positions);
+        let shift = at - origin;
+        out.positions.extend(
+            piece
+                .positions
+                .iter()
+                .map(|p| (Vec3::from(*p).as_dvec3() + shift).as_vec3().to_array()),
+        );
         if let (Some(to), Some(from)) = (out.normals.as_mut(), &piece.normals) {
             to.extend_from_slice(from);
         }
         if let (Some(to), Some(from)) = (out.uvs.as_mut(), &piece.uvs) {
-            to.extend(from.iter().map(|[u, v]| [us[0] + u / s, vs[0] + v / s]));
+            to.extend_from_slice(from);
         }
         out.indices.extend(piece.indices.iter().map(|i| base + i));
     }
@@ -1924,6 +2109,27 @@ fn assembled(mesh: &DecodedMesh, origin: DVec3, cut: &Cut) -> DecodedMesh {
         }
     }
     out
+}
+
+/// The pieces of [`drawn_pieces`] as a renderer draws them: each about its
+/// own origin, its texture coordinates the tile's — what the tile's
+/// imagery and drapes are sampled with. A renderer that places each piece
+/// by its own origin draws the cut to the precision of a tile of the
+/// piece's size; one mesh about the tile's origin ([`drawn_mesh`]) rounds
+/// it to that origin, kilometres away for a tile stood in from levels up.
+pub fn drawn_cut(mesh: &DecodedMesh, origin: DVec3, cut: &Cut) -> Vec<(DVec3, DecodedMesh)> {
+    drawn_pieces(mesh, origin, cut)
+        .into_iter()
+        .map(|(cell, at, mut piece)| {
+            let (us, vs, s) = piece_rect(cut.cell, cell);
+            if let Some(uvs) = piece.uvs.as_mut() {
+                for uv in uvs {
+                    *uv = [us[0] + uv[0] / s, vs[0] + uv[1] / s];
+                }
+            }
+            (at, piece)
+        })
+        .collect()
 }
 
 /// [`plan`] for a frame whose drawn tiles may lie within one another — an
@@ -1952,11 +2158,11 @@ pub fn plan_cut(
     // The pieces' sides, made before the tiles that read them.
     let piece_edges: Vec<Vec<Edges>> = (0..tiles.len())
         .map(|n| match cuttable(n) {
-            Some(mesh) => clipped(mesh, cells[n], &own[n])
+            Some(mesh) => clipped(mesh, tiles[n].edges.origin, cells[n], &own[n])
                 .iter()
-                .map(|piece| {
+                .map(|(at, piece)| {
                     Edges::of_vertices_lit(
-                        tiles[n].edges.origin,
+                        *at,
                         &piece.positions,
                         piece.uvs.as_deref().unwrap_or(&[]),
                         piece.normals.as_deref(),
@@ -1996,7 +2202,11 @@ pub fn plan_cut(
             ..Stitch::default()
         })
         .collect();
-    for ((n, piece), stitch) in whose.into_iter().zip(plan(&drawn, roots, band)) {
+    let pieces: Vec<bool> = whose.iter().map(|(_, k)| k.is_some()).collect();
+    for ((n, piece), stitch) in whose
+        .into_iter()
+        .zip(plan_with_pieces(&drawn, &pieces, roots, band))
+    {
         match piece {
             Some(k) => {
                 if let Some(cut) = out[n].cut.as_mut() {
@@ -3572,10 +3782,11 @@ mod tests {
     }
 
     /// What is wrong with the ground `made` draws as one surface over
-    /// `root`: cells that overlap or leave part of it bare, and inner sides
-    /// whose stretch no drawn side faces, or faces with other vertices.
+    /// `root`: cells that overlap or leave part of it bare, inner sides
+    /// whose stretch no drawn side faces, or faces with other vertices, and
+    /// triangles turned over ([`turned_over`]).
     fn not_one_surface(made: &[Made], root: (u32, u64, u64), render: DVec3) -> Vec<String> {
-        let mut wrong = Vec::new();
+        let mut wrong = turned_over(made);
         // The cells tile the root: no two overlap, and their areas sum to
         // its own.
         let deepest = made.iter().map(|m| m.0).max().unwrap_or(root.0);
@@ -3641,17 +3852,61 @@ mod tests {
                 let mine: Vec<Vec3> = s.points.iter().filter(within).map(|p| p.1).collect();
                 let theirs: Vec<Vec3> = o.points.iter().filter(within).map(|p| p.1).collect();
                 if mine != theirs {
+                    let apart = mine
+                        .iter()
+                        .zip(&theirs)
+                        .map(|(a, b)| (*a - *b).length())
+                        .fold(0.0f32, f32::max);
                     wrong.push(format!(
-                        "side {} of {:?} and side {} of {:?} differ",
+                        "side {} of {:?} and side {} of {:?} differ: {} vertices against {}, apart by up to {apart} m",
                         s.side,
                         cell(s.tile),
                         o.side,
-                        cell(o.tile)
+                        cell(o.tile),
+                        mine.len(),
+                        theirs.len(),
                     ));
                 }
             }
         }
         wrong
+    }
+
+    /// The triangles of `made` drawn as their backs: facing the Earth's
+    /// centre where the rest of their mesh faces away from it — a renderer
+    /// that culls back faces leaves a hole there. Each mesh's own turn is
+    /// the one most of its triangles have; a triangle with no area faces
+    /// nowhere and is not counted.
+    fn turned_over(made: &[Made]) -> Vec<String> {
+        let mut out = Vec::new();
+        for (level, x, y, content) in made {
+            let origin = content.local_origin_ecef;
+            for mesh in &content.meshes {
+                let at = |i: u32| origin + Vec3::from(mesh.positions[i as usize]).as_dvec3();
+                let (mut up, mut down) = (0usize, 0usize);
+                for t in mesh.indices.as_chunks::<3>().0 {
+                    let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
+                    let normal = (b - a).cross(c - a);
+                    if normal.length() < 1.0e-3 {
+                        continue;
+                    }
+                    if normal.dot(a + b + c) > 0.0 {
+                        up += 1;
+                    } else {
+                        down += 1;
+                    }
+                }
+                if up.min(down) > 0 {
+                    out.push(format!(
+                        "{:?}: {} of {} triangles turned over",
+                        (level, x, y),
+                        up.min(down),
+                        up + down
+                    ));
+                }
+            }
+        }
+        out
     }
 
     /// The ground `made` is drawn as, the tiles planned together
@@ -3676,8 +3931,10 @@ mod tests {
         for (m, stitch) in made.iter().zip(plan_cut(&tiles, &meshes, (2, 1), BAND)) {
             match &stitch.cut {
                 Some(cut) => {
-                    for (cell, mesh) in drawn_pieces(&m.3.meshes[0], m.3.local_origin_ecef, cut) {
+                    for (cell, at, mesh) in drawn_pieces(&m.3.meshes[0], m.3.local_origin_ecef, cut)
+                    {
                         let mut content = m.3.clone();
+                        content.local_origin_ecef = at;
                         content.meshes = vec![mesh];
                         out.push((cell.0, cell.1, cell.2, content));
                     }
@@ -3729,6 +3986,32 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
+    /// **A stand-in from many levels up is one surface, all of it facing
+    /// up.** A level-2 root — a tile hundreds of kilometres across, its
+    /// triangles' chords far off the ground — with a cell landed twelve
+    /// levels under it, then with tiles at three levels landed around it,
+    /// and one landed six levels under it: cut to what is missing, each
+    /// time the drawn ground tiles the root, meets itself on every inner
+    /// side to the bit, and no triangle of it is turned over — none drawn
+    /// as its back, which a renderer culls, a hole in the ground.
+    #[test]
+    fn a_stand_in_from_many_levels_up_is_one_surface_facing_up() {
+        let root = (2, X >> 12, Y >> 12);
+        for drawn in [
+            vec![root, (14, X, Y)],
+            vec![root, (8, X >> 6, Y >> 6)],
+            vec![
+                root,
+                (14, X, Y),
+                (13, (X >> 1) + 1, Y >> 1),
+                (11, (X >> 3) + 1, (Y >> 3) + 1),
+            ],
+        ] {
+            let wrong = one_surface_of(&drawn, root);
+            assert!(wrong.is_empty(), "{drawn:?}: {wrong:?}");
+        }
+    }
+
     /// Whether cell `inner` lies within `outer`, or is it.
     fn within_cell(outer: (u32, u64, u64), inner: (u32, u64, u64)) -> bool {
         inner.0 >= outer.0 && {
@@ -3748,10 +4031,10 @@ mod tests {
         let finer = (15, (cell.1 << 2) + 1, (cell.2 << 2) + 2);
         let own = own_cells(&[cell, finer]);
         let content = tile(cell.0, cell.1, cell.2, 4, Some(30.0));
-        let pieces = clipped(&content.meshes[0], cell, &own[0]);
+        let pieces = clipped(&content.meshes[0], content.local_origin_ecef, cell, &own[0]);
         assert_eq!(pieces.len(), own[0].len());
         let mut area = 0.0f64;
-        for (piece, at) in pieces.iter().zip(&own[0]) {
+        for ((_, piece), at) in pieces.iter().zip(&own[0]) {
             let uvs = piece.uvs.as_ref().expect("uvs");
             for corner in [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
                 assert!(uvs.contains(&corner), "{at:?} lacks its corner {corner:?}");

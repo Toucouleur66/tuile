@@ -75,6 +75,43 @@ pub struct PreparedMesh {
     /// [`crate::TileRenderer::render`] and `raster::MAX_IMAGERY_PASSES`.
     pub material_bgs: Vec<wgpu::BindGroup>,
     _material_bufs: Vec<wgpu::Buffer>,
+    /// The pieces the mesh is drawn as when its tile stands in cut to what
+    /// is missing (`tuile_core::stitch::drawn_cut`), each placed by its own
+    /// origin; empty otherwise. With pieces, the mesh's own buffers draw
+    /// nothing and each piece is drawn in their place, with the mesh's
+    /// material.
+    pub pieces: Vec<PieceDraw>,
+}
+
+/// A piece of a cut tile on the GPU: its buffers, about its own origin, and
+/// the uniform placing it — the tile's, but for its model and its strips
+/// (none: its corrections are in its vertices).
+pub struct PieceDraw {
+    pub vertex_buf: wgpu::Buffer,
+    pub index_buf: wgpu::Buffer,
+    pub index_count: u32,
+    pub tile_bg: wgpu::BindGroup,
+    tile_buf: wgpu::Buffer,
+    origin: DVec3,
+}
+
+impl PreparedMesh {
+    /// Each draw the mesh is made of: its buffers and the tile bind group
+    /// they are placed by — the tile's own (`tile_bg`) for a mesh drawn
+    /// whole, each piece's for a mesh drawn as the pieces of a cut.
+    pub fn draws<'a>(
+        &'a self,
+        tile_bg: &'a wgpu::BindGroup,
+    ) -> Vec<(&'a wgpu::BindGroup, &'a wgpu::Buffer, &'a wgpu::Buffer, u32)> {
+        if self.pieces.is_empty() {
+            vec![(tile_bg, &self.vertex_buf, &self.index_buf, self.index_count)]
+        } else {
+            self.pieces
+                .iter()
+                .map(|p| (&p.tile_bg, &p.vertex_buf, &p.index_buf, p.index_count))
+                .collect()
+        }
+    }
 }
 
 /// One batch of imagery layers: as many as a single draw can bind, and the
@@ -613,7 +650,32 @@ impl PreparedTile {
         // drawn within it — is made again from them: the new buffers made
         // before the old are let go, in the frame the finer tiles are drawn.
         if told.inserts != plan.inserts || told.pins != plan.pins || told.cut != plan.cut {
+            let lattice = self.rebased_to.get();
+            let fine = fine_row(self.fine_for.get());
             for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
+                // Cut: each piece placed by its own origin, made before the
+                // pieces or the whole mesh it replaces are let go.
+                let pieces: Vec<PieceDraw> = match &plan.cut {
+                    Some(cut) if mesh.uvs.is_some() => {
+                        tuile_core::stitch::drawn_cut(mesh, self.origin_ecef, cut)
+                            .into_iter()
+                            .map(|(at, piece)| {
+                                piece_draw(gpu, &piece, at, self.transform_local, lattice, fine)
+                            })
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let before: usize = prepared.pieces.iter().map(PieceDraw::bytes).sum();
+                let after: usize = pieces.iter().map(PieceDraw::bytes).sum();
+                self.gpu_bytes = self.gpu_bytes + after - before;
+                let cut_into_pieces = plan.cut.is_some() && mesh.uvs.is_some();
+                prepared.pieces = pieces;
+                if cut_into_pieces {
+                    // The whole mesh's buffers stay bound to nothing drawn.
+                    prepared.index_count = 0;
+                    continue;
+                }
                 let cut = tuile_core::stitch::drawn_mesh(mesh, self.origin_ecef, plan);
                 if gpu.spares_buffers() {
                     // GL with staged writes: the cut mesh written over the
@@ -1060,6 +1122,15 @@ impl PreparedTile {
         if let Some(fine) = fine {
             queue.write_buffer(&self.tile_buf, FINE_AT, bytemuck::cast_slice(&fine));
         }
+        for piece in self.meshes.iter().flat_map(|m| &m.pieces) {
+            if model.is_some() {
+                let model = piece.model(self.transform_local, self.rebased_to.get());
+                queue.write_buffer(&piece.tile_buf, 0, bytemuck::cast_slice(&model));
+            }
+            if let Some(fine) = fine {
+                queue.write_buffer(&piece.tile_buf, FINE_AT, bytemuck::cast_slice(&fine));
+            }
+        }
     }
 
     /// [`Self::rebase`], its writes left in the frame's uploads.
@@ -1070,6 +1141,15 @@ impl PreparedTile {
         }
         if let Some(fine) = fine {
             gpu.write_buffer(&self.tile_buf, FINE_AT, bytemuck::cast_slice(&fine));
+        }
+        for piece in self.meshes.iter().flat_map(|m| &m.pieces) {
+            if model.is_some() {
+                let model = piece.model(self.transform_local, self.rebased_to.get());
+                gpu.write_buffer(&piece.tile_buf, 0, bytemuck::cast_slice(&model));
+            }
+            if let Some(fine) = fine {
+                gpu.write_buffer(&piece.tile_buf, FINE_AT, bytemuck::cast_slice(&fine));
+            }
         }
     }
 
@@ -1864,6 +1944,7 @@ fn prepare_mesh(
         index_count: mesh.indices.len() as u32,
         material_bgs,
         _material_bufs: material_bufs,
+        pieces: Vec::new(),
     }
 }
 
@@ -1989,6 +2070,59 @@ fn mesh_buffers(gpu: &GpuContext, mesh: &DecodedMesh) -> (wgpu::Buffer, wgpu::Bu
     );
     let bytes = mesh_bytes(mesh);
     (vertex_buf, index_buf, bytes)
+}
+
+/// A piece of a cut on the GPU ([`PieceDraw`]): its buffers, and a uniform
+/// placing it from `at` against the lattice point the tile is placed
+/// against, with the tile's remainder `fine` and no strips.
+fn piece_draw(
+    gpu: &GpuContext,
+    piece: &DecodedMesh,
+    at: DVec3,
+    transform: Mat4,
+    lattice: DVec3,
+    fine: [f32; 4],
+) -> PieceDraw {
+    let (vertex_buf, index_buf, _) = mesh_buffers(gpu, piece);
+    crate::ops::OpCounters::add(&gpu.ops.buffers_created, 1);
+    crate::ops::OpCounters::add(&gpu.ops.bind_groups_created, 1);
+    let tile_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("tuile piece uniform"),
+        size: TILE_UNIFORM_BYTES as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let model = tuile_core::geo::rebased_model(at, transform, lattice).to_cols_array();
+    gpu.write_buffer(&tile_buf, 0, bytemuck::cast_slice(&model));
+    gpu.write_buffer(&tile_buf, FINE_AT, bytemuck::cast_slice(&fine));
+    let tile_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("tuile piece"),
+        layout: &gpu.tile_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: tile_buf.as_entire_binding(),
+        }],
+    });
+    PieceDraw {
+        vertex_buf,
+        index_buf,
+        index_count: piece.indices.len() as u32,
+        tile_bg,
+        tile_buf,
+        origin: at,
+    }
+}
+
+impl PieceDraw {
+    /// The model placing the piece against `lattice`.
+    fn model(&self, transform: Mat4, lattice: DVec3) -> [f32; 16] {
+        tuile_core::geo::rebased_model(self.origin, transform, lattice).to_cols_array()
+    }
+
+    /// What the piece holds on the GPU: its buffers and its uniform.
+    fn bytes(&self) -> usize {
+        (self.vertex_buf.size() + self.index_buf.size()) as usize + TILE_UNIFORM_BYTES
+    }
 }
 
 /// What a mesh's buffers hold, in bytes: its vertices and its indices.

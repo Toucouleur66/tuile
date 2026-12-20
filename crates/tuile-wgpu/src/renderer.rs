@@ -807,9 +807,7 @@ impl TileRenderer {
                     continue;
                 };
                 pass.set_bind_group(2, first, &[]);
-                pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                draw_mesh(pass, &tile.tile_bg, mesh);
             }
         }
     }
@@ -834,9 +832,7 @@ impl TileRenderer {
                     continue;
                 };
                 pass.set_bind_group(2, first, &[]);
-                pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                draw_mesh(pass, &tile.tile_bg, mesh);
             }
         }
     }
@@ -869,9 +865,7 @@ impl TileRenderer {
                     continue;
                 };
                 pass.set_bind_group(2, first, &[]);
-                pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                draw_mesh(pass, &tile.tile_bg, mesh);
             }
         }
         // A wireframe is not a surface and has no layers to add; drawing them
@@ -883,9 +877,7 @@ impl TileRenderer {
                 for mesh in &tile.meshes {
                     for bg in mesh.material_bgs.iter().skip(1) {
                         pass.set_bind_group(2, bg, &[]);
-                        pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                        pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                        draw_mesh(pass, &tile.tile_bg, mesh);
                     }
                 }
             }
@@ -926,9 +918,7 @@ impl TileRenderer {
                         continue;
                     };
                     pass.set_bind_group(2, first, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                    pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                    draw_mesh(pass, &tile.tile_bg, mesh);
                 }
             }
         }
@@ -1136,4 +1126,26 @@ pub struct SkyLightRead {
     pub exposure: f32,
     /// The EV100 the camera metered.
     pub ev100: f32,
+}
+
+/// Draws `mesh` with the material bound: whole, placed by its tile's
+/// `tile_bg`, or as the pieces of a cut, each placed by its own — the
+/// tile's bind group bound again after, for the meshes that follow.
+fn draw_mesh(
+    pass: &mut wgpu::RenderPass<'_>,
+    tile_bg: &wgpu::BindGroup,
+    mesh: &crate::prepare::PreparedMesh,
+) {
+    let pieces = !mesh.pieces.is_empty();
+    for (bg, vertices, indices, count) in mesh.draws(tile_bg) {
+        if pieces {
+            pass.set_bind_group(1, bg, &[]);
+        }
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..count, 0, 0..1);
+    }
+    if pieces {
+        pass.set_bind_group(1, tile_bg, &[]);
+    }
 }
