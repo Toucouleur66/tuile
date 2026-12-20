@@ -3,8 +3,11 @@
 
 //! The host, with a catalogue's layers beside its own (`--catalogue`).
 //!
-//! The catalogue is read once, when the application starts, from a URL (the
-//! usual case: a server emits it) or a file. An entry the catalogue refuses
+//! The catalogue is read once, when the application starts, from a file or
+//! a URL. No server of ours is needed: every entry is drawn from its
+//! source's own endpoint. A server built on `tuile-server` that serves the
+//! catalogue document is one more URL to read it from, the same document in
+//! both cases. An entry the catalogue refuses
 //! is named in the log and left out; the rest loads. Credentials are read by
 //! the names the entries give, from the environment — never from the
 //! catalogue, never logged.
