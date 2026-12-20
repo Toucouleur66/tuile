@@ -131,7 +131,7 @@ switch each part off and on while it runs.
 
 | platform | configuration |
 |---|---|
-| desktop | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL`, `TUILE_PROFILING_ENDPOINT`, `TUILE_PROFILING`, `TUILE_PROFILING_HZ`; else the configuration file's `[telemetry]` |
+| desktop | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL`, `TUILE_PROFILING_ENDPOINT`, `TUILE_PROFILING`, `TUILE_PROFILING_HZ`, `TUILE_TELEMETRY_LOG_TARGETS`; else the configuration file's `[telemetry]` |
 | phone | the configuration file's `[telemetry]` (no profiles: the platform has no sampler) |
 | page | `createViewer(…, { telemetry: { endpoint, headers, attributes, intervalSeconds } })` (no profiles; the browser's own request timings instead) |
 | Bevy | `TuilePlugin::with_telemetry(TelemetryConfig { … })` |
@@ -153,6 +153,11 @@ attributes and the metric labels go through allow-lists where they leave
 never logged — kept in the system's secure storage when a configuration file
 brings it. A web page's token is visible to whoever reads the page: it must
 be a push-only one the collector limits by origin and rate.
+
+On a desktop or a phone, `TUILE_TELEMETRY_LOG_TARGETS=tuile_budget=debug`
+also sends the `tracing` events of the targets it names as log records, whatever
+`RUST_LOG` says for the console (`tuile_telemetry::bridge`): naming a target is
+the statement that its fields are fit to leave the machine. A page sends none.
 
 With the `control` feature — tests and debug builds only — `control` runs
 the same application headless, steps it frame by frame and reads it back:
