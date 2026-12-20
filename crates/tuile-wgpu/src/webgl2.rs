@@ -138,9 +138,14 @@ fn every_viewer_shader_runs_on_webgl2() {
 }
 
 /// The imagery slots a WebGL2 device gets: its units, less the physical
-/// atmosphere's tables, as [`crate::GpuContext::new`] counts them.
+/// atmosphere's tables and the sun's map, as [`crate::GpuContext::new`]
+/// counts them.
 fn webgl2_slots() -> u32 {
-    tuile_core::raster::imagery_slots(WEBGL2_TEXTURE_UNITS - tuile_atmosphere::gpu::GROUND_TEXTURES)
+    tuile_core::raster::imagery_slots(
+        WEBGL2_TEXTURE_UNITS
+            - tuile_atmosphere::gpu::GROUND_TEXTURES
+            - crate::context::SHADOW_TEXTURES,
+    )
 }
 
 /// At the budget WebGL2 reports, the ground's fragment stage fits the
@@ -155,6 +160,8 @@ fn the_ground_fits_webgl2_texture_units() {
         .iter()
         .find(|g| g.contains("out vec4") || g.contains("gl_FragColor"))
         .expect("a fragment stage");
+    // The imagery, the base colour, the sea, the atmosphere's tables — and
+    // the sun's map, a shadow sampler once translated.
     let samplers = fragment.matches("uniform highp sampler2D").count() as u32;
     assert!(
         samplers <= WEBGL2_TEXTURE_UNITS,
