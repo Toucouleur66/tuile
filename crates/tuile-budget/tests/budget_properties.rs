@@ -460,7 +460,14 @@ proptest! {
     /// that lowers the target leaves the copies admitted before it held.
     #[test]
     fn the_decoded_tier_holds_its_target_and_one_steps_landings(ops in script()) {
-        prop_assume!(!ops.iter().any(|o| matches!(o, Op::Pressure(_))));
+        // The memory signal is held steady by leaving its changes out of
+        // the script, not by rejecting every script that has one: four in
+        // five have one, and the run aborted on rejects before it had its
+        // cases.
+        let ops: Vec<Op> = ops
+            .into_iter()
+            .filter(|o| !matches!(o, Op::Pressure(_)))
+            .collect();
         // A tier of two meshes: the view's loads outnumber it.
         let mut cfg = interactive();
         cfg.decoded_target = Bytes(MESH.0 * 2);
