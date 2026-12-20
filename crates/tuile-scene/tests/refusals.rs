@@ -537,7 +537,7 @@ fn layers_are_named_once_and_of_a_kind_this_version_reads() {
     );
     assert_eq!(e.path.pointer(), "/layers/1/name");
     assert!(matches!(e.kind, ErrorKind::DuplicateName { .. }), "{e}");
-    let e = scene("layers:\n  - { name: city, kind: tileset, from: { catalogue: x } }\n");
+    let e = scene("layers:\n  - { name: glider, kind: model, from: { catalogue: x } }\n");
     assert_eq!(e.path.pointer(), "/layers/0/kind");
     assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
     let e = scene("layers:\n  - { name: a, kind: picture-frame, from: { catalogue: x } }\n");
@@ -550,4 +550,57 @@ fn layers_are_named_once_and_of_a_kind_this_version_reads() {
     assert!(matches!(e.kind, ErrorKind::WrongType { .. }), "{e}");
     let e = scene("layers:\n  - { name: \"a b\", kind: imagery, from: { catalogue: x } }\n");
     assert!(matches!(e.kind, ErrorKind::BadIdentifier { .. }), "{e}");
+}
+
+#[test]
+fn a_tileset_layer_and_what_it_takes() {
+    let tileset = |rest: &str| {
+        scene(&format!(
+            "layers:\n  - {{ name: city, kind: tileset, {rest} }}\n"
+        ))
+    };
+    let e = tileset("from: { tiles: { template: \"https://t.example/{z}/{x}/{y}.png\" } }");
+    assert_eq!(e.path.pointer(), "/layers/0/from/tiles");
+    assert_eq!(e.kind.code(), "not-for-this-kind");
+    let e = tileset("from: { catalogue: city }, detail: 0");
+    assert_eq!(e.path.pointer(), "/layers/0/detail");
+    assert!(matches!(e.kind, ErrorKind::OutOfRange { .. }), "{e}");
+    let e = tileset("from: { catalogue: city }, visible: \"yes\"");
+    assert_eq!(e.path.pointer(), "/layers/0/visible");
+    assert!(matches!(e.kind, ErrorKind::WrongType { .. }), "{e}");
+    let e = tileset("from: { url: \"https://t.example/city/tileset.json?access_token=x\" }");
+    assert_eq!(e.path.pointer(), "/layers/0/from/url");
+    assert!(
+        matches!(e.kind, ErrorKind::CredentialInAddress { .. }),
+        "{e}"
+    );
+    let imagery = |rest: &str| {
+        scene(&format!(
+            "layers:\n  - {{ name: a, kind: imagery, from: {{ catalogue: x }}, {rest} }}\n"
+        ))
+    };
+    let e = imagery("detail: 2");
+    assert_eq!(e.path.pointer(), "/layers/0/detail");
+    assert_eq!(e.kind.code(), "not-for-this-kind");
+    let e = imagery("visible: false");
+    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+}
+
+#[test]
+fn an_asset_service_is_named_and_its_asset_numbered() {
+    let ground = |from: &str| scene(&format!("ground:\n  from: {{ asset-service: {from} }}\n"));
+    let e = ground("{ service: main, asset: 0 }");
+    assert_eq!(e.path.pointer(), "/ground/from/asset-service/asset");
+    assert!(matches!(e.kind, ErrorKind::OutOfRange { .. }), "{e}");
+    let e = ground("{ service: main, asset: 1.5 }");
+    assert!(matches!(e.kind, ErrorKind::WrongType { .. }), "{e}");
+    let e = ground("{ service: main, asset: 9007199254740992 }");
+    assert!(matches!(e.kind, ErrorKind::OutOfRange { .. }), "{e}");
+    let e = ground("{ service: \"https://assets.example\", asset: 1 }");
+    assert_eq!(e.path.pointer(), "/ground/from/asset-service/service");
+    assert!(matches!(e.kind, ErrorKind::BadIdentifier { .. }), "{e}");
+    let e = ground("{ service: main }");
+    assert_eq!(e.kind, ErrorKind::Missing { field: "asset" });
+    let e = ground("{ service: main, asset: 1, token: x }");
+    assert!(matches!(e.kind, ErrorKind::UnknownField { .. }), "{e}");
 }

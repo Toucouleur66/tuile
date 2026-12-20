@@ -261,12 +261,13 @@ fn every_example_reads_back_from_both_notations() {
 
 /// The documents every surface builds (Rust, TypeScript, Python), with the
 /// digest each must reach. The digests were computed outside this crate.
-const SHARED: [(&str, &str); 5] = [
+const SHARED: [(&str, &str); 6] = [
     ("empty", include_str!("shared/empty.json")),
     ("evening", include_str!("shared/evening.json")),
     ("diagram", include_str!("shared/diagram.json")),
     ("bodies", include_str!("shared/bodies.json")),
     ("view", include_str!("shared/view.json")),
+    ("tilesets", include_str!("shared/tilesets.json")),
 ];
 
 #[test]
@@ -371,4 +372,33 @@ fn the_empty_document_leaves_the_view_and_the_sources_to_the_host() {
     assert_eq!(scene.view, None);
     assert_eq!(scene.ground, None);
     assert!(scene.imagery.is_empty());
+}
+
+/// Tilesets from an address, the host's catalogue and an asset service,
+/// kept in their order beside the imagery, with their detail and whether
+/// they are drawn.
+#[test]
+fn tilesets_come_from_three_places_and_keep_their_order() {
+    use tuile_scene::{AssetService, Provider};
+
+    let scene = from_yaml(include_str!("examples/tilesets.yaml"))
+        .unwrap()
+        .compile();
+    assert_eq!(scene.imagery.len(), 1);
+    let names: Vec<&str> = scene.tilesets.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["city", "survey", "campus"]);
+    assert_eq!(
+        scene.tilesets[0].from,
+        Provider::Url("https://tiles.example/city/tileset.json".to_owned())
+    );
+    assert_eq!(scene.tilesets[1].detail, Some(2.0));
+    assert_eq!(
+        scene.tilesets[2].from,
+        Provider::AssetService(AssetService {
+            service: "main".to_owned(),
+            asset: 96188,
+        })
+    );
+    assert_eq!(scene.tilesets[2].visible, Some(false));
+    assert_eq!(scene.tilesets[0].visible, None);
 }

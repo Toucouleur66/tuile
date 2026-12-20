@@ -20,5 +20,7 @@ under the project's licence (MIT OR Apache-2.0, copyright lapoule.dev).
 - `view.yaml` and `view.json`: a whole first scene — date, pace, a fixed
   pose, a relief by address and an imagery template — in both notations,
   one digest.
+- `tilesets.yaml`: an imagery layer and three tilesets, from an address,
+  a catalogue id and an asset service named by the host's name for it.
 - `catalogue.yaml`: the ground and two imagery layers named by a source
   catalogue's ids, one with the name of a credential.

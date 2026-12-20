@@ -45,6 +45,22 @@ export type Air = {
 export type Arg = boolean | number | string | Colour;
 
 /**
+ * An asset of an asset service: the service by the name the host gave it
+ * (its address, account and credential are the host's configuration,
+ * never the document's), and the asset's number in it.
+ */
+export type AssetService = {
+  /**
+   * The service, by the host's name for it: `[A-Za-z0-9._-]`.
+   */
+  service: string;
+  /**
+   * The asset's number in that service, at least 1.
+   */
+  asset: number;
+};
+
+/**
  * The scene's date at the first picture.
  */
 export type At = string;
@@ -328,9 +344,21 @@ export type Layer = {
    */
   credential?: string;
   /**
-   * Whose pictures, as the picture must credit them.
+   * Whose content, as the picture must credit it. Credits the source
+   * itself carries (a tileset's, a catalogue entry's) are shown too.
    */
   attribution?: string;
+  /**
+   * A tileset: whether it is drawn; `true` when left out.
+   */
+  visible?: boolean;
+  /**
+   * A tileset: how finely it is refined, more than 0; 1 when left out.
+   * The screen-space error it is refined to is the host's threshold
+   * divided by `detail`: 2 refines until errors are half as large, 0.5
+   * stops at errors twice as large.
+   */
+  detail?: number;
 };
 
 /**
@@ -340,7 +368,12 @@ export type LayerKind =
   /**
    * Pictures by tile, draped on the ground.
    */
-  | "imagery";
+  | "imagery"
+  /**
+   * OGC 3D Tiles content, drawn over the globe: where it has content it
+   * takes the ground's place, elsewhere the globe shows.
+   */
+  | "tileset";
 
 /**
  * `look`.
@@ -473,7 +506,15 @@ export type Provider =
    * The id of an entry of the source catalogue the host loaded:
    * lower case, `[a-z0-9._-]`.
    */
-  | ProviderCatalogue;
+  | ProviderCatalogue
+  /**
+   * An asset of an asset service the host configured.
+   */
+  | ProviderAssetService;
+
+export type ProviderAssetService = {
+  "asset-service": AssetService;
+};
 
 export type ProviderCatalogue = {
   catalogue: string;

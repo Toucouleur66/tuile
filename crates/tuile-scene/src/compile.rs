@@ -25,7 +25,7 @@ use crate::document::{At, Document};
 use crate::expr::Expr;
 use crate::look::{Exposure, GroundLight, WhiteBalance};
 use crate::sky::{Body, Direction, Ephemeris, Sun, Switch};
-use crate::source::{Ground, Layer};
+use crate::source::{Ground, Layer, LayerKind};
 
 /// The turbidity of `AtmosphereParams::clear` (`tuile-atmosphere`,
 /// `params.rs`): after rain. The engine has no constant for it; a test holds
@@ -56,6 +56,8 @@ pub struct ResolvedScene {
     pub ground: Option<Ground>,
     /// The imagery layers, in order; empty is the host's own pictures.
     pub imagery: Vec<Layer>,
+    /// The 3D Tiles tilesets, in order.
+    pub tilesets: Vec<Layer>,
     pub sky: ResolvedSky,
     pub atmosphere: ResolvedAtmosphere,
     pub look: ResolvedLook,
@@ -176,7 +178,8 @@ pub fn compile(document: &Document) -> ResolvedScene {
         pace,
         view: document.camera.as_ref().map(|c| c.first_pose()),
         ground: document.ground.clone(),
-        imagery: document.layers.clone().unwrap_or_default(),
+        imagery: layers_of(document, LayerKind::Imagery),
+        tilesets: layers_of(document, LayerKind::Tileset),
         sky: resolve_sky(document),
         atmosphere: match &document.atmosphere {
             Some(Atmosphere::Off(_)) => ResolvedAtmosphere::Off,
@@ -185,6 +188,17 @@ pub fn compile(document: &Document) -> ResolvedScene {
         },
         look: resolve_look(document),
     }
+}
+
+/// The document's layers of `kind`, in their order.
+fn layers_of(document: &Document, kind: LayerKind) -> Vec<Layer> {
+    document
+        .layers
+        .iter()
+        .flatten()
+        .filter(|layer| layer.kind == kind)
+        .cloned()
+        .collect()
 }
 
 fn resolve_sky(document: &Document) -> ResolvedSky {

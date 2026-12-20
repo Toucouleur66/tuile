@@ -216,6 +216,9 @@ pub enum ErrorKind {
     /// `from` naming more than one provider, or none.
     #[error("a source comes from exactly one provider; this one names {count}")]
     OneProvider { count: usize },
+    /// A key or a provider a layer of this kind does not take.
+    #[error("`{field}` is not for a layer of kind `{kind}`")]
+    NotForThisKind { field: String, kind: &'static str },
 }
 
 impl ErrorKind {
@@ -259,6 +262,7 @@ impl ErrorKind {
             Self::CredentialInAddress { .. } => "credential-in-address",
             Self::BadIdentifier { .. } => "bad-identifier",
             Self::OneProvider { .. } => "one-provider",
+            Self::NotForThisKind { .. } => "not-for-this-kind",
             Self::Unreadable { .. } => "unreadable",
         }
     }

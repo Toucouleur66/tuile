@@ -6,8 +6,9 @@
 The model of the scene document: its data, its refusals and its two
 notations, for the parts that say **when it is and how fast it runs, what
 shines, what the air does, how the picture is recorded, where the eye is,
-and where the ground and its pictures come from** — `time`, `sky`,
-`atmosphere`, `look`, `camera`, `ground` and the `imagery` layers. The language and its reasons are in
+and where the ground, its pictures and its 3D Tiles come from** — `time`,
+`sky`, `atmosphere`, `look`, `camera`, `ground`, and the `imagery` and
+`tileset` layers. The language and its reasons are in
 `docs/explorations/scene-language-design.md`; this crate is the first of
 its code.
 
@@ -69,6 +70,11 @@ layers:                               # the host's own pictures when there is no
         scheme: webmercator           # or geographic; webmercator by default
         levels: [0, 19]
     attribution: "© Example"
+  - name: city                        # OGC 3D Tiles over the globe
+    kind: tileset
+    from: { url: "https://tiles.example/city/tileset.json" }   # or catalogue, or asset-service
+    detail: 1.5                       # the host's screen-space error over 1.5; 1 by default
+    visible: true                     # true by default
 sky:
   sun: real                           # or off, or { azimuth_deg: 250, elevation_deg: 8 }
   moon: real                          # or off
@@ -108,9 +114,13 @@ the place takes (`body`, `backdrop`, `medium`, `air`), and that every
 argument names a declared parameter of its type.
 
 **Sources** are written where they are used (section 6). A provider is
-one of `url` (the ground: a quantized-mesh terrain's `layer.json`), `tiles`
-(an imagery layer: a URL template) or `catalogue` (either: the id of an
-entry of the source catalogue the host loaded, resolved by the host). A
+one of `url` (the ground: a quantized-mesh terrain's `layer.json`; a
+tileset: its `tileset.json`), `tiles` (an imagery layer: a URL template),
+`catalogue` (any place: the id of an entry of the source catalogue the host
+loaded) or `asset-service` (any place: `{ service, asset }`, the service by
+the host's name for it). The host resolves `catalogue` and `asset-service`,
+from a catalogue it reads itself or from a server serving the same
+catalogue; the document never says which. A
 document never holds a credential: an address with user information or a
 query parameter named as one of [`source::CREDENTIAL_PARAMETERS`] is
 refused, and the source names its credential with `credential:` instead.
@@ -204,9 +214,9 @@ flat`, which belongs to the renderers' lighting, not to the atmosphere crate.
 `chapters`, and a `pace` that varies; `needs`, `define` and `import`; a
 camera other than one fixed pose (`follow`, `look_at`, keys of poses, spans,
 hands), a pose's roll and field of view, a height above the ground; layer
-kinds other than `imagery`, and a layer's opacity, visibility and
-`accept`; the providers `archive`, `inline`, `asset-service`,
-`tile-service`, `host` and `collection`, an imagery layer from a TileJSON
+kinds other than `imagery` and `tileset`, a layer's opacity and
+`accept`, an imagery layer's visibility; the providers `archive`, `inline`, `tile-service`,
+`host` and `collection`, an imagery layer from a TileJSON
 address and a relief from elevation tiles; every operator but `keys`; the domains of section 4 beyond
 constant and time (the validator of domains has nothing to refuse until an
 operator reads something else); the `[sun]`, `[moon]`, `[look]` and
