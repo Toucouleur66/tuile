@@ -8,7 +8,7 @@
 //! running north and south, hills near the eye, a 3 000 m summit — cut
 //! into the geographic quadtree's tiles down to the eye, the ellipsoid
 //! around it, one colour on every tile, drawn under the physical
-//! atmosphere. Five scenes, each a fixed camera and a fixed sun:
+//! atmosphere. Six scenes, each a fixed camera and a fixed sun:
 //!
 //! - `ground-sunset`: from 2 m over the plain, west, the sun truly 0.7°
 //!   under the horizon at the eye's meridian — the hills between seen
@@ -20,7 +20,10 @@
 //! - `terminator-high`: the same instant from 300 km east of the eye,
 //!   looking west and down on the line between day and night;
 //! - `dusk-moon`: the sun 6° under the western horizon, a full Moon truly
-//!   0.3° up in the east, from 2 m over the plain.
+//!   0.3° up in the east, from 2 m over the plain;
+//! - `hills-shadows-low`: from 600 m over the hills, north, the sun truly
+//!   0.3° under the western horizon, shadows on — cast where the air
+//!   lifts the sun.
 //!
 //! Not a check: it writes one PNG a scene into the directory `STILLS`
 //! names (else `target/test-renders/apparent-sun`), to be compared from one
@@ -204,6 +207,9 @@ struct Scene {
     fovy_deg: f64,
     to_sun: DVec3,
     moon: Option<DVec3>,
+    /// The share of the sun a shadow takes (`Look::shadow`): none but in
+    /// the scene of shadows.
+    shadow: f32,
 }
 
 fn scenes() -> Vec<Scene> {
@@ -220,6 +226,7 @@ fn scenes() -> Vec<Scene> {
             fovy_deg: 8.0,
             to_sun: sunset,
             moon: None,
+            shadow: 0.0,
         },
         // The same, the sun truly 0.3° under the horizon: lifted over it
         // at sea level, where −0.7° stays set.
@@ -230,6 +237,7 @@ fn scenes() -> Vec<Scene> {
             fovy_deg: 8.0,
             to_sun: towards(0.0, 45.0, 270.0, -0.3),
             moon: None,
+            shadow: 0.0,
         },
         Scene {
             name: "summit-sunset",
@@ -238,6 +246,7 @@ fn scenes() -> Vec<Scene> {
             fovy_deg: 16.0,
             to_sun: sunset,
             moon: None,
+            shadow: 0.0,
         },
         Scene {
             name: "terminator-high",
@@ -246,6 +255,7 @@ fn scenes() -> Vec<Scene> {
             fovy_deg: 40.0,
             to_sun: sunset,
             moon: None,
+            shadow: 0.0,
         },
         Scene {
             name: "dusk-moon",
@@ -254,6 +264,19 @@ fn scenes() -> Vec<Scene> {
             fovy_deg: 30.0,
             to_sun: towards(0.0, 45.0, 270.0, -6.0),
             moon: Some(towards(0.0, 45.0, 90.0, 0.3)),
+            shadow: 0.0,
+        },
+        // Over the hills, looking north, the sun truly 0.3° under the
+        // western horizon and lifted over it at sea level: the hills'
+        // shadows run east, to the right, where the air lifts the sun.
+        Scene {
+            name: "hills-shadows-low",
+            eye: ground_at(-0.1, 44.95, 600.0),
+            direction: towards(-0.1, 44.95, 0.0, -8.0),
+            fovy_deg: 40.0,
+            to_sun: towards(-0.1, 44.95, 270.0, -0.3),
+            moon: None,
+            shadow: 0.7,
         },
     ]
 }
@@ -263,6 +286,7 @@ fn draw(scene: &Scene, source: &HeightfieldSource<Relief>) -> Option<image::Rgba
     let look = Look {
         to_sun: scene.to_sun.as_vec3(),
         atmosphere: Some(AtmosphereParams::default()),
+        shadow: scene.shadow,
         ..Look::default()
     };
     let mut film = FilmGpu::new(
