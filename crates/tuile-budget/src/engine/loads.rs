@@ -21,7 +21,9 @@ use crate::types::{
 };
 use crate::{Budget, THRASH_WINDOW};
 
-use super::{backoff, is_preload, predicted, release, Eff, EnvUse, Job, StartRun, Tried, Want};
+use super::{
+    backoff, is_preload, of_a_pose, predicted, release, Eff, EnvUse, Job, StartRun, Tried, Want,
+};
 
 impl Budget {
     /// What a new epoch left of the old content, let go: the drape loads
@@ -420,19 +422,29 @@ impl Budget {
         // are pending, the preloads' are counted for the decoded tier
         // (`envelope_use`). Only the loads in flight are looked at: the
         // active slots keep those that ended until the prune, a step at
-        // rest would pay for them.
+        // rest would pay for them. The present need's among them, from any
+        // source, are counted for `start_one`: the refresh of a copy still
+        // drawn is anticipation's, whatever wants its tile (`key_of`).
         let mut preloads = PerClass::splat(0u32);
+        let mut present = 0u32;
         let mut looked = 0usize;
         for s in a.loading_slots() {
             looked += 1;
             let (r, c) = (a.id(s), a.class(s));
-            match wants.get(&r) {
-                Some(w) if is_preload(w.urgency, r) => preloads[c] = preloads[c].saturating_add(1),
-                Some(_) => pending[c] = pending[c].plus(self.envelope.estimate(c, ref_bytes)),
-                None => {}
+            let Some(w) = wants.get(&r) else {
+                continue;
+            };
+            if is_preload(w.urgency, r) {
+                preloads[c] = preloads[c].saturating_add(1);
+            } else {
+                pending[c] = pending[c].plus(self.envelope.estimate(c, ref_bytes));
+            }
+            if w.urgency <= Urgency::Drape && !a.stale_gpu(s, self.epoch(r, c)) {
+                present = present.saturating_add(1);
             }
         }
         self.preloads_loading = preloads;
+        self.present_in_flight = present;
         st.work = st.work.saturating_add(sat_u32(jobs.len() + looked));
         self.envelope.observe(&self.spec.params.envelope, pending);
         self.ahead = pending;
@@ -488,7 +500,10 @@ impl Budget {
         d: &mut Decisions,
         st: &mut BudgetStats,
     ) {
-        let mut run = StartRun::default();
+        let mut run = StartRun {
+            present_busy: self.present_in_flight > 0,
+            ..StartRun::default()
+        };
         // The starts run before the deliveries: a delivery out of every
         // need found by neither last step is looked for again.
         self.scratch.no_transit_exchange = false;
@@ -695,12 +710,37 @@ impl Budget {
         // A sea is no speculation: its quota and its envelope are the
         // preloads', and it fits or waits when it is delivered.
         let preload = is_preload(w.urgency, *r) && !class.is_optional();
+        // What a pose needs before what none needs yet, on the loads too:
+        // while one of the present need's loads is in flight or waits to
+        // start, in any class, the preloads no pose asks for — the
+        // reachable floor, an ancestor's drapes, a refresh — start nothing,
+        // not from the network, not from the store. The order alone does
+        // not hold it: a preload started on a free slot keeps it when the
+        // present need asks for it a step later. A pose's own candidates
+        // (the forecast's, an exact path's) are the need of a frame to
+        // come: they take the slots the present need leaves, and a
+        // forecast's gives its slot back to it (`preempt_preload`). The
+        // present need's loads start first (`start`), so each is seen
+        // before the first preload.
+        if preload && !eff.batch && run.present_busy && !of_a_pose(w) {
+            if key.tier == Tier::Stored {
+                run.skipped_stored += 1;
+            }
+            return Tried::Own;
+        }
         // What the GPU and the decoded tier will hold of it.
         let size = self.ahead_size(class);
         // A network load wanted at all — a preload too — first takes the
         // slot of a load out of every need that would land after it: worth
         // less than any want.
         let network = !matches!(key.tier, Tier::Stored | Tier::Derived);
+        // A load of the present need waits to start: anticipation's no
+        // pose asks for waits behind it. One its origin holds back waits on
+        // the origin, not on a slot: it keeps nothing from anticipation.
+        let held = network && self.origin_holds_back(*r, class, now);
+        if !eff.batch && w.urgency <= Urgency::Drape && !held {
+            run.present_busy = true;
+        }
         if network && !eff.batch && self.in_flight[class] >= eff.quota[class] {
             self.exchange_load(now, class, wants, run, d, st);
         }
