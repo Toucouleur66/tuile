@@ -863,6 +863,13 @@ fn decide_work_grows_with_changes_not_with_the_view_on_the_flight() {
 /// — counts with the events of its step; every other step is held to the
 /// bound of a step where nothing changes. Red with every want read again
 /// on a change of pressure: W 1 467 against 256 at each change.
+///
+/// The pressure's readers themselves (`BudgetStats::reread_pressure`): read
+/// again on one step at most after a change to or from `Normal`, on none
+/// after a change between two pressures under it. Red with the readers
+/// read again on every change of pressure (the Warning → Critical and
+/// Critical → Warning changes would each count a step), or on every step
+/// under pressure.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -881,15 +888,30 @@ fn a_change_of_pressure_reads_again_only_the_wants_that_read_it() {
         Pressure::Warning,
         Pressure::Normal,
     ];
+    // (from, to, the steps that read the pressure's readers again).
+    let mut rereads = Vec::new();
+    let mut was = sim.pressure_set;
     for p in schedule {
         sim.pressure(p);
         let end = sim.now.plus(Micros::from_secs(2));
+        let mut steps = 0u32;
         while sim.now < end {
             let (need, d) = sim.step(home());
+            steps += u32::from(d.stats.reread_pressure > 0);
             p64.step(&sim, "still", &need, &d);
         }
+        rereads.push((was, p, steps));
+        was = p;
     }
     p64.assert_held();
+    for (from, to, steps) in rereads {
+        let most = u32::from((from == Pressure::Normal) != (to == Pressure::Normal));
+        assert!(
+            steps <= most,
+            "{RED}: the pressure's readers read again on {steps} steps after {from:?} -> {to:?} \
+             (at most {most})"
+        );
+    }
 }
 
 /// A change of the shedding of the optional classes reads again the wants
