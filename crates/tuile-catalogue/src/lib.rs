@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+#![doc = include_str!("../README.md")]
+
+pub mod document;
+pub mod entry;
+pub mod feed;
+pub mod pick;
+mod raw;
+pub mod time;
+
+pub use document::{Catalogue, Changes, Loaded, Refusal, Revision};
+pub use entry::{Kind, Level, Reader, Source};
+pub use pick::{Pick, PickRule};

@@ -1,0 +1,36 @@
+[package]
+name = "tuile-catalogue"
+description = "A catalogue of map sources as data: a typed, versioned schema, its validation, and a revalidating loader that does no I/O of its own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The loader's fetch is a trait the host implements: no runtime, no
+# transport here.
+async-trait = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+# A catalogue is JSON on the wire; each entry is read on its own, from a
+# generic value, so one bad entry is refused by name and the rest loads.
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# A catalogue file may be TOML as well: the same schema, read through serde
+# into the same value. The TOML project's own crate, already in the graph
+# (the viewer's configuration file); pure Rust, builds for wasm32.
+toml = "1.1"
+# The tile template, the grid, the fetch trait and the address key.
+tuile-core = { version = "0.19.0", path = "../tuile-core" }
+url = { workspace = true }
+
+[dev-dependencies]
+futures-executor = { workspace = true }

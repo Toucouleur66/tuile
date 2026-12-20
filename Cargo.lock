@@ -10258,6 +10258,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuile-catalogue"
+version = "0.19.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-executor",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "toml 1.1.8+spec-1.1.0",
+ "tuile-core",
+ "url",
+]
+
+[[package]]
 name = "tuile-cesium-ion"
 version = "0.19.0"
 dependencies = [
