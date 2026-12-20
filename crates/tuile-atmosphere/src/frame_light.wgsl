@@ -179,17 +179,27 @@ fn light_meter_weight(height: f32, mu: f32) -> f32 {
     return clamp(depth / (METER_AIR * column), 0.0, 1.0);
 }
 
+// The Moon's light against the sun's in its own colour
+// (`moon::moon_colour`, the uniform's `moon_colour`): its `strength`,
+// nought for none, times that colour. `hillaire.wgsl`'s `moonlight`, from
+// the light's own inputs.
+fn light_moon(strength: f32) -> vec3f {
+    return strength * atmosphere.moon_colour.xyz;
+}
+
 // Level ground's light at `height`, up `up` (ECEF), from the tables: the
-// sun's beam and sky, the Moon's by its strength, in the renderer's units.
+// sun's beam and sky, the Moon's by its strength in its colour, in the
+// renderer's units.
 fn light_tabled(height: f32, up: vec3f) -> vec3f {
     let ground = light_in.scale.xyz / ATMOSPHERE_PI;
     let mu_s = dot(light_in.to_sun.xyz, up);
     var out = sunlight(height, mu_s) * max(mu_s, 0.0) + level_irradiance(height, mu_s);
     let strength = light_in.enu_z.w;
+    let moon_rgb = light_moon(strength);
     if (strength > 0.0) {
         let mu_m = dot(light_in.to_moon.xyz, up);
         out += (body_light(height, mu_m, atmosphere.moon_disc.w) * max(mu_m, 0.0)
-            + level_irradiance(height, mu_m)) * strength;
+            + level_irradiance(height, mu_m)) * moon_rgb;
     }
     return out * ground;
 }
@@ -294,12 +304,13 @@ fn light_facings(light: u32) -> array<vec3f, 5> {
 fn light_level() -> vec3f {
     let height = light_in.enu_x.w;
     let strength = light_in.enu_z.w;
+    let moon_rgb = light_moon(strength);
     let sun_l = light_ground_light(light_in.to_sun.xyz);
     var level = sunlight(height, sun_l.z) * max(sun_l.z, 0.0) + light_facings(0u)[0];
     if (strength > 0.0) {
         let moon_l = light_ground_light(light_in.to_moon.xyz);
-        level += body_light(height, moon_l.z, atmosphere.moon_disc.w) * strength * max(moon_l.z, 0.0)
-            + light_facings(1u)[0] * strength;
+        level += body_light(height, moon_l.z, atmosphere.moon_disc.w) * moon_rgb * max(moon_l.z, 0.0)
+            + light_facings(1u)[0] * moon_rgb;
     }
     return level * light_in.scale.xyz / ATMOSPHERE_PI;
 }
@@ -345,6 +356,7 @@ fn light_meter(k: u32, j: u32) -> MeterShare {
     let rays = u32(light_in.to_moon.w);
     if (j >= rays || k >= METER_NODES) { return share; }
     let strength = light_in.enu_z.w;
+    let moon_rgb = light_moon(strength);
     let eye_height = light_in.to_sun.w;
     let scale = light_in.scale.xyz;
     let meter = light_in.eye_moon.w;
@@ -410,7 +422,7 @@ fn light_meter(k: u32, j: u32) -> MeterShare {
             let moon = light_march(
                 eye_height, d, light_in.eye_moon.xyz, atmosphere.moon_disc.w, t, METER_STEPS);
             through = moon.transmittance;
-            air += moon.inscattered * strength;
+            air += moon.inscattered * moon_rgb;
         }
         let v = l * agree * through + air * scale / meter;
         let v_sun = beam * agree * through;
@@ -425,7 +437,7 @@ fn light_meter(k: u32, j: u32) -> MeterShare {
         let l_sun = sky_radiance(eye_height, dir, light_in.eye_sun.xyz, SUN_ANGULAR_RADIUS);
         var l = l_sun;
         if (strength > 0.0) {
-            l += sky_radiance(eye_height, dir, light_in.eye_moon.xyz, atmosphere.moon_disc.w) * strength;
+            l += sky_radiance(eye_height, dir, light_in.eye_moon.xyz, atmosphere.moon_disc.w) * moon_rgb;
         }
         let v = l * scale / meter;
         share.seen = vec4f(v * weight * w, weight * w);
@@ -534,6 +546,7 @@ fn light_smooth_step(a: f32, b: f32, x: f32) -> f32 {
 fn light_slot(j: u32) -> vec4f {
     let height = light_in.enu_x.w;
     let strength = light_in.enu_z.w;
+    let moon_rgb = light_moon(strength);
     let scale = light_in.scale.xyz;
     let ground = scale / ATMOSPHERE_PI;
     let sun_l = light_ground_light(light_in.to_sun.xyz);
@@ -550,12 +563,12 @@ fn light_slot(j: u32) -> vec4f {
     if (strength > 0.0) {
         let moon_l = light_ground_light(light_in.to_moon.xyz);
         let moon_sky = light_harmonic(1u, moon_l);
-        let beam = body_light(height, moon_l.z, atmosphere.moon_disc.w) * strength;
-        mean += moon_sky.mean * strength;
-        gx += moon_sky.gx * strength;
-        gy += moon_sky.gy * strength;
-        gz += moon_sky.gz * strength;
-        level += beam * max(moon_l.z, 0.0) + moon_sky.level * strength;
+        let beam = body_light(height, moon_l.z, atmosphere.moon_disc.w) * moon_rgb;
+        mean += moon_sky.mean * moon_rgb;
+        gx += moon_sky.gx * moon_rgb;
+        gy += moon_sky.gy * moon_rgb;
+        gz += moon_sky.gz * moon_rgb;
+        level += beam * max(moon_l.z, 0.0) + moon_sky.level * moon_rgb;
     }
     var ambient = mean * ground;
     gx *= ground;
@@ -608,7 +621,7 @@ fn light_slot(j: u32) -> vec4f {
     let floor_ = added * NIGHT_SKY_ALBEDO / air;
     var sky_here = level_irradiance(height, dot(light_in.to_sun.xyz, light_in.enu_z.xyz));
     if (strength > 0.0) {
-        sky_here += level_irradiance(height, dot(light_in.to_moon.xyz, light_in.enu_z.xyz)) * strength;
+        sky_here += level_irradiance(height, dot(light_in.to_moon.xyz, light_in.enu_z.xyz)) * moon_rgb;
     }
     let level_reference = sky_here * ground + added;
 

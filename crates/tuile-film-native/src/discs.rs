@@ -225,7 +225,8 @@ impl Lift {
 /// The sun's law is its limb darkening by channel
 /// ([`tuile_atmosphere::LimbDarkening::sun`]) over its mean; the Moon's,
 /// Akimov's in its phase with its earthshine, over the mean the uniform
-/// carries ([`MoonDisc::law`]) — the laws the shader draws them by.
+/// carries ([`MoonDisc::law`]), in its own colour — the laws the shader
+/// draws them by.
 pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usize) -> [f64; 3] {
     let Some((c, rho, true_rho)) = disc_of(u, body) else {
         return [0.0; 3];
@@ -267,7 +268,8 @@ pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usi
                 Body::Sun => sun_limb.normalised(mu),
                 Body::Moon => {
                     let p = a * x + b * y;
-                    [moon.law(p.dot(side), p.dot(across)) * f64::from(u.moon[3]); 3]
+                    let w = moon.law(p.dot(side), p.dot(across)) * f64::from(u.moon[3]);
+                    [0, 1, 2].map(|k| w * f64::from(u.moon_colour[k]))
                 }
             };
             let t = model.transmittance(r, dir.dot(up));

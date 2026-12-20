@@ -95,7 +95,7 @@ fn glare(d: vec3f) -> vec3f {
         // A fifth of the sun's: the Moon's disc, exposed for the night it
         // lights, keeps its phase readable under its own glow.
         light += glare_of(n, m, body_light(h, dot(atmosphere.up.xyz, m), atmosphere.moon_disc.w)
-            * atmosphere.moon.w, right, up) * 0.2 * moon_framed;
+            * moonlight(), right, up) * 0.2 * moon_framed;
     }
     return light * atmosphere.illuminance.xyz;
 }

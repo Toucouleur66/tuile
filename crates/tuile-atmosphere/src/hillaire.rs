@@ -795,7 +795,9 @@ impl LutAtmosphere {
         let moon = moment.moon.map(|m| {
             let to_moon = m.to_moon_ecef.try_normalize().unwrap_or(-enu.z_axis);
             let local = enu.transpose() * to_moon;
-            let strength = m.outside_air();
+            // Its light outside the air, in its own colour.
+            let colour = crate::moon::moon_colour();
+            let strength = colour.map(|c| m.outside_air() * c);
             (
                 m,
                 to_moon,
@@ -819,11 +821,12 @@ impl LutAtmosphere {
             let mut gradient = sun_sky.gradient[c];
             level[c] = transmitted[c] * sun.z.max(0.0) + sun_sky.level[c];
             if let Some((m, _, local, strength, sky)) = &moon {
-                let beam = self.body_light(r, local.z, f64::from(m.angular_radius))[c] * strength;
+                let beam =
+                    self.body_light(r, local.z, f64::from(m.angular_radius))[c] * strength[c];
                 moon_rgb[c] = (beam * ground[c]) as f32;
-                a += sky.mean[c] * strength;
-                gradient += sky.gradient[c] * strength;
-                level[c] += beam * local.z.max(0.0) + sky.level[c] * strength;
+                a += sky.mean[c] * strength[c];
+                gradient += sky.gradient[c] * strength[c];
+                level[c] += beam * local.z.max(0.0) + sky.level[c] * strength[c];
             }
             sky_sh[0][c] = (a * ground[c]) as f32;
             let g = gradient * ground[c];
@@ -851,7 +854,7 @@ impl LutAtmosphere {
                 let beam = self.body_light(r, mu_m, rho);
                 let sky = self.level_irradiance(height, mu_m);
                 for c in 0..3 {
-                    out[c] += (beam[c] * mu_m.max(0.0) + sky[c]) * strength;
+                    out[c] += (beam[c] * mu_m.max(0.0) + sky[c]) * strength[c];
                 }
             }
             for c in 0..3 {
@@ -895,7 +898,7 @@ impl LutAtmosphere {
                 let m = self.march_under(from.height, dir, local * to_moon, rho, length, 16, false);
                 through = m.transmittance;
                 for c in 0..3 {
-                    added[c] += m.inscattered[c] * strength;
+                    added[c] += m.inscattered[c] * strength[c];
                 }
             }
             Seen {
@@ -928,7 +931,7 @@ impl LutAtmosphere {
             if let Some((to_moon, strength, rho)) = moon_at {
                 let m = self.sky_radiance_under(g.height, dir, local * to_moon, rho);
                 for c in 0..3 {
-                    l[c] += m[c] * strength;
+                    l[c] += m[c] * strength[c];
                 }
             }
             (
@@ -1047,8 +1050,8 @@ impl LutAtmosphere {
         let mut level_reference = [0.0f32; 3];
         let sky_here = self.level_irradiance(height, to_sun.dot(enu.z_axis));
         let moon_sky = moon_at.map(|(to_moon, strength, _)| {
-            self.level_irradiance(height, to_moon.dot(enu.z_axis))
-                .map(|e| e * strength)
+            let e = self.level_irradiance(height, to_moon.dot(enu.z_axis));
+            [0, 1, 2].map(|c| e[c] * strength[c])
         });
         for c in 0..3 {
             let sky = sky_here[c] + moon_sky.map_or(0.0, |m| m[c]);
@@ -1077,7 +1080,7 @@ impl LutAtmosphere {
             added: added.map(|a| a as f32),
             least: least.map(|l| l as f32),
             level_reference,
-            moon_strength: moon.map_or(0.0, |m| m.3),
+            moon_strength: moon.map_or(0.0, |m| m.0.outside_air()),
             frame: AtmosphereFrame::at(at),
             height,
         };
