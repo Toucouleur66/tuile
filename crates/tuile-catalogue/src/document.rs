@@ -55,6 +55,8 @@ impl std::fmt::Display for Refusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Revision {
     pub version: Option<String>,
+    /// When the server rendered the document, as it wrote it.
+    pub generated_at: Option<String>,
     /// FNV-1a 64 of the document's bytes, in hex.
     pub digest: String,
 }
@@ -111,6 +113,7 @@ impl Catalogue {
         }
         let revision = Revision {
             version: head.version,
+            generated_at: head.generated_at,
             digest: digest(bytes),
         };
         let mut sources: Vec<Source> = Vec::new();
