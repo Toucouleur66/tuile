@@ -299,7 +299,7 @@ pub fn run(options: &RunOptions) -> Result<Stored, String> {
     let collector = Arc::new(Collector::new());
     let origin = Instant::now();
     let mut config = Config::new();
-    config.origin = origin;
+    config.origin = origin.into();
     let handle = runtime.block_on(server::spawn(
         Arc::new(corridor),
         profile.clone(),
