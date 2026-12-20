@@ -15,13 +15,13 @@ them, or as half-block cells where it does not.
 
 ```sh
 # The public globe, from a release build (or `cargo install --path
-# examples/wgpu-viewer --bin tuile-terminal`, then `tuile-terminal`):
-cargo run --release --bin tuile-terminal -- \
+# examples/wgpu-viewer --bin tuile`, then `tuile`):
+cargo run --release --bin tuile -- \
   --lon 6.86 --lat 45.83 --altitude 12000 --pitch 40
 
 # Offline: a relief served on this machine, no token.
 cargo run --release -p tuile-heightfield-serve &
-cargo run --release --bin tuile-terminal -- \
+cargo run --release --bin tuile -- \
   --terrain-url http://127.0.0.1:8092/terrain/layer.json \
   --imagery-template 'http://127.0.0.1:8092/imagery/{z}/{x}/{y}.png' \
   --imagery-scheme geographic --imagery-max-level 15 \
@@ -62,7 +62,21 @@ printed. A relief served on this machine (below) needs none.
 | Page Up/Down, Shift+Up/Down | tilt |
 | `,` `.`, Shift+Left/Right | turn |
 | `n` | north up |
-| `q`, Esc, Ctrl-C | quit |
+| `?`, `h` | the help: every key and mouse gesture, the output in use (Esc or the key again closes it) |
+| `m` | the status line: off, compact, full (every stage's p50 and p95); `--stats` sets it at the start |
+| `q`, Esc, Ctrl-C | quit (Esc closes the help first) |
+
+This table is the one the program maps its keys by (`input.rs`, `BINDINGS`): the
+help and `--help` are written from it, and a test holds the mapping and the help
+together.
+
+## Links
+
+Any argument that is a `tuile://` link (the one the window's `view url` gives) is
+an action carried out once the session is up, as the window carries out a link it
+opens; it wins over `--lon` and the other flags it overlaps. A link the terminal
+cannot do is refused by name. On quit the link to the last view is printed, to
+start again from it.
 
 ## Output modes
 

@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! The status line, its panel and the help page, written as bytes and read
+//! back through a terminal emulator (`tuile_terminal::replay`): what they
+//! leave on the screen, and what they take back.
+
+use tuile_terminal::chrome::{
+    blank_picture, draw_help, draw_status, erase_from, Placed, StatsMode, REPORT_LINES,
+};
+use tuile_terminal::encode::{Encoder, Frame, Span};
+use tuile_terminal::output::{Colours, Output, TerminalSize};
+use tuile_terminal::replay::Replay;
+
+const CELLS: Output = Output::HalfBlocks(Colours::True);
+const REPORT: &str = "frames sent: 3\n  engine ready p50 1.0 ms\n  encode (all) p50 2.0 ms\n  zlib p50 0\n  base64 p50 0\n  write blocked p50 0\n  frame interval p50 9\n  bytes a frame p50 0.1 MB\n  write rate p50 5 MB/s\n";
+
+fn terminal(cols: u16, rows: u16) -> TerminalSize {
+    TerminalSize {
+        cols,
+        rows,
+        pixels: None,
+    }
+}
+
+/// A frame of the size the placement draws, distinct from one row to the
+/// next, so that a row left over shows.
+fn frame(placed: &Placed) -> Vec<u8> {
+    let (w, h) = placed.layout.frame;
+    let mut rgba = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            rgba.extend_from_slice(&[(x * 7 % 256) as u8, (y * 11 % 256) as u8, 90, 255]);
+        }
+    }
+    rgba
+}
+
+/// What the terminal is sent for the picture and the status, as the
+/// session sends them.
+fn picture(encoder: &mut Encoder, placed: &Placed, rgba: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    erase_from(&mut bytes, placed.layout.rows, placed.terminal_rows);
+    encoder
+        .encode(
+            Frame {
+                rgba,
+                size: placed.layout.frame,
+            },
+            Span {
+                cols: placed.layout.cols,
+                rows: placed.layout.rows,
+            },
+            &mut bytes,
+        )
+        .unwrap();
+    draw_status(&mut bytes, placed, "cells · 30.0 fps · ? help", REPORT);
+    bytes
+}
+
+fn session(cols: u16, rows: u16, stats: StatsMode) -> (Placed, Encoder, Replay) {
+    let placed = Placed::new(CELLS, terminal(cols, rows), None, stats);
+    (placed, Encoder::new(CELLS), Replay::new(cols, rows, (1, 2)))
+}
+
+/// **The help shown then hidden leaves the screen as it was**: every cell,
+/// text and colours, is the same as before the page.
+#[test]
+fn the_help_shown_then_hidden_leaves_the_screen_as_before() {
+    let (placed, mut encoder, mut screen) = session(70, 30, StatsMode::Compact);
+    let rgba = frame(&placed);
+    screen.feed(&picture(&mut encoder, &placed, &rgba));
+    let before = screen.screen_state();
+
+    let mut page = Vec::new();
+    draw_help(&mut page, &placed, CELLS);
+    screen.feed(&page);
+    let text = screen.text();
+    assert!(text.contains("show or hide this help"), "{text}");
+    assert!(text.contains("output: half-block cells, 24-bit"), "{text}");
+    assert!(
+        !text.contains('\u{2580}'),
+        "half blocks left under the page"
+    );
+    assert_ne!(screen.screen_state(), before);
+
+    screen.feed(&picture(&mut encoder, &placed, &rgba));
+    assert_eq!(screen.screen_state(), before);
+}
+
+/// The page covers the picture's every cell, even when the page is cut, and
+/// the cut says so.
+#[test]
+fn a_short_terminal_cuts_the_page_and_says_so() {
+    let (placed, mut encoder, mut screen) = session(60, 12, StatsMode::Compact);
+    screen.feed(&picture(&mut encoder, &placed, &frame(&placed)));
+    let mut page = Vec::new();
+    draw_help(&mut page, &placed, CELLS);
+    screen.feed(&page);
+    let text = screen.text();
+    assert!(text.contains("enlarge the terminal"), "{text}");
+    assert!(!text.contains('\u{2580}'), "{text}");
+}
+
+/// **A resize while the help is up**: the terminal is now another size, the
+/// page is written again for it and covers it whole; closed, the picture
+/// is the one that size draws, with nothing of the page or of the old size.
+#[test]
+fn a_resize_while_the_help_is_up_leaves_nothing_of_either_size() {
+    let (placed, mut encoder, _) = session(70, 30, StatsMode::Compact);
+    let mut page = Vec::new();
+    draw_help(&mut page, &placed, CELLS);
+
+    let (placed, mut encoder_new, mut screen) = session(90, 40, StatsMode::Compact);
+    let rgba = frame(&placed);
+    // What a bigger terminal holds when the page is written: the old
+    // picture, drawn as the old engine frame was.
+    screen.feed(&picture(&mut encoder_new, &placed, &rgba));
+    let mut page = Vec::new();
+    draw_help(&mut page, &placed, CELLS);
+    screen.feed(&page);
+    let text = screen.text();
+    assert!(text.contains("show or hide this help"));
+    assert!(!text.contains('\u{2580}'));
+    // Closed: blank where there is no frame of the new size yet, then the frame.
+    let mut blank = Vec::new();
+    blank_picture(&mut blank, &placed);
+    screen.feed(&blank);
+    screen.feed(&picture(&mut encoder_new, &placed, &rgba));
+    let (_, _, mut fresh) = session(90, 40, StatsMode::Compact);
+    fresh.feed(&picture(&mut Encoder::new(CELLS), &placed, &rgba));
+    assert_eq!(screen.screen_state(), fresh.screen_state());
+    let _ = &mut encoder;
+}
+
+/// An image the APC graphics protocol holds is deleted by the page, and the
+/// next frame puts one back.
+#[test]
+fn the_page_deletes_the_images_of_the_graphics_protocol() {
+    let placed = Placed::new(
+        Output::ApcGraphics,
+        TerminalSize {
+            cols: 40,
+            rows: 20,
+            pixels: Some((400, 400)),
+        },
+        None,
+        StatsMode::Compact,
+    );
+    let mut screen = Replay::new(40, 20, (10, 20));
+    let mut encoder = Encoder::new(Output::ApcGraphics);
+    let rgba = frame(&placed);
+    screen.feed(&picture(&mut encoder, &placed, &rgba));
+    assert!(screen.has_images());
+    let mut page = Vec::new();
+    draw_help(&mut page, &placed, Output::ApcGraphics);
+    screen.feed(&page);
+    assert!(!screen.has_images());
+    assert!(screen.text().contains("APC graphics"));
+    screen.feed(&picture(&mut encoder, &placed, &rgba));
+    assert!(screen.has_images());
+}
+
+/// **Cycling the stats changes the picture's rows**, and the rows left are
+/// blank: off gives the status line's row to the picture; full takes rows
+/// for the report, and what the panel held is gone when it goes.
+#[test]
+fn the_stats_cycle_changes_the_pictures_rows() {
+    let rows_of = |stats| {
+        Placed::new(CELLS, terminal(70, 30), None, stats)
+            .layout
+            .rows
+    };
+    assert_eq!(rows_of(StatsMode::Off), 30);
+    assert_eq!(rows_of(StatsMode::Compact), 29);
+    assert_eq!(rows_of(StatsMode::Full), 30 - 1 - REPORT_LINES);
+
+    let (full, mut encoder, mut screen) = session(70, 30, StatsMode::Full);
+    screen.feed(&picture(&mut encoder, &full, &frame(&full)));
+    assert!(screen.text().contains("write rate"));
+    let off = Placed::new(CELLS, terminal(70, 30), None, StatsMode::Off);
+    let rgba = frame(&off);
+    screen.feed(&picture(&mut encoder, &off, &rgba));
+    let text = screen.text();
+    assert!(
+        !text.contains("write rate") && !text.contains("fps"),
+        "{text}"
+    );
+    // As if it had been Off from the start.
+    let mut fresh = Replay::new(70, 30, (1, 2));
+    fresh.feed(&picture(&mut Encoder::new(CELLS), &off, &rgba));
+    assert_eq!(screen.screen_state(), fresh.screen_state());
+}

@@ -55,6 +55,34 @@ impl App {
         }
     }
 
+    /// The link that brings a viewer back to this view and this moment: what
+    /// `C` copies and a script's `view url` reads.
+    #[cfg(feature = "offscreen")]
+    pub(crate) fn link_to_this_view(&self) -> String {
+        steer::link_at(
+            &steer::view_of(self.controller.target()),
+            &self.clock_state(),
+        )
+    }
+
+    /// Whether a session without a window can carry out `url`: it is read as
+    /// any steering URL is, and what needs a window or a position service
+    /// is refused by name, so that it is never dropped without a word.
+    #[cfg(feature = "offscreen")]
+    pub(crate) fn check_link(&self, url: &str) -> Result<(), String> {
+        let commands =
+            steer::parse_url_among(url, self.imagery.layers).map_err(|why| why.to_string())?;
+        for command in &commands {
+            let name = match command {
+                Command::Here => "here (there is no position service here)",
+                Command::Snapshot => "snapshot (there is no shutter here)",
+                _ => continue,
+            };
+            return Err(format!("the action {name} is not done off screen yet"));
+        }
+        Ok(())
+    }
+
     pub(super) fn apply(&mut self, command: Command) {
         // Whatever it changes is seen at once, not on the next wake-up.
         self.demand.poke();

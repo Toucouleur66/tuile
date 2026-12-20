@@ -5,8 +5,8 @@
 //! `crates/tuile-terminal/README.md`.
 //!
 //! ```text
-//! CESIUM_ION_TOKEN=... cargo run --release --bin tuile-terminal
-//! cargo run --release --bin tuile-terminal -- --config mine.tuile
+//! CESIUM_ION_TOKEN=... cargo run --release --bin tuile
+//! cargo run --release --bin tuile -- --config mine.tuile
 //! ```
 //!
 //! Without the variable, the token is read from `--config`'s file, else from
@@ -21,6 +21,6 @@ fn main() {
 /// the whole package compiles there, and says so.
 #[cfg(any(target_os = "ios", target_os = "android"))]
 fn main() {
-    eprintln!("tuile-terminal draws in a terminal; this platform has none");
+    eprintln!("tuile draws in a terminal; this platform has none");
     std::process::exit(1)
 }

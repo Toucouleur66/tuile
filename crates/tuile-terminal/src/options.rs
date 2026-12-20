@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use tuile_viewer::offscreen::AdapterChoice;
 
+use crate::chrome::StatsMode;
 use crate::output::{ColourChoice, OutputChoice};
 
 /// The terminal's flags.
@@ -27,6 +28,11 @@ pub struct Options {
     pub log: Option<PathBuf>,
     /// Every frame sent, also written there as a PNG.
     pub dump_frames: Option<PathBuf>,
+    /// The status line at the start: off, compact or full.
+    pub stats: StatsMode,
+    /// The `tuile://` links on the command line, in order: actions carried
+    /// out once the session is up, as the window carries out a link opened.
+    pub links: Vec<String>,
     pub help: bool,
 }
 
@@ -41,6 +47,8 @@ impl Default for Options {
             patience: crate::probe::PATIENCE,
             log: None,
             dump_frames: None,
+            stats: StatsMode::Compact,
+            links: Vec::new(),
             help: false,
         }
     }
@@ -73,8 +81,20 @@ TERMINAL FLAGS:
     --max-size <W>x<H>    The largest frame sent, pixels (default: the
                           terminal's text area).
     --probe-ms <n>        How long the terminal is given to answer (default 500).
+    --stats off|compact|full
+                          The status line at the start (default: compact); the
+                          m key cycles it. Full adds every stage's p50 and p95.
     --log <file>          The engine's log (default: none).
     --dump-frames <dir>   Every frame sent, also as a PNG.
+
+LINKS:
+    Any argument that is a tuile:// link (the one the window's \"view url\"
+    gives, e.g. 'tuile://goto?lon=9.085&lat=58.507&altitude=3754.86') is an
+    action carried out, in order, once the session is up, exactly as the
+    window carries out a link it opens. A link wins over the flags
+    (--lon, --lat…) it overlaps. A link the terminal cannot do is refused
+    by name and nothing starts. When the session ends, the link to the last
+    view is printed on the terminal, to start from it again.
 
 ACCESS TOKEN, first found wins:
     1. the environment variable the host names for it;
@@ -90,14 +110,22 @@ ACCESS TOKEN, first found wins:
     Reading a file writes nothing and changes none of the window's settings;
     the token is never logged or printed.
 
-KEYS:
-    mouse: left-drag moves the globe, right-drag tilts and turns, wheel zooms
-    arrows pan · + - zoom · PageUp PageDown (Shift+Up/Down) tilt ·
-    , . (Shift+Left/Right) turn · n north up · q Esc Ctrl-C quit
-
+{KEYS}
 The viewer's flags follow (--lon --lat --altitude --heading --pitch,
 --terrain-url, --imagery-template, --lighting…):
 ";
+
+/// The usage text: [`USAGE`] with its KEYS section written from the table
+/// the keys are mapped by, so the two cannot differ.
+pub fn usage() -> String {
+    let keys = crate::input::key_lines();
+    let width = keys.iter().map(|(label, _)| label.chars().count()).max();
+    let mut section = String::from("KEYS (the same list as the ? key shows):\n");
+    for (label, what) in keys {
+        section += &format!("    {label:<w$}  {what}\n", w = width.unwrap_or(0));
+    }
+    USAGE.replace("{KEYS}", &section)
+}
 
 /// Splits the command line into the terminal's flags and the viewer's.
 pub fn split(args: &[String]) -> Result<(Options, Vec<String>), String> {
@@ -119,14 +147,25 @@ pub fn split(args: &[String]) -> Result<(Options, Vec<String>), String> {
             "--probe-ms" => {
                 options.patience = Duration::from_millis(number(arg, &value(arg)?)? as u64)
             }
+            "--stats" => options.stats = StatsMode::named(&value(arg)?)?,
             "--log" => options.log = Some(value(arg)?.into()),
             "--dump-frames" => options.dump_frames = Some(value(arg)?.into()),
             "-h" | "--help" => options.help = true,
+            link if is_link(link) => options.links.push(arg.clone()),
             _ => rest.push(arg.clone()),
         }
     }
     Ok((options, rest))
 }
+
+/// Whether an argument is a steering link: `tuile:` and then whatever the
+/// link says, which the viewer reads.
+fn is_link(arg: &str) -> bool {
+    arg.get(..LINK_SCHEME.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(LINK_SCHEME))
+}
+
+const LINK_SCHEME: &str = "tuile:";
 
 fn number(name: &str, text: &str) -> Result<f64, String> {
     text.parse::<f64>()
@@ -162,6 +201,34 @@ mod tests {
         // `--config` is the viewer's flag: it is passed on, not taken here.
         let args: Vec<String> = ["--config", "mine.tuile"].map(String::from).to_vec();
         assert_eq!(split(&args).unwrap().1, args);
+    }
+
+    #[test]
+    fn links_are_taken_in_order_and_flags_still_pass_on() {
+        let args: Vec<String> = [
+            "--lon",
+            "6.8",
+            "tuile://goto?lat=1",
+            "TUILE://north",
+            "--stats",
+            "full",
+        ]
+        .map(String::from)
+        .to_vec();
+        let (options, rest) = split(&args).unwrap();
+        assert_eq!(options.links, ["tuile://goto?lat=1", "TUILE://north"]);
+        assert_eq!(rest, ["--lon", "6.8"]);
+        assert_eq!(options.stats, StatsMode::Full);
+    }
+
+    /// One table: every key the mapping has is in the usage's KEYS section.
+    #[test]
+    fn the_usage_lists_every_key() {
+        let text = usage();
+        assert!(!text.contains("{KEYS}"));
+        for (label, what) in crate::input::key_lines() {
+            assert!(text.contains(&label) && text.contains(&what), "{label}");
+        }
     }
 
     #[test]
