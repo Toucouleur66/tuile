@@ -46,3 +46,12 @@ tempfile = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mcap = "0.25"
+# The command line's ground, read from a terrain source (`tuile-tape path
+# --terrain-url`, src/bin/tuile-tape/terrain.rs). Cargo gives a package one
+# set of dependencies, so the library is built with them too, but no code of
+# the library uses them: it takes a ground from its caller and knows no
+# network.
+tuile-terrain = { version = "0.19.0", path = "../tuile-terrain" }
+tuile-core = { version = "0.19.0", path = "../tuile-core", features = ["http"] }
+tokio = { workspace = true }
+url = { workspace = true }
