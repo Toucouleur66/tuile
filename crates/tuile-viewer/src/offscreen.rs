@@ -153,6 +153,10 @@ pub struct OffscreenStart {
     /// The instant the scene is lit for, and how it runs.
     pub clock: ClockSettings,
     pub imagery_compression: ImageryCompression,
+    /// How hard the GPU encoder searches each block.
+    pub imagery_encode_level: u32,
+    /// The air's tuning.
+    pub air: tuile_atmosphere::AirTuning,
     /// Whether the on-screen controls (the compass, the zoom buttons) are
     /// drawn into the frame and take the pointer first, as in a window.
     pub controls: bool,
@@ -204,6 +208,7 @@ pub fn from_command_line(
         view,
         addresses,
         compression,
+        encode_level,
         clock,
         lighting,
         ..
@@ -221,6 +226,24 @@ pub fn from_command_line(
     ) {
         return Ok(Asked::Refused(error.to_string()));
     }
+    // The look, as the window resolves it: the flags, else the host's
+    // settings, else what the person's last session kept (the menu's
+    // lighting, the compression), else the defaults; the same function.
+    let scene = crate::native::settings::scene(
+        crate::native::settings::SceneFlags {
+            compression,
+            encode_level,
+            lighting,
+            clock,
+        },
+        &crate::host::Machine,
+        &crate::native::settings::Kept::read(),
+        &|name| std::env::var(name).ok(),
+    );
+    let scene = match scene {
+        Ok(scene) => scene,
+        Err(why) => return Ok(Asked::Refused(why)),
+    };
     let host = crate::native::open::Addressed::wrap(host, addresses);
     let store = tuile_storage_foyer::default_cache_dir()
         .join(format!("{}-offscreen", host.identity().store));
@@ -231,9 +254,11 @@ pub fn from_command_line(
         size: (1, 1),
         scale: 1.0,
         adapter: AdapterChoice::Preferred,
-        lighting: lighting.unwrap_or_default(),
-        clock,
-        imagery_compression: compression.unwrap_or(ImageryCompression::Off),
+        lighting: scene.lighting,
+        clock: scene.clock,
+        imagery_compression: scene.compression,
+        imagery_encode_level: scene.encode_level,
+        air: scene.air,
         controls: false,
     })))
 }
@@ -359,7 +384,7 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         requests: queue,
         remembers: false,
         clock: start.clock,
-        air: tuile_atmosphere::AirTuning::default(),
+        air: start.air.clone(),
         pinned_level,
         profile,
         retries,
@@ -367,7 +392,7 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         controls: start.controls,
         backends: None,
         imagery_compression: start.imagery_compression,
-        imagery_encode_level: tuile_wgpu::DEFAULT_ENCODE_LEVEL,
+        imagery_encode_level: start.imagery_encode_level,
         lighting: start.lighting,
         record: Default::default(),
         // The run's, all on, and a switch never kept: a run leaves the

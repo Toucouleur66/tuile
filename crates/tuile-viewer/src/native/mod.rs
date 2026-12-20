@@ -311,34 +311,28 @@ fn session(
     };
     settings::init_tracing(bundled);
     limits::lift_the_open_file_limit();
-    // How the imagery is held on the GPU: the person's choice — the flag,
-    // else the phone's settings page — and off when they made none.
-    let compression =
-        match settings::imagery_compression(compression, &host::Machine, compression_kept) {
-            Ok(choice) => choice,
-            Err(why) => {
-                eprintln!("{}: {why}", embed::identity().executable);
-                std::process::exit(2);
-            }
-        };
-    // Whether the ground is lit: the flag, else the phone's settings
-    // switch, else the menu's last choice, else off (`crate::lighting`).
-    let lighting = match settings::lighting(lighting, &host::Machine, lighting_kept) {
-        Ok(lighting) => lighting,
+    // How the picture looks — the imagery's compression, the lighting, the
+    // clock, the air's tuning: one construction, the one a shell without a
+    // window uses too (`settings::scene`).
+    let scene = match settings::scene(
+        settings::SceneFlags {
+            compression,
+            encode_level,
+            lighting,
+            clock,
+        },
+        &host::Machine,
+        &settings::Kept::read(),
+        &|name| std::env::var(name).ok(),
+    ) {
+        Ok(scene) => scene,
         Err(why) => {
             eprintln!("{}: {why}", embed::identity().executable);
             std::process::exit(2);
         }
     };
-    // How hard the GPU encoder searches each block: the flag, else the
-    // settings page, else the default.
-    let encode_level = match settings::imagery_encode_level(encode_level, &host::Machine) {
-        Ok(level) => level,
-        Err(why) => {
-            eprintln!("{}: {why}", embed::identity().executable);
-            std::process::exit(2);
-        }
-    };
+    let (compression, encode_level, lighting) =
+        (scene.compression, scene.encode_level, scene.lighting);
     // The 3D Tiles drawn over the globe: the flag, else the settings page,
     // else TUILE_TILESETS; none when nothing says.
     let tilesets = match settings::tilesets(tilesets, &host::Machine) {
@@ -509,8 +503,8 @@ fn session(
             heading: view.heading,
             pitch: view.pitch,
         }),
-        clock: settings::clock(clock)?,
-        air: tuile_atmosphere::AirTuning::from_env()?,
+        clock: scene.clock,
+        air: scene.air,
         pinned_level: budget.pinned_level,
         profile: profile.clone(),
         retries,
