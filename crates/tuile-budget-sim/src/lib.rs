@@ -14,6 +14,10 @@
 //! - [`table`]: outcomes as a Parquet table — never CSV.
 //! - [`audit`]: what a run's deficit is made of, by the state of each copy
 //!   the picture waits for.
+//! - the `screen_lag` example: where on the screen the ground reaches its
+//!   level late after one camera motion, by cell and by row
+//!   (`cargo run --release -p tuile-budget-sim --example screen_lag -- zoom-out`;
+//!   its module documentation says how to read it).
 //!
 //! The world, the network, the GPU and the server are the budget's own
 //! simulation (`crates/tuile-budget/tests/budget_sim`), compiled here as they
