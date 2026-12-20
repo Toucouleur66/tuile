@@ -319,37 +319,46 @@ fn refraction_at(a: f32) -> f32 {
     return mix(a0, a1, f);
 }
 
+// `n` (unit) turned up in its vertical plane by `lift` radians — down for
+// a negative one: a rotation about the horizontal axis square to it, by
+// `n`'s own cosine and the unit square to it towards the zenith. Never
+// through `n`'s elevation and back: an arcsine read near 45° by a GPU
+// whose `asin` is good to 10⁻⁴ radians (a software rasterizer's) put the
+// body a quarter of an arcminute off, where the lift itself is under one.
+// `n` itself on the vertical, where no plane is defined.
+fn turned_up(n: vec3f, lift: f32) -> vec3f {
+    let up = atmosphere.up.xyz;
+    let s = clamp(dot(n, up), -1.0, 1.0);
+    let l = length(n - up * s);
+    if (l < 1e-6) { return n; }
+    let towards_zenith = (up - n * s) / l;
+    return n * cos(lift) + towards_zenith * sin(lift);
+}
+
 // Where the light seen along the unit `n` from the frame's eye comes from:
 // `n` turned down in its vertical plane by the refraction at its
 // elevation. `n` itself where nothing is bent.
 fn refracted(n: vec3f) -> vec3f {
     if (atmosphere.refraction_range.z == 0.0) { return n; }
-    let up = atmosphere.up.xyz;
-    let s = clamp(dot(n, up), -1.0, 1.0);
-    let flat = n - up * s;
-    let l = length(flat);
-    if (l < 1e-6) { return n; }
-    let e = asin(s) - refraction_at(asin(s));
-    return flat / l * cos(e) + up * sin(e);
+    let s = clamp(dot(n, atmosphere.up.xyz), -1.0, 1.0);
+    return turned_up(n, -refraction_at(asin(s)));
 }
 
 // Where a body truly along the unit `t` is seen from the frame's eye: `t`
 // lifted by the refraction at the elevation it is seen at — the inverse of
-// `refracted`, by fixed-point steps, each closing the gap by the table's
-// slope. Twelve: under the horizon from a summit that slope reaches −0.4,
-// and six steps left the point a tenth of an arcminute short; twelve leave
-// it some 10⁻⁴ of one.
+// `refracted`, by fixed-point steps on the lift, each closing the gap by
+// the table's slope. Twelve: under the horizon from a summit that slope
+// reaches −0.4, and six steps left the point a tenth of an arcminute
+// short; twelve leave it some 10⁻⁴ of one. The elevation is read only to
+// look the lift up, where an error of 10⁻⁴ radians moves it by the
+// table's slope times that; the body is turned by the lift itself.
 fn seen_at(t: vec3f) -> vec3f {
     if (atmosphere.refraction_range.z == 0.0) { return t; }
-    let up = atmosphere.up.xyz;
-    let s = clamp(dot(t, up), -1.0, 1.0);
-    let flat = t - up * s;
-    let l = length(flat);
-    if (l < 1e-6) { return t; }
+    let s = clamp(dot(t, atmosphere.up.xyz), -1.0, 1.0);
     let e = asin(s);
-    var a = e;
-    for (var k = 0; k < 12; k++) { a = e + refraction_at(a); }
-    return flat / l * cos(a) + up * sin(a);
+    var lift = 0.0;
+    for (var k = 0; k < 12; k++) { lift = refraction_at(e + lift); }
+    return turned_up(t, lift);
 }
 
 // The share of light left along a ray to the top of the air; from above
