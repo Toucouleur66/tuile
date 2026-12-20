@@ -456,3 +456,242 @@ fn moonlight_is_warmer_than_sunlight() {
     println!("the Moon's red over blue against the Sun's: {warmer:.4}");
     assert!((warmer / 1.432 - 1.0).abs() < 0.02, "{warmer}");
 }
+
+/// The lens's point-spread function as `glare_of` (`hillaire.wgsl`) spreads
+/// a source's light, in sr⁻¹, at `theta` radians from it and azimuth `phi`
+/// about it: a core and a halo, two normalised Lorentzian profiles holding
+/// 4 % and 1 % of the light, the core drawn into a faint six-pointed star.
+fn lens_spread(theta: f64, phi: f64) -> f64 {
+    let lorentzian =
+        |t0: f64| t0 / (2.0 * std::f64::consts::PI * (theta * theta + t0 * t0).powf(1.5));
+    let star = 1.0 + 0.5 * (3.0 * phi).cos().abs().powi(64) * (-theta / 0.08).exp();
+    0.04 * lorentzian(0.026) * star + 0.01 * lorentzian(0.1)
+}
+
+/// A frame of the sky about `at` under the Moon, the sun under the
+/// horizon, with the lens's glare `glare` and `stops` over the meter's
+/// exposure, its contrast and saturation none: its light before the glare
+/// (linear RGBA, the renderer's units), its picture (RGBA bytes), its
+/// uniform, and the Moon's light at the eye in the model's units, as
+/// `glare` in `present.wgsl` takes it (`body_light · moonlight()`, the
+/// Moon well over the horizon).
+struct Glared {
+    linear: Vec<f32>,
+    picture: Vec<[u8; 4]>,
+    uniform: tuile_atmosphere::gpu::AtmosphereUniform,
+    moon_light: [f64; 3],
+}
+
+fn shoot_glared(moon: Moonlight, at: DVec3, fovy: f64, glare: f32, stops: f32) -> Option<Glared> {
+    let (device, queue) = device()?;
+    let look = Look {
+        to_sun: south_at(-30.0).as_vec3(),
+        atmosphere: Some(AtmosphereParams::default()),
+        contrast: 1.0,
+        saturation: 1.0,
+        glare,
+        exposure_ev: Look::default().exposure_ev + stops,
+        ..Look::default()
+    };
+    let mut film = FilmGpu::new(
+        device,
+        queue,
+        Settings {
+            width: W,
+            height: H,
+            supersample: 1,
+            look,
+        },
+    );
+    let mut light = FrameLight::of(&look);
+    light.illumination.moon = Some(moon);
+    film.set_light(light);
+    let up = (DVec3::X - at * at.x).normalize();
+    let view = BakedView {
+        position: [A + 1000.0, 0.0, 0.0],
+        direction: at.to_array(),
+        up: up.to_array(),
+        viewport_px: [f64::from(W), f64::from(H)],
+        fovy_rad: fovy,
+    };
+    let camera = FrameCamera::of(&view, W as f32 / H as f32);
+    let mut encoder = film.render(&camera, &[]).expect("render");
+    let texture = film.write_linear(&mut encoder).clone();
+    film.queue().submit([encoder.finish()]);
+    let linear = read_floats(&film, &texture);
+    let picture = read_rgba(&film);
+    let (uniform, model) = film.sky_seen().expect("an atmosphere");
+    let v = |a: [f32; 4]| DVec3::new(f64::from(a[0]), f64::from(a[1]), f64::from(a[2]));
+    let t = model.transmittance(
+        tuile_atmosphere::hillaire::LUT_RADIUS + f64::from(uniform.sun[3]),
+        v(uniform.up).normalize().dot(at),
+    );
+    let moon_light =
+        [0, 1, 2].map(|c| t[c] * f64::from(uniform.moon[3]) * f64::from(uniform.moon_colour[c]));
+    Some(Glared {
+        linear,
+        picture,
+        uniform,
+        moon_light,
+    })
+}
+
+fn read_rgba(film: &FilmGpu) -> Vec<[u8; 4]> {
+    let texture = film.output();
+    let size = texture.size();
+    let row = size.width * 4;
+    let padded = row.div_ceil(256) * 256;
+    let buffer = film.device().create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(padded * size.height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = film.device().create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(size.height),
+            },
+        },
+        size,
+    );
+    film.queue().submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    film.device()
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let bytes = slice.get_mapped_range().expect("map range").to_vec();
+    bytes
+        .chunks(padded as usize)
+        .flat_map(|r| r[..row as usize].as_chunks::<4>().0.to_vec())
+        .collect()
+}
+
+/// A picture's byte back to display-linear light: the sRGB curve undone.
+fn display_linear(byte: u8) -> f64 {
+    let v = f64::from(byte) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The lens spreads the Moon's light as it spreads the sun's: about a full
+/// Moon 45° up, twelve pixels across, from 2.5 to 5 of its radii, the glare
+/// in the picture is the Moon's light at the eye times the lens's spread
+/// ([`lens_spread`]) and the look's glare, within 15 %. The glare is read
+/// as the picture with it less the light under it: the bytes undone by the
+/// sRGB curve, the white balance read off the same frame drawn without
+/// glare (its bytes over its light), each pixel's light taken away, where
+/// the picture stays under the roll-off's knee. The levels are set from a
+/// first frame: the sky some 6 % of white, the glare some 15 % at the
+/// inner radius. Before, the Moon's glare was cut to a fifth of the sun's
+/// spread: a fifth of this.
+#[test]
+fn the_lens_spreads_the_moons_light_as_it_spreads_the_suns() {
+    let rho = 0.0045;
+    let to_moon = DVec3::new(0.5f64.sqrt(), 0.5f64.sqrt(), 0.0);
+    let moon = Moonlight {
+        to_moon_ecef: to_moon,
+        phase_angle: 0.05,
+        angular_radius: rho as f32,
+        moon_rgb: [0.0; 3],
+        ecef_to_moon: None,
+    };
+    let s = aim_at(to_moon);
+    let fovy = 2.0 * ((2.0 * rho / 12.0) * f64::from(H) / 2.0).atan();
+    // Each pixel's line of sight, as `present` builds it, and its angle and
+    // azimuth from the Moon where the air lifts it.
+    let f = s;
+    let u = (DVec3::X - f * f.x).normalize();
+    let r = f.cross(u);
+    let t = (fovy / 2.0).tan();
+    let aspect = f64::from(W) / f64::from(H);
+    let around: Vec<(usize, f64, f64)> = (0..(W * H) as usize)
+        .filter_map(|k| {
+            let (i, j) = ((k % W as usize) as f64, (k / W as usize) as f64);
+            let x = (i + 0.5) / f64::from(W) * 2.0 - 1.0;
+            let y = 1.0 - (j + 0.5) / f64::from(H) * 2.0;
+            let d = (f + r * (x * t * aspect) + u * (y * t)).normalize();
+            let c = d.dot(s).clamp(-1.0, 1.0);
+            let theta = c.acos();
+            let off = d - s * c;
+            let phi = off.dot(u).atan2(off.dot(r));
+            ((2.5 * rho..5.0 * rho).contains(&theta)).then_some((k, theta, phi))
+        })
+        .collect();
+    let luma = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let rgb = |l: &[f32], k: usize| [0, 1, 2].map(|c| f64::from(l[4 * k + c]));
+    let grade =
+        |u: &tuile_atmosphere::gpu::AtmosphereUniform| [0, 1, 2].map(|c| f64::from(u.grade[c]));
+    // The levels.
+    let Some(first) = shoot_glared(moon, s, fovy, 0.0, 0.0) else {
+        return;
+    };
+    let g = grade(&first.uniform);
+    let sky = around
+        .iter()
+        .map(|&(k, ..)| {
+            let l = rgb(&first.linear, k);
+            luma([0, 1, 2].map(|c| l[c] * g[c]))
+        })
+        .sum::<f64>()
+        / around.len() as f64;
+    let stops = (0.06 / sky.max(1e-12)).log2().clamp(-12.0, 24.0) as f32;
+    let Some(bare) = shoot_glared(moon, s, fovy, 0.0, stops) else {
+        return;
+    };
+    let g = grade(&bare.uniform);
+    let illuminance = [0, 1, 2].map(|c| f64::from(bare.uniform.illuminance[c]));
+    let at_inner = luma([0, 1, 2].map(|c| g[c] * illuminance[c] * bare.moon_light[c]))
+        * lens_spread(2.5 * rho, 0.0);
+    let glare = (0.15 / at_inner.max(1e-30)) as f32;
+    let Some(glared) = shoot_glared(moon, s, fovy, glare, stops) else {
+        return;
+    };
+    let knee = 0.9 * f64::from(glared.uniform.grade[3]);
+    let shown = |p: &[[u8; 4]], k: usize| [0, 1, 2].map(|c| display_linear(p[k][c]));
+    // The white balance, off the frame without glare.
+    let kept: Vec<_> = around
+        .iter()
+        .filter(|&&(k, ..)| {
+            luma(shown(&bare.picture, k)) < knee && luma(shown(&glared.picture, k)) < knee
+        })
+        .collect();
+    assert!(kept.len() > 200, "{} pixels under the knee", kept.len());
+    let white = [0, 1, 2].map(|c| {
+        kept.iter()
+            .map(|&&(k, ..)| shown(&bare.picture, k)[c])
+            .sum::<f64>()
+            / kept
+                .iter()
+                .map(|&&(k, ..)| rgb(&bare.linear, k)[c])
+                .sum::<f64>()
+    });
+    let illuminance = [0, 1, 2].map(|c| f64::from(glared.uniform.illuminance[c]));
+    let strength = f64::from(glared.uniform.discs[2]);
+    let (mut read, mut want) = (0.0, 0.0);
+    for &&(k, theta, phi) in &kept {
+        let picture = shown(&glared.picture, k);
+        let under = rgb(&glared.linear, k);
+        read += luma([0, 1, 2].map(|c| picture[c] / white[c] - under[c]));
+        let spread = lens_spread(theta, phi) * theta.cos().powi(2) * strength;
+        want += luma([0, 1, 2].map(|c| glared.moon_light[c] * illuminance[c] * spread));
+    }
+    let ratio = read / want;
+    println!(
+        "{} pixels, {stops:+.1} EV, glare ×{glare:.3e}: read {read:.4e} against {want:.4e}, {ratio:.4}",
+        kept.len()
+    );
+    assert!(
+        (ratio - 1.0).abs() < 0.15,
+        "the glare about the Moon is {ratio} of its light spread by the lens"
+    );
+}

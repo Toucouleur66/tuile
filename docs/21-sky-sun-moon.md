@@ -130,10 +130,10 @@ the Moon from the frame's own eye.
 - **Glare.** `Look::glare` (1 by default; 0 for none) spreads a disc's
   light by a camera point-spread function: two normalised Lorentzian rings
   (4 % of the light in a 1.5° core, 1 % in an 8° halo) and a faint
-  six-pointed star. It is an energy-conserving convolution of a point
-  source, computed analytically per pixel. It is hidden where ground
-  stands before the disc. The meter reads the air, never the discs: the
-  exposure does not crash when the sun is in frame.
+  six-pointed star, the same for every source. It is an energy-conserving
+  convolution of a point source, computed analytically per pixel. It is
+  hidden where ground stands before the disc. The meter reads the air,
+  never the discs: the exposure does not crash when the sun is in frame.
 - **Veil.** The air's light between eye and ground is bounded softly at six
   times the ground's own light (on ground of a tenth's reflectance). By
   day the bound is seldom reached. At twilight, air still lit by the sky
