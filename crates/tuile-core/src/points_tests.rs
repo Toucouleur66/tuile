@@ -536,6 +536,29 @@ fn a_compressed_primitive_must_match_its_accessors() {
     assert!(err.to_string().contains("compressed"), "{err}");
 }
 
+/// An attribute of a compressed primitive that its extension does not
+/// name, and that has no view, is an error: no zeros stand in for it.
+#[test]
+fn a_compressed_primitive_names_every_attribute() {
+    let mut glb_bytes = cloud_glb(Some(&compressed_cloud(0)));
+    let named =
+        br#""KHR_draco_mesh_compression":{"attributes":{"COLOR_0":1,"POSITION":0,"_INTENSITY":2}"#;
+    let at = glb_bytes
+        .windows(named.len())
+        .position(|w| w == named)
+        .expect("the extension's attributes");
+    // The same length: the chunk stays aligned.
+    let unnamed =
+        br#""KHR_draco_mesh_compression":{"attributes":{"COLOR_0":1,"POSITION":0,"_UNNAMED__":2}"#;
+    glb_bytes[at..at + named.len()].copy_from_slice(unnamed);
+    let err = decode(&glb_bytes, &hints(DMat4::IDENTITY, DVec3::ZERO, 0.0)).expect_err("refused");
+    assert!(
+        err.to_string()
+            .contains("neither in its stream nor in a view"),
+        "{err}"
+    );
+}
+
 /// A cut stream inside a glb is a named error, not an empty cloud.
 #[test]
 fn a_cut_compressed_primitive_is_an_error() {

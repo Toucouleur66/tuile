@@ -581,6 +581,11 @@ impl<'a> Source<'a> {
         Ok(Self { buffers, decoded })
     }
 
+    /// Whether the primitive is compressed.
+    fn is_compressed(&self) -> bool {
+        !self.decoded.is_empty()
+    }
+
     /// Accessor `index`'s decoded elements, if it is compressed.
     fn decoded(&self, index: usize) -> Option<&[u8]> {
         self.decoded
@@ -663,6 +668,12 @@ fn element_bytes(a: &gltf::Accessor<'_>, src: &Source<'_>) -> Result<Vec<u8>, Co
     let size = a.size();
     let total = size.checked_mul(a.count()).ok_or(OVERRUN)?;
     let Some(view) = a.view() else {
+        if src.is_compressed() {
+            // The extension names it nowhere: no zeros stand in for it.
+            return Err(ContentError::Malformed(
+                "glTF compressed primitive with an attribute neither in its stream nor in a view",
+            ));
+        }
         return Ok(vec![0; total]);
     };
     let data = src.buffers.get(view.buffer().index()).ok_or(OVERRUN)?;
