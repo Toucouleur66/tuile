@@ -284,3 +284,35 @@ fn every_example_reads_back_from_both_notations() {
         document.validate().unwrap();
     }
 }
+
+/// The documents every surface builds (Rust, TypeScript, Python), with the
+/// digest each must reach. The digests were computed outside this crate.
+const SHARED: [(&str, &str); 5] = [
+    ("empty", include_str!("shared/empty.json")),
+    ("evening", include_str!("shared/evening.json")),
+    ("physical", include_str!("shared/physical.json")),
+    ("diagram", include_str!("shared/diagram.json")),
+    ("bodies", include_str!("shared/bodies.json")),
+];
+
+#[test]
+fn the_shared_documents_reach_their_digests() {
+    let digests: serde_json::Value =
+        serde_json::from_str(include_str!("shared/digests.json")).unwrap();
+    assert_eq!(digests.as_object().unwrap().len(), SHARED.len());
+    for (name, text) in SHARED {
+        let document = from_json(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            document.digest().to_string(),
+            digests[name].as_str().unwrap(),
+            "{name}"
+        );
+        // Each is already canonical but for layout: the model keeps every key.
+        let written: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            document.to_canonical_json(),
+            tuile_scene::write::canonical(&written),
+            "{name}"
+        );
+    }
+}

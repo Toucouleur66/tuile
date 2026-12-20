@@ -1,0 +1,42 @@
+{
+  "scene": 0,
+  "sky": {
+    "sun": "off",
+    "bodies": [
+      {
+        "name": "key-light",
+        "direction": {
+          "azimuth_deg": 220,
+          "elevation_deg": 35
+        },
+        "radiance": 4,
+        "colour": "#fff1dc",
+        "size_deg": 3
+      },
+      {
+        "name": "second-moon",
+        "module": {
+          "from": {
+            "url": "https://modules.example/second-moon.wasm"
+          },
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "implements": "body",
+          "params": {
+            "period_days": "number",
+            "tint": "colour"
+          }
+        },
+        "with": {
+          "period_days": 9.2,
+          "tint": "#d8d0c0"
+        }
+      }
+    ]
+  },
+  "atmosphere": {
+    "use": "hazy",
+    "towns": {
+      "glow": 0.5
+    }
+  }
+}

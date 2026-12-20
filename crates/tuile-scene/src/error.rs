@@ -214,6 +214,49 @@ pub enum ErrorKind {
     },
 }
 
+impl ErrorKind {
+    /// The refusal's name, stable across versions and surfaces: the
+    /// variant's, in kebab case (`out-of-range`, `unknown-field`…). The
+    /// bindings carry it beside the path and the message.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Syntax { .. } => "syntax",
+            Self::DuplicateKey { .. } => "duplicate-key",
+            Self::YamlAnchor { .. } => "yaml-anchor",
+            Self::YamlTag { .. } => "yaml-tag",
+            Self::YamlMultipleDocuments { .. } => "yaml-multiple-documents",
+            Self::YamlComplexKey { .. } => "yaml-complex-key",
+            Self::NotFinite { .. } => "not-finite",
+            Self::TooDeep { .. } => "too-deep",
+            Self::UnknownField { .. } => "unknown-field",
+            Self::NotInThisVersion { .. } => "not-in-this-version",
+            Self::Missing { .. } => "missing",
+            Self::WrongType { .. } => "wrong-type",
+            Self::NumberForString { .. } => "number-for-string",
+            Self::UnknownWord { .. } => "unknown-word",
+            Self::UnsupportedVersion { .. } => "unsupported-version",
+            Self::UnknownSchema { .. } => "unknown-schema",
+            Self::OutOfRange { .. } => "out-of-range",
+            Self::NotAnExpression { .. } => "not-an-expression",
+            Self::OperatorNotInThisVersion { .. } => "operator-not-in-this-version",
+            Self::UnknownOperator { .. } => "unknown-operator",
+            Self::EmptyKeys { .. } => "empty-keys",
+            Self::NotAPair { .. } => "not-a-pair",
+            Self::KeysOutOfOrder { .. } => "keys-out-of-order",
+            Self::Conflict { .. } => "conflict",
+            Self::BadInstant { .. } => "bad-instant",
+            Self::BadColour { .. } => "bad-colour",
+            Self::BadDigest { .. } => "bad-digest",
+            Self::WrongInterface { .. } => "wrong-interface",
+            Self::UnknownParameter { .. } => "unknown-parameter",
+            Self::ParameterType { .. } => "parameter-type",
+            Self::DuplicateName { .. } => "duplicate-name",
+            Self::AerosolAboveMolecules { .. } => "aerosol-above-molecules",
+            Self::UnknownPreset { .. } => "unknown-preset",
+        }
+    }
+}
+
 /// A range as a refusal writes it: `[min, max]`, or without the bound that
 /// stands for none (`f64::MAX`), or "more than 0" for the smallest positive
 /// double.
@@ -230,6 +273,20 @@ fn range_text(min: &f64, max: &f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_code_is_the_variants_name() {
+        assert_eq!(ErrorKind::EmptyKeys.code(), "empty-keys");
+        assert_eq!(
+            ErrorKind::AerosolAboveMolecules {
+                aerosol_m: 1.0,
+                rayleigh_m: 1.0,
+                at_s: 0.0
+            }
+            .code(),
+            "aerosol-above-molecules"
+        );
+    }
 
     #[test]
     fn a_range_is_written_without_the_bound_that_stands_for_none() {

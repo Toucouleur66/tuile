@@ -1,0 +1,43 @@
+{
+  "scene": 0,
+  "time": {
+    "at": "now"
+  },
+  "sky": {
+    "sun": {
+      "azimuth_deg": {
+        "keys": [
+          [
+            0,
+            0
+          ],
+          [
+            20,
+            120
+          ],
+          [
+            40,
+            240
+          ],
+          [
+            60,
+            359
+          ]
+        ]
+      },
+      "elevation_deg": 30
+    },
+    "moon": "off",
+    "stars": "off"
+  },
+  "atmosphere": "off",
+  "look": {
+    "exposure_ev": "auto",
+    "white_balance": [
+      1,
+      0.95,
+      0.9
+    ],
+    "ground": "flat"
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "scene": 0,
+  "time": {
+    "at": "2026-06-21T18:30:00+02:00"
+  },
+  "sky": {
+    "sun": "real",
+    "moon": "real",
+    "stars": "on"
+  },
+  "atmosphere": {
+    "use": "clear",
+    "clarity": {
+      "keys": [
+        [
+          0,
+          0.4
+        ],
+        [
+          3600,
+          0.85
+        ]
+      ]
+    },
+    "refraction": "off",
+    "aerial_perspective": "on"
+  },
+  "look": {
+    "exposure_ev": {
+      "keys": [
+        [
+          0,
+          0.5
+        ],
+        [
+          20,
+          1
+        ]
+      ]
+    },
+    "contrast": 1.05,
+    "saturation": 0.95,
+    "white_balance": "daylight",
+    "ground": "lit"
+  }
+}
