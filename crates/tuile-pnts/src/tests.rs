@@ -334,8 +334,10 @@ fn unbatched_properties_are_per_point() {
     assert_eq!(p.row_of(1), Some(1));
 }
 
+/// A compressed stream that is not one is a named error of the stream,
+/// never an empty or a zeroed cloud.
 #[test]
-fn draco_compressed_points_are_refused_by_name() {
+fn a_broken_compressed_stream_is_a_named_error() {
     let bytes = encode(
         r#"{"POINTS_LENGTH":8,"POSITION":{"byteOffset":0},
             "extensions":{"3DTILES_draco_point_compression":{"properties":{"POSITION":0},"byteOffset":0,"byteLength":4}}}"#,
@@ -344,8 +346,7 @@ fn draco_compressed_points_are_refused_by_name() {
         &[],
     );
     let err = parse(&bytes).expect_err("refused");
-    assert!(matches!(err, PntsError::DracoCompressed));
-    assert!(err.to_string().contains(DRACO_EXTENSION), "{err}");
+    assert!(matches!(err, PntsError::Compressed(_)), "{err}");
 }
 
 #[test]
