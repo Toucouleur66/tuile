@@ -484,6 +484,17 @@ fn baked_light(texel: vec3f, level: vec3f, direct: vec3f) -> vec3f {
     return shaped * gain * (level / lit);
 }
 
+// The optical depth between the eye and the ground at which the veil's
+// bound has widened twofold (`through_the_air`), and how steeply it widens
+// about it: by e^(VEIL_RELEASE_STEEPNESS·(τ − VEIL_RELEASE_DEPTH)) — by
+// 1.2 % at τ = 1.4 (a quarter let through, the ground 5° under the horizon
+// seen from 10 km), sevenfold at τ = 3 (a twentieth), four hundredfold at
+// τ = 4. Ground the air lets a quarter through is drawn as it was; ground
+// it lets a twentieth through sends the eye less than its veil's own
+// gradient, and there is no relief left for the bound to keep.
+const VEIL_RELEASE_DEPTH: f32 = 2.5;
+const VEIL_RELEASE_STEEPNESS: f32 = 4.0;
+
 // A surface's own light, `radiance`, as the eye sees it through the air:
 // what the air lets through of it, the light it scatters towards the eye —
 // bounded — and the night's least. `base` the surface's colour, `lights`
@@ -501,12 +512,25 @@ fn through_the_air(
         // high above, would otherwise lay a uniform grey over ground lit by
         // little — and the relief would go. A soft bound: the veil it
         // leaves keeps its colour and its gradient with distance.
+        //
+        // The bound is there for the relief, and lets go where there is
+        // none left to keep: as the air hides the ground it widens, by a
+        // smooth law of the optical depth between (VEIL_RELEASE_DEPTH).
+        // Where the air lets a quarter through or more it is the bound it
+        // was; towards the horizon seen from a height, where a grazing
+        // line crosses an optical depth of ten, the ground is all air and
+        // its veil is the sky's beside it, unbounded — the horizon fades
+        // into the air instead of ending on an edge. Written as T^k over
+        // T^k + T₀^k, k the steepness and T₀ = e^(−depth), which neither
+        // overflows nor divides by nought where nothing is let through.
         let luma = REC709_LUMA;
         let lit = ground_light_of(lights, up, ambient, 1.0);
         let texel = 0.1 * atmosphere.illuminance.y / (ATMOSPHERE_PI * max(atmosphere.ground.y, 1e-30));
         let cap = atmosphere.tuning.x * texel * dot(lit, luma);
-        let v = dot(veil, luma);
-        veil /= sqrt(1.0 + (v / max(cap, 1e-30)) * (v / max(cap, 1e-30)));
+        let shown = pow(max(dot(through, luma), 0.0), VEIL_RELEASE_STEEPNESS);
+        let held = shown / (shown + exp(-VEIL_RELEASE_STEEPNESS * VEIL_RELEASE_DEPTH));
+        let x = dot(veil, luma) * held / max(cap, 1e-30);
+        veil /= sqrt(1.0 + x * x);
     }
     radiance = radiance * through
         + veil

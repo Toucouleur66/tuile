@@ -23,9 +23,10 @@
 //! transmittance at the horizon is the share of the ground's contrast the
 //! air leaves (Koschmieder's law, `C = C₀·T`).
 //!
-//! Probes, not checks: run with `--ignored --nocapture`, `HORIZON_OUT` the
-//! directory the profiles are written to (JSON, one object a case). The
-//! checks of a fix are written from what these give.
+//! Two probes, run with `--ignored --nocapture`, `HORIZON_OUT` the
+//! directory the profiles are written to (JSON, one object a case); and one
+//! check, `the_horizon_is_as_hard_as_the_air_leaves_it`, which holds the
+//! jump across the drawn horizon to the model's.
 
 use glam::DVec3;
 use tuile_atmosphere::{AtmosphereParams, LutAtmosphere};
@@ -694,6 +695,17 @@ fn out_dir() -> std::path::PathBuf {
     dir
 }
 
+/// The jump across the horizon: (sky − ground) over the larger, each read
+/// between 1.25 and 1.75 pixels from it — just outside what a pixel's own
+/// filter spreads. Positive where the sky is the brighter.
+fn jump(l: &[f64]) -> f64 {
+    let px = PIXEL_ARCMIN;
+    let as_rgb: Vec<[f64; 3]> = l.iter().map(|&x| [x; 3]).collect();
+    let b = mean(&as_rgb, -1.75 * px, -1.25 * px)[0];
+    let a = mean(&as_rgb, 1.25 * px, 1.75 * px)[0];
+    (a - b) / a.max(b).max(1e-30)
+}
+
 /// Measures one case under one variant, prints its line and writes its
 /// profile; returns whether a GPU was there.
 fn measure(case: &Case, variant: Variant, meshes: &[(TileCoord, Mesh)], context: bool) -> bool {
@@ -713,21 +725,6 @@ fn measure(case: &Case, variant: Variant, meshes: &[(TileCoord, Mesh)], context:
     let above = mean(&p.linear, 2.5 * px, 3.5 * px);
     let below_d = mean(&p.display, -3.5 * px, -2.5 * px);
     let above_d = mean(&p.display, 2.5 * px, 3.5 * px);
-    let jump = |l: &[f64]| {
-        let (b, a) = (
-            mean(
-                &l.iter().map(|&x| [x; 3]).collect::<Vec<_>>(),
-                -1.75 * px,
-                -1.25 * px,
-            )[0],
-            mean(
-                &l.iter().map(|&x| [x; 3]).collect::<Vec<_>>(),
-                1.25 * px,
-                1.75 * px,
-            )[0],
-        );
-        (a - b) / a.max(b).max(1e-30)
-    };
     // The model's transmittance just under the horizon: what of the
     // ground's contrast the air leaves there.
     let under = ((-BIN * 0.5 + SPAN) / BIN) as usize;
@@ -889,6 +886,250 @@ fn the_horizons_suspects() {
             if !measure(&case, v, meshes, true) {
                 return;
             }
+        }
+    }
+}
+
+/// The cases of the check: a plain under a sun 5° up seen from 2 m to
+/// 500 km, and from 10 km under a sun from 30° up to 4° under.
+fn check_cases() -> Vec<Case> {
+    let mut cases: Vec<Case> = [
+        2.0, 300.0, 1_000.0, 3_500.0, 10_000.0, 30_000.0, 100_000.0, 500_000.0,
+    ]
+    .into_iter()
+    .map(|height| Case {
+        name: format!("plain-{height}m-sun-5"),
+        floor: Floor::Plain,
+        height,
+        sun: (270.0, 5.0),
+    })
+    .collect();
+    for el in [30.0, 10.0, 2.0, 0.0, -2.0, -4.0] {
+        cases.push(Case {
+            name: format!("plain-10000m-sun-{el}"),
+            floor: Floor::Plain,
+            height: 10_000.0,
+            sun: (270.0, el),
+        });
+    }
+    cases
+}
+
+/// How far under the horizon the ground is held to how it was drawn,
+/// degrees.
+const UNDER: [f64; 2] = [5.0, 10.0];
+
+/// The ground under the horizon as it was drawn before the veil's bound
+/// let go where the air hides the ground (`the_ground_under_the_horizon`,
+/// on the commit before it): case, degrees under the horizon, mean linear
+/// luminance. Recorded once, never re-recorded: it is what the fix is held
+/// against.
+const DRAWN_BEFORE: [(&str, f64, f64); 28] = [
+    ("plain-2m-sun-5", 5.0, 1.213617e-1),
+    ("plain-2m-sun-5", 10.0, 1.214401e-1),
+    ("plain-300m-sun-5", 5.0, 1.032128e-1),
+    ("plain-300m-sun-5", 10.0, 1.099130e-1),
+    ("plain-1000m-sun-5", 5.0, 9.084264e-2),
+    ("plain-1000m-sun-5", 10.0, 9.980660e-2),
+    ("plain-3500m-sun-5", 5.0, 7.207293e-2),
+    ("plain-3500m-sun-5", 10.0, 8.533454e-2),
+    ("plain-10000m-sun-5", 5.0, 5.506637e-2),
+    ("plain-10000m-sun-5", 10.0, 6.923952e-2),
+    ("plain-30000m-sun-5", 5.0, 5.054202e-2),
+    ("plain-30000m-sun-5", 10.0, 6.257730e-2),
+    ("plain-100000m-sun-5", 5.0, 5.553520e-2),
+    ("plain-100000m-sun-5", 10.0, 6.776052e-2),
+    ("plain-500000m-sun-5", 5.0, 6.449324e-2),
+    ("plain-500000m-sun-5", 10.0, 7.704181e-2),
+    ("plain-10000m-sun-30", 5.0, 1.479638e-1),
+    ("plain-10000m-sun-30", 10.0, 1.603909e-1),
+    ("plain-10000m-sun-10", 5.0, 8.856247e-2),
+    ("plain-10000m-sun-10", 10.0, 1.032490e-1),
+    ("plain-10000m-sun-2", 5.0, 3.719510e-2),
+    ("plain-10000m-sun-2", 10.0, 4.896164e-2),
+    ("plain-10000m-sun-0", 5.0, 3.251759e-2),
+    ("plain-10000m-sun-0", 10.0, 4.220757e-2),
+    ("plain-10000m-sun--2", 5.0, 3.314804e-2),
+    ("plain-10000m-sun--2", 10.0, 4.277835e-2),
+    ("plain-10000m-sun--4", 5.0, 2.998029e-2),
+    ("plain-10000m-sun--4", 10.0, 3.392685e-2),
+];
+
+/// `seen.wgsl`'s VEIL_RELEASE_DEPTH and VEIL_RELEASE_STEEPNESS: the bound
+/// widens by at most e^(k·(τ − depth)), so a picture through air that lets
+/// `T` through may move by at most (e^(−depth) / T)^k of its light.
+const VEIL_RELEASE_DEPTH: f64 = 2.5;
+const VEIL_RELEASE_STEEPNESS: f64 = 4.0;
+
+fn release_allows(t: f64) -> f64 {
+    ((-VEIL_RELEASE_DEPTH).exp() / t.max(1e-30)).powf(VEIL_RELEASE_STEEPNESS)
+}
+
+/// What one GPU's light may stand from another's for the same frame.
+const DEVICES: f64 = 0.01;
+
+/// How far the drawn jump across the horizon may stand from the model's.
+/// At sea level the two agree to 0.07 (the night's floor lifts twilight
+/// ground a little over the model's, which has none).
+const JUMP_TOLERANCE: f64 = 0.1;
+
+/// The horizon is as hard as the air leaves it, and no harder: from 2 m to
+/// 500 km over a plain, and from a sun 30° up to 4° under at 10 km, the
+/// jump across the drawn horizon is the CPU model's for the same lines of
+/// sight within [`JUMP_TOLERANCE`]. At sea level the model has an edge —
+/// the air leaves two thirds of the ground's contrast over its 5 km — and
+/// so must the drawing; from a height the grazing line crosses an optical
+/// depth of ten and more, the far ground is all veil and meets the sky
+/// beside it with no edge, and so must the drawing. Both follow the model
+/// through every height and elevation between, so neither steps.
+#[test]
+#[ignore = "slow: gpu: the horizon's jump in 14 cases, a minute or two on a GPU"]
+fn the_horizon_is_as_hard_as_the_air_leaves_it() {
+    let cases = check_cases();
+    let mut made: Option<(String, Vec<(TileCoord, Mesh)>)> = None;
+    let mut failures = Vec::new();
+    for case in &cases {
+        let key = format!("{}", case.height);
+        if made.as_ref().map(|(k, _)| k != &key).unwrap_or(true) {
+            made = Some((key, meshes(case)));
+        }
+        let meshes = &made.as_ref().expect("made above").1;
+        let Some(p) = gpu_profile(case, AS_IT_IS, meshes) else {
+            assert!(
+                std::env::var("TUILE_REQUIRE_GPU").is_err(),
+                "TUILE_REQUIRE_GPU is set and there is no usable adapter"
+            );
+            eprintln!("SKIP: no adapter");
+            return;
+        };
+        let drawn = jump(&p.linear.iter().map(|&c| luma(c)).collect::<Vec<_>>());
+        let model = cpu_model(case);
+        let expected = jump(&box_filtered(
+            &model.light.iter().map(|&c| luma(c)).collect::<Vec<_>>(),
+        ));
+        println!("{:<28} drawn {drawn:+.3} model {expected:+.3}", case.name);
+        if (drawn - expected).abs() > JUMP_TOLERANCE {
+            failures.push(format!(
+                "{}: drawn {drawn:+.3}, model {expected:+.3}",
+                case.name
+            ));
+        }
+    }
+    // Under the horizon, the ground is the ground it was: where the air
+    // lets `T` through, the picture moves by no more than the bound's
+    // widening allows there (`release_allows`).
+    for case in &cases {
+        let m = meshes(case);
+        for below in UNDER {
+            let Some((drawn, t, _)) = under_the_horizon(case, below, &m) else {
+                return;
+            };
+            let before = DRAWN_BEFORE
+                .iter()
+                .find(|(n, b, _)| *n == case.name && *b == below)
+                .expect("a recorded value for every case")
+                .2;
+            let moved = (drawn / before - 1.0).abs();
+            let allowed = release_allows(t) + DEVICES;
+            println!(
+                "{:<28} {below:>4}° under: moved {moved:.4} (allowed {allowed:.4}, T {t:.3})",
+                case.name
+            );
+            if moved > allowed {
+                failures.push(format!(
+                    "{} {below}° under the horizon: moved {moved:.4}, allowed {allowed:.4}",
+                    case.name
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the horizon stands off the model's, or the ground under it off what it was: {failures:#?}"
+    );
+}
+
+/// The ground `below` degrees under the geometric horizon, as drawn: the
+/// mean linear luminance of the middle 16 × 8 pixels of a frame pitched
+/// down so that its middle row looks there; and the model's transmittance
+/// (luminance-weighted) and veil's share of the light along that line.
+fn under_the_horizon(
+    case: &Case,
+    below: f64,
+    meshes: &[(TileCoord, Mesh)],
+) -> Option<(f64, f64, f64)> {
+    let size = (WIDTH, HEIGHT);
+    let (mut film, keys) = film_of(case, AS_IT_IS, size, meshes)?;
+    let view = view_of(case, size, -below * 60.0 / PIXEL_ARCMIN);
+    let (lin, _) = draw(&mut film, &keys, &view);
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for r in (HEIGHT / 2 - 4)..(HEIGHT / 2 + 4) {
+        for c in (WIDTH / 2 - 8)..(WIDTH / 2 + 8) {
+            let o = (r * WIDTH + c) as usize * 4;
+            sum += luma([
+                f64::from(lin[o]),
+                f64::from(lin[o + 1]),
+                f64::from(lin[o + 2]),
+            ]);
+            n += 1.0;
+        }
+    }
+    let (t, share) = model_along(case, -below * 60.0);
+    Some((sum / n, t, share))
+}
+
+/// The model along the line `arcmin` above the geometric horizon: its
+/// transmittance and the share of its light that is the air's own.
+fn model_along(case: &Case, arcmin: f64) -> (f64, f64) {
+    let lut = LutAtmosphere::of(AtmosphereParams::default());
+    let r = tuile_atmosphere::hillaire::LUT_RADIUS;
+    let h = case.height.max(0.0);
+    let e = -(r / (r + h)).acos() + (arcmin / 60.0).to_radians();
+    let (az, el) = (case.sun.0.to_radians(), case.sun.1.to_radians());
+    let sun = DVec3::new(az.sin() * el.cos(), az.cos() * el.cos(), el.sin());
+    let dir = DVec3::new(0.0, e.cos(), e.sin());
+    let whole = lut.march(h, dir, sun, None, 1024, false);
+    // The air alone: the same line, stopped short of the ground.
+    let r0 = r + h;
+    let disc = r0 * r0 * dir.z * dir.z - (r0 * r0 - r * r);
+    let t_ground = -r0 * dir.z - disc.max(0.0).sqrt();
+    let air = lut.march(h, dir, sun, Some(t_ground * 0.999_999), 1024, false);
+    (
+        luma(whole.transmittance),
+        luma(air.inscattered) / luma(whole.inscattered).max(1e-30),
+    )
+}
+
+#[test]
+#[ignore = "probe: the ground under the horizon, drawn, and the model's air there"]
+fn the_ground_under_the_horizon() {
+    for (h, sun) in [(10_000.0, (180.0, 60.0)), (10_000.0, (270.0, 5.0))] {
+        let case = Case {
+            name: format!("plain-{h}m-sun-{}", sun.1),
+            floor: Floor::Plain,
+            height: h,
+            sun,
+        };
+        for below in [5.0, 10.0, 30.0] {
+            let (t, share) = model_along(&case, -below * 60.0);
+            println!(
+                "MODEL {:<22} {below:>4}° under the horizon: T {t:.4}, veil's share {share:.3}",
+                case.name
+            );
+        }
+    }
+    for case in check_cases() {
+        let m = meshes(&case);
+        for below in UNDER {
+            let Some((drawn, t, share)) = under_the_horizon(&case, below, &m) else {
+                eprintln!("SKIP: no adapter");
+                return;
+            };
+            println!(
+                "DRAWN {:<26} {below:>4}°: {drawn:.6e}  T {t:.4} share {share:.3}",
+                case.name
+            );
         }
     }
 }
