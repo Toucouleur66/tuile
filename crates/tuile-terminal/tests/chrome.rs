@@ -53,7 +53,7 @@ fn picture(encoder: &mut Encoder, placed: &Placed, rgba: &[u8]) -> Vec<u8> {
             },
             &mut bytes,
         )
-        .unwrap();
+        .expect("the frame encodes");
     draw_status(&mut bytes, placed, "cells · 30.0 fps · ? help", REPORT);
     bytes
 }
@@ -254,7 +254,7 @@ fn encoded(output: Output, placed: &Placed, bytes: &mut Vec<u8>) {
             },
             bytes,
         )
-        .unwrap();
+        .expect("the frame encodes");
 }
 
 /// **The credits are on screen in every stats mode**, wrapped under the
@@ -423,7 +423,7 @@ fn encoded_frame(encoder: &mut Encoder, placed: &Placed, rgba: &[u8], bytes: &mu
             },
             bytes,
         )
-        .unwrap();
+        .expect("the frame encodes");
 }
 
 /// A short terminal gives the panel what the picture can spare and no more:
