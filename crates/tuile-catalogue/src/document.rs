@@ -514,9 +514,11 @@ mod tests {
     /// cover: the entry is refused, and the rest loads.
     #[test]
     fn a_fallback_names_an_entry_of_the_document() {
-        let text = EXAMPLE.replace(
+        // Only the first fallback, the regional orthophotos', is broken.
+        let text = EXAMPLE.replacen(
             "fallback = \"example.aerial\"",
             "fallback = \"example.nowhere\"",
+            1,
         );
         let loaded = read(&text);
         assert_eq!(loaded.catalogue.sources().len(), 14);
