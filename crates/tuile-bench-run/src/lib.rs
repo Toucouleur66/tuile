@@ -10,9 +10,11 @@
 //! - [`runner`]: one run of a scenario over a corridor, left in a store as
 //!   one `session.mcap` (`tuile-bench-run run`).
 //! - [`session`]: a recorded session written again with records added.
+//! - [`video`]: the run's film as the session's `/video` topic.
 
 pub mod capture;
 pub mod runner;
 pub mod session;
+pub mod video;
 
 pub use capture::{agree, EncodeSettings, Encoder, EncoderSink, Reports};

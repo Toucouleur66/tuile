@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use tuile_bench::corridor::{digest_of, write_archive, Bounds, Layer, Role};
 use tuile_bench::scenario::Scenario;
 use tuile_bench_run::runner::{self, Engine, RunOptions, MANIFEST, REQUESTS_TOPIC};
+use tuile_bench_run::video::VIDEO_TOPIC;
 use tuile_bench_run::{session, Encoder};
 use tuile_terrain::{GeoRect, HeightfieldSource, Heights, TileCoord};
 
@@ -342,6 +343,40 @@ fn a_run_leaves_one_finished_session_in_the_store() {
         Some(requests),
         "{counts:?}"
     );
+    // The pictures: one `/video` message a drawn frame, the first a key
+    // frame a decoder starts on with nothing out of band.
+    assert_eq!(counts.get(VIDEO_TOPIC).copied(), Some(drawn), "{counts:?}");
+    assert_eq!(manifest["counts"]["video_messages"], drawn);
+    let codec = manifest["capture"]["codec_string"]
+        .as_str()
+        .expect("a codec string");
+    let first = mcap::MessageStream::new(&bytes)
+        .expect("stream")
+        .map(|m| m.expect("message"))
+        .find(|m| m.channel.topic == VIDEO_TOPIC)
+        .expect("a picture");
+    assert_eq!((first.sequence, first.log_time), (0, 0));
+    let first: serde_json::Value = serde_json::from_slice(&first.data).expect("json");
+    let data = first["data"].as_str().expect("base64");
+    match first["format"].as_str().expect("a format") {
+        "h264" => {
+            assert!(codec.starts_with("avc1."), "{codec}");
+            // Annex B, the sequence parameter set first: `AAAAAWf` is
+            // 00 00 00 01 67 in base64.
+            assert!(
+                data.starts_with("AAAAAWf"),
+                "{}",
+                &data[..data.len().min(16)]
+            );
+        }
+        "av1" => {
+            assert!(codec.starts_with("av01."), "{codec}");
+            // The sequence header OBU first: header byte 0x0a, `C` in
+            // base64's first sextet.
+            assert!(data.starts_with('C'), "{}", &data[..data.len().min(16)]);
+        }
+        other => panic!("/video is {other}"),
+    }
     for topic in ["/viewer/pace", "/flight/frame"] {
         assert!(counts.contains_key(topic), "{topic} missing: {counts:?}");
     }

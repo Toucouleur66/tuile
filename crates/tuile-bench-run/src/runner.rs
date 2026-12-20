@@ -403,6 +403,15 @@ pub fn run(options: &RunOptions) -> Result<Stored, String> {
     }
     let recorded_bytes =
         std::fs::read(&flown.recorded).map_err(|e| format!("{}: {e}", flown.recorded.display()))?;
+    // The pictures: the finished film's samples, one `/video` message each.
+    // No film (an encoder that failed to open, nothing drawn) is no `/video`,
+    // and the capture's verdict already says the frames were not captured.
+    let film = flown
+        .report
+        .as_ref()
+        .filter(|r| r.samples > 0 && r.errors.is_empty())
+        .and_then(|r| r.path.clone());
+    let video = film.as_deref().map(crate::video::topic).transpose()?;
     let manifest = manifest(&ManifestFacts {
         scenario_key: json!({"name": scenario_name, "digest": scenario_digest}),
         corridor: corridor_facts,
@@ -425,9 +434,14 @@ pub fn run(options: &RunOptions) -> Result<Stored, String> {
         reasons,
         unevaluated,
         recorded_sha256: sha256_hex(&recorded_bytes),
+        video: video
+            .as_ref()
+            .map(|(topic, stream)| (stream, topic.messages.len())),
     });
+    let mut topics = vec![requests_topic(&requests)?];
+    topics.extend(video.map(|(topic, _)| topic));
     let additions = Additions {
-        topics: vec![requests_topic(&requests)?],
+        topics,
         records: vec![manifest_record(&manifest)?],
     };
     let dir = options.store.join(&key);
@@ -512,6 +526,8 @@ pub struct ManifestFacts<'a> {
     pub reasons: Vec<&'static str>,
     pub unevaluated: Vec<&'static str>,
     pub recorded_sha256: String,
+    /// `/video`'s stream and its message count, when there is a film.
+    pub video: Option<(&'a crate::video::Stream, usize)>,
 }
 
 /// The manifest's fields the runner knows (§3.3). What only the checker
@@ -558,6 +574,9 @@ pub fn manifest(f: &ManifestFacts<'_>) -> Value {
         },
         "capture": {
             "codec": f.report.map(|r| r.codec),
+            "codec_string": f.video.map(|(stream, _)| stream.codec_string()),
+            "backend": f.report.map(|r| r.backend),
+            "placeholders": f.report.map(|r| r.placeholders.clone()),
             "qp": f.report.map(|r| r.quantiser),
             "gop": f.report.map(|r| r.gop),
             "b_frames": 0,
@@ -572,6 +591,7 @@ pub fn manifest(f: &ManifestFacts<'_>) -> Value {
         "counts": {
             "frames_drawn": v.frames_drawn,
             "frames_captured": v.frames_captured,
+            "video_messages": f.video.map_or(0, |(_, n)| n),
             "frames_refused": v.frames_refused,
             "frames_lost": v.frames_lost,
             "readback_slots_start": v.readback_slots_start,
