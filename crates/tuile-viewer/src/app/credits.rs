@@ -12,9 +12,9 @@
 //! background as triangles, its line as a coverage mask (`tuile_ui`'s
 //! [`tuile_ui::CreditBar`], the same on every shell, browser included).
 //!
-//! Only while a tileset with something to credit is in the session. Without
-//! one there is no bar at all, its height is nought, and every number the
-//! frame is made from is the one it was before the bar existed.
+//! The imagery draped is credited first, then the 3D Tiles on screen. With
+//! nothing to credit there is no bar at all, its height is nought, and every
+//! number the frame is made from is the one it was before the bar existed.
 
 use super::App;
 
@@ -101,6 +101,19 @@ pub(super) fn budget_line(signals: Option<&tuile_core::budget::BudgetSignals>) -
 /// The 3D view in a frame of `frame` device pixels with a bar `bar` pixels
 /// tall: the frame above the bar. A frame the bar would leave nothing of
 /// keeps its whole height, and no bar is the frame itself.
+/// The imagery's credit, then the 3D Tiles', on one line; empty when
+/// neither has one.
+pub(super) fn credit_line(imagery: Option<&str>, surfaces: Option<String>) -> String {
+    let parts: Vec<String> = imagery
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .into_iter()
+        .chain(surfaces.filter(|text| !text.is_empty()))
+        .collect();
+    parts.join("  ·  ")
+}
+
 pub(super) fn view_of(frame: (f64, f64), bar: u32) -> (f64, f64) {
     let (w, h) = frame;
     if bar == 0 || f64::from(bar) >= h {
@@ -113,7 +126,12 @@ impl App {
     /// Lays the credits bar out for this frame, from what the tilesets'
     /// last frame drew. Before anything reads the viewport.
     pub(super) fn lay_out_the_credits(&mut self) {
-        let mut text = self.surface_credits().unwrap_or_default();
+        let imagery = self
+            .imagery
+            .layers
+            .get(self.imagery.layer)
+            .map(|layer| layer.attribution.as_str());
+        let mut text = credit_line(imagery, self.surface_credits());
         // The budget's line, when asked for, shares the bar: a diagnostic
         // over the view, the same on every shell.
         if self.views.budget_line {
@@ -157,6 +175,21 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+
+    /// The imagery draped is credited in the bar, before the 3D Tiles.
+    #[test]
+    fn the_imagery_is_credited_before_the_tiles() {
+        assert_eq!(
+            credit_line(Some("© aerial survey"), None),
+            "© aerial survey"
+        );
+        assert_eq!(
+            credit_line(Some("© aerial survey"), Some("© city".to_owned())),
+            "© aerial survey  ·  © city"
+        );
+        assert_eq!(credit_line(Some("  "), None), "");
+        assert_eq!(credit_line(None, Some("© city".to_owned())), "© city");
+    }
     use super::*;
 
     const FRAME: (u32, u32) = (1280, 800);

@@ -67,14 +67,22 @@ impl Imagery {
     /// `None` when there is nothing to go round.
     pub(super) fn next(&self) -> Option<usize> {
         let from = self.waiting.or(self.asking).unwrap_or(self.layer);
-        (self.layers.len() > 1).then(|| (from + 1) % self.layers.len())
+        let count = self.layers.len();
+        // The next layer that can be chosen, round the list.
+        (1..count)
+            .map(|step| (from + step) % count)
+            .find(|&i| self.layers[i].can_be_chosen())
     }
 
     /// Notes that `layer` was asked for. Returns whether to start resolving
     /// it now — `false` when it is already the layer, or when another is
     /// resolving and this one has taken the place in the queue.
     pub(super) fn ask(&mut self, layer: usize) -> bool {
-        if layer >= self.layers.len() {
+        if !self
+            .layers
+            .get(layer)
+            .is_some_and(ImageryChoice::can_be_chosen)
+        {
             return false;
         }
         if self.asking.is_some() {
@@ -258,6 +266,19 @@ mod tests {
 
     /// One resolution at a time; what is asked meanwhile waits, and only the
     /// last of those is kept.
+    /// A layer listed greyed is never asked for, and going round the
+    /// layers passes it by.
+    #[test]
+    fn a_layer_that_cannot_be_chosen_is_passed_by() {
+        let mut listed = layers().to_vec();
+        listed[1].note = Some("not yet drawable: projected tile matrix set (EPSG:2154)".to_owned());
+        let listed: &'static [ImageryChoice] = Box::leak(listed.into_boxed_slice());
+        let mut imagery = Imagery::new(listed, 0);
+        assert_eq!(imagery.next(), Some(2));
+        assert!(!imagery.ask(1));
+        assert!(imagery.ask(2));
+    }
+
     #[test]
     fn a_switch_asked_during_another_waits_and_the_last_one_wins() {
         let mut imagery = Imagery::new(layers(), 0);

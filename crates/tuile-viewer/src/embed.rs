@@ -220,6 +220,17 @@ pub struct ImageryChoice {
     /// shown: `None` — the default — substitutes nothing. See
     /// `docs/explorations/imagery-layer-substitution.md`.
     pub substitute: Option<SubstituteChoice>,
+    /// Why it is listed and cannot be chosen — a credential not provided,
+    /// a source not yet drawable — shown beside its name, greyed. `None`,
+    /// the default, for a layer that can be chosen.
+    pub note: Option<String>,
+}
+
+impl ImageryChoice {
+    /// Whether it can be chosen.
+    pub fn can_be_chosen(&self) -> bool {
+        self.note.is_none()
+    }
 }
 
 /// A layer's substitute, as the host names it: an asset of its sources,
@@ -247,6 +258,7 @@ impl ImageryChoice {
             attribution: attribution.to_owned(),
             cache: format!("imagery-{key}"),
             substitute: None,
+            note: None,
         }
     }
 

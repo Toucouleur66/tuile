@@ -11013,6 +11013,7 @@ dependencies = [
  "tracing-subscriber",
  "tuile-atmosphere",
  "tuile-camera",
+ "tuile-catalogue",
  "tuile-cesium-ion",
  "tuile-core",
  "tuile-metrics",

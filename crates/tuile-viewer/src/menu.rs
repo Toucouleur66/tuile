@@ -376,6 +376,11 @@ pub(crate) enum Entry {
         key: Option<char>,
     },
     Separator,
+    /// A line that cannot be chosen, greyed: a layer listed with why it
+    /// cannot be drawn.
+    Note {
+        title: String,
+    },
 }
 
 /// The application's own menus, in the order they sit in the bar. The
@@ -428,10 +433,15 @@ pub(crate) fn layout(
     let mut imagery: Vec<Entry> = layers
         .iter()
         .enumerate()
-        .map(|(index, layer)| Entry::Item {
-            title: layer.name.clone(),
-            ask: Box::new(Ask::Imagery(index)),
-            key: None,
+        .map(|(index, layer)| match &layer.note {
+            None => Entry::Item {
+                title: layer.name.clone(),
+                ask: Box::new(Ask::Imagery(index)),
+                key: None,
+            },
+            Some(note) => Entry::Note {
+                title: format!("{} — {note}", layer.name),
+            },
         })
         .collect();
     if layers.len() > 1 {
@@ -656,6 +666,9 @@ mod platform {
                 for entry in entries {
                     match entry {
                         Entry::Separator => submenu.append(&PredefinedMenuItem::separator())?,
+                        Entry::Note { title } => {
+                            submenu.append(&MenuItem::new(title, false, None))?;
+                        }
                         Entry::Item { title, ask, key } => {
                             let id = asks.len().to_string();
                             asks.push(**ask);
@@ -866,9 +879,31 @@ mod tests {
         .flat_map(|(_, entries)| entries)
         .filter_map(|entry| match entry {
             Entry::Item { title, ask, key } => Some((title, *ask, key)),
-            Entry::Separator => None,
+            Entry::Separator | Entry::Note { .. } => None,
         })
         .collect()
+    }
+
+    /// A layer listed with why it cannot be chosen is a greyed line, with
+    /// its reason, and asks for nothing.
+    #[test]
+    fn a_layer_that_cannot_be_chosen_is_a_greyed_line() {
+        let mut layers = three();
+        layers[1].note = Some("needs EXAMPLE_KEY".to_owned());
+        let imagery = layout(&layers, &[])
+            .into_iter()
+            .find(|(title, _)| *title == "Imagery")
+            .expect("an Imagery menu")
+            .1;
+        assert!(imagery.contains(&Entry::Note {
+            title: "Aerial with labels — needs EXAMPLE_KEY".to_owned()
+        }));
+        assert!(!items(&layers)
+            .iter()
+            .any(|(_, ask, _)| *ask == Ask::Imagery(1)));
+        assert!(items(&layers)
+            .iter()
+            .any(|(_, ask, _)| *ask == Ask::Imagery(2)));
     }
 
     /// The window's keys and the menu's key equivalents are one table: every
@@ -1148,7 +1183,7 @@ mod tests {
                 .into_iter()
                 .filter_map(|e| match e {
                     Entry::Item { ask, .. } => Some(*ask),
-                    Entry::Separator => None,
+                    Entry::Separator | Entry::Note { .. } => None,
                 })
                 .collect()
         };

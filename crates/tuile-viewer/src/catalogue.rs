@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! Map sources from a catalogue, as layers of the Imagery menu.
+//!
+//! A catalogue ([`tuile_catalogue`]) lists sources as data. Its raster
+//! entries become imagery layers here, beside the host's own:
+//!
+//! - **drawable** — listed and chosen like any layer;
+//! - **waiting for a credential** — listed greyed, with the name of the
+//!   credential it needs ([`Listing::NeedsCredential`]): the name, never a
+//!   value, is all the catalogue carries;
+//! - **not yet drawable** — listed greyed, with the reason
+//!   ([`Listing::NotYetDrawable`]): a projected tile matrix set, a body
+//!   other than the Earth, a content format, an asset not added to the
+//!   account. Never loaded as an empty layer.
+//!
+//! An entry whose terms do not allow commercial use says so in its name.
+//!
+//! A catalogue layer is asked for by an asset number of its own, negative
+//! and derived from its id ([`asset_of`]), so that the switch, the store and
+//! the menu treat it as any layer; [`CatalogueSources`] answers those
+//! numbers and hands every other to the host's sources.
+//!
+//! A layer that does not cover the world — it starts deeper than level 0,
+//! keeps to a box, or is an overlay — is drawn over what is under it: the
+//! entry's fallback, else the host's first layer
+//! ([`tuile_core::stack::StackedImagery`]). Shallower than its first level
+//! and outside its box, the ground under it shows: never a hole.
+//!
+//! A dated entry opens on its latest vintage here; the scene's date choosing
+//! among them is the render-date control's.
+
+use std::sync::Arc;
+
+use tuile_catalogue::entry::{Level, Permission, Reader};
+use tuile_catalogue::{Catalogue, Kind, Source};
+use tuile_core::fetch::{Credential, TileFetcher};
+use tuile_core::raster::{GeoRect, ImageryProvider, TemplateProvider};
+use tuile_core::stack::{Layer, StackedImagery};
+use tuile_core::tilejson::TileJson;
+use tuile_planetary::{Sources, TilesetSource};
+use tuile_terrain::{LayerJson, TerrainSource};
+
+use crate::embed::ImageryChoice;
+
+/// The first of the asset numbers catalogue layers are given.
+const CATALOGUE_ASSETS: i64 = -1_000_000;
+
+/// The asset number of catalogue entry `id`: negative, below every number
+/// the command line or a page gives, and the same in every revision of the
+/// catalogue.
+pub(crate) fn asset_of(id: &str) -> i64 {
+    let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    CATALOGUE_ASSETS - (hash >> 24) as i64
+}
+
+/// How an entry is listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Listing {
+    Drawable,
+    /// Greyed: the credential of this name is not provided.
+    NeedsCredential(String),
+    /// Greyed: why it cannot be drawn yet.
+    NotYetDrawable(String),
+}
+
+impl Listing {
+    /// The note beside a greyed entry; `None` for a drawable one.
+    pub(crate) fn note(&self) -> Option<String> {
+        match self {
+            Self::Drawable => None,
+            Self::NeedsCredential(name) => Some(format!("needs {name}")),
+            Self::NotYetDrawable(why) => Some(format!("not yet drawable: {why}")),
+        }
+    }
+}
+
+/// How `source` is listed, `provided` saying whether a credential of a name
+/// is.
+pub(crate) fn listing(source: &Source, provided: &dyn Fn(&str) -> bool) -> Listing {
+    let needs = source.needs();
+    if !needs.is_empty() {
+        let why: Vec<String> = needs.iter().map(ToString::to_string).collect();
+        return Listing::NotYetDrawable(why.join(", "));
+    }
+    if source.level() == Level::Connector {
+        return Listing::NotYetDrawable(
+            "a connector of its own, which this application lacks".to_owned(),
+        );
+    }
+    match &source.credential {
+        Some(credential) if !provided(&credential.name) => {
+            Listing::NeedsCredential(credential.name.clone())
+        }
+        _ => Listing::Drawable,
+    }
+}
+
+/// The catalogue's raster entries as imagery layers, in its order: see the
+/// module.
+pub(crate) fn layers(catalogue: &Catalogue, provided: &dyn Fn(&str) -> bool) -> Vec<ImageryChoice> {
+    catalogue
+        .sources()
+        .iter()
+        .filter(|s| s.kind.is_raster())
+        .map(|s| layer_of(s, &listing(s, provided)))
+        .collect()
+}
+
+fn layer_of(source: &Source, listing: &Listing) -> ImageryChoice {
+    let mut name = source.name.clone();
+    if source.permissions.may_use_commercially == Permission::No {
+        name.push_str(" (not for commercial use)");
+    }
+    let mut choice =
+        ImageryChoice::new(&source.id, &name, asset_of(&source.id), &source.attribution)
+            .cached_as(&format!("catalogue-{}", source.id));
+    choice.note = listing.note();
+    choice
+}
+
+/// What a catalogue layer is fetched with: a fetcher carrying the
+/// credential, when it needs one, under its header.
+pub(crate) trait Fetchers: Send + Sync {
+    /// A fetcher with no credential.
+    fn plain(&self) -> Arc<dyn TileFetcher>;
+    /// A fetcher sending `credential` with every request.
+    fn with(&self, credential: Credential) -> Arc<dyn TileFetcher>;
+    /// The value of the credential named `name`, if it is provided. Never
+    /// logged.
+    fn credential(&self, name: &str) -> Option<String>;
+}
+
+/// The host's sources, and the catalogue's layers by their numbers: see the
+/// module.
+pub(crate) struct CatalogueSources {
+    pub(crate) inner: Option<Arc<dyn Sources>>,
+    pub(crate) catalogue: Catalogue,
+    /// The host's first layer: what a layer that does not cover the world
+    /// is drawn over when its entry names no fallback.
+    pub(crate) base: Option<i64>,
+    pub(crate) fetchers: Arc<dyn Fetchers>,
+}
+
+impl CatalogueSources {
+    fn inner(&self) -> Result<&Arc<dyn Sources>, String> {
+        self.inner
+            .as_ref()
+            .ok_or_else(|| "this application has no sources but the catalogue's".to_owned())
+    }
+
+    fn entry_of(&self, asset: i64) -> Option<&Source> {
+        self.catalogue
+            .sources()
+            .iter()
+            .find(|s| asset_of(&s.id) == asset)
+    }
+
+    fn fetcher_for(&self, source: &Source) -> Result<Arc<dyn TileFetcher>, String> {
+        let Some(credential) = &source.credential else {
+            return Ok(self.fetchers.plain());
+        };
+        let value = self
+            .fetchers
+            .credential(&credential.name)
+            .ok_or_else(|| format!("{}: needs {}", source.id, credential.name))?;
+        Ok(self
+            .fetchers
+            .with(Credential::under(&credential.header, &value)))
+    }
+
+    /// The entry's own tiles, at its latest vintage when it is dated.
+    async fn own(&self, source: &Source) -> Result<Arc<dyn ImageryProvider>, String> {
+        if let Listing::NotYetDrawable(why) = listing(source, &|_| true) {
+            return Err(format!("{}: not yet drawable: {why}", source.id));
+        }
+        let latest = source
+            .date
+            .as_ref()
+            .map_or(0, |d| d.vintages.len().saturating_sub(1));
+        let fetcher = || self.fetcher_for(source);
+        Ok(match source.reader_for(latest) {
+            Reader::TileTemplate(t) => {
+                let tiling = t
+                    .tiling(&source.coverage)
+                    .ok_or_else(|| format!("{}: a projected tile matrix set", source.id))?;
+                Arc::new(TemplateProvider::from_template(
+                    t.template,
+                    fetcher()?,
+                    tiling,
+                ))
+            }
+            Reader::TileJson { url, tile_size } => {
+                let fetcher = fetcher()?;
+                let described = TileJson::open(fetcher.as_ref(), &url)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Arc::new(TemplateProvider::from_template(
+                    described.template(),
+                    fetcher,
+                    described.tiling(tile_size),
+                ))
+            }
+            Reader::Wms(get) => {
+                let mut tiling = get.tiling();
+                if let Some((first, last)) = source.coverage.zoom {
+                    tiling = tiling.with_levels(first, last);
+                }
+                Arc::new(TemplateProvider::from_template(
+                    get.template(),
+                    fetcher()?,
+                    tiling,
+                ))
+            }
+            Reader::AssetService { asset } => self.inner()?.imagery(asset).await?,
+            other => return Err(format!("{}: {other:?} is no imagery reader", source.id)),
+        })
+    }
+
+    /// What a layer that does not cover the world is drawn over.
+    async fn under(&self, source: &Source) -> Result<Arc<dyn ImageryProvider>, String> {
+        if let Some(fallback) = source
+            .fallback
+            .as_deref()
+            .and_then(|id| self.catalogue.get(id))
+        {
+            return self.own(fallback).await;
+        }
+        match self.base {
+            Some(asset) => self.inner()?.imagery(asset).await,
+            None => Err(format!("{}: nothing to draw under it", source.id)),
+        }
+    }
+}
+
+/// Whether the entry leaves part of the world to what is under it.
+fn covers_part(source: &Source) -> bool {
+    source.kind == Kind::Overlay
+        || source.fallback.is_some()
+        || source.coverage.bbox.is_some()
+        || source.coverage.zoom.is_some_and(|(first, _)| first > 0)
+}
+
+/// The entry's box, radians.
+fn bounds_of(source: &Source) -> Option<GeoRect> {
+    source.coverage.bbox.map(|b| GeoRect {
+        west: b.west.to_radians(),
+        south: b.south.to_radians(),
+        east: b.east.to_radians(),
+        north: b.north.to_radians(),
+    })
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl Sources for CatalogueSources {
+    async fn terrain(&self, asset: i64) -> Result<(LayerJson, Arc<dyn TerrainSource>), String> {
+        self.inner()?.terrain(asset).await
+    }
+
+    async fn imagery(&self, asset: i64) -> Result<Arc<dyn ImageryProvider>, String> {
+        let Some(source) = self.entry_of(asset) else {
+            return self.inner()?.imagery(asset).await;
+        };
+        let own = self.own(source).await?;
+        if !covers_part(source) {
+            return Ok(own);
+        }
+        let under = self.under(source).await?;
+        let stack = StackedImagery::new(
+            under,
+            vec![Layer {
+                imagery: own,
+                bounds: bounds_of(source),
+            }],
+        )
+        .map_err(|e| format!("{}: {e}", source.id))?;
+        Ok(Arc::new(stack))
+    }
+
+    async fn tileset(&self, asset: i64) -> Result<TilesetSource, String> {
+        self.inner()?.tileset(asset).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOCUMENT: &str = r#"
+schema_version = 1
+
+[[source]]
+id = "example.open"
+name = "Open aerial"
+kind = "imagery"
+reader = "tile-template"
+template = "https://a.example.org/{z}/{x}/{y}.jpg"
+crs = 3857
+licence = "CC-BY-4.0"
+attribution = "(c) Open aerial"
+
+[[source]]
+id = "example.keyed"
+name = "Keyed aerial"
+kind = "imagery"
+reader = "tile-template"
+template = "https://k.example.org/{z}/{x}/{y}.jpg"
+crs = 3857
+licence = "proprietary"
+attribution = "(c) Keyed aerial"
+credential = { name = "EXAMPLE_KEY", header = "X-Key" }
+permissions = { may_use_commercially = "no" }
+
+[[source]]
+id = "example.national"
+name = "National grid"
+kind = "imagery"
+reader = "tile-template"
+template = "https://n.example.org/{z}/{x}/{y}.jpg"
+crs = 2154
+licence = "CC-BY-4.0"
+attribution = "(c) National"
+
+[[source]]
+id = "example.relief"
+name = "Relief"
+kind = "terrain"
+reader = "quantized-mesh"
+url = "https://t.example.org/layer.json"
+vertical_datum = "ellipsoid"
+licence = "CC-BY-4.0"
+attribution = "(c) Relief"
+"#;
+
+    fn catalogue() -> Catalogue {
+        let loaded = Catalogue::read(DOCUMENT.as_bytes()).expect("a document");
+        assert!(loaded.refusals.is_empty(), "{:?}", loaded.refusals);
+        loaded.catalogue
+    }
+
+    /// Raster entries are listed; one whose credential is missing is greyed
+    /// with the name it needs, one on a projected grid with its reason, and
+    /// one whose terms forbid commercial use says so.
+    #[test]
+    fn entries_are_listed_greyed_with_what_they_lack() {
+        let layers = layers(&catalogue(), &|_| false);
+        let listed: Vec<(&str, Option<&str>)> = layers
+            .iter()
+            .map(|l| (l.name.as_str(), l.note.as_deref()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Open aerial", None),
+                (
+                    "Keyed aerial (not for commercial use)",
+                    Some("needs EXAMPLE_KEY")
+                ),
+                (
+                    "National grid",
+                    Some("not yet drawable: projected tile matrix set (EPSG:2154)")
+                ),
+            ]
+        );
+        let provided = layers_with_key();
+        assert_eq!(provided[1].note, None);
+        assert_eq!(provided[0].attribution, "(c) Open aerial");
+    }
+
+    fn layers_with_key() -> Vec<ImageryChoice> {
+        layers(&catalogue(), &|name| name == "EXAMPLE_KEY")
+    }
+
+    /// Every entry has a number of its own, the same in every revision,
+    /// below every number a command line or a page gives.
+    #[test]
+    fn an_entry_is_asked_for_by_a_number_of_its_own() {
+        let a = asset_of("example.open");
+        assert_eq!(a, asset_of("example.open"));
+        assert_ne!(a, asset_of("example.keyed"));
+        assert!(a <= CATALOGUE_ASSETS);
+    }
+
+    /// A layer that keeps to a box or starts deep is drawn over what is
+    /// under it; one that covers the world is drawn alone.
+    #[test]
+    fn a_partial_layer_is_drawn_over_the_ground_under_it() {
+        let c = catalogue();
+        assert!(!covers_part(c.get("example.open").unwrap()));
+        let text = DOCUMENT.replacen(
+            "crs = 3857\nlicence = \"CC-BY-4.0\"",
+            "crs = 3857\nzoom = [6, 19]\nlicence = \"CC-BY-4.0\"",
+            1,
+        );
+        let floored = Catalogue::read(text.as_bytes()).unwrap().catalogue;
+        assert!(covers_part(floored.get("example.open").unwrap()));
+    }
+}

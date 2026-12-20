@@ -139,6 +139,19 @@ impl Installed {
                         let line = rule()?;
                         panel.append_child(&line).ok()?;
                     }
+                    Entry::Note { title } => {
+                        let (row, _) = item(title, None)?;
+                        row.set_attribute("aria-disabled", "true").ok()?;
+                        row.set_attribute(
+                            "style",
+                            &format!(
+                                "{};opacity:.45;cursor:default",
+                                row.get_attribute("style").unwrap_or_default()
+                            ),
+                        )
+                        .ok()?;
+                        panel.append_child(&row).ok()?;
+                    }
                     Entry::Item { title, ask, key } => {
                         let (row, mark) = item(title, *key)?;
                         if ask.checked(&State::default()).is_some() {
