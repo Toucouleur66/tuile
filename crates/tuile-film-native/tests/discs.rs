@@ -6,6 +6,7 @@
 //! ([`tuile_film_native::discs`]). Skipped when the machine has no adapter.
 
 use glam::DVec3;
+use tuile_atmosphere::refraction::RefractionTable;
 use tuile_atmosphere::{AtmosphereParams, Moonlight};
 use tuile_film::{BakedView, FrameCamera, FrameLight, Look};
 use tuile_film_gpu::{FilmGpu, Settings};
@@ -38,6 +39,21 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 fn south_at(elevation: f64) -> DVec3 {
     let e = elevation.to_radians();
     DVec3::new(e.sin(), 0.0, -e.cos())
+}
+
+/// The air's refraction from an eye `height` metres over null island
+/// (`tuile_atmosphere::refraction`): the film's own medium, the default.
+fn refraction_from(height: f64) -> RefractionTable {
+    RefractionTable::new(&AtmosphereParams::default(), height)
+}
+
+/// Where a body truly along `t` is seen from 1 000 m over null island:
+/// lifted in its vertical plane by the air's refraction — where a picture
+/// of it is aimed.
+fn aim_at(t: DVec3) -> DVec3 {
+    let a = refraction_from(1000.0).apparent_of(t.x.clamp(-1.0, 1.0).asin());
+    let flat = DVec3::new(0.0, t.y, t.z).normalize();
+    flat * a.cos() + DVec3::X * a.sin()
 }
 
 /// What a film draws of the sky about `at`, `across` disc diameters high,
@@ -191,7 +207,7 @@ fn of(rows: &[DiscLight], body: Body) -> DiscLight {
 fn a_sun_carries_the_light_that_lights_the_ground_at_any_size() {
     let sun = south_at(30.0);
     for across in [3.0, 8.0, 50.0] {
-        let Some(rows) = shoot(sun, None, sun, fovy_for(across), 2) else {
+        let Some(rows) = shoot(sun, None, aim_at(sun), fovy_for(across), 2) else {
             return;
         };
         let disc = of(&rows, Body::Sun);
@@ -208,15 +224,19 @@ fn a_sun_carries_the_light_that_lights_the_ground_at_any_size() {
 
 /// A sun half set on the planet's horizon shows its upper half, each of
 /// its pixels as bright as the air along it lets it be: the half of its
-/// light the upper half sends. Today the half left by the horizon was
-/// dimmed again by the share of the disc over it (defect 1 of the study):
-/// a quarter of the light, not a half.
+/// light the upper half sends, the image as squeezed as the refraction
+/// flattens it. Today the half left by the horizon was dimmed again by the
+/// share of the disc over it (defect 1 of the study): a quarter of the
+/// light, not a half.
 #[test]
 fn a_half_set_sun_shows_its_upper_half_at_its_own_brightness() {
     // From 1 000 m the horizon of the air's sphere lies 1.016° under the
-    // eye's horizontal.
-    let sun = south_at(-1.016);
-    let Some(rows) = shoot(sun, None, sun, fovy_for(50.0), 2) else {
+    // eye's horizontal; a sun seen there, its centre on the horizon, is
+    // truly lower by the air's refraction along that line.
+    let horizon = (-1.016f64).to_radians();
+    let truly = refraction_from(1000.0).true_of(horizon).to_degrees();
+    let sun = south_at(truly);
+    let Some(rows) = shoot(sun, None, south_at(-1.016), fovy_for(50.0), 2) else {
         return;
     };
     let disc = of(&rows, Body::Sun);
@@ -245,7 +265,7 @@ fn a_full_moon_carries_its_light_at_any_size() {
         ecef_to_moon: None,
     };
     for across in [3.0, 8.0, 50.0] {
-        let Some(rows) = shoot(sun, Some(moon), to_moon, fovy_for(across), 2) else {
+        let Some(rows) = shoot(sun, Some(moon), aim_at(to_moon), fovy_for(across), 2) else {
             return;
         };
         let disc = of(&rows, Body::Moon);
@@ -295,11 +315,12 @@ fn the_moon_hides_the_sun_behind_it() {
 #[test]
 fn the_suns_limb_darkens_by_colour() {
     let sun = south_at(30.0);
-    let Some((linear, _)) = shoot_light(sun, None, sun, fovy_for(50.0), 2) else {
+    let Some((linear, _)) = shoot_light(sun, None, aim_at(sun), fovy_for(50.0), 2) else {
         return;
     };
     let alpha = [0.680, 0.550, 0.440].map(|l: f64| -0.023 + 0.292 / l);
-    // The disc's centre falls on the picture's middle, a pixel corner; its
+    // Aimed where the air lifts it, some three pixels over where it is, the
+    // disc's centre falls on the picture's middle, a pixel corner; its
     // radius is 25 pixels. The mean of the two pixels astride the row
     // through the centre, `dx` pixels from it.
     let at = |dx: f64| -> [f64; 3] {
