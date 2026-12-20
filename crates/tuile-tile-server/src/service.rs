@@ -113,12 +113,22 @@ pub struct TileResponse {
 
 impl TileResponse {
     /// Whether an `If-None-Match` header value names this tile.
+    ///
+    /// The weak comparison of RFC 9110 section 13.1.2: the weakness flag is
+    /// ignored on either side, so a validator a cache weakened still matches,
+    /// and so does a weak one this response holds.
     pub fn matches(&self, if_none_match: &str) -> bool {
+        let held = opaque_tag(&self.etag);
         if_none_match.split(',').any(|t| {
             let t = t.trim();
-            t == "*" || t == self.etag || t.strip_prefix("W/") == Some(self.etag.as_str())
+            t == "*" || opaque_tag(t) == held
         })
     }
+}
+
+/// A validator without its weakness flag.
+fn opaque_tag(validator: &str) -> &str {
+    validator.strip_prefix("W/").unwrap_or(validator)
 }
 
 /// What [`TileService::refresh`] did.
