@@ -104,8 +104,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         placed: Placed::new(output, measure(&answers), options.max_size, options.stats),
         credits: String::new(),
         panel: None,
-        layers: Vec::new(),
-        layer: 0,
+        listing: Listing::default(),
         cursor: 0,
     };
     status(
@@ -296,9 +295,8 @@ struct Ui {
     credits: String,
     /// The panel open under the picture, if any: one at a time.
     panel: Option<Panel>,
-    /// The imagery layers as the panel lists them, and the one drawn.
-    layers: Vec<(String, String)>,
-    layer: usize,
+    /// What the panel lists, and what is marked in it.
+    listing: Listing,
     /// The panel's line under the cursor.
     cursor: usize,
 }
@@ -306,14 +304,75 @@ struct Ui {
 /// The panels: lists and tables in rows under the picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Panel {
+    /// The imagery layers: one is drawn.
     Layers,
+    /// The 3D Tiles tilesets: each on or off.
+    Tilesets,
+}
+
+impl Panel {
+    /// The panel after this one: layers, 3D Tiles, none.
+    fn next(panel: Option<Self>) -> Option<Self> {
+        match panel {
+            None => Some(Self::Layers),
+            Some(Self::Layers) => Some(Self::Tilesets),
+            Some(Self::Tilesets) => None,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Layers => chrome::LAYERS_TITLE,
+            Self::Tilesets => chrome::TILESETS_TITLE,
+        }
+    }
+}
+
+/// The lines of the open panel, as the application says them now.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Listing {
+    /// Each line's name and what is said of it.
+    items: Vec<(String, String)>,
+    /// The lines marked: the layer drawn, the tilesets on.
+    marked: Vec<usize>,
+    /// The asset number of each line of the 3D Tiles panel.
+    assets: Vec<i64>,
+}
+
+impl Listing {
+    /// The 3D Tiles panel's lines: asset number, name, on or off.
+    fn tilesets(tilesets: &[(i64, String, bool)]) -> Self {
+        let mut items: Vec<(String, String)> = tilesets
+            .iter()
+            .map(|(asset, name, _)| (name.clone(), format!("asset {asset}")))
+            .collect();
+        if items.is_empty() {
+            items.push(("none on offer from this host".to_owned(), String::new()));
+        }
+        Self {
+            items,
+            marked: (0..tilesets.len()).filter(|&n| tilesets[n].2).collect(),
+            assets: tilesets.iter().map(|(asset, ..)| *asset).collect(),
+        }
+    }
+
+    fn of(panel: Panel, viewer: &OffscreenViewer) -> Self {
+        match panel {
+            Panel::Layers => Self {
+                items: viewer.layers(),
+                marked: vec![viewer.layer()],
+                assets: Vec::new(),
+            },
+            Panel::Tilesets => Self::tilesets(&viewer.tilesets()),
+        }
+    }
 }
 
 impl Ui {
     /// The layout for the terminal as it is now.
     fn place(&mut self, measured: &Measured<'_>, size: TerminalSize) {
         let wanted = match self.panel {
-            Some(Panel::Layers) => chrome::picker_rows(self.layers.len()),
+            Some(_) => chrome::picker_rows(self.listing.items.len()),
             None => 0,
         };
         self.placed = Placed::with_panel(
@@ -396,20 +455,28 @@ fn carry_out(
             ui.help = !ui.help;
             stream.show(ui, !ui.help);
         }
-        Gesture::Layers | Gesture::NextPanel => {
-            ui.panel = match ui.panel {
-                None => Some(Panel::Layers),
-                Some(Panel::Layers) => None,
+        Gesture::Layers | Gesture::Tilesets | Gesture::NextPanel => {
+            // The key of the panel open closes it; any other opens its own.
+            let key_of = match gesture {
+                Gesture::Layers => Some(Panel::Layers),
+                Gesture::Tilesets => Some(Panel::Tilesets),
+                _ => None,
             };
-            if ui.panel.is_some() {
-                ui.layers = viewer.layers();
-                ui.layer = viewer.layer();
-                ui.cursor = ui.layer;
+            ui.panel = match key_of {
+                Some(panel) if ui.panel == Some(panel) => None,
+                Some(panel) => Some(panel),
+                None => Panel::next(ui.panel),
+            };
+            if let Some(panel) = ui.panel {
+                ui.listing = Listing::of(panel, viewer);
+                ui.cursor = ui.listing.marked.first().copied().unwrap_or(0);
             }
             relayout(viewer, ui, stream, measured);
         }
         Gesture::Panel(action) => {
-            panel_key(viewer, ui, action);
+            if let Some(panel) = ui.panel {
+                panel_key(viewer, ui, panel, action);
+            }
             relayout(viewer, ui, stream, measured);
         }
         Gesture::Stats => {
@@ -431,11 +498,13 @@ fn carry_out(
     }
 }
 
-/// What a key does in the layers panel: the cursor moves, or a layer is
-/// chosen through the shared `imagery?name=` action and the panel closes (the
-/// credits rows say whose pictures these now are).
-fn panel_key(viewer: &mut OffscreenViewer, ui: &mut Ui, action: PanelAction) {
-    let last = ui.layers.len().saturating_sub(1);
+/// What a key does in a panel: the cursor moves, or a line is applied. A
+/// layer is chosen through the shared `imagery?name=` action and the panel
+/// closes (the credits rows say whose pictures these now are); a tileset is
+/// switched through the shared `tileset?asset=&show=` action and the panel
+/// stays, its mark moving when the session has done it.
+fn panel_key(viewer: &mut OffscreenViewer, ui: &mut Ui, panel: Panel, action: PanelAction) {
+    let last = ui.listing.items.len().saturating_sub(1);
     let chosen = match action {
         PanelAction::Up => {
             ui.cursor = ui.cursor.saturating_sub(1);
@@ -448,10 +517,23 @@ fn panel_key(viewer: &mut OffscreenViewer, ui: &mut Ui, action: PanelAction) {
         PanelAction::Apply => Some(ui.cursor),
         PanelAction::Pick(n) => (n <= last).then_some(n),
     };
-    if let Some(index) = chosen {
-        match viewer.use_layer(index) {
+    let Some(index) = chosen else {
+        return;
+    };
+    match panel {
+        Panel::Layers => match viewer.use_layer(index) {
             Ok(()) => ui.panel = None,
             Err(why) => tracing::warn!("the layer was not changed: {why}"),
+        },
+        Panel::Tilesets => {
+            ui.cursor = index;
+            let Some(&asset) = ui.listing.assets.get(index) else {
+                return;
+            };
+            let on = !ui.listing.marked.contains(&index);
+            if let Err(why) = viewer.switch_tileset(asset, on) {
+                tracing::warn!("the tileset was not switched: {why}");
+            }
         }
     }
 }
@@ -473,13 +555,17 @@ fn relayout(
     stream.show(ui, false);
 }
 
-/// The layer drawn, when the panel shows it: a layer chosen by a link or
-/// the `i` key moves the mark.
+/// What the panel marks, when it shows it: a layer chosen by a link or the
+/// `i` key, a tileset switched by a link, moves the mark.
 fn refresh_panel(viewer: &OffscreenViewer, ui: &mut Ui, stream: &mut Stream) {
-    if ui.panel.is_none() || viewer.layer() == ui.layer {
+    let Some(panel) = ui.panel else {
+        return;
+    };
+    let now = Listing::of(panel, viewer);
+    if now == ui.listing {
         return;
     }
-    ui.layer = viewer.layer();
+    ui.listing = now;
     stream.show(ui, false);
 }
 
@@ -563,9 +649,10 @@ impl Stream {
             size: (0, 0),
             placed: ui.placed,
             credits: ui.credits.clone(),
-            picker: ui.panel.map(|Panel::Layers| Picked {
-                layers: ui.layers.clone(),
-                current: ui.layer,
+            picker: ui.panel.map(|panel| Picked {
+                title: panel.title().to_owned(),
+                items: ui.listing.items.clone(),
+                marked: ui.listing.marked.clone(),
                 cursor: ui.cursor,
             }),
             status: self.status_text(),
@@ -728,5 +815,22 @@ mod tests {
             report.contains("tile resolve") && report.contains("pass + submit"),
             "the draw's stages are in the exit report: {report}"
         );
+    }
+
+    /// The tilesets on are the marked lines, each with its asset; a host
+    /// that offers none still has a line saying so, with nothing to switch.
+    #[test]
+    fn the_tilesets_panel_marks_those_on() {
+        let listing = Listing::tilesets(&[
+            (7, "Mesh".to_owned(), true),
+            (8, "City".to_owned(), false),
+            (9, "Coast".to_owned(), true),
+        ]);
+        assert_eq!(listing.marked, [0, 2]);
+        assert_eq!(listing.assets, [7, 8, 9]);
+        assert_eq!(listing.items[1], ("City".to_owned(), "asset 8".to_owned()));
+        let none = Listing::tilesets(&[]);
+        assert_eq!(none.items.len(), 1);
+        assert!(none.assets.is_empty() && none.marked.is_empty());
     }
 }
