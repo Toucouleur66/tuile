@@ -65,6 +65,23 @@ impl App {
         )
     }
 
+    /// Whose pictures these are, as one line of text: the imagery layer's
+    /// name and attribution (what the window's title bar and a phone's
+    /// caption say), then the credits of the 3D Tiles drawn (what the
+    /// credits bar says). The terminal shows it as text.
+    #[cfg(feature = "offscreen")]
+    pub(crate) fn credits_text(&self) -> String {
+        let imagery = crate::snapshot::current()
+            .and_then(|snapshot| snapshot.imagery)
+            .map(|layer| format!("{} · {}", layer.name, layer.attribution));
+        let surfaces = self.surface_credits().filter(|text| !text.is_empty());
+        [imagery, surfaces]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" — ")
+    }
+
     /// Whether a session without a window can carry out `url`: it is read as
     /// any steering URL is, and what needs a window or a position service
     /// is refused by name, so that it is never dropped without a word.

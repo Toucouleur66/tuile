@@ -5,7 +5,9 @@
 //! back through a terminal emulator (`tuile_terminal::replay`): what they
 //! leave on the screen, and what they take back.
 
-use tuile_terminal::chrome::{draw_help, draw_status, rescaled, Placed, StatsMode, REPORT_LINES};
+use tuile_terminal::chrome::{
+    draw_credits, draw_help, draw_status, rescaled, Placed, StatsMode, REPORT_LINES,
+};
 use tuile_terminal::encode::{Encoder, Frame, Span};
 use tuile_terminal::output::{Colours, Output, TerminalSize};
 use tuile_terminal::replay::Replay;
@@ -70,7 +72,7 @@ fn the_help_shown_then_hidden_leaves_the_screen_as_before() {
     let before = screen.screen_state();
 
     let mut page = Vec::new();
-    draw_help(&mut page, &placed, CELLS);
+    draw_help(&mut page, &placed, CELLS, "");
     screen.feed(&page);
     let text = screen.text();
     assert!(text.contains("show or hide this help"), "{text}");
@@ -92,7 +94,7 @@ fn a_short_terminal_cuts_the_page_and_says_so() {
     let (placed, mut encoder, mut screen) = session(60, 12, StatsMode::Compact);
     screen.feed(&picture(&mut encoder, &placed, &frame(&placed)));
     let mut page = Vec::new();
-    draw_help(&mut page, &placed, CELLS);
+    draw_help(&mut page, &placed, CELLS, "");
     screen.feed(&page);
     let text = screen.text();
     assert!(text.contains("enlarge the terminal"), "{text}");
@@ -111,7 +113,7 @@ fn a_resize_while_the_help_is_up_leaves_nothing_of_either_size() {
     let rgba = frame(&placed);
     // A bigger terminal holding the page written for it.
     let mut page = Vec::new();
-    draw_help(&mut page, &placed, CELLS);
+    draw_help(&mut page, &placed, CELLS, "");
     screen.feed(&page);
     let text = screen.text();
     assert!(text.contains("show or hide this help"));
@@ -186,7 +188,7 @@ fn the_page_deletes_the_images_of_the_graphics_protocol() {
     screen.feed(&picture(&mut encoder, &placed, &rgba));
     assert!(screen.has_images());
     let mut page = Vec::new();
-    draw_help(&mut page, &placed, Output::ApcGraphics);
+    draw_help(&mut page, &placed, Output::ApcGraphics, "");
     screen.feed(&page);
     assert!(!screen.has_images());
     assert!(screen.text().contains("APC graphics"));
@@ -223,4 +225,120 @@ fn the_stats_cycle_changes_the_pictures_rows() {
     let mut fresh = Replay::new(70, 30, (1, 2));
     fresh.feed(&picture(&mut Encoder::new(CELLS), &off, &rgba));
     assert_eq!(screen.screen_state(), fresh.screen_state());
+}
+
+const CREDITS: &str = "Fake imagery · Tiles by Nobody and Somebody Else, used under their licence; Terrain from the Fake Survey 2026, all rights reserved, https://example.invalid/terms";
+
+/// The text of the screen's row `row`.
+fn row_text(screen: &Replay, row: usize) -> String {
+    screen
+        .text()
+        .lines()
+        .nth(row)
+        .unwrap_or("")
+        .trim_end()
+        .to_owned()
+}
+
+fn encoded(output: Output, placed: &Placed, bytes: &mut Vec<u8>) {
+    Encoder::new(output)
+        .encode(
+            Frame {
+                rgba: &frame(placed),
+                size: placed.layout.frame,
+            },
+            Span {
+                cols: placed.layout.cols,
+                rows: placed.layout.rows,
+            },
+            bytes,
+        )
+        .unwrap();
+}
+
+/// **The credits are on screen in every stats mode**, wrapped under the
+/// picture, whole when they fit: nothing of them is cut, and the picture
+/// gives them the rows.
+#[test]
+fn the_credits_are_shown_whole_whatever_the_stats() {
+    for stats in [StatsMode::Off, StatsMode::Compact, StatsMode::Full] {
+        let placed = Placed::with_credits(CELLS, terminal(60, 40), None, stats, CREDITS);
+        assert!(placed.credit_rows >= 3, "{stats:?}: wrapped on rows");
+        let mut screen = Replay::new(60, 40, (1, 2));
+        let mut bytes = Vec::new();
+        encoded(CELLS, &placed, &mut bytes);
+        draw_credits(&mut bytes, &placed, CREDITS);
+        draw_status(&mut bytes, &placed, "cells · 30 fps", REPORT);
+        screen.feed(&bytes);
+        let under: Vec<String> = (0..usize::from(placed.credit_rows))
+            .map(|n| row_text(&screen, usize::from(placed.layout.rows) + n))
+            .collect();
+        let said: Vec<&str> = under.iter().flat_map(|l| l.split_whitespace()).collect();
+        let wanted: Vec<&str> = CREDITS.split_whitespace().collect();
+        assert_eq!(said, wanted, "{stats:?}: {under:?}");
+        assert_every_picture_row_has_ground(&screen, &placed);
+        let status = usize::from(placed.layout.rows + placed.credit_rows);
+        assert_eq!(
+            row_text(&screen, status).contains("30 fps"),
+            stats != StatsMode::Off,
+            "{stats:?}"
+        );
+    }
+}
+
+/// The credits are drawn under a graphics protocol's image as well: the
+/// image is above the cells it covers, the credits are in rows it does not.
+#[test]
+fn the_credits_are_shown_under_a_pixel_image_too() {
+    let placed = Placed::with_credits(
+        Output::ApcGraphics,
+        TerminalSize {
+            cols: 60,
+            rows: 30,
+            pixels: Some((600, 600)),
+        },
+        None,
+        StatsMode::Compact,
+        CREDITS,
+    );
+    let mut screen = Replay::new(60, 30, (10, 20));
+    let mut bytes = Vec::new();
+    encoded(Output::ApcGraphics, &placed, &mut bytes);
+    draw_credits(&mut bytes, &placed, CREDITS);
+    screen.feed(&bytes);
+    assert!(screen.has_images());
+    let text = screen.text();
+    for word in CREDITS.split_whitespace() {
+        assert!(text.contains(word), "{word} missing: {text}");
+    }
+}
+
+/// **Never cut silently**: credits too long for their rows end the last row
+/// with an ellipsis, and the help page has them whole.
+#[test]
+fn credits_that_do_not_fit_say_so_and_the_help_has_them_whole() {
+    let long = CREDITS.repeat(6);
+    let placed = Placed::with_credits(CELLS, terminal(40, 16), None, StatsMode::Off, &long);
+    assert_eq!(placed.credit_rows, 4, "a quarter of the rows");
+    let mut bytes = Vec::new();
+    draw_credits(&mut bytes, &placed, &long);
+    let mut screen = Replay::new(40, 16, (1, 2));
+    screen.feed(&bytes);
+    let last = row_text(
+        &screen,
+        usize::from(placed.layout.rows + placed.credit_rows - 1),
+    );
+    assert!(last.ends_with('\u{2026}'), "{last}");
+    let wide = Placed::new(CELLS, terminal(200, 200), None, StatsMode::Off);
+    let mut page = Vec::new();
+    draw_help(&mut page, &wide, CELLS, &long);
+    let mut screen = Replay::new(200, 200, (1, 2));
+    screen.feed(&page);
+    let said = screen
+        .text()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let whole = long.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(said.contains(&whole), "{said}");
 }
