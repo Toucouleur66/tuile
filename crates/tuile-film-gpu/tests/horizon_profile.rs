@@ -392,7 +392,6 @@ fn film_of(
             origin_ecef: mesh.origin_ecef,
             positions: &mesh.positions,
             normals: &mesh.normals,
-            lifts: &[],
             uvs: &mesh.uvs,
             indices: &mesh.indices,
             index_count: mesh.index_count,
