@@ -3515,6 +3515,15 @@ impl FilmGpu {
         let mut lit = FrameLight::new(sky.illumination, light.air);
         lit.instant = light.instant;
         self.lit = base.lit_by(lit);
+        // The frame's one sun, for what takes a single direction — the
+        // sun's map and the shadows cast through it, their gate on the
+        // ground's facing: where the air shows it from the ground under
+        // the eye. The atmosphere's uniform keeps the true sun, and the
+        // ground's own light and the air's lift it where each point is.
+        let up = tuile_core::geo::enu_frame(geodetic).z_axis;
+        self.lit.to_sun = tuile_atmosphere::refraction::RefractionField::of(&params)
+            .lifted_towards(to_sun, up, geodetic.height.max(0.0))
+            .as_vec3();
         // The stars of the instant, or — a film that states none — of
         // J2000: always there, the air and the camera deciding whether they
         // show.

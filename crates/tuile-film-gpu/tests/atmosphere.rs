@@ -653,3 +653,33 @@ fn a_films_discs_are_the_same_to_the_byte() {
 // and the Moon's own radius for its horizon in the light, on the GPU's
 // frame light too. Frozen on main's per-frame GPU light (#149).
 const FROZEN_DISCS_FILM: &str = "81e7c1be92feb75c";
+
+/// Under a physical atmosphere the frame's one sun — what the sun's map,
+/// the shadows cast through it and their gate on the ground's facing are
+/// drawn along — is where the air shows it from the ground under the eye:
+/// a sun truly 0.3° under the horizon of null island's sea level comes out
+/// over it, at the field's lifted direction.
+#[test]
+fn the_frames_sun_is_where_the_air_shows_it_from_the_ground() {
+    let Some(mut film) = film(atmospheric(-0.3)) else {
+        return;
+    };
+    let key = square(&mut film);
+    draw(&mut film, false, &[key]);
+    let up = DVec3::X;
+    let true_sun = sun_at(-0.3).as_dvec3().normalize();
+    let lifted = tuile_atmosphere::refraction::RefractionField::of(&AtmosphereParams::default())
+        .lifted_towards(true_sun, up, 0.0);
+    let drawn = film.lit().to_sun.as_dvec3();
+    println!(
+        "true {:.4}°, lifted {:.4}°, drawn {:.4}°",
+        true_sun.dot(up).asin().to_degrees(),
+        lifted.dot(up).asin().to_degrees(),
+        drawn.dot(up).asin().to_degrees()
+    );
+    assert!(drawn.dot(up) > 0.0, "the frame's sun is over the horizon");
+    assert!(
+        drawn.angle_between(lifted) < 1e-5,
+        "the frame's sun {drawn} against the lifted {lifted}"
+    );
+}
