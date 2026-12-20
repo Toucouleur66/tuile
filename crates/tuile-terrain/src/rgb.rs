@@ -314,8 +314,10 @@ fn codes_of(texture: &tuile_core::content::DecodedTexture) -> Result<Codes, Terr
         width: texture.width,
         height: texture.height,
         codes: rgba
-            .chunks_exact(4)
-            .map(|p| code(p[0], p[1], p[2]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|[r, g, b, _]| code(*r, *g, *b))
             .collect(),
     })
 }
