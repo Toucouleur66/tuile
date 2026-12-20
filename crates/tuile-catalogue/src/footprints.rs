@@ -148,10 +148,17 @@ fn polygon(rings: &serde_json::Value) -> Option<Vec<Vec<(f64, f64)>>> {
         .collect()
 }
 
+/// One cell held: its footprints, what they cost and when it was last asked.
+struct Cell {
+    footprints: Arc<Vec<Footprint>>,
+    cost: usize,
+    asked: u64,
+}
+
 /// The cells held, and when each was last asked.
 #[derive(Default)]
 struct Held {
-    cells: HashMap<(i64, i64), (Arc<Vec<Footprint>>, usize, u64)>,
+    cells: HashMap<(i64, i64), Cell>,
     bytes: usize,
     clock: u64,
 }
@@ -215,8 +222,8 @@ impl Footprints {
             held.clock += 1;
             let now = held.clock;
             if let Some(entry) = held.cells.get_mut(&cell) {
-                entry.2 = now;
-                return Ok(Arc::clone(&entry.0));
+                entry.asked = now;
+                return Ok(Arc::clone(&entry.footprints));
             }
         }
         let url = self.url_of(cell);
@@ -242,10 +249,19 @@ impl Footprints {
         let cost = footprints.iter().map(Footprint::bytes).sum::<usize>();
         let footprints = Arc::new(footprints);
         let mut held = self.held.lock().expect("footprints");
-        let now = held.clock;
-        held.cells
-            .insert(cell, (Arc::clone(&footprints), cost, now));
+        let asked = held.clock;
+        let replaced = held.cells.insert(
+            cell,
+            Cell {
+                footprints: Arc::clone(&footprints),
+                cost,
+                asked,
+            },
+        );
         held.bytes += cost;
+        if let Some(replaced) = replaced {
+            held.bytes -= replaced.cost;
+        }
         self.let_go(&mut held, cell);
         Ok(footprints)
     }
@@ -257,11 +273,11 @@ impl Footprints {
                 .cells
                 .iter()
                 .filter(|(k, _)| **k != kept)
-                .min_by_key(|(_, v)| v.2)
+                .min_by_key(|(_, held)| held.asked)
                 .map(|(k, _)| *k);
             let Some(oldest) = oldest else { break };
-            if let Some((_, cost, _)) = held.cells.remove(&oldest) {
-                held.bytes -= cost;
+            if let Some(gone) = held.cells.remove(&oldest) {
+                held.bytes -= gone.cost;
             }
         }
     }
