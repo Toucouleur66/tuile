@@ -123,8 +123,8 @@ struct Atmosphere {
     planet_colours: array<vec4f, 6>,
     // The sun's disc: x its true angular radius, y its solid angle, z its
     // limb darkening's variance along any axis in units of its radius
-    // squared (`LimbDarkening::variance`) — all from the CPU, in f64; w:
-    // nothing.
+    // squared (`disc::image_variance`, the green channel's) — all from the
+    // CPU, in f64; w: nothing.
     sun_disc: vec4f,
     // The sun's limb darkening, `(1 − u (1 − μ)) μ^α` a channel: xyz `u`;
     // xyz `α`; xyz the law's mean over the disc (`LimbDarkening`).
@@ -335,7 +335,10 @@ fn refracted(n: vec3f) -> vec3f {
 
 // Where a body truly along the unit `t` is seen from the frame's eye: `t`
 // lifted by the refraction at the elevation it is seen at — the inverse of
-// `refracted`, by a few fixed-point steps.
+// `refracted`, by fixed-point steps, each closing the gap by the table's
+// slope. Twelve: under the horizon from a summit that slope reaches −0.4,
+// and six steps left the point a tenth of an arcminute short; twelve leave
+// it some 10⁻⁴ of one.
 fn seen_at(t: vec3f) -> vec3f {
     if (atmosphere.refraction_range.z == 0.0) { return t; }
     let up = atmosphere.up.xyz;
@@ -345,7 +348,7 @@ fn seen_at(t: vec3f) -> vec3f {
     if (l < 1e-6) { return t; }
     let e = asin(s);
     var a = e;
-    for (var k = 0; k < 6; k++) { a = e + refraction_at(a); }
+    for (var k = 0; k < 12; k++) { a = e + refraction_at(a); }
     return flat / l * cos(a) + up * sin(a);
 }
 
