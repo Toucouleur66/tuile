@@ -155,6 +155,7 @@ static ALONE: Mutex<()> = Mutex::new(());
 
 /// One run of `flight` into `settings`' film, its capture made by `capture`
 /// from the film's own settings. `None` where the machine has no adapter.
+#[allow(clippy::panic, reason = "a test helper failing its test by panicking")]
 pub fn run(
     dir: &Path,
     flight: Flight,

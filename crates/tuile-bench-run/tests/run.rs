@@ -131,6 +131,7 @@ struct Ran {
 
 /// One run into `settings`' film, its capture made by `capture` from the
 /// film's own settings. `None` where the machine has no adapter.
+#[allow(clippy::panic, reason = "a test helper failing its test by panicking")]
 fn run(
     dir: &Path,
     settings: &EncodeSettings,
