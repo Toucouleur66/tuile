@@ -16,7 +16,7 @@
 //!
 //! ```text
 //! cargo run -p tuile-terminal --example pty_session -- \
-//!     --bin target/debug/examples/terminal --out captures --name cells \
+//!     --bin target/debug/tuile-terminal --out captures --name cells \
 //!     --cols 120 --rows 40 --cell 10x20 --answer silent -- --lon 10 --lat 0
 //! ```
 

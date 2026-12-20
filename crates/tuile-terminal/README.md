@@ -14,15 +14,14 @@ them, or as half-block cells where it does not.
 ## Run it
 
 ```sh
-# The public globe (the ion token from .env, never printed):
-(set -a; . ~/Projects/tuile/.env; set +a
- CESIUM_ION_TOKEN="$TUILE_ION_TOKEN" \
-   cargo run --release -p tuile-wgpu-viewer --example terminal -- \
-     --lon 6.86 --lat 45.83 --altitude 12000 --pitch 40)
+# The public globe, from a release build (or `cargo install --path
+# examples/wgpu-viewer --bin tuile-terminal`, then `tuile-terminal`):
+cargo run --release --bin tuile-terminal -- \
+  --lon 6.86 --lat 45.83 --altitude 12000 --pitch 40
 
 # Offline: a relief served on this machine, no token.
 cargo run --release -p tuile-heightfield-serve &
-cargo run --release -p tuile-wgpu-viewer --example terminal -- \
+cargo run --release --bin tuile-terminal -- \
   --terrain-url http://127.0.0.1:8092/terrain/layer.json \
   --imagery-template 'http://127.0.0.1:8092/imagery/{z}/{x}/{y}.png' \
   --imagery-scheme geographic --imagery-max-level 15 \
@@ -30,6 +29,27 @@ cargo run --release -p tuile-wgpu-viewer --example terminal -- \
 ```
 
 `--help` lists the terminal's flags, then the viewer's.
+
+## The access token
+
+The public globe needs one. No environment variable is required; the first of
+these that holds a token wins:
+
+1. the environment variable (`CESIUM_ION_TOKEN`);
+2. `--config <file>`: a `.tuile` configuration file (`[ion]`, then
+   `token = "..."`; see `examples/wgpu-viewer/config.example.tuile`). A file
+   that cannot be read, or that is malformed, stops the program with a message
+   naming the file and the key;
+3. `terminal.tuile`, the same format, in the application's support directory
+   (macOS: `~/Library/Application Support/Tuile/terminal.tuile`; elsewhere
+   `$XDG_CONFIG_HOME/tuile/terminal.tuile`, or `~/.config/tuile/terminal.tuile`).
+   Absent is not an error. The window's `config.tuile` is never read here;
+4. what the window application stored: its secure storage, or the file `token`
+   in the same directory.
+
+A file is read for the session and nothing more: it writes nothing and changes
+none of the window application's settings. The token is never logged or
+printed. A relief served on this machine (below) needs none.
 
 ## Keys
 

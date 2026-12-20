@@ -46,6 +46,11 @@ impl Default for Options {
     }
 }
 
+/// The configuration file read from the support directory when `--config`
+/// names none: the terminal's own, so that the window's `config.tuile` is
+/// never read by it.
+pub const CONFIG_FILE: &str = "terminal.tuile";
+
 pub const USAGE: &str = "\
 The globe in this terminal.
 
@@ -70,6 +75,20 @@ TERMINAL FLAGS:
     --probe-ms <n>        How long the terminal is given to answer (default 500).
     --log <file>          The engine's log (default: none).
     --dump-frames <dir>   Every frame sent, also as a PNG.
+
+ACCESS TOKEN, first found wins:
+    1. the environment variable the host names for it;
+    2. --config <file>: a .tuile file whose table for the host holds
+       `token = \"...\"`, read for this session only; a file that cannot be
+       read is an error;
+    3. terminal.tuile in the application's support directory (on macOS
+       ~/Library/Application Support/Tuile/terminal.tuile; elsewhere
+       $XDG_CONFIG_HOME/tuile/terminal.tuile), same format; absent is fine.
+       The window's config.tuile is not read here;
+    4. what the window application stored (its secure storage, or the file
+       `token` in the same directory).
+    Reading a file writes nothing and changes none of the window's settings;
+    the token is never logged or printed.
 
 KEYS:
     mouse: left-drag moves the globe, right-drag tilts and turns, wheel zooms
@@ -129,6 +148,21 @@ fn size(text: &str) -> Result<(u32, u32), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The terminal reads a file of its own, never the window's, and its help
+    /// says where, in the order the token is looked for.
+    #[test]
+    fn the_help_names_the_configuration_file_and_the_order() {
+        assert_eq!(CONFIG_FILE, "terminal.tuile");
+        assert!(USAGE.contains(CONFIG_FILE));
+        let place = |needle: &str| USAGE.find(needle).expect(needle);
+        assert!(place("environment variable") < place("--config <file>"));
+        assert!(place("--config <file>") < place(CONFIG_FILE));
+        assert!(place(CONFIG_FILE) < place("window application stored"));
+        // `--config` is the viewer's flag: it is passed on, not taken here.
+        let args: Vec<String> = ["--config", "mine.tuile"].map(String::from).to_vec();
+        assert_eq!(split(&args).unwrap().1, args);
+    }
 
     #[test]
     fn the_terminals_flags_are_taken_and_the_rest_passed_on() {

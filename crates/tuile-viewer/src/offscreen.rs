@@ -170,6 +170,9 @@ impl std::fmt::Debug for OffscreenStart {
 pub enum Asked {
     Start(Box<OffscreenStart>),
     Help(String),
+    /// The configuration file the command line named cannot be read: the
+    /// message names the file and the key, never a value.
+    Refused(String),
 }
 
 /// Reads a window's command line — the view (`--lon --lat --altitude
@@ -178,11 +181,22 @@ pub enum Asked {
 /// `host`. Flags a window has and a frame off screen does not use
 /// (recording, `--here`) are read and left aside.
 ///
+/// The configuration is read as a window reads it, for this session only and
+/// without keeping anything: `--config`'s file, else `config_file` in the
+/// host's support directory if it is there. Its token is then the one the
+/// host's credential finds, after the environment's. A front end passes a
+/// file name of its own, so that it never reads the window's.
+///
 /// The tile store is the host's, in a directory of its own beside the
 /// window's: a window and a shell open together do not share one.
-pub fn from_command_line(host: Arc<dyn ViewerHost>, args: &[String]) -> Result<Asked, String> {
+pub fn from_command_line(
+    host: Arc<dyn ViewerHost>,
+    args: &[String],
+    config_file: &str,
+) -> Result<Asked, String> {
     let invocation = crate::start::parse(args)?;
     let crate::start::Invocation::Run {
+        config,
         view,
         addresses,
         compression,
@@ -193,6 +207,16 @@ pub fn from_command_line(host: Arc<dyn ViewerHost>, args: &[String]) -> Result<A
     else {
         return Ok(Asked::Help(crate::start::usage()));
     };
+    let identity = host.identity();
+    if let Err(error) = crate::import::start(
+        &identity.config_section,
+        config.as_deref(),
+        &crate::host::Machine,
+        &identity.name,
+        config_file,
+    ) {
+        return Ok(Asked::Refused(error.to_string()));
+    }
     let host = crate::native::open::Addressed::wrap(host, addresses);
     let store = tuile_storage_foyer::default_cache_dir()
         .join(format!("{}-offscreen", host.identity().store));
