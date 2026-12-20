@@ -103,15 +103,19 @@ impl Over {
         Ok((over, rest))
     }
 
-    /// How the camera follows the ground, and the ground: all stated.
-    fn ground(&self) -> Result<(Follow, TerrainGround), String> {
-        let need = |what: &str| format!("a path over a ground needs {what}");
-        let follow = Follow {
+    /// How the camera follows the ground: every value stated.
+    fn follow(&self) -> Result<Follow, String> {
+        Ok(Follow {
             lead_s: self.lead_s.ok_or_else(|| need("--lead-s"))?,
             smooth_s: self.smooth_s.ok_or_else(|| need("--smooth-s"))?,
             clearance_m: self.clearance_m.ok_or_else(|| need("--clearance-m"))?,
             sample_s: self.sample_s,
-        };
+        })
+    }
+
+    /// How the camera follows the ground, and the ground: all stated.
+    fn ground(&self) -> Result<(Follow, TerrainGround), String> {
+        let follow = self.follow()?;
         let url = self
             .terrain_url
             .as_deref()
@@ -119,6 +123,11 @@ impl Over {
         let level = self.terrain_level.ok_or_else(|| need("--terrain-level"))?;
         Ok((follow, TerrainGround::open(url, level)?))
     }
+}
+
+/// The refusal of a path over a ground that lacks `what`.
+fn need(what: &str) -> String {
+    format!("a path over a ground needs {what}")
 }
 
 /// `args` are the arguments after the subcommand's name.
@@ -240,6 +249,57 @@ mod tests {
             "p.mcap 12 30 45 none 1,45,300:90,0:1 1.001,45,300:90,0",
         ] {
             assert!(parse(&words(wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    /// A level relief, 800 m over its footprint and zero outside it.
+    struct Plateau;
+
+    impl tuile_terrain::Heights for Plateau {
+        fn height(&self, lon_deg: f64, lat_deg: f64) -> f64 {
+            let inside = (0.0..=2.0).contains(&lon_deg) && (44.0..=46.0).contains(&lat_deg);
+            if inside {
+                800.0
+            } else {
+                0.0
+            }
+        }
+        fn footprint(&self) -> tuile_terrain::GeoRect {
+            tuile_terrain::GeoRect::from_degrees(0.0, 44.0, 2.0, 46.0)
+        }
+    }
+
+    /// The command's words, planned over a terrain source as `run` plans
+    /// them (the source in memory instead of at a `layer.json`): every
+    /// camera is the height asked over the ground under it.
+    #[test]
+    fn a_path_over_a_terrain_keeps_its_height_over_the_ground() {
+        use glam::DVec3;
+        use std::sync::Arc;
+        use tuile_core::geo::ecef_to_geodetic;
+        use tuile_tape::follow::Ground;
+
+        let (_, path, over) = parse(&words(
+            "p.mcap natural 30 45 none --lead-s 4 --smooth-s 2 --clearance-m 30 \
+             1,45,agl=200:90,-5:0 1.01,45,agl=200:90,-5:60 1.02,45,agl=200:90,-5:0",
+        ))
+        .expect("parsed");
+        let source = Arc::new(tuile_terrain::HeightfieldSource::new(Plateau, 12));
+        let ground = TerrainGround::new(source, 12).expect("ground");
+        let follow = over.follow().expect("the follow is stated");
+        let plan = path.plan_over(&ground, &follow).expect("planned");
+        let cameras = plan.cameras();
+        assert!(cameras.len() > 30, "{} cameras", cameras.len());
+        for (i, frame) in cameras.iter().enumerate() {
+            let g = ecef_to_geodetic(DVec3::from_array(frame.position));
+            let under = ground
+                .height(g.lon.to_degrees(), g.lat.to_degrees())
+                .expect("the ground under the camera");
+            let agl = g.height - under;
+            assert!(
+                (agl - 200.0).abs() < 1.0,
+                "camera {i}: {agl:.2} m over the ground, 200 asked"
+            );
         }
     }
 }
