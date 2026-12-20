@@ -116,12 +116,18 @@ mod tests {
     use super::*;
     use tuile_terrain::{GeoRect, HeightfieldSource, Heights};
 
-    /// `500 + 1000 (lon° − 1)` metres, over two degrees of longitude.
+    /// `500 + 1000 (lon° − 1)` metres, over two degrees of longitude; zero
+    /// outside its footprint, as a relief is.
     struct Slope;
 
     impl Heights for Slope {
-        fn height(&self, lon_deg: f64, _lat_deg: f64) -> f64 {
-            500.0 + 1000.0 * (lon_deg - 1.0)
+        fn height(&self, lon_deg: f64, lat_deg: f64) -> f64 {
+            let inside = (0.0..=2.0).contains(&lon_deg) && (43.0..=45.0).contains(&lat_deg);
+            if inside {
+                500.0 + 1000.0 * (lon_deg - 1.0)
+            } else {
+                0.0
+            }
         }
         fn footprint(&self) -> GeoRect {
             GeoRect::from_degrees(0.0, 43.0, 2.0, 45.0)
