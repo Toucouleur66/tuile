@@ -79,6 +79,20 @@ pub fn dressed(entry: Codec) -> Codec {
     }
 }
 
+/// The body of an entry's decoder configuration record, without its box
+/// header: `avcC` for H.264 (its parameter sets, [`crate::ParameterSets`]),
+/// `av1C` for AV1 (four bytes, then the sequence header OBU). `None` for
+/// another entry.
+pub fn configuration(entry: &Codec) -> Result<Option<Vec<u8>>, Mp4Error> {
+    let mut boxed = Vec::new();
+    match entry {
+        Codec::Avc1(e) => e.avcc.encode(&mut boxed).map_err(atom)?,
+        Codec::Av01(e) => e.av1c.encode(&mut boxed).map_err(atom)?,
+        _ => return Ok(None),
+    }
+    Ok(Some(boxed.get(8..).unwrap_or_default().to_vec()))
+}
+
 /// The width and height an entry describes, for the video codecs read here.
 fn size_of(entry: &Codec) -> Option<(u16, u16)> {
     match entry {
@@ -898,6 +912,23 @@ mod tests {
 
     const SPS: &[u8] = &[0x67, 0x64, 0x00, 0x28, 0xac, 0xd9];
     const PPS: &[u8] = &[0x68, 0xeb, 0xe3, 0xcb];
+
+    /// An H.264 entry gives back the parameter sets it was made of, and an
+    /// AV1 entry its record.
+    #[test]
+    fn an_entry_gives_back_its_configuration() {
+        let entry = avc1(64, 48, SPS, PPS).expect("an entry");
+        let record = configuration(&entry).expect("encodes").expect("a record");
+        let sets = crate::ParameterSets::from_avcc(&record).expect("an avcC");
+        assert_eq!((sets.sps.as_slice(), sets.pps.as_slice()), (SPS, PPS));
+
+        // av1C: marker and version, profile 0 level 4, main tier 8-bit
+        // 4:2:0, no delay; then a sequence header OBU (type 1, sized).
+        let av1c = [0x81, 0x04, 0x0c, 0x00, 0x0a, 0x03, 0x00, 0x00, 0x00];
+        let entry = av01(64, 48, &av1c).expect("an entry");
+        let record = configuration(&entry).expect("encodes").expect("a record");
+        assert_eq!(record, av1c);
+    }
 
     /// A phone's film says how it is to be turned in its track header's
     /// matrix: read as degrees clockwise; and a track cut to a run of its

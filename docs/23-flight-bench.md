@@ -290,7 +290,10 @@ To be written (L9), except where marked.
 | `render.pace` | string | `"wall"` |
 | `render.wall_period_s` | number | the tape's wall frame period (§3.8) |
 | `render.scene_instant_utc` | string | the scene instant the run is lit at; the scene clock's rate is 0 |
-| `capture.codec` | string | `"h264"` |
+| `capture.codec` | string | `"h264"`, or `"av1"` where no H.264 encoder is present (§3.4) |
+| `capture.codec_string` | string | what a browser's decoder is configured with: `avc1.PPCCLL` or `av01.P.LLT.DD`, from the stream's configuration |
+| `capture.backend` | string | the encoder that wrote `/video` |
+| `capture.placeholders` | array | the drawn frames whose `/video` message is a placeholder picture (refused or lost) |
 | `capture.qp` | integer | the constant quantiser |
 | `capture.gop` | integer | drawn frames between key frames (§3.4, `/video`) |
 | `capture.b_frames` | integer | always `0`, so video message *n* is drawn frame *n* |
@@ -303,6 +306,7 @@ To be written (L9), except where marked.
 | `sources` | array | one object per layer: `role`, `source`, `licence`, `attribution`, `archive`, `sha256` |
 | `counts.frames_drawn` | integer | frames the render loop drew |
 | `counts.frames_captured` | integer | frames encoded into `/video` |
+| `counts.video_messages` | integer | `/video` messages: every drawn frame, placeholders included |
 | `counts.aux_frames` | integer | frames with all aux planes |
 | `counts.frames_refused`, `counts.frames_lost` | integer | frames refused at the buffer's bound, and frames handed over and not delivered |
 | `counts.readback_slots_start`, `counts.readback_slots` | integer | the readback buffer's slots at the first frame and at the last |
@@ -510,9 +514,12 @@ bench run `/video` **is** the picture: there is no other.
 - Payload, the schema's four fields:
   - `timestamp`: {`sec`, `nsec`}, equal to the message's log time;
   - `frame_id`: `"globe"`, as `/frame`'s;
-  - `format`: `"h264"`;
+  - `format`: `"h264"`, or `"av1"` from a machine with no H.264 encoder
+    (the software encoder; the manifest's `capture.codec` says which);
   - `data`: one whole H.264 access unit, Annex B (start codes, no length
-    prefixes), base64 as the JSON schema states bytes.
+    prefixes), or one whole AV1 temporal unit (low-overhead OBUs, the
+    sequence header OBU first on every key frame), base64 as the JSON schema
+    states bytes.
 - The stream: H.264, **no B-frames** (decode order is drawn order), constant
   quantiser, **one message per captured drawn frame**, in drawn order.
 - **Parameter sets in band**: every key frame's access unit carries the
@@ -535,8 +542,10 @@ bench run `/video` **is** the picture: there is no other.
   or before it, `gop · ⌊n / gop⌋` (or the first frame after a gap, if one
   falls between), reads `/video` from that frame's log time through the
   file's message index, and decodes forward to *n*.
-- A frame the capture refused or lost (`frames_refused`, `frames_lost`) has
-  no message: its `sequence` is skipped, and the run is invalid (§4).
+- A frame the capture refused or lost (`frames_refused`, `frames_lost`) is
+  a placeholder picture of one flat colour at its `sequence`, listed in the
+  manifest's `capture.placeholders`, and the run is invalid (§4). The stream
+  never skips a frame, so a decoder never meets a reference it was not given.
 
 **`/frame` is absent from a bench session.** `/frame`
 (`foxglove.CompressedImage`, one JPEG or PNG per picture) stays what a
@@ -546,11 +555,11 @@ for neither (`Pictures::Never`), so its pictures are never stored twice.
 What exists today (#515): the headless streaming capture reads every drawn
 frame back through the readback buffer, never waiting, and hands it, in
 order, to a `FrameSink` (`crates/tuile-viewer/src/app/capture.rs`), tagged
-with its index among the frames drawn; no sink encodes or writes it. **To be
-written (L4)**: the run's sink, which encodes the frames it is handed into
-the stream above, off the render thread, and hands each access unit to the
-session's writer for `/video` at its drawn frame; a gap (`missed`) writes
-nothing and makes the next frame a key frame.
+with its index among the frames drawn; no sink encodes or writes it. The run's
+sink (#559) encodes the frames it is handed off the render thread into a
+film, a gap (`missed`) a placeholder picture; when the run ends the runner
+writes the film's samples into the session as `/video`, sample *n* at drawn
+frame *n* (`crates/tuile-bench-run/src/video.rs`, L4).
 
 #### `/anomalies`: the detectors' rows
 
@@ -1084,12 +1093,12 @@ document holds it back.
 | L1b | `tuile-viewer`: `Pace::Wall` / `Pace::Frame` on the app and the headless entry; `/viewer/pace` | with a refresh slower than the tape, a wall-paced run ends at the tape's duration and draws the poses of the wall instants | 5 | L1a | on `main` (#503) |
 | L2 | Headless capture through the readback buffer; `/viewer/frame`, `/viewer/uploads` in the headless log; the invariant of §4 as part of the verdict | a sink made slow makes the run invalid with `readback_full`, and no frame waits | 8 | — | on `main` (#515 and its follow-ups) |
 | L3 | Waypoints at a height above the ground | `crates/tuile-tape/tests/agl.rs` | — | — | on `main` (#494) |
-| L4 | The capture encoded into the session's video topic: the film's hardware encoder (a software encoder where no card is present), H.264 with no B-frames, one `/video` message per captured drawn frame; messages, never an mp4 | `/video` messages equal captured frames, each at its drawn frame, key frames at the cadence of §3.4, and a decoded message is the frame drawn | 6 | L2 | half: #559 encodes every drawn frame while it is drawn, but into `frames.mp4`; the `/video` messages inside `session.mcap` are not written |
+| L4 | The capture encoded into the session's video topic: the film's hardware encoder (a software encoder where no card is present), H.264 with no B-frames, one `/video` message per captured drawn frame; messages, never an mp4 | `/video` messages equal captured frames, each at its drawn frame, key frames at the cadence of §3.4, and a decoded message is the frame drawn | 6 | L2 | written: #559 encodes every drawn frame while it is drawn; the runner writes the film into `session.mcap` as `/video` (`crates/tuile-bench-run/src/video.rs`), H.264 or, from the software encoder, AV1; the comparison page decodes H.264 only, and a card's H.264 encoder on Linux is still to be bound (L10) |
 | L5 | Aux targets in the real pass: ids, depth, luma; `/aux/draws`; written as topics of `session.mcap` | on a fixture, the centre pixel's id is the draw item drawn there | 14 | L2 | not written |
 | L6 | Corridor bake (GLO-30 → quantized-mesh, orthos → PMTiles) and the shaped loopback server | on loopback, the measured latency and bandwidth fall within the profile's spread | 12 | — | #517 (corridor format, shaped server), #558 (bake) |
 | L7 | `tuile-bench` crate; scenario composer, the flight as composed written into the tape (`/flight/*`) and copied into the session when it is flown | a synthetic ground: the path at `agl=300` stays at 300 m ± the follow tolerance; segments that do not join are refused | 6 | L3 | composer on `main` (#509, #514); flight topics #541 |
 | L8a–e | Checker, writing `/anomalies` and `tuile.bench.summary` into the session: lifecycle and `hole_missing`; `hole_coarse` and `hole_texture_late`; `flicker`; `texture_change`; `vertex_change` | each one: a synthetic session with one known hole, flicker or pop is found where it is, and a still one finds nothing | 5 × 5 | L0, L5 | not written |
-| L9 | Runner beside the headless runner; `/server/requests` into the session; manifest; validity | a local directory store receives the layout of §3.2: one `session.mcap`, complete, carrying `tuile.bench.manifest` as its data section's last record; a session without it is listed as unfinished | 8 | L1b, L2, L4, L6 | written: `tuile-bench-run run` (`crates/tuile-bench-run/src/runner.rs`) stores one finished `session.mcap` with `/server/requests` and the manifest; `topics_dropped` is left in `validity.unevaluated` for the checker (L8); the pictures are still `frames.mp4`, in the run's work directory, until L4's `/video` |
+| L9 | Runner beside the headless runner; `/server/requests` into the session; manifest; validity | a local directory store receives the layout of §3.2: one `session.mcap`, complete, carrying `tuile.bench.manifest` as its data section's last record; a session without it is listed as unfinished | 8 | L1b, L2, L4, L6 | written: `tuile-bench-run run` (`crates/tuile-bench-run/src/runner.rs`) stores one finished `session.mcap` with `/server/requests` and the manifest; `topics_dropped` is left in `validity.unevaluated` for the checker (L8); the pictures are `/video` (L4) |
 | L10 | Launch from CI: image built per commit, job run by federated identity | the launcher's assembled request for a commit; the batch API's dry run | 8 | L9 | not written |
 | L11 | `integrations/bench/`: bucket, job, access policy, image build | an apply previews with no change on a second run | 6 | L9 | not written; §8 says what it needs |
 | L12 | Edge worker and page | range and listing answers of the worker; the tape-instant alignment function | 18 | L8, L11 | #592 (worker reads the session, read-only API, page reads through it); waits on L8 and L11 to show real runs |
