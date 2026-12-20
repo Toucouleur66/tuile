@@ -77,7 +77,10 @@ fn crosses(ring: &[(f64, f64)], lon: f64, lat: f64) -> bool {
 #[derive(Debug, thiserror::Error)]
 pub enum FootprintsError {
     #[error("footprints at {url}: {source}")]
-    Fetch { url: String, source: FetchError },
+    Fetch {
+        url: String,
+        source: Box<FetchError>,
+    },
     #[error("footprints at {url}: {message}")]
     Invalid { url: String, message: String },
 }
@@ -238,7 +241,7 @@ impl Footprints {
             .await
             .map_err(|source| FootprintsError::Fetch {
                 url: url.clone(),
-                source,
+                source: Box::new(source),
             })?;
         let footprints = read_features(
             &bytes,
