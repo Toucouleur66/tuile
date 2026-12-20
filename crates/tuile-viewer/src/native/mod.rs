@@ -13,6 +13,7 @@ pub mod android;
 pub(crate) mod android_signals;
 mod configured;
 pub(crate) mod launch;
+pub(crate) mod limits;
 pub(crate) mod open;
 pub(crate) mod settings;
 pub(crate) mod store;
@@ -223,21 +224,6 @@ fn event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
     EventLoop::new()
 }
 
-/// Lifts this process's limit on open files as far as the system allows.
-///
-/// A process started by the desktop gets 256 descriptors, where a shell hands
-/// out thousands. The tile store and a pool of connections go through 256
-/// before the first frame, and the session then dies of "too many open files"
-/// — from an icon only, which is the one place nobody sees the message. The
-/// soft limit is the process's own to raise up to the hard one, so it is
-/// raised; failing to is worth a line and not worth stopping for.
-fn lift_the_open_file_limit() {
-    #[cfg(unix)]
-    if let Err(error) = rlimit::increase_nofile_limit(8192) {
-        tracing::error!("could not raise the open-file limit: {error}");
-    }
-}
-
 fn session(
     embedder: Arc<dyn ViewerHost>,
     invocation: Result<start::Invocation, String>,
@@ -324,7 +310,7 @@ fn session(
         view
     };
     settings::init_tracing(bundled);
-    lift_the_open_file_limit();
+    limits::lift_the_open_file_limit();
     // How the imagery is held on the GPU: the person's choice — the flag,
     // else the phone's settings page — and off when they made none.
     let compression =
