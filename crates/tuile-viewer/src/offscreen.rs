@@ -422,6 +422,8 @@ impl Button {
 pub struct Picture<'a> {
     pub pixels: &'a [u8],
     pub size: (u32, u32),
+    /// Where the turn that drew it spent its time.
+    pub split: TurnSplit,
 }
 
 /// The application off screen: see the module.
@@ -432,6 +434,43 @@ pub struct OffscreenViewer {
     /// Steering requests: none are sent, but the application's queue lives
     /// as long as its sender.
     _requests: Sender<Request>,
+    split: TurnSplit,
+    /// How long the loop may sleep before the next turn: what the engine's
+    /// own pacing asked for.
+    wake: Duration,
+}
+
+/// How long to wait for the next turn, from what the application's turn
+/// asked: until its own deadline when it set one (a quiet view wakes a few
+/// times a second, not sixty), one refresh when it asked to be woken by an
+/// event or to be run again at once. Input ends any wait sooner.
+fn wake_after(
+    flow: winit::event_loop::ControlFlow,
+    refresh: Duration,
+    now: std::time::Instant,
+) -> Duration {
+    use winit::event_loop::ControlFlow;
+    match flow {
+        ControlFlow::WaitUntil(at) => at.saturating_duration_since(now),
+        ControlFlow::Wait | ControlFlow::Poll => refresh,
+    }
+}
+
+/// Where the last [`OffscreenViewer::turn`]'s time went.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TurnSplit {
+    /// The application's step: sessions, commands, pacing.
+    pub step: Duration,
+    /// Drawing the frame and reading it back, whole.
+    pub render: Duration,
+    /// Of which waiting for the GPU: its frame, the copy and the mapping.
+    pub gpu_wait: Duration,
+    /// Of which waiting for the worker that reads and scans the frame.
+    pub worker_wait: Duration,
+    /// What follows the frame.
+    pub land: Duration,
+    /// Whether the turn drew a frame.
+    pub drew: bool,
 }
 
 impl OffscreenViewer {
@@ -450,6 +489,8 @@ impl OffscreenViewer {
             app: brought.app,
             runtime: Some(brought.runtime),
             _requests: brought.requests,
+            split: TurnSplit::default(),
+            wake: Duration::ZERO,
         })
     }
 
@@ -464,20 +505,57 @@ impl OffscreenViewer {
         Duration::from_secs_f64(1.0 / f64::from(self.app.refresh_hz.max(1)))
     }
 
+    /// How long the loop may sleep before the next turn: the engine's own
+    /// deadline, never more than a quarter second, a refresh when it has none.
+    pub fn wake(&self) -> Duration {
+        self.wake.min(Duration::from_millis(250))
+    }
+
     /// One turn of the application's loop, and the frame it drew if it drew
     /// one: `None` while the session warms up, and on a turn with nothing
     /// new to show.
     pub fn turn(&mut self) -> Option<Picture<'_>> {
-        let drew = match self.app.turn() {
+        let began = std::time::Instant::now();
+        let turned = self.app.turn();
+        let stepped = began.elapsed();
+        let rendering = std::time::Instant::now();
+        let drew = match turned {
             Turn::End => false,
-            Turn::Flow(_) => self.app.render_if_asked(),
+            Turn::Flow(flow) => {
+                self.wake = wake_after(flow, self.refresh(), std::time::Instant::now());
+                self.app.render_if_asked()
+            }
         };
+        let rendered = rendering.elapsed();
+        let landing = std::time::Instant::now();
         self.app.land();
+        let (gpu, worker) = if drew {
+            self.app.eye_waits()
+        } else {
+            Default::default()
+        };
+        self.split = TurnSplit {
+            step: stepped,
+            render: rendered,
+            gpu_wait: gpu,
+            worker_wait: worker,
+            land: landing.elapsed(),
+            drew,
+        };
         if !drew {
             return None;
         }
         let (pixels, size) = self.app.eye_pixels(0)?;
-        Some(Picture { pixels, size })
+        Some(Picture {
+            pixels,
+            size,
+            split: self.split,
+        })
+    }
+
+    /// Where the last turn's time went.
+    pub fn split(&self) -> TurnSplit {
+        self.split
     }
 
     /// A button pressed at `at`, device pixels.
@@ -556,5 +634,30 @@ impl Drop for OffscreenViewer {
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(Duration::from_secs(10));
         }
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    use winit::event_loop::ControlFlow;
+
+    /// The loop sleeps until the engine's own deadline, and a refresh when
+    /// the engine set none.
+    #[test]
+    fn the_loop_sleeps_as_long_as_the_engine_asks() {
+        let now = std::time::Instant::now();
+        let refresh = Duration::from_millis(16);
+        let later = now + Duration::from_millis(200);
+        assert_eq!(
+            wake_after(ControlFlow::WaitUntil(later), refresh, now),
+            Duration::from_millis(200)
+        );
+        assert_eq!(
+            wake_after(ControlFlow::WaitUntil(now), refresh, later),
+            Duration::ZERO
+        );
+        assert_eq!(wake_after(ControlFlow::Wait, refresh, now), refresh);
+        assert_eq!(wake_after(ControlFlow::Poll, refresh, now), refresh);
     }
 }

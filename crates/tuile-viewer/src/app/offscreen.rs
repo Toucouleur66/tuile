@@ -202,6 +202,11 @@ impl Offscreen {
     pub(crate) fn size(&self) -> (u32, u32) {
         self.size
     }
+
+    /// What the last frame's readback waited for, eye 0.
+    pub(crate) fn waits(&self) -> super::capture::Waits {
+        self.captures.first().map(|c| c.waits).unwrap_or_default()
+    }
 }
 
 /// The picture's rectangle of a frame of `size`, tightly packed RGBA8, and

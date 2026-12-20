@@ -280,7 +280,17 @@ pub(crate) struct Tally {
 }
 
 /// One eye's way back from the GPU: see the module.
+/// What the last synchronous frame waited for: the GPU (its frame, its copy
+/// and the mapping), then the worker that reads and scans it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Waits {
+    pub gpu: Duration,
+    pub worker: Duration,
+}
+
 pub(crate) struct Capture {
+    /// Where the last synchronous frame's time went.
+    pub(crate) waits: Waits,
     ring: ReadbackRing,
     streaming: bool,
     /// The slots the ring began with, and the bytes it may grow to.
@@ -345,6 +355,7 @@ impl Capture {
                 .ok()
         };
         Self {
+            waits: Waits::default(),
             ring: ReadbackRing::new(slots),
             streaming,
             slots_start: slots,
@@ -494,12 +505,16 @@ impl Capture {
     }
 
     fn await_the_scan(&mut self, gpu: &GpuContext) {
+        let began = Instant::now();
         self.hand_over(gpu, true);
+        self.waits.gpu = began.elapsed();
         if self.awaiting > 0 {
             self.awaiting -= 1;
+            let sent = Instant::now();
             if let Ok(done) = self.done.recv() {
                 self.kept = Some(done);
             }
+            self.waits.worker = sent.elapsed();
         } else {
             // A mapping that failed reads as no pixels, as it always has.
             self.pending.clear();
