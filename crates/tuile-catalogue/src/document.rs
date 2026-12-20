@@ -131,6 +131,8 @@ impl Catalogue {
         }
         let (sources, mut fallbacks) = refuse_missing_fallbacks(sources);
         refusals.append(&mut fallbacks);
+        let (sources, mut footprints) = refuse_missing_footprints(sources);
+        refusals.append(&mut footprints);
         Ok(Loaded {
             catalogue: Catalogue { sources, revision },
             refusals,
@@ -244,6 +246,31 @@ fn refuse_missing_fallbacks(sources: Vec<Source>) -> (Vec<Source>, Vec<Refusal>)
     (kept, refusals)
 }
 
+/// The sources whose footprints name a footprints entry of the document,
+/// and a refusal for each of the others.
+fn refuse_missing_footprints(sources: Vec<Source>) -> (Vec<Source>, Vec<Refusal>) {
+    let ids: std::collections::BTreeSet<String> = sources
+        .iter()
+        .filter(|s| s.kind == crate::entry::Kind::Footprints)
+        .map(|s| s.id.clone())
+        .collect();
+    let (kept, refused): (Vec<Source>, Vec<Source>) = sources
+        .into_iter()
+        .partition(|s| s.footprints.as_ref().is_none_or(|f| ids.contains(f)));
+    let refusals = refused
+        .into_iter()
+        .map(|s| Refusal {
+            reason: format!(
+                "{:?} is no footprints entry of the document",
+                s.footprints.unwrap_or_default()
+            ),
+            entry: s.id,
+            field: Some("footprints".to_owned()),
+        })
+        .collect();
+    (kept, refusals)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,7 +289,7 @@ mod tests {
         let loaded = read(EXAMPLE);
         assert_eq!(loaded.refusals, [], "{:?}", loaded.refusals);
         let catalogue = loaded.catalogue;
-        assert_eq!(catalogue.sources().len(), 15);
+        assert_eq!(catalogue.sources().len(), 16);
         assert_eq!(catalogue.revision().version.as_deref(), Some("example-1"));
         let topo = catalogue.get("example.topo").unwrap();
         let Reader::TileTemplate(reader) = &topo.reader else {
@@ -355,7 +382,7 @@ mod tests {
              licence = \"CC0-1.0\"\nattribution = \"x\"\n\n[[source]]\nname = \"No id\"\n"
         );
         let loaded = read(&text);
-        assert_eq!(loaded.catalogue.sources().len(), 15);
+        assert_eq!(loaded.catalogue.sources().len(), 16);
         assert_eq!(loaded.refusals.len(), 2, "{:?}", loaded.refusals);
         assert_eq!(loaded.refusals[0].entry, "example.broken");
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("template"));
@@ -364,7 +391,7 @@ mod tests {
             "{}",
             loaded.refusals[0]
         );
-        assert_eq!(loaded.refusals[1].entry, "#16");
+        assert_eq!(loaded.refusals[1].entry, "#17");
     }
 
     /// One entry, written with `extra` lines, as the only one of a document.
@@ -472,8 +499,8 @@ mod tests {
         ));
         let twice = EXAMPLE.to_owned() + &EXAMPLE[EXAMPLE.find("[[source]]").unwrap()..];
         let loaded = read(&twice);
-        assert_eq!(loaded.catalogue.sources().len(), 15);
-        assert_eq!(loaded.refusals.len(), 15);
+        assert_eq!(loaded.catalogue.sources().len(), 16);
+        assert_eq!(loaded.refusals.len(), 16);
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("id"));
     }
 
@@ -521,7 +548,7 @@ mod tests {
             1,
         );
         let loaded = read(&text);
-        assert_eq!(loaded.catalogue.sources().len(), 14);
+        assert_eq!(loaded.catalogue.sources().len(), 15);
         let refusal = loaded
             .refusals
             .iter()
@@ -558,6 +585,41 @@ mod tests {
         assert!(url.contains("LAYER=ORTHO.2021&"), "{url}");
         let early = dates.choose(parse_period("2003").unwrap().start).unwrap();
         assert_eq!((early.index, early.basis), (0, Basis::Published));
+    }
+
+    #[test]
+    fn a_layer_names_its_capture_footprints() {
+        use crate::entry::{FootprintsAt, Kind, Reader};
+        let catalogue = read(EXAMPLE).catalogue;
+        let archive = catalogue.get("example.ortho-archive").unwrap();
+        assert_eq!(
+            archive.footprints.as_deref(),
+            Some("example.ortho-footprints")
+        );
+        let footprints = catalogue.get("example.ortho-footprints").unwrap();
+        assert_eq!(footprints.kind, Kind::Footprints);
+        let Reader::Footprints(reader) = &footprints.reader else {
+            panic!("a footprints reader")
+        };
+        assert!(matches!(reader.at, FootprintsAt::Service { .. }));
+        assert_eq!(reader.date_property, "flown_on");
+        let text = EXAMPLE.replace(
+            "footprints = \"example.ortho-footprints\"",
+            "footprints = \"example.aerial\"",
+        );
+        let loaded = read(&text);
+        let refusal = loaded
+            .refusals
+            .iter()
+            .find(|r| r.entry == "example.ortho-archive")
+            .unwrap();
+        assert_eq!(refusal.field.as_deref(), Some("footprints"));
+        let two = refusal_of("kind = \"footprints\"\nreader = \"feature-service\"\ntemplate = \"https://f.example.org/?BBOX={bbox}&X={bbox}\"\ndate_property = \"d\"\n");
+        assert_eq!(two.field.as_deref(), Some("template"));
+        let undated = refusal_of(
+            "kind = \"footprints\"\nreader = \"geojson\"\nurl = \"https://f.example.org/f.json\"\n",
+        );
+        assert_eq!(undated.field.as_deref(), Some("date_property"));
     }
 
     #[test]

@@ -15,6 +15,8 @@
 //! | `content` | a tileset: its 3D Tiles content formats (`b3dm`, `i3dm`, `pnts`, `cmpt`, `glb`, `gltf`), so a host lists one it cannot draw as not yet drawable |
 //! | `in_account` | an `asset-service` entry: `false` when the asset is not yet added to the account the credential belongs to |
 //! | `[source.date]` | the vintages it serves, how one is asked for (`asked_by`: `param`, `layers`, `time`) and the pick rule: see [`crate::date`] |
+//! | `footprints` | a raster layer: the id of its capture footprints |
+//! | `template`, `axis_order`, `url`, `date_property`, `resolution_property` | a `footprints` source's: a `feature-service` request with one `{bbox}` (`axis_order`: `east-north`, default, or `north-east`), or a `geojson` document's `url`; the feature properties holding the capture date and the ground sample distance in metres |
 //! | `reader` | how it is read, by level (see the crate): `tile-template`, `tilejson`, `wms`, `quantized-mesh`, `3d-tiles`; `asset-service`; `connector` |
 //! | `body` | the body it lies on: `earth` (the default), `moon`, `mars` |
 //! | `template`, `level_format`, `subdomains`, `params`, `crs`, `tile_size` | a tile template's, see [`tuile_core::template`]; `level_format` is `decimal` or `zero-padded-N`; `crs` 3857 or 4326, never assumed; `tile_size` 256 unless said |
@@ -42,6 +44,7 @@ use std::collections::BTreeMap;
 
 use crate::date::{read_date, Asked, DateDimension};
 use tuile_core::raster::{template_tiling, LevelFormat, TileTemplate, TilingScheme};
+use tuile_core::template::AxisOrder;
 use tuile_core::wms::{GetMap, WmsVersion};
 use url::Url;
 
@@ -61,6 +64,9 @@ pub enum Kind {
     Terrain,
     /// 3D Tiles.
     Tileset,
+    /// Polygons each with the day the pixels inside it were captured:
+    /// never drawn, asked at a point ([`crate::footprints`]).
+    Footprints,
 }
 
 impl Kind {
@@ -71,9 +77,10 @@ impl Kind {
             "overlay" => Self::Overlay,
             "terrain" => Self::Terrain,
             "tileset" => Self::Tileset,
+            "footprints" => Self::Footprints,
             _ => {
                 return Err(format!(
-                    "{text:?} is not a kind: imagery, map, overlay, terrain or tileset"
+                    "{text:?} is not a kind: imagery, map, overlay, terrain, tileset or footprints"
                 ))
             }
         })
@@ -113,6 +120,8 @@ pub enum Reader {
     TileJson { url: Url, tile_size: u32 },
     /// A map service's `GetMap`, asked tile by tile ([`tuile_core::wms`]).
     Wms(GetMap),
+    /// Capture footprints: polygons with a capture date, as GeoJSON.
+    Footprints(FootprintsReader),
     /// Quantized-mesh terrain from its `layer.json`.
     QuantizedMesh { url: Url },
     /// 3D Tiles from its `tileset.json`.
@@ -133,12 +142,33 @@ impl Reader {
             Self::TileTemplate(_)
             | Self::TileJson { .. }
             | Self::Wms(_)
+            | Self::Footprints(_)
             | Self::QuantizedMesh { .. }
             | Self::Tiles3d { .. } => Level::Generic,
             Self::AssetService { .. } => Level::AssetService,
             Self::Connector { .. } => Level::Connector,
         }
     }
+}
+
+/// Where capture footprints are read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FootprintsAt {
+    /// A feature service asked for the features in a box: its request with
+    /// one `{bbox}`, written west, south, east, north in degrees, or south,
+    /// west, north, east as `axes` says.
+    Service { template: String, axes: AxisOrder },
+    /// One GeoJSON document, read whole.
+    File(Url),
+}
+
+/// A footprints source's reader: where, and which feature properties hold
+/// the capture date and the ground sample distance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FootprintsReader {
+    pub at: FootprintsAt,
+    pub date_property: String,
+    pub resolution_property: Option<String>,
 }
 
 /// The grid a template's tiles are cut on.
@@ -348,6 +378,10 @@ pub struct Source {
     /// first level, outside its box. By id; the host's base layer when
     /// none is named.
     pub fallback: Option<String>,
+    /// A raster layer: the id of its capture footprints, a source of kind
+    /// `footprints` that answers, at a point, when the pixels there were
+    /// captured.
+    pub footprints: Option<String>,
     /// A tileset's 3D Tiles content formats, as declared.
     pub content: Vec<String>,
     /// An asset-service entry: whether the asset is added to the account
@@ -433,6 +467,15 @@ impl Source {
                 "only an asset of the asset service is added to an account",
             ));
         }
+        if let Some(footprints) = &raw.footprints {
+            check_id(footprints).map_err(|f| Fault::at("footprints", f.reason))?;
+            if !kind.is_raster() {
+                return Err(Fault::at(
+                    "footprints",
+                    "a raster layer names its capture footprints",
+                ));
+            }
+        }
         if let Some(fallback) = &raw.fallback {
             check_id(fallback).map_err(|f| Fault::at("fallback", f.reason))?;
             if *fallback == raw.id || !kind.is_raster() {
@@ -459,6 +502,7 @@ impl Source {
             collection: raw.collection.filter(|c| !c.trim().is_empty()),
             description: raw.description.filter(|d| !d.trim().is_empty()),
             fallback: raw.fallback,
+            footprints: raw.footprints,
             content,
             in_account: raw.in_account.unwrap_or(true),
             reader,
@@ -596,6 +640,9 @@ fn fields_given(raw: &RawSource) -> Vec<&'static str> {
         ("format", raw.format.is_some()),
         ("service_version", raw.service_version.is_some()),
         ("transparent", raw.transparent.is_some()),
+        ("axis_order", raw.axis_order.is_some()),
+        ("date_property", raw.date_property.is_some()),
+        ("resolution_property", raw.resolution_property.is_some()),
         ("asset", raw.asset.is_some()),
         ("connector", raw.connector.is_some()),
         ("options", raw.options.is_some()),
@@ -682,6 +729,14 @@ fn read_reader(raw: &RawSource) -> Result<Reader, Fault> {
             only(&WMS_FIELDS)?;
             read_wms(raw).map(Reader::Wms)
         }
+        "feature-service" => {
+            only(&["template", "axis_order", "date_property", "resolution_property"])?;
+            read_footprints(raw, true).map(Reader::Footprints)
+        }
+        "geojson" => {
+            only(&["url", "date_property", "resolution_property"])?;
+            read_footprints(raw, false).map(Reader::Footprints)
+        }
         "quantized-mesh" | "3d-tiles" => {
             only(&["url"])?;
             let text = raw
@@ -711,11 +766,64 @@ fn read_reader(raw: &RawSource) -> Result<Reader, Fault> {
         other => Err(Fault::at(
             "reader",
             format!(
-                "{other:?} is not a reader: tile-template, tilejson, wms, quantized-mesh, 3d-tiles, \
+                "{other:?} is not a reader: tile-template, tilejson, wms, feature-service, geojson, quantized-mesh, 3d-tiles, \
                  asset-service or connector"
             ),
         )),
     }
+}
+
+fn read_footprints(raw: &RawSource, service: bool) -> Result<FootprintsReader, Fault> {
+    let at = if service {
+        let template = raw.template.clone().ok_or_else(|| {
+            Fault::at(
+                "template",
+                "a feature service is asked by a request with {bbox}",
+            )
+        })?;
+        let words = template.matches("{bbox}").count();
+        let probe = template.replace("{bbox}", "0,0,1,1");
+        if words != 1 || probe.contains('{') {
+            return Err(Fault::at(
+                "template",
+                "a feature service's request names {bbox} once and no other word",
+            ));
+        }
+        url_at("template", &probe)?;
+        secret_free("template", query_names(&probe).iter())?;
+        let axes = match raw.axis_order.as_deref() {
+            None | Some("east-north") => AxisOrder::EastNorth,
+            Some("north-east") => AxisOrder::NorthEast,
+            Some(other) => {
+                return Err(Fault::at(
+                    "axis_order",
+                    format!("{other:?} is not east-north or north-east"),
+                ))
+            }
+        };
+        FootprintsAt::Service { template, axes }
+    } else {
+        let text = raw
+            .url
+            .as_deref()
+            .ok_or_else(|| Fault::at("url", "a GeoJSON document is read at its address"))?;
+        FootprintsAt::File(url_at("url", text)?)
+    };
+    let date_property = raw
+        .date_property
+        .clone()
+        .filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| {
+            Fault::at(
+                "date_property",
+                "the feature property that holds the capture date is named",
+            )
+        })?;
+    Ok(FootprintsReader {
+        at,
+        date_property,
+        resolution_property: raw.resolution_property.clone(),
+    })
 }
 
 fn read_wms(raw: &RawSource) -> Result<GetMap, Fault> {
@@ -972,6 +1080,7 @@ fn check_kind_and_reader(kind: Kind, reader: &Reader, encoded: bool) -> Result<(
             kind.is_raster() || (kind == Kind::Terrain && encoded)
         }
         Reader::Wms(_) => kind.is_raster(),
+        Reader::Footprints(_) => kind == Kind::Footprints,
         Reader::QuantizedMesh { .. } => kind == Kind::Terrain,
         Reader::Tiles3d { .. } => kind == Kind::Tileset,
         Reader::AssetService { .. } | Reader::Connector { .. } => true,
