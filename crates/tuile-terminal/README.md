@@ -63,6 +63,8 @@ printed. A relief served on this machine (below) needs none.
 | `,` `.`, Shift+Left/Right | turn |
 | `n` | north up |
 | `?`, `h` | the help: every key and mouse gesture, the output in use (Esc or the key again closes it) |
+| `i` | next imagery layer (the window's `I`) |
+| `a`, Tab | the imagery layers panel: Up/Down, Enter or 1-9 choose, `a`/Tab/Esc close |
 | `m` | the status line: off, compact, full (every stage's p50 and p95); `--stats` sets it at the start |
 | `q`, Esc, Ctrl-C | quit (Esc closes the help first) |
 

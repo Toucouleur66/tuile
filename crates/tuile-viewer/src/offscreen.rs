@@ -647,6 +647,31 @@ impl OffscreenViewer {
         self.app.credits_text()
     }
 
+    /// The imagery layers the host offers, each as its name and attribution,
+    /// in the order the window's `I` goes round them.
+    pub fn layers(&self) -> Vec<(String, String)> {
+        crate::embed::layers()
+            .iter()
+            .map(|layer| (layer.name.clone(), layer.attribution.clone()))
+            .collect()
+    }
+
+    /// The layer being draped: an index into [`OffscreenViewer::layers`].
+    pub fn layer(&self) -> usize {
+        crate::snapshot::current().map_or(0, |snapshot| snapshot.layer)
+    }
+
+    /// Drapes layer `index` of [`OffscreenViewer::layers`]: the same
+    /// `imagery?name=` link the window's menu and a script send, so the
+    /// layer changes as it does there. An index past the list is refused.
+    pub fn use_layer(&mut self, index: usize) -> Result<(), String> {
+        let key = crate::embed::layers()
+            .get(index)
+            .map(|layer| layer.key.clone())
+            .ok_or_else(|| format!("there is no imagery layer {}", index + 1))?;
+        self.apply_link(&format!("{}://imagery?name={key}", crate::steer::scheme()))
+    }
+
     /// Carries out a steering link (`tuile://goto?…`, any action a link can
     /// carry) as the window does, on the next turn: it is the same request
     /// the window's URL handler sends. A link the session cannot do — an

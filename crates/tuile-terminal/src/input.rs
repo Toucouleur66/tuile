@@ -50,8 +50,25 @@ pub enum Gesture {
     Help,
     /// The status line: off, compact, full, off…
     Stats,
+    /// Shows the imagery layer picker, or closes it.
+    Layers,
+    /// The next panel, or none after the last.
+    NextPanel,
+    /// A key of the panel that is open.
+    Panel(PanelAction),
     /// The terminal is now this many columns and rows.
     Resize(u16, u16),
+}
+
+/// What a key does in an open panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelAction {
+    Up,
+    Down,
+    /// Applies the line under the cursor.
+    Apply,
+    /// Applies the line numbered so (0-based).
+    Pick(usize),
 }
 
 /// Which modifiers a key must carry to be this binding's.
@@ -130,6 +147,24 @@ pub(crate) const BINDINGS: &[Binding] = &[
         gesture: Gesture::Help,
     },
     Binding {
+        keys: &[ch('i'), ch('I')],
+        label: "i",
+        what: "next imagery layer",
+        gesture: Gesture::Key('i'),
+    },
+    Binding {
+        keys: &[ch('a'), ch('A')],
+        label: "a",
+        what: "imagery layers: the panel that lists them and chooses one",
+        gesture: Gesture::Layers,
+    },
+    Binding {
+        keys: &[plain(KeyCode::Tab)],
+        label: "Tab",
+        what: "the next panel (layers, then none): one panel at a time, under the picture",
+        gesture: Gesture::NextPanel,
+    },
+    Binding {
         keys: &[ch('m'), ch('M')],
         label: "m",
         what: "status line: off, compact, full (every stage's p50 and p95)",
@@ -199,8 +234,40 @@ pub(crate) const BINDINGS: &[Binding] = &[
             plain(KeyCode::Esc),
         ],
         label: "q Esc Ctrl-C",
-        what: "quit (Esc first closes the help)",
+        what: "quit (Esc first closes a panel or the help)",
         gesture: Gesture::Quit,
+    },
+];
+
+/// The keys of an open panel, read before [`BINDINGS`] while one is open.
+pub(crate) const PANEL_BINDINGS: &[Binding] = &[
+    Binding {
+        keys: &[plain(KeyCode::Up), plain(KeyCode::Down)],
+        label: "Up Down (in a panel)",
+        what: "move the cursor",
+        gesture: Gesture::Panel(PanelAction::Up),
+    },
+    Binding {
+        keys: &[plain(KeyCode::Enter)],
+        label: "Enter (in a panel)",
+        what: "apply the line under the cursor",
+        gesture: Gesture::Panel(PanelAction::Apply),
+    },
+    Binding {
+        keys: &[
+            ch('1'),
+            ch('2'),
+            ch('3'),
+            ch('4'),
+            ch('5'),
+            ch('6'),
+            ch('7'),
+            ch('8'),
+            ch('9'),
+        ],
+        label: "1-9 (in a panel)",
+        what: "apply that numbered line",
+        gesture: Gesture::Panel(PanelAction::Pick(0)),
     },
 ];
 
@@ -233,23 +300,45 @@ pub(crate) const MOUSE: &[MouseBinding] = &[
 
 /// The gesture an event makes, if any.
 pub fn gesture(event: &Event) -> Option<Gesture> {
+    gesture_in(event, false)
+}
+
+/// The gesture an event makes while a panel is open (`panel`) or not: the
+/// panel's own keys come first.
+pub fn gesture_in(event: &Event, panel: bool) -> Option<Gesture> {
     match event {
-        Event::Key(key) if key.kind != KeyEventKind::Release => from_key(key),
+        Event::Key(key) if key.kind != KeyEventKind::Release => from_key_in(key, panel),
         Event::Mouse(mouse) => from_mouse(mouse),
         Event::Resize(cols, rows) => Some(Gesture::Resize(*cols, *rows)),
         _ => None,
     }
 }
 
-/// The binding a key is, if any.
+/// The binding a key is, if any, with no panel open.
+#[cfg(test)]
 pub(crate) fn binding_of(key: &KeyEvent) -> Option<&'static Binding> {
-    BINDINGS
-        .iter()
-        .find(|binding| binding.keys.iter().any(|k| k.matches(key)))
+    binding_in(key, false)
+}
+
+/// The binding a key is, if any: the panel's first while one is open.
+pub(crate) fn binding_in(key: &KeyEvent, panel: bool) -> Option<&'static Binding> {
+    let among = |table: &'static [Binding]| {
+        table
+            .iter()
+            .find(|binding| binding.keys.iter().any(|k| k.matches(key)))
+    };
+    panel
+        .then(|| among(PANEL_BINDINGS))
+        .flatten()
+        .or_else(|| among(BINDINGS))
 }
 
 fn from_key(key: &KeyEvent) -> Option<Gesture> {
-    let binding = binding_of(key)?;
+    from_key_in(key, false)
+}
+
+fn from_key_in(key: &KeyEvent, panel: bool) -> Option<Gesture> {
+    let binding = binding_in(key, panel)?;
     // The bindings that stand for several gestures (the four arrows, the
     // two ways to turn) are told apart by the key.
     Some(match (binding.gesture, key.code) {
@@ -265,6 +354,11 @@ fn from_key(key: &KeyEvent) -> Option<Gesture> {
         (Gesture::Turn(..), _) => Gesture::Turn(TURN_STEP),
         (Gesture::Wheel(..), KeyCode::Char('+' | '=')) => Gesture::Wheel(ZOOM_LINES, None),
         (Gesture::Wheel(..), _) => Gesture::Wheel(-ZOOM_LINES, None),
+        (Gesture::Panel(PanelAction::Up), KeyCode::Down) => Gesture::Panel(PanelAction::Down),
+        (Gesture::Panel(PanelAction::Pick(_)), KeyCode::Char(c)) => {
+            let n = c.to_digit(10).map_or(1, |d| d as usize);
+            Gesture::Panel(PanelAction::Pick(n.saturating_sub(1)))
+        }
         (gesture, _) => gesture,
     })
 }
@@ -273,6 +367,7 @@ fn from_key(key: &KeyEvent) -> Option<Gesture> {
 pub(crate) fn key_lines() -> Vec<(String, String)> {
     let keys = BINDINGS
         .iter()
+        .chain(PANEL_BINDINGS)
         .map(|b| (b.label.to_owned(), b.what.to_owned()));
     let mouse = MOUSE
         .iter()
@@ -336,23 +431,25 @@ mod tests {
             KeyModifiers::SHIFT | KeyModifiers::CONTROL,
         ];
         let mut mapped = 0;
-        for code in &codes {
-            for modifiers in mods {
-                let key = KeyEvent::new(*code, modifiers);
-                let event = Event::Key(key);
-                match (gesture(&event), binding_of(&key)) {
-                    (Some(_), Some(binding)) => {
-                        mapped += 1;
-                        assert!(help.contains(binding.label), "{code:?} {modifiers:?}");
-                        assert!(help.contains(binding.what), "{code:?} {modifiers:?}");
+        for panel in [false, true] {
+            for code in &codes {
+                for modifiers in mods {
+                    let key = KeyEvent::new(*code, modifiers);
+                    let event = Event::Key(key);
+                    match (gesture_in(&event, panel), binding_in(&key, panel)) {
+                        (Some(_), Some(binding)) => {
+                            mapped += 1;
+                            assert!(help.contains(binding.label), "{code:?} {modifiers:?}");
+                            assert!(help.contains(binding.what), "{code:?} {modifiers:?}");
+                        }
+                        (None, None) => {}
+                        other => panic!("{code:?} {modifiers:?}: {other:?}"),
                     }
-                    (None, None) => {}
-                    other => panic!("{code:?} {modifiers:?}: {other:?}"),
                 }
             }
         }
         assert!(mapped > 20, "the sweep found {mapped} mapped keys");
-        for binding in BINDINGS {
+        for binding in BINDINGS.iter().chain(PANEL_BINDINGS) {
             for key in binding.keys {
                 let mods = match key.mods {
                     Mods::Plain | Mods::Any => KeyModifiers::NONE,
@@ -360,7 +457,7 @@ mod tests {
                     Mods::Ctrl => KeyModifiers::CONTROL,
                 };
                 let event = KeyEvent::new(key.code, mods);
-                assert!(gesture(&Event::Key(event)).is_some(), "{key:?}");
+                assert!(gesture_in(&Event::Key(event), true).is_some(), "{key:?}");
             }
         }
     }
@@ -408,6 +505,25 @@ mod tests {
         assert_eq!(key(KeyCode::Char('?')), Some(Gesture::Help));
         assert_eq!(key(KeyCode::Char('h')), Some(Gesture::Help));
         assert_eq!(key(KeyCode::Char('m')), Some(Gesture::Stats));
+        assert_eq!(key(KeyCode::Char('i')), Some(Gesture::Key('i')));
+        assert_eq!(key(KeyCode::Char('a')), Some(Gesture::Layers));
+        assert_eq!(key(KeyCode::Tab), Some(Gesture::NextPanel));
+        // In a panel, the digits and the arrows are the panel's.
+        let panel = |code| from_key_in(&KeyEvent::new(code, KeyModifiers::NONE), true);
+        assert_eq!(
+            panel(KeyCode::Char('3')),
+            Some(Gesture::Panel(PanelAction::Pick(2)))
+        );
+        assert_eq!(
+            panel(KeyCode::Down),
+            Some(Gesture::Panel(PanelAction::Down))
+        );
+        assert_eq!(panel(KeyCode::Up), Some(Gesture::Panel(PanelAction::Up)));
+        assert_eq!(
+            panel(KeyCode::Enter),
+            Some(Gesture::Panel(PanelAction::Apply))
+        );
+        assert_eq!(panel(KeyCode::Char('a')), Some(Gesture::Layers));
         assert_eq!(key(KeyCode::Esc), Some(Gesture::Quit));
         assert_eq!(
             from_key(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
