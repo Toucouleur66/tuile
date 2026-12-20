@@ -423,6 +423,23 @@ impl Capture {
         self.ring.in_flight() == 0 && self.pending.is_empty()
     }
 
+    /// A frame copied and not yet in the sink: one more call to
+    /// [`Self::poll`] will be needed to bring it.
+    pub(crate) fn in_flight(&self) -> bool {
+        !self.idle()
+    }
+
+    /// How long the last frame took from its start to its sink, measured.
+    pub(crate) fn last_latency(&self) -> Option<Duration> {
+        self.latencies.last().map(|us| Duration::from_micros(*us))
+    }
+
+    /// The buffer may now grow to `bytes_max`: a session whose frame changes
+    /// size states its depth in frames, and the bytes follow the size.
+    pub(crate) fn rebound(&mut self, bytes_max: u64) {
+        self.bytes_max = bytes_max;
+    }
+
     /// What each frame drawn since the last call cost, oldest first.
     pub(crate) fn take_reports(&mut self) -> Vec<FrameReport> {
         std::mem::take(&mut self.reports)

@@ -12,6 +12,10 @@ use tuile_viewer::offscreen::AdapterChoice;
 use crate::chrome::StatsMode;
 use crate::output::{ColourChoice, OutputChoice};
 
+/// Frames on their way from the GPU, unless `--readback-depth` says: one
+/// being copied, one being read, one being drawn.
+pub const DEFAULT_READBACK_DEPTH: usize = 3;
+
 /// The terminal's flags.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -22,6 +26,9 @@ pub struct Options {
     pub max_fps: Option<f64>,
     /// The largest frame sent, pixels; the terminal's own if unset.
     pub max_size: Option<(u32, u32)>,
+    /// Frames on their way from the GPU at once, at any size the picture
+    /// comes to: the frame being drawn is read back while the next is drawn.
+    pub readback_depth: usize,
     /// How long the terminal is given to answer the probe.
     pub patience: Duration,
     /// Where the log goes; nowhere if unset.
@@ -44,6 +51,7 @@ impl Default for Options {
             adapter: AdapterChoice::Preferred,
             max_fps: None,
             max_size: None,
+            readback_depth: DEFAULT_READBACK_DEPTH,
             patience: crate::probe::PATIENCE,
             log: None,
             dump_frames: None,
@@ -80,6 +88,8 @@ TERMINAL FLAGS:
                           terminal takes them).
     --max-size <W>x<H>    The largest frame sent, pixels (default: the
                           terminal's text area).
+    --readback-depth <n>  Frames on their way from the GPU at once (default 3):
+                          the next is drawn while the last is read back.
     --probe-ms <n>        How long the terminal is given to answer (default 500).
     --stats off|compact|full
                           The status line at the start (default: compact); the
@@ -144,6 +154,7 @@ pub fn split(args: &[String]) -> Result<(Options, Vec<String>), String> {
             "--adapter" => options.adapter = AdapterChoice::named(&value(arg)?)?,
             "--max-fps" => options.max_fps = Some(number(arg, &value(arg)?)?),
             "--max-size" => options.max_size = Some(size(&value(arg)?)?),
+            "--readback-depth" => options.readback_depth = number(arg, &value(arg)?)? as usize,
             "--probe-ms" => {
                 options.patience = Duration::from_millis(number(arg, &value(arg)?)? as u64)
             }
@@ -219,6 +230,19 @@ mod tests {
         assert_eq!(options.links, ["tuile://goto?lat=1", "TUILE://north"]);
         assert_eq!(rest, ["--lon", "6.8"]);
         assert_eq!(options.stats, StatsMode::Full);
+    }
+
+    /// The depth defaults, is stated, and is never zero.
+    #[test]
+    fn the_readback_depth_is_stated_or_defaulted_and_never_zero() {
+        let depth = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            split(&args).unwrap().0.readback_depth
+        };
+        assert_eq!(depth(&[]), DEFAULT_READBACK_DEPTH);
+        assert_eq!(depth(&["--readback-depth", "5"]), 5);
+        let zero: Vec<String> = ["--readback-depth", "0"].map(String::from).to_vec();
+        assert!(split(&zero).is_err(), "zero frames in flight is refused");
     }
 
     /// One table: every key the mapping has is in the usage's KEYS section.
