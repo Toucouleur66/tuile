@@ -2455,6 +2455,7 @@ mod tests {
             [e.x as f32, e.y as f32, e.z as f32]
         };
         let mut content = DecodedTileContent {
+            points: Vec::new(),
             shed: Vec::new(),
             apart: None,
             water: None,
@@ -3527,6 +3528,7 @@ mod tests {
         let positions = vec![[0.0f32; 3]; 3];
         let uvs = uvs_geographic(&positions, origin, &rect);
         let mut content = DecodedTileContent {
+            points: Vec::new(),
             shed: Vec::new(),
             apart: None,
             water: None,

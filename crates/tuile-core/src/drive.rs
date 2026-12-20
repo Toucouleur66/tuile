@@ -187,6 +187,7 @@ pub fn dress_named(
     drapes: &HashMap<ResourceId, Arc<DrapeContent>>,
 ) -> DecodedTileContent {
     let mut content = DecodedTileContent {
+        points: Vec::new(),
         meshes: Vec::new(),
         textures: mesh.textures.clone(),
         imagery: mesh.imagery.clone(),
@@ -397,6 +398,7 @@ mod tests {
 
     fn bare_content() -> DecodedTileContent {
         DecodedTileContent {
+            points: Vec::new(),
             meshes: Vec::new(),
             textures: Vec::new(),
             imagery: Vec::new(),
@@ -594,6 +596,7 @@ mod tests {
         };
         let drapes = HashMap::from([(resource, Arc::new(drape))]);
         let mesh = DecodedTileContent {
+            points: Vec::new(),
             meshes: vec![DecodedMesh {
                 positions: vec![[1.0, 2.0, 3.0]; 5],
                 normals: None,

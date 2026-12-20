@@ -11,7 +11,8 @@ tuile_core
 ├── tileset      # serde types of tileset.json (1.0 + 1.1), the tile arena, external tilesets grafted in
 ├── tiles3d      # TilesetTree + TilesetLoader: a tileset driven as a TileTree/TileLoader
 ├── implicit     # implicit tiling: serde types only — subtree decoding is planned
-├── content      # TileContent { Raw, Decoded }; glb / b3dm → DecodedTileContent; DrapeContent
+├── content      # TileContent { Raw, Decoded }; glb / b3dm / pnts → DecodedTileContent; DrapeContent
+├── points       # point clouds (pnts, glTF POINTS) → DecodedPoints: rebased positions, colours, typed columns
 ├── texels       # the imagery format seam: Texels (RGBA8 or BC7/ASTC blocks), ImageryCompression,
 │                #   GpuTextureCaps → ImageryPlan, select(), the CPU encoder entry point
 ├── stored       # imagery stored compressed (KTX2: UASTC, BC7, ASTC) — transcode only
@@ -53,6 +54,7 @@ pub enum TileContent {
 
 pub struct DecodedTileContent {
     pub meshes: Vec<DecodedMesh>,          // LOCAL f32 positions (already rebased)
+    pub points: Vec<points::DecodedPoints>,// point clouds, rebased like the meshes
     pub textures: Vec<DecodedTexture>,     // a glb's own textures
     pub imagery: Vec<raster::ImageryLayer>,// imagery attached to this tile (terrain)
     pub withheld_drape: Option<u64>,
@@ -112,7 +114,7 @@ pub struct ImageryPlan { pub target: ImageryFormat, pub encode: ImageryEncode } 
 - **Config**: names and defaults aligned with the reference implementations — `maximum_screen_space_error` (16.0), `forbid_holes` (our REPLACE hold-until-ready), `loading_descendant_limit`, `preload_ancestors`/`preload_siblings` — plus the globe's own (`horizon_culling`, `uniform_detail`, `refine_hysteresis`).
 - **Streaming mode is a core trait** (`protocol::GeometryStream`), not a network matter. `InProcessStream` lives here; the browser's worker binding lives in `tuile-web`; a WebSocket binding would live in `tuile-server` (planned). On the consumer side, `Content` always carries decoded content.
 - **Compression is the consumer's choice, off by default.** `ImageryCompression::Off` is byte-identical to the path without compression. `select(caps)` is a helper behind `Auto`, a pure function of `GpuTextureCaps`; nothing in tuile calls it on a consumer's behalf, and no licence or source policy is coded in tuile. A format the device cannot sample falls back to RGBA8.
-- **Errors**: `thiserror`, one enum per module, `#[from]` conversion. `ContentError::Unsupported(String)` for i3dm/pnts/cmpt.
+- **Errors**: `thiserror`, one enum per module, `#[from]` conversion. `ContentError::Unsupported(String)` for i3dm/cmpt and for compressed point primitives.
 - **IDs**: a 3D Tiles `TileId` is an index into an arena (flattened tiles + parent/child indices), no Rc/RefCell, no pointer graph; external tilesets graft into the same arena. A terrain `TileId` packs `(level, x, y)`. The consumer never interprets a `TileId`: `Ancestry` travels with every message that names a tile.
 - **Decode off-frame**: decoding is a blocking function with no I/O; the loader runs it through an `Offload` the host chooses (a thread pool natively, decode workers in a browser).
 - **Features**: `default = []`; `http` (reqwest, native); `rt-tokio` (loads as tasks on a host runtime, native). The default build is wasm-clean.

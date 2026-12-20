@@ -499,6 +499,7 @@ fn contents_planned(
             let bytes = if from == a { &bytes_a } else { &bytes_b };
             let mesh = terrain_mesh(id, &refs, bytes, [1.0; 4]).expect("mesh");
             let content = tuile_core::content::DecodedTileContent {
+                points: Vec::new(),
                 shed: Vec::new(),
                 apart: None,
                 water: None,

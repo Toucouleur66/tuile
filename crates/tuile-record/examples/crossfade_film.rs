@@ -126,6 +126,7 @@ fn quad(i: u64) -> ServerMessage {
     let (x0, y0) = ((i % GRID) as f32 - 2.0, 2.0 - (i / GRID) as f32);
     let (x1, y1) = (x0 + 1.0, y0 - 1.0);
     let content = DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         withheld_drape: None,

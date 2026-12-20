@@ -27,6 +27,7 @@ use tuile_wgpu::ContentPump;
 
 fn surface() -> DecodedTileContent {
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         water: None,

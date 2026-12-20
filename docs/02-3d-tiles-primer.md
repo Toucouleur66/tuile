@@ -22,7 +22,9 @@ Tile tree. Fields to model (serde):
 
 - **glTF/GLB direct (1.1)**: the content IS a glb. `gltf` crate (`import_slice`). Main path.
 - **b3dm (1.0 legacy)**: 28-byte header — magic "b3dm", version u32, byteLength u32, featureTableJSONByteLength, featureTableBinaryByteLength, batchTableJSONByteLength, batchTableBinaryByteLength — then the tables, then an embedded glb → same glTF path afterwards. Read `RTC_CENTER` from the feature table if present (translation to compose).
-- **i3dm, pnts, cmpt**: out of scope for v1. Return a typed `UnsupportedContent` error, not a panic.
+- **pnts (1.0 legacy point cloud)**: read by `tuile-pnts` (feature table: plain and quantized positions, RTC centre, RGBA/RGB/RGB565/constant colours, plain and oct-encoded normals, batch ids; batch table as typed columns) and decoded by the core into a point-cloud content (`core::points::DecodedPoints`) beside the meshes, rebased like them. Draco-compressed points (`3DTILES_draco_point_compression`) are refused by name.
+- **glTF POINTS primitives (1.1)**: decoded into the same point-cloud content — positions (`KHR_mesh_quantization` integers read), `COLOR_0`, `NORMAL`, custom `_` attributes as typed columns. A point primitive compressed with Draco or meshopt is refused by the extension's name. `EXT_structural_metadata` property tables are not resolved yet.
+- **i3dm, cmpt**: out of scope for now. Return a typed `Unsupported` error, not a panic.
 - glTF extensions met in real tilesets: `EXT_meshopt_compression` / `KHR_meshopt_compression` with `KHR_mesh_quantization`, `KHR_draco_mesh_compression`, `KHR_texture_basisu` (KTX2). Status:
   - none is read today: uncompressed meshes + JPEG/PNG textures;
   - **meshopt is planned built into the core's glTF decoding, always on — no feature flag** — on a pure-Rust decoder (a lapoule-dev fork of `meshoptimizer-rs`, pinned by revision, wasm-clean), see `10-crate-core.md`;

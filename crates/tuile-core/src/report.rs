@@ -206,6 +206,7 @@ mod tests {
             },
         };
         let content = DecodedTileContent {
+            points: Vec::new(),
             shed: Vec::new(),
             apart: None,
             water: None,

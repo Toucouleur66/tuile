@@ -157,6 +157,20 @@ pub fn mesh_cost(vertices: u64, stride: u64, indices: u64, cpu_copy: bool) -> Co
     Cost::new(Bytes(staging.saturating_add(copy)), Bytes(staging))
 }
 
+/// The uniform a point cloud carries beside its tile's: the spacing its
+/// size is drawn from, padded to a `vec4f`.
+pub const POINTS_UNIFORM_BYTES: u64 = 16;
+
+/// A point cloud of `points` points uploaded at `stride` bytes a point: one
+/// vertex buffer and its own uniform, aligned. Nothing indexed, and no CPU
+/// copy: a point is never stitched to a neighbour.
+pub fn points_cost(points: u64, stride: u64) -> Cost {
+    let vb = align(points.saturating_mul(stride), BUFFER_ALIGNMENT);
+    let uniform = align(POINTS_UNIFORM_BYTES, UNIFORM_ALIGNMENT);
+    let bytes = Bytes(vb.saturating_add(uniform));
+    Cost::new(bytes, bytes)
+}
+
 /// A texture's pixel format, for its byte cost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -256,4 +270,21 @@ pub const fn sea_cost(side: u32) -> Cost {
 pub fn within_drift(estimate: Bytes, actual: Bytes) -> bool {
     let (e, a) = (u128::from(estimate.0), u128::from(actual.0));
     e.abs_diff(a) * 100 <= e * 5
+}
+
+#[cfg(test)]
+mod points {
+    use super::*;
+
+    /// A point cloud is charged its vertex buffer and its uniform, once on
+    /// the GPU and once crossing, and no CPU copy.
+    #[test]
+    fn a_point_cloud_is_charged_its_buffer_and_uniform() {
+        let c = points_cost(3, 16);
+        assert_eq!(c.gpu, Bytes(48 + UNIFORM_ALIGNMENT));
+        assert_eq!(c.staging, c.gpu);
+        assert_eq!(points_cost(0, 16).gpu, Bytes(UNIFORM_ALIGNMENT));
+        // Aligned like any buffer: three bytes a point round up.
+        assert_eq!(points_cost(3, 3).gpu, Bytes(12 + UNIFORM_ALIGNMENT));
+    }
 }

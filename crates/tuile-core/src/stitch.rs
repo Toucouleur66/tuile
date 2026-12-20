@@ -2285,6 +2285,7 @@ mod tests {
             }
         }
         DecodedTileContent {
+            points: Vec::new(),
             shed: Vec::new(),
             apart: None,
             water: None,

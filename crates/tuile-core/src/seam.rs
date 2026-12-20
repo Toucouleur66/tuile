@@ -665,6 +665,7 @@ mod tests {
             indices.extend_from_slice(&[m as u32, n as u32, 4, 4, n as u32, 5]);
         }
         DecodedTileContent {
+            points: Vec::new(),
             shed: Vec::new(),
             apart: None,
             water: None,

@@ -251,6 +251,7 @@ impl Packed {
             id,
             origin,
             DecodedTileContent {
+                points: Vec::new(),
                 shed: Vec::new(),
                 apart: None,
                 water: None,

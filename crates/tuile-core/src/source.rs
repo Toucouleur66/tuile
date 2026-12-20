@@ -1293,6 +1293,7 @@ mod tests {
     impl TileLoader for StubLoader {
         async fn load(&self, _id: TileId) -> Result<Loaded, LoadError> {
             Ok(Loaded::Content(DecodedTileContent {
+                points: Vec::new(),
                 shed: Vec::new(),
                 apart: None,
                 water: None,
