@@ -110,6 +110,17 @@ pub fn held_attributes(h: &HeldTile, end: &str, rank: usize, step: u64) -> Vec<J
 /// `records` as one `ExportLogsServiceRequest` in OTLP/JSON, `None` when
 /// there is nothing to say.
 pub fn encode(resource: &Resource, records: &ScoreRecords, now_ns: u64) -> Option<String> {
+    encode_with(resource, records, Vec::new(), now_ns)
+}
+
+/// [`encode`], and `events` after the budget's records: log records already
+/// built (the `tracing` events the bridge queued), sent in the same request.
+pub fn encode_with(
+    resource: &Resource,
+    records: &ScoreRecords,
+    events: Vec<Json>,
+    now_ns: u64,
+) -> Option<String> {
     let now = now_ns.to_string();
     let mut logs: Vec<Json> = records
         .decisions
@@ -134,6 +145,7 @@ pub fn encode(resource: &Resource, records: &ScoreRecords, now_ns: u64) -> Optio
             }
         }
     }
+    logs.extend(events);
     if logs.is_empty() {
         return None;
     }

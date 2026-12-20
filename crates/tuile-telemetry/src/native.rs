@@ -18,7 +18,10 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
 ///   the returned [`Registry`] records — the host installs it as (or beside)
 ///   its recorder: `tuile_metrics::serve_with`;
 /// - with a profiling endpoint, the CPU profiles (macOS and Linux, the
-///   `profiling` feature), from [`crate::ready`] on.
+///   `profiling` feature), from [`crate::ready`] on;
+/// - with `config.log_targets` and a metrics endpoint, the `tracing` events
+///   those directives name, as log records on the same push — if the host
+///   added [`crate::tracing_layer`] to its subscriber (`crate::bridge`).
 ///
 /// `None` without a metrics endpoint: nothing to record, nothing sent. The
 /// switches ([`crate::set_metrics`], [`crate::set_profiling`]) act on both
@@ -30,6 +33,10 @@ pub fn start_native(
 ) -> Option<Registry> {
     let resource = crate::describe(config, &identity);
     crate::adopt(config, resource);
+    // Nothing is queued from a `tracing` event until there is somewhere to
+    // send it (below): a second start without an endpoint stops the first's.
+    let bridge = crate::bridge::global();
+    bridge.disarm();
     #[cfg(all(feature = "profiling", any(target_os = "macos", target_os = "linux")))]
     if config.profiling.endpoint.is_some() {
         crate::profiling::configure(config.profiling.clone());
@@ -48,6 +55,11 @@ pub fn start_native(
             return None;
         }
     };
+    match bridge.arm(config.log_targets.as_deref()) {
+        Ok(true) => tracing::info!("telemetry: tracing events sent as log records"),
+        Ok(false) => {}
+        Err(why) => tracing::warn!("telemetry: log targets not understood ({why}); none sent"),
+    }
     let headers = config.headers.clone();
     let interval = config.interval;
     let pushed = registry.clone();
@@ -71,6 +83,10 @@ pub fn start_native(
             if !crate::metrics_on() {
                 continue;
             }
+            // What `tracing` events the host's subscriber carried over
+            // (`crate::bridge`), and the ones it had no room for.
+            let (events, dropped) = crate::bridge::global().take();
+            crate::bridge::report_dropped(&pushed, dropped);
             // The engine's atomics into the facade first, so the push is of
             // now and not of the last publish period.
             tuile_metrics::publish(tuile_core::metrics::metrics());
@@ -85,7 +101,7 @@ pub fn start_native(
             // (`crate::logs`): the same push, its own path.
             let records = tuile_core::metrics::take_score_records();
             if let Some(body) =
-                crate::logs::encode(&crate::resource(), &records, crate::unix_nanos())
+                crate::logs::encode_with(&crate::resource(), &records, events, crate::unix_nanos())
             {
                 if let Err(why) = push(&client, &logs_url, &headers, body).await {
                     tracing::debug!("telemetry: budget records not sent ({why})");
@@ -202,6 +218,18 @@ mod tests {
         (format!("http://{addr}"), heard)
     }
 
+    /// Events as the host's subscriber would carry them: its layer list
+    /// holds the bridge's.
+    fn emit_events() {
+        use tracing_subscriber::prelude::*;
+        let subscriber = tracing_subscriber::registry().with(crate::tracing_layer());
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "tuile_budget::reread", tiles = 3_u64, "reread");
+            tracing::debug!(target: "other_crate", "elsewhere");
+            tracing::trace!(target: "tuile_budget::reread", "too low");
+        });
+    }
+
     fn identity() -> Identity<'static> {
         Identity {
             service_name: "tuile-viewer",
@@ -222,14 +250,23 @@ mod tests {
         let (base, heard) = receiver().await;
         let handle = tokio::runtime::Handle::current();
 
-        // No endpoint: no registry, no task, nothing heard.
+        // No endpoint: no registry, no task, nothing heard — and the events
+        // are not even queued, whatever targets are named.
         assert!(start_native(&handle, &Config::default(), identity()).is_none());
         assert!(!crate::offered().metrics);
+        let named = Config {
+            log_targets: Some("tuile_budget=debug".into()),
+            ..Config::default()
+        };
+        assert!(start_native(&handle, &named, identity()).is_none());
+        emit_events();
+        assert!(crate::bridge::global().take().0.is_empty());
 
         let config = Config {
             endpoint: Some(base.clone()),
             headers: crate::Headers::bearer("t0ken"),
             interval: Duration::from_millis(100),
+            log_targets: Some("tuile_budget=debug".into()),
             ..Config::default()
         };
         let registry = start_native(&handle, &config, identity()).expect("a registry");
@@ -354,5 +391,28 @@ mod tests {
             heard.lock().expect("heard").len() > off,
             "not sent once on again"
         );
+
+        // The events the targets name, over the same push, to the logs path
+        // — and no other.
+        let before = heard.lock().expect("heard").len();
+        emit_events();
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let after = heard.lock().expect("heard")[before..].to_vec();
+        let logs: Vec<_> = after
+            .iter()
+            .filter(|h| h.head.starts_with("POST /v1/logs "))
+            .collect();
+        assert_eq!(logs.len(), 1, "one logs request: {after:?}");
+        let body: serde_json::Value = serde_json::from_str(&logs[0].body).expect("JSON");
+        let records = body["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+            .as_array()
+            .expect("records");
+        assert_eq!(records.len(), 1, "{}", logs[0].body);
+        assert_eq!(records[0]["body"]["stringValue"], "reread");
+        assert!(!logs[0].body.contains("elsewhere") && !logs[0].body.contains("t0ken"));
+        assert!(logs[0]
+            .head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer t0ken"));
     }
 }

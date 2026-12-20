@@ -3,6 +3,8 @@
 
 #![doc = include_str!("../README.md")]
 
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+pub mod bridge;
 pub mod camera;
 pub mod config;
 pub mod logs;
@@ -26,6 +28,8 @@ pub use config::{Config, Headers, Profiling};
 pub use registry::Registry;
 pub use resource::Resource;
 
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+pub use bridge::{parse_targets, tracing_layer};
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub use native::start_native;
 #[cfg(target_arch = "wasm32")]

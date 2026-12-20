@@ -42,6 +42,13 @@ switched off and on again while the program runs ([`set_metrics`],
   class, the GPU and the launch's random identifier (`instance`, the metrics' too).
   Not on a phone, not in a browser.
 
+- **`tracing` events**, as OTLP log records on the same `/v1/logs` push
+  (native hosts, with the `native` feature; a browser keeps its events in
+  its console): only the events of the targets the configuration names
+  (`Config::log_targets`, `TUILE_TELEMETRY_LOG_TARGETS`, below) — each
+  with its severity, its message as the body, its target and its fields as
+  typed attributes (integers stay integers). See `tuile_telemetry::bridge`.
+
 ## What is never sent
 
 **The device's own location is never sent**: a phone's or a browser's
@@ -78,9 +85,45 @@ variables:
 | `TUILE_PROFILING_HEADERS` | its headers; the OTLP headers when unset |
 | `TUILE_PROFILING` | `on` (default with an endpoint) or `off`: offered in the menu, not started |
 | `TUILE_PROFILING_HZ` | samples a second (100) |
+| `TUILE_TELEMETRY_LOG_TARGETS` | the `tracing` events to send as log records: `target=level,target2=level`, e.g. `tuile_budget=debug`; unset or empty: none |
 
 A credential is a header, never part of a URL: an endpoint with a query
 string or a user name is refused. Header values are never printed.
+
+## Sending `tracing` events
+
+A host adds `tuile_telemetry::tracing_layer` once to the subscriber it installs, **next to
+its own log layer, each with its own filter** (a filter on the whole
+subscriber would stop the events before the bridge sees them):
+
+```rust,ignore
+use tracing_subscriber::prelude::*;
+tracing_subscriber::registry()
+    .with(tracing_subscriber::fmt::layer().with_filter(log_filter)) // RUST_LOG
+    .with(tuile_telemetry::tracing_layer())                         // the collector
+    .init();
+```
+
+[`start_native`] then arms it from `config.log_targets`. The value is a list
+of `target=level` directives; a target matches itself and the targets that
+start with it, and a bare level is refused (it would name every crate of the
+process). **Naming a target is the statement that its events' fields are fit
+to leave the machine**: they go as they are. Name none that carries a place,
+a camera path or a person's data. With no value, no endpoint, or metrics
+switched off, nothing is queued and nothing is formatted.
+
+Guards: the targets of the HTTP stack that exports (`reqwest`, `hyper`, `h2`,
+`rustls`, …) and of this crate are never sent whatever is named, so an export
+cannot feed itself; at most 1024 records wait for the next push, the rest are
+dropped without blocking the caller and counted in
+`tuile_telemetry_log_records_dropped_total`; the host's own log keeps its own
+filter. In the collector, the records are in the logs of the service
+(`service.name`) with the attribute `target`: query by it.
+
+Not covered: events raised before the telemetry starts are not sent; a host
+whose subscriber is built elsewhere (a Bevy `LogPlugin`, a game engine's)
+adds the layer itself (`custom_layer`); the viewer's configuration file has
+no key for it yet.
 
 ## Example
 
