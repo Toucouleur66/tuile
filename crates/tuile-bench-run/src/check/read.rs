@@ -194,11 +194,14 @@ pub fn ids_plane(data: &[u8]) -> Result<IdsPlane, String> {
         ));
     }
     let pixels = body
-        .chunks_exact(8)
-        .map(|p| {
-            let r = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
-            let g = u32::from_le_bytes([p[4], p[5], p[6], p[7]]);
-            (r, g)
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|[r0, r1, r2, r3, g0, g1, g2, g3]| {
+            (
+                u32::from_le_bytes([*r0, *r1, *r2, *r3]),
+                u32::from_le_bytes([*g0, *g1, *g2, *g3]),
+            )
         })
         .collect();
     Ok(IdsPlane {
