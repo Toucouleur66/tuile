@@ -379,7 +379,19 @@ const FIELD_ELEVATIONS: u32 = 64u;
 // `refraction::dip`.
 fn horizon_dip(height: f32) -> f32 {
     let h = max(height, 0.0);
-    return atan2(sqrt(h * (2.0 * LUT_RADIUS + h)), LUT_RADIUS);
+    return angle_of(sqrt(h * (2.0 * LUT_RADIUS + h)), LUT_RADIUS);
+}
+
+// `atan2(y, x)`, then one Newton step: the angle's own residual
+// `(y cos a − x sin a) / (x cos a + y sin a)` added, which takes an
+// `atan2` good to 10⁻⁴ radians (a software rasterizer's) to 10⁻⁸. Where
+// an angle finds a value in a table that changes fast with it — the lift
+// just under a horizon — its error is the value's.
+fn angle_of(y: f32, x: f32) -> f32 {
+    let a = atan2(y, x);
+    let along = x * cos(a) + y * sin(a);
+    if (along <= 0.0) { return a; }
+    return a + (y * cos(a) - x * sin(a)) / along;
 }
 
 // The height of the field's row `k`: the top times (k / 23)².
