@@ -464,16 +464,23 @@ pub struct OffscreenViewer {
     wake: Duration,
 }
 
-/// How long to wait for the next turn, from what the application's turn
-/// asked: until its own deadline when it set one (a quiet view wakes a few
+/// How long to wait for the next turn. None when the turn drew a frame: the
+/// next one is due at once (a drawn frame is what the engine's pacing runs
+/// the next turn for), and a refresh spent waiting for input between two
+/// frames that are flowing is time the next frame is not made in. Otherwise,
+/// until the engine's own deadline when it set one (a quiet view wakes a few
 /// times a second, not sixty), one refresh when it asked to be woken by an
-/// event or to be run again at once. Input ends any wait sooner.
+/// event. Input ends any wait sooner.
 fn wake_after(
     flow: winit::event_loop::ControlFlow,
+    drew: bool,
     refresh: Duration,
     now: std::time::Instant,
 ) -> Duration {
     use winit::event_loop::ControlFlow;
+    if drew {
+        return Duration::ZERO;
+    }
     match flow {
         ControlFlow::WaitUntil(at) => at.saturating_duration_since(now),
         ControlFlow::Wait | ControlFlow::Poll => refresh,
@@ -546,8 +553,9 @@ impl OffscreenViewer {
         let drew = match turned {
             Turn::End => false,
             Turn::Flow(flow) => {
-                self.wake = wake_after(flow, self.refresh(), std::time::Instant::now());
-                self.app.render_if_asked()
+                let drew = self.app.render_if_asked();
+                self.wake = wake_after(flow, drew, self.refresh(), std::time::Instant::now());
+                drew
             }
         };
         let rendered = rendering.elapsed();
@@ -723,15 +731,31 @@ mod wake_tests {
         let now = std::time::Instant::now();
         let refresh = Duration::from_millis(16);
         let later = now + Duration::from_millis(200);
+        let waits = |flow, drew, at| wake_after(flow, drew, refresh, at);
         assert_eq!(
-            wake_after(ControlFlow::WaitUntil(later), refresh, now),
+            waits(ControlFlow::WaitUntil(later), false, now),
             Duration::from_millis(200)
         );
         assert_eq!(
-            wake_after(ControlFlow::WaitUntil(now), refresh, later),
+            waits(ControlFlow::WaitUntil(now), false, later),
             Duration::ZERO
         );
-        assert_eq!(wake_after(ControlFlow::Wait, refresh, now), refresh);
-        assert_eq!(wake_after(ControlFlow::Poll, refresh, now), refresh);
+        assert_eq!(waits(ControlFlow::Wait, false, now), refresh);
+        assert_eq!(waits(ControlFlow::Poll, false, now), refresh);
+    }
+
+    /// A frame drawn means the next is due: the loop does not wait for input
+    /// in between, whatever the engine said.
+    #[test]
+    fn a_turn_that_drew_never_waits() {
+        let now = std::time::Instant::now();
+        let refresh = Duration::from_millis(16);
+        for flow in [
+            ControlFlow::Wait,
+            ControlFlow::Poll,
+            ControlFlow::WaitUntil(now + Duration::from_secs(1)),
+        ] {
+            assert_eq!(wake_after(flow, true, refresh, now), Duration::ZERO);
+        }
     }
 }
