@@ -1254,6 +1254,27 @@ pub fn pose_view(pose: &tuile_tape::Frame, viewport: (f64, f64)) -> ViewStatePar
     )
 }
 
+/// A tape pose as the traversal's camera, with what casts a shadow into
+/// it when there is a sun (`to_sun`, a unit vector toward it from the
+/// Earth's centre): the camera's view carrying
+/// [`tuile_core::traversal::Casting`], its reach the one a film draws
+/// shadows to from that eye ([`tuile_core::sun_map::shadow_reach`]).
+pub fn casting_view(
+    pose: &tuile_tape::Frame,
+    viewport: (f64, f64),
+    to_sun: Option<glam::DVec3>,
+) -> ViewStateParams {
+    let mut view = pose_view(pose, viewport);
+    view.casting = to_sun.map(|to_sun| {
+        let eye = glam::DVec3::from_array(pose.position);
+        tuile_core::traversal::Casting {
+            to_sun,
+            reach: tuile_core::sun_map::shadow_reach(tuile_core::geo::ecef_to_geodetic(eye).height),
+        }
+    });
+    view
+}
+
 impl Live {
     /// Starts a session over an already-resolved tree and loader.
     ///
@@ -3134,6 +3155,7 @@ pub(crate) mod tests {
             fovy_rad: 45f64.to_radians(),
             fov: None,
             scale: 1.0,
+            casting: None,
         }
     }
 
@@ -3375,6 +3397,7 @@ pub(crate) mod tests {
             fovy_rad: 45f64.to_radians(),
             fov: None,
             scale: 1.0,
+            casting: None,
         }
     }
 
@@ -3625,6 +3648,7 @@ pub(crate) mod tests {
             fovy_rad: 45f64.to_radians(),
             fov: None,
             scale: 1.0,
+            casting: None,
         }
     }
 
