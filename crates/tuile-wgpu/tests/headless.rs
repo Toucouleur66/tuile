@@ -31,6 +31,7 @@ fn gpu() -> Option<GpuContext> {
 /// textured with a 2×2 checker: red, green / blue, white.
 fn quad_content(origin: DVec3) -> DecodedTileContent {
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         water: None,
@@ -727,6 +728,7 @@ fn a_coarse_tableland_seen_from_orbit_through_the_air_shows_none_of_its_facets()
         }
     }
     let content = DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         water: None,

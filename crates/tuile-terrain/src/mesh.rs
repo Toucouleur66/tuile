@@ -93,6 +93,7 @@ pub fn to_decoded_with(
     }
 
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         // Where the tile is water, as the quantized mesh states it.
@@ -1316,6 +1317,7 @@ pub fn fill_content(
     }
 
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         water: None,
@@ -1490,6 +1492,7 @@ pub fn globe_shell(colour: [f32; 4]) -> DecodedTileContent {
     }
 
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         water: None,

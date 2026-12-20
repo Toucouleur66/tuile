@@ -56,6 +56,7 @@ const SIZE: u32 = 256;
 /// its own reprojection into a question that has nothing to do with any of them.
 fn quad() -> DecodedTileContent {
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         water: None,

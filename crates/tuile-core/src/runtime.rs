@@ -1553,6 +1553,7 @@ impl State {
                     // counts the tile resident, as the traversal does.
                     Fetched::Mesh(Loaded::Expanded) => {
                         let empty = DecodedTileContent {
+                            points: Vec::new(),
                             meshes: Vec::new(),
                             textures: Vec::new(),
                             imagery: Vec::new(),
@@ -2818,6 +2819,7 @@ mod tests {
         use crate::content::{DecodedMesh, DecodedTileContent};
         let origin = glam::DVec3::new(0.0, 0.0, 6_371_000.0);
         let content = |positions: Vec<[f32; 3]>, indices: Vec<u32>| DecodedTileContent {
+            points: Vec::new(),
             meshes: vec![DecodedMesh {
                 positions,
                 normals: None,
@@ -4182,6 +4184,7 @@ mod tests {
         use crate::budget::cost::{sea_cost, SEA_SIDE, SEA_SIDE_COARSE};
         use crate::ground::WaterMask;
         let content = |water: WaterMask| DecodedTileContent {
+            points: Vec::new(),
             meshes: Vec::new(),
             textures: Vec::new(),
             imagery: Vec::new(),
@@ -4279,6 +4282,7 @@ mod tests {
     fn only_the_grounds_slopes_are_measured() {
         use crate::content::{DecodedMesh, DecodedTileContent};
         let content = || DecodedTileContent {
+            points: Vec::new(),
             meshes: vec![DecodedMesh {
                 positions: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
                 normals: None,

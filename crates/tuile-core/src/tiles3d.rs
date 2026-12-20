@@ -149,6 +149,7 @@ impl<F: TileFetcher> TilesetLoader<F> {
             ContentHints {
                 world_transform: t.world_transform,
                 origin_ecef: t.bounding_volume.center(),
+                geometric_error: t.geometric_error,
             }
         };
         content::decode(bytes, &hints).map_err(|e| LoadError::Failed(e.to_string()))

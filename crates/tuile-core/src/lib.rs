@@ -17,6 +17,7 @@ pub mod implicit;
 pub mod math;
 pub mod metrics;
 pub mod offload;
+pub mod points;
 pub mod pose;
 pub mod protocol;
 pub mod raster;

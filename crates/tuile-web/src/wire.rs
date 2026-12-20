@@ -32,6 +32,7 @@ use tuile_core::content::{
     DecodedMesh, DecodedTexture, DecodedTileContent, DrapeContent, MaterialDesc,
 };
 use tuile_core::ground::WaterMask;
+use tuile_core::points::{DecodedPoints, PointColumn, Values};
 use tuile_core::protocol::{
     AheadView, Ancestry, ClientMessage, Priming, Reach, ResourceContent, SeaOrder, ServerMessage,
 };
@@ -928,6 +929,7 @@ impl Writer {
     fn decoded(&mut self, c: &DecodedTileContent) {
         let DecodedTileContent {
             meshes,
+            points,
             textures,
             imagery,
             shed,
@@ -1026,6 +1028,59 @@ impl Writer {
                 self.bytes(coverage);
             }
         }
+        // The point clouds, last: everything a consumer draws them from.
+        self.len(points.len());
+        for p in points {
+            self.points(p);
+        }
+    }
+    fn points(&mut self, p: &DecodedPoints) {
+        let DecodedPoints {
+            positions,
+            colours,
+            normals,
+            columns,
+            spacing,
+            translucent,
+        } = p;
+        self.floats(positions.as_flattened());
+        match colours {
+            Some(c) => {
+                self.u8(1);
+                self.bytes(c.as_flattened());
+            }
+            None => self.u8(0),
+        }
+        match normals {
+            Some(n) => {
+                self.u8(1);
+                self.floats(n.as_flattened());
+            }
+            None => self.u8(0),
+        }
+        self.len(columns.len());
+        for c in columns {
+            self.bytes(c.name.as_bytes());
+            self.u8(c.components);
+            self.column(&c.values);
+        }
+        self.f32(*spacing);
+        self.u8(u8::from(*translucent));
+    }
+    /// A typed column: its type's tag, then its values' little-endian bytes.
+    fn column(&mut self, values: &Values) {
+        let (tag, bytes): (u8, Vec<u8>) = match values {
+            Values::I8(v) => (0, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+            Values::U8(v) => (1, v.clone()),
+            Values::I16(v) => (2, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+            Values::U16(v) => (3, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+            Values::I32(v) => (4, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+            Values::U32(v) => (5, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+            Values::F32(v) => (6, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+            Values::F64(v) => (7, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+        };
+        self.u8(tag);
+        self.bytes(&bytes);
     }
 }
 
@@ -1422,6 +1477,71 @@ impl<'a> Reader<'a> {
                     })
                 }
             },
+            points: {
+                let n = self.len()?;
+                let mut points = Vec::with_capacity(n.min(64));
+                for _ in 0..n {
+                    points.push(self.points()?);
+                }
+                points
+            },
+        })
+    }
+    fn points(&mut self) -> Result<DecodedPoints, WireError> {
+        let positions = self.vec3s()?;
+        let colours = match self.flag()? {
+            false => None,
+            true => Some(self.bytes()?.as_chunks::<4>().0.to_vec()),
+        };
+        let normals = match self.flag()? {
+            false => None,
+            true => Some(self.vec3s()?),
+        };
+        let n = self.len()?;
+        let mut columns = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            let name = std::str::from_utf8(self.bytes()?).map_err(|_| WireError::Utf8)?;
+            columns.push(PointColumn {
+                name: Arc::from(name),
+                components: self.u8()?,
+                values: self.column()?,
+            });
+        }
+        Ok(DecodedPoints {
+            positions,
+            colours,
+            normals,
+            columns,
+            spacing: self.f32()?,
+            translucent: self.flag()?,
+        })
+    }
+    fn column(&mut self) -> Result<Values, WireError> {
+        let tag = self.u8()?;
+        let raw = self.bytes()?;
+        let words = || raw.as_chunks::<2>().0.iter().copied();
+        let dwords = || raw.as_chunks::<4>().0.iter().copied();
+        Ok(match tag {
+            0 => Values::I8(raw.iter().map(|b| i8::from_le_bytes([*b])).collect()),
+            1 => Values::U8(raw.to_vec()),
+            2 => Values::I16(words().map(i16::from_le_bytes).collect()),
+            3 => Values::U16(words().map(u16::from_le_bytes).collect()),
+            4 => Values::I32(dwords().map(i32::from_le_bytes).collect()),
+            5 => Values::U32(dwords().map(u32::from_le_bytes).collect()),
+            6 => Values::F32(dwords().map(f32::from_le_bytes).collect()),
+            7 => Values::F64(
+                raw.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|c| f64::from_le_bytes(*c))
+                    .collect(),
+            ),
+            tag => {
+                return Err(WireError::Tag {
+                    what: "a point column",
+                    tag,
+                })
+            }
         })
     }
     fn finish(self) -> Result<(), WireError> {
@@ -1438,6 +1558,40 @@ mod tests {
 
     fn content() -> DecodedTileContent {
         DecodedTileContent {
+            points: vec![
+                DecodedPoints {
+                    positions: vec![[0.5, -1.0, 2.0], [-0.0, f32::MAX, 1e-9]],
+                    colours: Some(vec![[1, 2, 3, 4], [250, 251, 252, 253]]),
+                    normals: None,
+                    columns: vec![
+                        PointColumn {
+                            name: Arc::from("Intensity"),
+                            components: 1,
+                            values: Values::U16(vec![7, u16::MAX]),
+                        },
+                        PointColumn {
+                            name: Arc::from("_OFFSET"),
+                            components: 2,
+                            values: Values::F64(vec![1.5, -2.5, f64::MIN_POSITIVE, 0.0]),
+                        },
+                        PointColumn {
+                            name: Arc::from("class"),
+                            components: 1,
+                            values: Values::I8(vec![-1, 2]),
+                        },
+                    ],
+                    spacing: 0.25,
+                    translucent: true,
+                },
+                DecodedPoints {
+                    positions: vec![[1.0, 1.0, 1.0]],
+                    colours: None,
+                    normals: Some(vec![[0.0, 0.0, 1.0]]),
+                    columns: Vec::new(),
+                    spacing: 0.0,
+                    translucent: false,
+                },
+            ],
             meshes: vec![DecodedMesh {
                 positions: vec![[1.0, -2.5, 3.25], [f32::MIN_POSITIVE, 0.0, -0.0]],
                 normals: Some(vec![[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]),
@@ -1507,6 +1661,10 @@ mod tests {
             );
         }
         assert_eq!(a.shed, b.shed, "the shed meshes' sizes cross");
+        assert_eq!(
+            a.points, b.points,
+            "the point clouds cross, every column typed"
+        );
         assert_eq!(a.withheld_drape, b.withheld_drape);
         assert_eq!(a.copyright, b.copyright, "the credits cross");
         assert_eq!(a.water, b.water, "the water mask crosses");

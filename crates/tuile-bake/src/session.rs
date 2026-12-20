@@ -2635,6 +2635,7 @@ pub(crate) mod tests {
                 tile: TileId(7),
                 origin_ecef: DVec3::ZERO,
                 content: DecodedTileContent {
+                    points: Vec::new(),
                     shed: Vec::new(),
                     apart: None,
                     water: None,
@@ -2944,6 +2945,7 @@ pub(crate) mod tests {
         let positions = vec![[0.0f32; 3]; 3];
         let uvs = uvs_geographic(&positions, origin, &rect);
         DecodedTileContent {
+            points: Vec::new(),
             shed: Vec::new(),
             apart: None,
             water: None,
@@ -2998,6 +3000,7 @@ pub(crate) mod tests {
         let positions = vec![[0.0f32; 3]; 3];
         let uvs = uvs_geographic(&positions, origin, &rect);
         let decoded = DecodedTileContent {
+            points: Vec::new(),
             shed: Vec::new(),
             apart: None,
             water: None,

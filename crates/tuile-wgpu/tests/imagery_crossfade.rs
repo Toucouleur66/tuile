@@ -82,6 +82,7 @@ fn new() -> ResourceId {
 /// reaches is white, never red or green.
 fn quad() -> DecodedTileContent {
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         withheld_drape: None,

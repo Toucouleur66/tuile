@@ -23,6 +23,8 @@ pub enum ContentError {
     Gltf(#[from] gltf::Error),
     #[error("b3dm container: {0}")]
     B3dm(#[from] tuile_b3dm::B3dmError),
+    #[error("pnts point cloud: {0}")]
+    Pnts(#[from] tuile_pnts::PntsError),
     #[error("unsupported texture format {0:?}")]
     Texture(String),
 }
@@ -34,6 +36,8 @@ pub enum ContentFormat {
     Glb,
     /// Batched 3D model (legacy 1.0), wraps a glb.
     B3dm,
+    /// Point cloud (legacy 1.0): points, no glb.
+    Pnts,
 }
 
 /// The content of a tile, under its two forms. `Decoded` IS a `TileContent`:
@@ -50,13 +54,14 @@ pub enum TileContent {
     Decoded(DecodedTileContent),
 }
 
-/// Identifies a payload from its magic bytes. `i3dm`/`pnts`/`cmpt` are
-/// recognized but unsupported in v1 (typed error, never a panic).
+/// Identifies a payload from its magic bytes. `i3dm`/`cmpt` are recognized
+/// but unsupported (typed error, never a panic).
 pub fn sniff(bytes: &[u8]) -> Result<ContentFormat, ContentError> {
     match bytes.get(0..4) {
         Some(b"glTF") => Ok(ContentFormat::Glb),
         Some(b"b3dm") => Ok(ContentFormat::B3dm),
-        Some(m @ (b"i3dm" | b"pnts" | b"cmpt")) => Err(ContentError::Unsupported(
+        Some(b"pnts") => Ok(ContentFormat::Pnts),
+        Some(m @ (b"i3dm" | b"cmpt")) => Err(ContentError::Unsupported(
             String::from_utf8_lossy(m).into_owned(),
         )),
         _ => Err(ContentError::Unsupported("unknown magic".into())),
@@ -72,6 +77,11 @@ pub struct ContentHints {
     /// Rebasing origin (typically the tile's bounding-volume center).
     /// Positions come out as f32 *relative to this origin*.
     pub origin_ecef: DVec3,
+    /// The tile's geometric error, metres: what a point cloud's points are
+    /// drawn at when their size is in metres
+    /// ([`DecodedPoints::spacing`](crate::points::DecodedPoints::spacing)).
+    /// 0 for a leaf, whose points' own spacing is used instead.
+    pub geometric_error: f64,
 }
 
 /// Decoded, render-ready content. Positions are f32 in a local frame
@@ -79,6 +89,10 @@ pub struct ContentHints {
 #[derive(Debug, Clone)]
 pub struct DecodedTileContent {
     pub meshes: Vec<DecodedMesh>,
+    /// Point clouds, beside the meshes: a pnts tile's points, a glTF
+    /// primitive drawn as POINTS. Empty for everything else. Placed as the
+    /// meshes are, in the same local frame.
+    pub points: Vec<crate::points::DecodedPoints>,
     /// Textures this tile **owns**: the images its own glTF payload carried.
     ///
     /// Distinct from [`DecodedTileContent::imagery`], and deliberately so. A
@@ -245,7 +259,8 @@ impl DecodedTileContent {
             .sum();
         let textures: usize = self.textures.iter().map(|t| t.texels.byte_len()).sum();
         let water = self.water.as_ref().map_or(0, |mask| mask.byte_len());
-        meshes + textures + water
+        let points: usize = self.points.iter().map(|p| p.byte_size()).sum();
+        meshes + textures + water + points
     }
 
     /// Lets every mesh go, keeping what each was in [`Self::shed`], and
@@ -319,6 +334,13 @@ impl DecodedTileContent {
                 .map(|m| u64::from(m.index_count))
                 .sum::<u64>();
         let mut cost = mesh_cost(vertices, VERTEX_STRIDE, indices, cpu_copy);
+        // Each point cloud: its vertex buffer and its own uniform, never a
+        // CPU copy — a point is never stitched.
+        for p in &self.points {
+            let points =
+                crate::budget::cost::points_cost(p.len() as u64, crate::points::POINT_STRIDE);
+            cost = cost.plus(points);
+        }
         for t in &self.textures {
             // A texture a mesh owns is never compressed in place: only the
             // shared imagery of a drape is (CB9).
@@ -619,13 +641,18 @@ fn y_up_to_z_up() -> DMat4 {
     DMat4::from_rotation_x(std::f64::consts::FRAC_PI_2)
 }
 
-/// Decodes a raw payload (glb or b3dm) into render-ready geometry.
+/// Decodes a raw payload (glb, b3dm or pnts) into render-ready geometry.
 ///
-/// Blocking, no I/O. The b3dm `RTC_CENTER`, the Y-up→Z-up rotation, the
-/// glTF node hierarchy and the tile transform are all composed in f64, then
-/// positions are rebased onto `hints.origin_ecef` and cast to f32.
+/// Blocking, no I/O. The b3dm and pnts `RTC_CENTER`, the Y-up→Z-up rotation
+/// (glTF only), the glTF node hierarchy and the tile transform are all
+/// composed in f64, then positions are rebased onto `hints.origin_ecef` and
+/// cast to f32.
 pub fn decode(bytes: &[u8], hints: &ContentHints) -> Result<DecodedTileContent, ContentError> {
     match sniff(bytes)? {
+        ContentFormat::Pnts => Ok(DecodedTileContent::of_points(
+            crate::points::decode_pnts(bytes, hints)?,
+            hints.origin_ecef,
+        )),
         ContentFormat::Glb => decode_glb(bytes, hints, DVec3::ZERO),
         ContentFormat::B3dm => {
             let b3dm = tuile_b3dm::parse(bytes)?;
@@ -636,6 +663,35 @@ pub fn decode(bytes: &[u8], hints: &ContentHints) -> Result<DecodedTileContent, 
             decode_glb(b3dm.glb, hints, rtc)
         }
     }
+}
+
+impl DecodedTileContent {
+    /// A content of one point cloud and nothing else, about `origin`.
+    pub fn of_points(points: crate::points::DecodedPoints, origin: DVec3) -> Self {
+        DecodedTileContent {
+            meshes: Vec::new(),
+            points: vec![points],
+            textures: Vec::new(),
+            imagery: Vec::new(),
+            shed: Vec::new(),
+            apart: None,
+            water: None,
+            withheld_drape: None,
+            copyright: None,
+            local_origin_ecef: origin,
+            transform_local: Mat4::IDENTITY,
+        }
+    }
+}
+
+/// What a walk of a glTF's nodes reads, and what it fills.
+struct Walk<'a> {
+    hints: &'a ContentHints,
+    buffers: &'a [gltf::buffer::Data],
+    doc: &'a gltf::Document,
+    raw: crate::points::RawPoints,
+    meshes: Vec<DecodedMesh>,
+    points: Vec<crate::points::DecodedPoints>,
 }
 
 fn decode_glb(
@@ -651,6 +707,12 @@ fn decode_glb(
         document: doc,
         blob,
     } = gltf::Gltf::from_slice_without_validation(glb)?;
+    // Before the buffers: a compressed point primitive's buffer may be a
+    // fallback with no data, and is refused by name, not by a load error.
+    let raw = crate::points::RawPoints::of(glb, &doc)?;
+    if let Some(name) = &raw.refused {
+        return Err(ContentError::Unsupported(name.clone()));
+    }
     let buffers = gltf::import_buffers(&doc, None, blob)?;
     let images = gltf::import_images(&doc, None, &buffers)?;
 
@@ -661,20 +723,22 @@ fn decode_glb(
 
     let textures = images.iter().map(to_rgba8).collect::<Result<Vec<_>, _>>()?;
 
-    let mut meshes = Vec::new();
     let scene = doc
         .default_scene()
         .or_else(|| doc.scenes().next())
         .ok_or(ContentError::Malformed("glb without scene"))?;
+    let mut walk = Walk {
+        hints,
+        buffers: &buffers,
+        doc: &doc,
+        raw,
+        meshes: Vec::new(),
+        points: Vec::new(),
+    };
     for node in scene.nodes() {
-        walk_node(
-            &node,
-            content_world,
-            hints.origin_ecef,
-            &buffers,
-            &mut meshes,
-        )?;
+        walk_node(&node, content_world, &mut walk)?;
     }
+    let Walk { meshes, points, .. } = walk;
 
     let copyright: Option<std::sync::Arc<str>> = doc
         .as_json()
@@ -692,6 +756,7 @@ fn decode_glb(
         withheld_drape: None,
         copyright,
         meshes,
+        points,
         textures,
         // glTF content carries its own texturing; draping happens above.
         imagery: Vec::new(),
@@ -703,10 +768,10 @@ fn decode_glb(
 fn walk_node(
     node: &gltf::Node<'_>,
     parent_world: DMat4,
-    origin: DVec3,
-    buffers: &[gltf::buffer::Data],
-    out: &mut Vec<DecodedMesh>,
+    walk: &mut Walk<'_>,
 ) -> Result<(), ContentError> {
+    let origin = walk.hints.origin_ecef;
+    let buffers = walk.buffers;
     // In f64 as the JSON writes it: content placed in ECEF carries millions
     // of metres here, which f32 rounds by up to a quarter of a metre.
     let local = DMat4::from_cols_array_2d(&node.transform_f64().matrix());
@@ -715,9 +780,17 @@ fn walk_node(
     if let Some(mesh) = node.mesh() {
         let normal_matrix = glam::DMat3::from_mat4(world).inverse().transpose();
         for prim in mesh.primitives() {
+            if prim.mode() == gltf::mesh::Mode::Points {
+                let custom = walk.raw.custom(mesh.index(), prim.index());
+                if let Some(points) =
+                    crate::points::gltf_points(&prim, world, walk.hints, buffers, custom, walk.doc)?
+                {
+                    walk.points.push(points);
+                }
+                continue;
+            }
             if prim.mode() != gltf::mesh::Mode::Triangles {
-                // Lines/points content is out of v1 scope; skip rather than fail
-                // the whole tile.
+                // Lines are not drawn; skip rather than fail the whole tile.
                 continue;
             }
             let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
@@ -764,7 +837,7 @@ fn walk_node(
                 unlit: prim.material().unlit(),
             };
 
-            out.push(DecodedMesh {
+            walk.meshes.push(DecodedMesh {
                 positions,
                 normals,
                 uvs,
@@ -775,7 +848,7 @@ fn walk_node(
     }
 
     for child in node.children() {
-        walk_node(&child, world, origin, buffers, out)?;
+        walk_node(&child, world, walk)?;
     }
     Ok(())
 }
@@ -979,6 +1052,7 @@ pub(crate) mod tests {
         ContentHints {
             world_transform: DMat4::IDENTITY,
             origin_ecef: origin,
+            geometric_error: 0.0,
         }
     }
 
@@ -991,10 +1065,13 @@ pub(crate) mod tests {
     fn sniff_identifies_formats() {
         assert_eq!(sniff(b"glTFxxxx").ok(), Some(ContentFormat::Glb));
         assert_eq!(sniff(b"b3dmxxxx").ok(), Some(ContentFormat::B3dm));
-        assert!(matches!(
-            sniff(b"pntsxxxx"),
-            Err(ContentError::Unsupported(_))
-        ));
+        assert_eq!(sniff(b"pntsxxxx").ok(), Some(ContentFormat::Pnts));
+        for unsupported in [&b"i3dmxxxx"[..], b"cmptxxxx", b"nope"] {
+            assert!(matches!(
+                sniff(unsupported),
+                Err(ContentError::Unsupported(_))
+            ));
+        }
     }
 
     /// **A node placed in ECEF lands where its JSON puts it, to the
@@ -1058,6 +1135,7 @@ pub(crate) mod tests {
             &ContentHints {
                 world_transform: DMat4::from_translation(at),
                 origin_ecef: origin,
+                geometric_error: 0.0,
             },
         )
         .expect("decode");
@@ -1155,6 +1233,7 @@ pub(crate) mod tests {
         let h = ContentHints {
             world_transform: DMat4::from_translation(origin),
             origin_ecef: origin,
+            geometric_error: 0.0,
         };
         let d = decode(&test_glb(), &h).expect("decode");
         // World position is origin + rotated vertex; rebased = rotated vertex,
@@ -1239,6 +1318,7 @@ pub(crate) mod tests {
 
     fn owning(textures: Vec<DecodedTexture>) -> DecodedTileContent {
         DecodedTileContent {
+            points: Vec::new(),
             meshes: Vec::new(),
             textures,
             imagery: Vec::new(),

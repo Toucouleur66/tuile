@@ -35,6 +35,7 @@ fn gpu() -> Option<GpuContext> {
 /// mask it is given.
 fn quad(water: Option<WaterMask>) -> DecodedTileContent {
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         water,

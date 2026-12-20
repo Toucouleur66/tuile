@@ -19,6 +19,7 @@ const FRAMES: u32 = 30;
 fn quad(water: Option<WaterMask>) -> DecodedTileContent {
     let s = 10_000.0;
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         water,

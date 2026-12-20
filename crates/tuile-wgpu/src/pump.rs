@@ -2382,6 +2382,7 @@ mod tests {
                 covers: false,
             },
             content: ResourceContent::Mesh(Arc::new(tuile_core::DecodedTileContent {
+                points: Vec::new(),
                 meshes: Vec::new(),
                 textures: Vec::new(),
                 imagery: Vec::new(),

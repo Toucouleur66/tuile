@@ -573,6 +573,7 @@ mod tests {
             })
             .collect();
         Arc::new(DecodedTileContent {
+            points: Vec::new(),
             meshes: vec![DecodedMesh {
                 positions,
                 normals: None,

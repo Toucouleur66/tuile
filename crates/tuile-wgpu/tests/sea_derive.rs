@@ -51,6 +51,7 @@ fn coast() -> DecodedTileContent {
         })
         .collect();
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         water: Some(WaterMask::grid(MASK_SIDE, coverage).expect("a grid")),
