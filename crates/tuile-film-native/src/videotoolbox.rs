@@ -621,7 +621,7 @@ impl Encoding {
     /// as frame `shown`; an IDR when `key`, and on every GOP's first frame.
     fn push(&self, data: &[u8], shown: u64, key: bool) -> Result<(), String> {
         let buffer = picture_buffer(self.input, self.size, data)?;
-        let options = (key || shown % self.gop == 0).then(|| self.key_frame.as_opaque());
+        let options = (key || shown.is_multiple_of(self.gop)).then(|| self.key_frame.as_opaque());
         let (num, den) = (i64::from(self.period.0), self.period.1 as i32);
         // SAFETY: the session is ours and valid; the buffer is retained by
         // the encoder for as long as it needs it.
