@@ -244,15 +244,16 @@ pub fn from_command_line(
         return Ok(Asked::Help(crate::start::usage()));
     };
     let identity = host.identity();
-    if let Err(error) = crate::import::start(
+    let settings = match crate::import::start(
         &identity.config_section,
         config.as_deref(),
         &crate::host::Machine,
         &identity.name,
         config_file,
     ) {
-        return Ok(Asked::Refused(error.to_string()));
-    }
+        Ok(settings) => settings,
+        Err(error) => return Ok(Asked::Refused(error.to_string())),
+    };
     // The look, as the window resolves it: the flags, else the host's
     // settings, else what the person's last session kept (the menu's
     // lighting, the compression), else the defaults; the same function.
@@ -273,7 +274,13 @@ pub fn from_command_line(
         Err(why) => return Ok(Asked::Refused(why)),
     };
     let host = crate::native::configured::Configured::wrap(host, sourced);
+    let catalogue = addresses.catalogue.clone();
     let host = crate::native::open::Addressed::wrap(host, addresses);
+    let host = crate::native::catalogued::Catalogued::wrap(
+        host,
+        catalogue.as_deref(),
+        settings.built_in_sources,
+    );
     let store = tuile_storage_foyer::default_cache_dir()
         .join(format!("{}-offscreen", host.identity().store));
     Ok(Asked::Start(Box::new(OffscreenStart {

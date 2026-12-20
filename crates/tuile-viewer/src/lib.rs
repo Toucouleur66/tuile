@@ -5,6 +5,10 @@
 
 mod app;
 mod backdrop;
+// Shared by every front end; the page does not list catalogues yet, so on
+// wasm nothing reads it until it does.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod built_in_sources;
 // The page's catalogue is not wired yet: native only for now.
 #[cfg(not(target_arch = "wasm32"))]
 mod catalogue;

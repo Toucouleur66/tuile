@@ -18,7 +18,8 @@ use tuile_catalogue::Catalogue;
 use tuile_core::fetch::{Credential, TileFetcher};
 use tuile_native_fetchers::NativeHttp;
 
-use crate::catalogue::{CatalogueSources, Fetchers};
+use crate::built_in_sources::{with_built_in, BuiltIn};
+use crate::catalogue::{CatalogueSources, Fetchers, HostToken, Provided};
 use crate::embed::{Identity, ImageryChoice, Sources, TerrainChoice, ViewerHost};
 
 pub(crate) struct Catalogued {
@@ -27,19 +28,24 @@ pub(crate) struct Catalogued {
 }
 
 impl Catalogued {
-    /// `inner` with the catalogue at `at` beside it; `inner` itself when
-    /// none is named, or when it cannot be read (said on stderr: a host's
-    /// own layers are still a globe).
-    pub(crate) fn wrap(inner: Arc<dyn ViewerHost>, at: Option<&str>) -> Arc<dyn ViewerHost> {
-        let Some(at) = at else {
-            return inner;
-        };
-        match read(at) {
-            Ok(catalogue) => Arc::new(Self { inner, catalogue }),
-            Err(why) => {
-                eprintln!("the catalogue {at}: {why}");
-                inner
-            }
+    /// `inner` with the catalogue at `at` laid over the built-in sources
+    /// beside it ([`crate::built_in_sources`]); `inner` itself when there
+    /// is neither. A catalogue that cannot be read is said on stderr and
+    /// left out: the built-in sources and the host's own layers are still a
+    /// globe.
+    pub(crate) fn wrap(
+        inner: Arc<dyn ViewerHost>,
+        at: Option<&str>,
+        built_in: BuiltIn,
+    ) -> Arc<dyn ViewerHost> {
+        let given = at.and_then(|at| {
+            read(at)
+                .map_err(|why| eprintln!("the catalogue {at}: {why}"))
+                .ok()
+        });
+        match with_built_in(given, built_in) {
+            Some(catalogue) => Arc::new(Self { inner, catalogue }),
+            None => inner,
         }
     }
 }
@@ -94,6 +100,18 @@ fn provided(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Whether the host has its own credential, the one the asset service
+/// answers to: looked up where the host looks, its value never read out.
+fn host_token(identity: &Identity) -> HostToken {
+    if identity.credential_variable.is_empty() {
+        return HostToken::Missing("an asset service".to_owned());
+    }
+    match crate::host::token(&crate::host::Machine, &identity.credential_variable) {
+        Ok(_) => HostToken::Provided,
+        Err(_) => HostToken::Missing(identity.credential_variable.clone()),
+    }
+}
+
 struct NativeFetchers(Arc<NativeHttp>);
 
 impl Fetchers for NativeFetchers {
@@ -122,14 +140,26 @@ impl ViewerHost for Catalogued {
 
     fn imagery(&self) -> Vec<ImageryChoice> {
         let mut layers = self.inner.imagery();
-        layers.extend(crate::catalogue::layers(&self.catalogue, &|name| {
-            provided(name).is_some()
-        }));
+        layers.extend(crate::catalogue::layers(
+            &self.catalogue,
+            &Provided {
+                named: &|name| provided(name).is_some(),
+                host: host_token(&self.inner.identity()),
+            },
+        ));
         layers
     }
 
     fn tilesets(&self) -> Vec<crate::embed::TilesetChoice> {
-        self.inner.tilesets()
+        let mut tilesets = self.inner.tilesets();
+        tilesets.extend(crate::catalogue::tilesets(
+            &self.catalogue,
+            &Provided {
+                named: &|name| provided(name).is_some(),
+                host: host_token(&self.inner.identity()),
+            },
+        ));
+        tilesets
     }
 
     async fn connect(&self) -> Result<Arc<dyn Sources>, String> {

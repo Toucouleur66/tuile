@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+#
+# The map sources the viewer ships with: a catalogue document, read by the
+# same reader as any other (`tuile-catalogue`), embedded at build time. A
+# catalogue given at start is laid over it, and wins by id.
+#
+# Every entry names a public endpoint, the licence and the attribution its
+# provider publishes, and the permissions its terms give; none carries a
+# credential's value. An entry of the asset service is drawn through the
+# host's connector, and is listed greyed until the host has its credential,
+# or until the dataset is added to the account (`in_account = false`).
+#
+# An id once shipped is never renamed: a scene may name it.
+
+schema_version = 1
+version = "built-in-1"
+
+# ---------------------------------------------------------------- open ---
+
+[[source]]
+id = "fr.ign.ortho"
+name = "IGN aerial photographs"
+kind = "imagery"
+reader = "tile-template"
+template = "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM_0_19&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg"
+crs = 3857
+zoom = [0, 19]
+licence = "etalab-2.0"
+attribution = "© IGN"
+permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "unknown" }
+docs = "https://cartes.gouv.fr/cgu"
+
+[[source]]
+id = "fr.ign.plan"
+name = "Plan IGN"
+kind = "map"
+reader = "tile-template"
+template = "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM_0_19&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png"
+crs = 3857
+zoom = [0, 19]
+licence = "etalab-2.0"
+attribution = "© IGN"
+permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "unknown" }
+docs = "https://cartes.gouv.fr/cgu"
+
+[[source]]
+id = "ch.swisstopo.swissimage"
+name = "SWISSIMAGE"
+kind = "imagery"
+reader = "tile-template"
+template = "https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{y}.jpeg"
+crs = 3857
+zoom = [0, 20]
+bbox = [5.140242, 45.398181, 11.47757, 48.230651]
+licence = "LicenseRef-swisstopo-ogd"
+attribution = "© swisstopo"
+permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "no" }
+docs = "https://www.geo.admin.ch/en/general-terms-of-use-fsdi"
+
+[[source]]
+id = "ch.swisstopo.pixelkarte-farbe"
+name = "Swiss national map"
+kind = "map"
+reader = "tile-template"
+template = "https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/{z}/{x}/{y}.jpeg"
+crs = 3857
+zoom = [0, 19]
+bbox = [5.140242, 45.398181, 11.47757, 48.230651]
+licence = "LicenseRef-swisstopo-ogd"
+attribution = "© swisstopo"
+permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "no" }
+docs = "https://www.geo.admin.ch/en/general-terms-of-use-fsdi"
+
+[[source]]
+id = "at.basemap.orthofoto"
+name = "basemap.at orthophoto"
+kind = "imagery"
+reader = "tile-template"
+template = "https://mapsneu.wien.gv.at/basemap/bmaporthofoto30cm/normal/google3857/{z}/{y}/{x}.jpeg"
+crs = 3857
+zoom = [0, 20]
+bbox = [8.782379, 46.35877, 17.5, 49.037872]
+licence = "CC-BY-4.0"
+attribution = "Datenquelle: basemap.at"
+permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "unknown" }
+docs = "https://basemap.at/"
+
+[[source]]
+id = "at.basemap.karte"
+name = "basemap.at map"
+kind = "map"
+reader = "tile-template"
+template = "https://mapsneu.wien.gv.at/basemap/geolandbasemap/normal/google3857/{z}/{y}/{x}.png"
+crs = 3857
+zoom = [0, 20]
+bbox = [8.782379, 46.35877, 17.5, 49.037872]
+licence = "CC-BY-4.0"
+attribution = "Datenquelle: basemap.at"
+permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "unknown" }
+docs = "https://basemap.at/"
+
+[[source]]
+id = "de.bkg.topplusopen"
+name = "TopPlusOpen"
+kind = "map"
+reader = "tile-template"
+template = "https://sgx.geodatenzentrum.de/wmts_topplus_open/tile/1.0.0/web/default/WEBMERCATOR/{z}/{y}/{x}.png"
+level_format = "zero-padded-2"
+crs = 3857
+zoom = [0, 18]
+licence = "DL-DE-BY-2.0"
+attribution = "Kartendarstellung: © BKG (2026) dl-de/by-2-0"
+permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "unknown" }
+docs = "https://sgx.geodatenzentrum.de/wmts_topplus_open/1.0.0/WMTSCapabilities.xml"
+
+[[source]]
+id = "no.kartverket.topo"
+name = "Kartverket topographic map"
+kind = "map"
+reader = "tile-template"
+template = "https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/{z}/{y}/{x}.png"
+level_format = "zero-padded-2"
+crs = 3857
+zoom = [0, 18]
+licence = "CC-BY-4.0"
+attribution = "© Kartverket"
+permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "unknown" }
+docs = "https://kartverket.no/en/api-and-data/terms-of-use"
+
+[[source]]
+id = "us.usgs.imagery"
+name = "USGS imagery"
+kind = "imagery"
+reader = "tile-template"
+template = "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}"
+crs = 3857
+zoom = [0, 23]
+licence = "LicenseRef-us-public-domain"
+attribution = "USGS The National Map: Orthoimagery"
+permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "unknown" }
+docs = "https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits"
+
+# ------------------------------------------------------- asset service ---
+#
+# Drawn through the host's connector to the asset service, by asset number.
+# The service shows its own credits while an asset is drawn; its terms
+# depend on the account's plan, so commercial use is left unknown.
+
+[[source]]
+id = "ion.world-terrain"
+name = "Cesium World Terrain"
+kind = "terrain"
+reader = "asset-service"
+asset = 1
+vertical_datum = "ellipsoid"
+licence = "LicenseRef-asset-service-terms"
+attribution = "Cesium World Terrain"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+
+[[source]]
+id = "ion.arcticdem"
+name = "ArcticDEM"
+kind = "terrain"
+reader = "asset-service"
+asset = 3956
+in_account = false
+vertical_datum = "ellipsoid"
+licence = "LicenseRef-asset-service-terms"
+attribution = "ArcticDEM"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+
+[[source]]
+id = "ion.world-bathymetry"
+name = "Cesium World Bathymetry"
+kind = "terrain"
+reader = "asset-service"
+asset = 2426648
+in_account = false
+vertical_datum = "ellipsoid"
+licence = "LicenseRef-asset-service-terms"
+attribution = "Cesium World Bathymetry"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+
+[[source]]
+id = "ion.earth-at-night"
+name = "Earth at Night"
+kind = "imagery"
+reader = "asset-service"
+asset = 3812
+in_account = false
+licence = "LicenseRef-asset-service-terms"
+attribution = "Earth at Night"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+
+[[source]]
+id = "ion.osm-buildings"
+name = "Cesium OSM Buildings"
+kind = "tileset"
+reader = "asset-service"
+asset = 96188
+licence = "LicenseRef-asset-service-terms"
+attribution = "© OpenStreetMap contributors"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }

@@ -198,10 +198,11 @@ pub fn main(embedder: impl ViewerHost) -> ! {
         Ok(start::Invocation::Run { addresses, .. }) => addresses.clone(),
         _ => start::Addresses::default(),
     };
+    let built_in = configured.built_in_sources;
     let embedder = configured::Configured::wrap(Arc::new(embedder), configured);
     let catalogue = addresses.catalogue.clone();
     let embedder = open::Addressed::wrap(embedder, addresses);
-    let embedder = catalogued::Catalogued::wrap(embedder, catalogue.as_deref());
+    let embedder = catalogued::Catalogued::wrap(embedder, catalogue.as_deref(), built_in);
     embed::adopt(embedder.identity(), embedder.imagery());
     journal::open();
     if let Err(error) = session(embedder, invocation, taken) {

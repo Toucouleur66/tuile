@@ -47,10 +47,10 @@ use tuile_core::fetch::{Credential, QueryCredential, TileFetcher};
 use tuile_core::raster::{GeoRect, ImageryProvider, TemplateProvider};
 use tuile_core::stack::{Layer, StackedImagery};
 use tuile_core::tilejson::TileJson;
-use tuile_planetary::{Sources, TilesetSource};
+use tuile_planetary::{Credit, Sources, TilesetSource};
 use tuile_terrain::{HttpTerrainSource, LayerJson, RgbEncoding, RgbTerrainSource, TerrainSource};
 
-use crate::embed::ImageryChoice;
+use crate::embed::{ImageryChoice, TilesetChoice};
 
 /// The first of the asset numbers catalogue layers are given.
 const CATALOGUE_ASSETS: i64 = -1_000_000;
@@ -86,9 +86,35 @@ impl Listing {
     }
 }
 
-/// How `source` is listed, `provided` saying whether a credential of a name
-/// is.
-pub(crate) fn listing(source: &Source, provided: &dyn Fn(&str) -> bool) -> Listing {
+/// What the host provides, for an entry to be drawn.
+pub(crate) struct Provided<'a> {
+    /// Whether the credential of a name is provided.
+    pub(crate) named: &'a dyn Fn(&str) -> bool,
+    /// The host's own credential, the one the asset service answers to.
+    pub(crate) host: HostToken,
+}
+
+impl Provided<'_> {
+    /// Everything: what a session asks once an entry is chosen, its
+    /// credentials then being looked up for real.
+    pub(crate) fn everything() -> Provided<'static> {
+        Provided {
+            named: &|_| true,
+            host: HostToken::Provided,
+        }
+    }
+}
+
+/// Whether the host has its own credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HostToken {
+    Provided,
+    /// Missing: the name it is provided under.
+    Missing(String),
+}
+
+/// How `source` is listed, given what is `provided`.
+pub(crate) fn listing(source: &Source, provided: &Provided<'_>) -> Listing {
     let needs = source.needs();
     if !needs.is_empty() {
         let why: Vec<String> = needs.iter().map(ToString::to_string).collect();
@@ -99,17 +125,31 @@ pub(crate) fn listing(source: &Source, provided: &dyn Fn(&str) -> bool) -> Listi
             "a connector of its own, which this application lacks".to_owned(),
         );
     }
+    if let (Level::AssetService, HostToken::Missing(name)) = (source.level(), &provided.host) {
+        return Listing::NeedsCredential(name.clone());
+    }
     match &source.credential {
-        Some(credential) if !provided(&credential.name) => {
+        Some(credential) if !(provided.named)(&credential.name) => {
             Listing::NeedsCredential(credential.name.clone())
         }
         _ => Listing::Drawable,
     }
 }
 
+/// The catalogue's 3D Tiles entries that can be drawn with what is
+/// provided, as tilesets to switch on, in its order.
+pub(crate) fn tilesets(catalogue: &Catalogue, provided: &Provided<'_>) -> Vec<TilesetChoice> {
+    catalogue
+        .sources()
+        .iter()
+        .filter(|s| s.kind == Kind::Tileset && listing(s, provided) == Listing::Drawable)
+        .map(|s| TilesetChoice::new(&s.name, asset_of(&s.id)))
+        .collect()
+}
+
 /// The catalogue's raster entries as imagery layers, in its order: see the
 /// module.
-pub(crate) fn layers(catalogue: &Catalogue, provided: &dyn Fn(&str) -> bool) -> Vec<ImageryChoice> {
+pub(crate) fn layers(catalogue: &Catalogue, provided: &Provided<'_>) -> Vec<ImageryChoice> {
     catalogue
         .sources()
         .iter()
@@ -231,7 +271,7 @@ impl CatalogueSources {
 
     /// The entry's own tiles, at its latest vintage when it is dated.
     async fn own(&self, source: &Source) -> Result<Arc<dyn ImageryProvider>, String> {
-        if let Listing::NotYetDrawable(why) = listing(source, &|_| true) {
+        if let Listing::NotYetDrawable(why) = listing(source, &Provided::everything()) {
             return Err(format!("{}: not yet drawable: {why}", source.id));
         }
         let latest = source
@@ -245,7 +285,7 @@ impl CatalogueSources {
     /// or one read from elevation tiles. Its heights must be above the
     /// ellipsoid: a terrain states its datum, and none is guessed.
     async fn relief(&self, source: &Source) -> Result<(LayerJson, Arc<dyn TerrainSource>), String> {
-        if let Listing::NotYetDrawable(why) = listing(source, &|_| true) {
+        if let Listing::NotYetDrawable(why) = listing(source, &Provided::everything()) {
             return Err(format!("{}: not yet drawable: {why}", source.id));
         }
         source.ellipsoidal_heights()?;
@@ -283,6 +323,35 @@ impl CatalogueSources {
         }
     }
 
+    /// The entry's 3D Tiles: from its `tileset.json`, or the asset
+    /// service's asset, credited as the entry says.
+    async fn tiles(&self, source: &Source) -> Result<TilesetSource, String> {
+        if let Listing::NotYetDrawable(why) = listing(source, &Provided::everything()) {
+            return Err(format!("{}: not yet drawable: {why}", source.id));
+        }
+        match &source.reader {
+            Reader::Tiles3d { url } => Ok(TilesetSource {
+                url: url.clone(),
+                fetcher: self.fetcher_for(source)?,
+                credits: vec![Credit {
+                    text: source.attribution.clone(),
+                    logo: None,
+                    link: None,
+                }],
+            }),
+            Reader::AssetService { asset } => self.inner()?.tileset(*asset).await,
+            other => Err(format!("{}: {other:?} is no 3D Tiles reader", source.id)),
+        }
+    }
+
+    /// Whether the asset service can be asked: the host connected.
+    fn host_token(&self) -> HostToken {
+        match self.inner {
+            Some(_) => HostToken::Provided,
+            None => HostToken::Missing("the host's credential".to_owned()),
+        }
+    }
+
     /// The catalogue's own base, when the host has no layer: its first
     /// imagery or map entry that covers the world and can be drawn with what is
     /// provided.
@@ -290,7 +359,13 @@ impl CatalogueSources {
         self.catalogue.sources().iter().find(|s| {
             matches!(s.kind, Kind::Imagery | Kind::Map)
                 && !covers_part(s)
-                && listing(s, &|name| self.fetchers.credential(name).is_some()) == Listing::Drawable
+                && listing(
+                    s,
+                    &Provided {
+                        named: &|name| self.fetchers.credential(name).is_some(),
+                        host: self.host_token(),
+                    },
+                ) == Listing::Drawable
         })
     }
 }
@@ -344,7 +419,10 @@ impl Sources for CatalogueSources {
     }
 
     async fn tileset(&self, asset: i64) -> Result<TilesetSource, String> {
-        self.inner()?.tileset(asset).await
+        match self.entry_of(asset) {
+            Some(source) if source.kind == Kind::Tileset => self.tiles(source).await,
+            _ => self.inner()?.tileset(asset).await,
+        }
     }
 }
 
@@ -412,7 +490,13 @@ attribution = "(c) Relief"
     /// one whose terms forbid commercial use says so.
     #[test]
     fn entries_are_listed_greyed_with_what_they_lack() {
-        let layers = layers(&catalogue(), &|_| false);
+        let layers = layers(
+            &catalogue(),
+            &Provided {
+                named: &|_| false,
+                host: HostToken::Provided,
+            },
+        );
         let listed: Vec<(&str, Option<&str>)> = layers
             .iter()
             .map(|l| (l.name.as_str(), l.note.as_deref()))
@@ -437,7 +521,13 @@ attribution = "(c) Relief"
     }
 
     fn layers_with_key() -> Vec<ImageryChoice> {
-        layers(&catalogue(), &|name| name == "EXAMPLE_KEY")
+        layers(
+            &catalogue(),
+            &Provided {
+                named: &|name| name == "EXAMPLE_KEY",
+                host: HostToken::Provided,
+            },
+        )
     }
 
     /// Every entry has a number of its own, the same in every revision,
