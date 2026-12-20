@@ -2,7 +2,7 @@
 
 > **Status (v0.14.0): planned, not built.** There is no `tuile-server` crate and no `tuile serve` binary. What exists today on the serving side is listed under *What serves today* below; the rest of this document is the design, kept so that the seams it needs stay possible.
 
-`tuile-server` is the **network middleware** for the core's logical geometry server (see `01-architecture.md`) — the geometry server is not a network server, it is this crate that exposes it on the network — plus a static "Martin of 3D Tiles" mode for interop and CDN. One binary, multiple sources, a removable cache, deployable from the laptop to the Cloudflare Worker.
+`tuile-server` is the **network middleware** for the core's logical geometry server (see `01-architecture.md`) — the geometry server is not a network server, it is this crate that exposes it on the network — plus a static mode for interop and CDN, which is also the dataset server (see *The dataset interface*). One binary, multiple sources, a removable cache, deployable from the laptop to the Cloudflare Worker.
 
 ## The two modes
 
@@ -54,6 +54,60 @@ The service logic is written ONCE, framework-agnostic: `async fn get_tileset_jso
 | `GET /metrics` | `metrics` feature: Prometheus counters (cache hits/miss, bytes served, latencies) |
 
 CORS: permissive by default (`*`) because the consumers are third-party web viewers; restrictable via config.
+
+## The dataset interface
+
+The static half of `tuile-server` is a **dataset server**: it lists datasets, describes them, serves their tiles and byte ranges, serves them by date, says what it served and whose credits it carries, and administers the list. A dataset is one **catalogue entry**; the entry types and their validation live in a small crate of their own (no I/O, wasm-clean) that the viewers read their catalogue with, and the server **reuses them: it defines no second schema**. Providers are data of the catalogue, never names in the code. The server does not know about USD (see *Explicitly out of scope*).
+
+What is decided:
+
+- The server is the `tuile-server` of this document, not a crate beside it.
+- The catalogue's reference storage is **a file and a bucket object**, behind a storage trait. No embedded database in the engine; a host with a database implements the trait.
+- A tile the source does not have answers **404**, as today.
+- Implementations of the sharing traits over a key-value store with expiry go into an **optional connector crate named after its service**, never into the core, the store or the server.
+- The catalogue schema stays at its first version, with optional fields added (`revision`, `retired_at`, a `[store]` section naming the storage layer): a reader of the first version ignores them.
+- Metric names are the engine's (`tuile_*`).
+
+### Operations and the standard each follows
+
+| Operation | Shape | Standard |
+|---|---|---|
+| Landing page, conformance | `GET /`, `GET /conformance` | OGC API - Common, part 1 |
+| The catalogue, whole | `GET /catalogue`: `schema_version`, `revision`, `entries[]`; ETag = fingerprint of the content, `If-None-Match` answers `304`, short `Cache-Control` | RFC 9110 (validators, conditional requests); the content follows the catalogue schema |
+| List datasets | `GET /collections`: one collection per entry, with `extent.spatial.bbox`, `extent.temporal.interval`, `license`, `providers`, `keywords`, links to its tiles | OGC API - Common, part 2; STAC Collection (a superset: `providers`, SPDX `license`, `summaries`) |
+| Describe a dataset | `GET /collections/{id}`; `GET /collections/{id}/tiles` (tilesets); `GET /collections/{id}/tiles/{tms}` (metadata, or TileJSON); a terrain entry also answers its `layer.json` | OGC API - Tiles, Tile Matrix Sets 2.0, TileJSON 3.0; `layer.json` is a de facto format of quantized-mesh terrain, not an OGC one |
+| A tile | `GET /collections/{id}/tiles/{tms}/{z}/{y}/{x}[?datetime=]` | OGC API - Tiles, part 1 (its `datetime` parameter is a conformance class to be reread against the text) |
+| A byte range of an object | `GET /collections/{id}/assets/{name}` with `Range` answers `206`; fixed blocks `b8/{n}/{key}` answer `200` with a validator | RFC 9110 section 14; the blocks are the engine's own shape, kept because caches keep them |
+| The dates of a dataset | `GET /collections/{id}`: `extent.temporal` and the dimension's values | OGC API - Common (extent); the `Time` dimension of WMTS |
+| By date | `GET /search?collections=&bbox=&datetime=&sortby=` returns acquisitions as items (`datetime`, `eo:cloud_cover`, `view:sun_*`); `&datetime-rule=nearest\|latest-before\|first-after\|within` names the pick | STAC API - Item Search (with the `sort`, `filter`, `eo` and `view` extensions); **the pick rule is in no standard** |
+| What was served, and its credits | on each tile `Link: <.../collections/{id}/items/{acquisition}>; rel="describedby"` and `Tuile-Served-From: memory\|store\|upstream\|shared`; for a view `GET /collections/{id}/credits?bbox=&datetime=` | RFC 8288 for the link; **no standard** for provenance per response nor for the credits of a view |
+| Administer | `PUT /catalogue/entries/{id}` (create or replace; `If-Match`, `412` on conflict), `DELETE` = **retire** (the entry keeps `retired_at` and its reason and leaves the default lists); the reply carries the new `revision` | OGC API - Features, part 4 (create, replace, delete); the STAC Transaction extension; RFC 9110 `If-Match` |
+
+Optional, later: altitudes at points as an OGC API - EDR `position` query; WMTS capabilities for old clients.
+
+**No standard covers**: the date pick rule; provenance per response and the credits of a view; the usage permissions of an entry (`cache_tiles`, `store_offline`, `derive`, `redistribute`); the *names* of the secrets an entry refers to (a value is refused by the validation); the `layer.json` as a standard; the fixed-block reads; coordination between instances.
+
+### Writing it once
+
+The interface is written once, as a function from a request to a reply, with no HTTP framework (the model is `tuile_repository::Bench` and its native host); an axum host is a few lines. The catalogue is read from an **in-memory snapshot** replaced after each write, so a request never reads the storage, and the document's ETag is computed once per revision. Administration is implemented once, over any catalogue storage: it validates with the same function every reader applies, compares the revision, writes, then replaces the snapshot. **Administration is closed by default**: without an `Authorize` the write routes answer `403`.
+
+### Extension points
+
+A host (a reference server or a product) plugs in through traits; the engine never sees its database, its key-value store, its layer names or its numbers.
+
+| Trait | Role |
+|---|---|
+| `CatalogueStorage` | load the document, swap it against an expected revision; reference implementations: a file (atomic rename) and a bucket object (conditional put) |
+| `Authorize` | request to allow, refuse or ask for a secret; reading and administering are distinguished |
+| `SelectionPolicy` | entry or family, date, place, client to a concrete entry and storage layer, with a fallback |
+| `UpstreamFactory` | an entry's protocol to an `Upstream` |
+| `ResponsePolicy` | the `Cache-Control` durations, per entry or per type |
+| `Budget` | the admission classes and their worst cases, given by the host |
+| `Ledger`, `Absences`, `IndexReader`, `SharedTiles`, `FreshTiles`, `Announce` | exist in `tuile-tile-server` |
+
+### Delivery
+
+Delivered as a stack of pull requests, each reviewed on its own: the validators and the bound on a source's answer (fixes to `tuile-tile-server`), then the catalogue as a versioned document, its administration, the renderings (collection, TileJSON, tilesets), dated datasets, provenance, the HTTP interface, admission against bytes held, and a reference server over a directory or a bucket. Sharing between instances and altitudes follow.
 
 ## Configuration
 
