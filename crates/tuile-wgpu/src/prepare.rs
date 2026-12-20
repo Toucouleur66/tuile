@@ -50,6 +50,10 @@ pub struct Vertex {
     pub uv: [f32; 2],
 }
 
+// The vertex is what the budget's estimate charges a vertex: the two move
+// together or the build stops.
+const _: () = assert!(std::mem::size_of::<Vertex>() as u64 == tuile_core::content::VERTEX_STRIDE);
+
 impl Vertex {
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Vertex>() as u64,
@@ -2029,6 +2033,11 @@ mod tests {
     fn a_vertex_is_28_bytes_and_a_mesh_its_cost() {
         assert_eq!(std::mem::size_of::<Vertex>(), 28);
         assert_eq!(Vertex::LAYOUT.array_stride, 28);
+        assert_eq!(
+            tuile_core::content::VERTEX_STRIDE,
+            28,
+            "what the estimate charges"
+        );
         let offsets: Vec<(u64, wgpu::VertexFormat)> = Vertex::LAYOUT
             .attributes
             .iter()
