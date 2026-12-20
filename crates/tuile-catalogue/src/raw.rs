@@ -50,6 +50,18 @@ pub(crate) struct RawSource {
     #[serde(default)]
     pub tile_size: Option<u32>,
 
+    // A map service's.
+    #[serde(default)]
+    pub layers: Option<String>,
+    #[serde(default)]
+    pub styles: Option<String>,
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub service_version: Option<String>,
+    #[serde(default)]
+    pub transparent: Option<bool>,
+
     // A document's address: a terrain's layer.json, a tileset.json.
     #[serde(default)]
     pub url: Option<String>,

@@ -238,7 +238,7 @@ mod tests {
         let loaded = read(EXAMPLE);
         assert_eq!(loaded.refusals, [], "{:?}", loaded.refusals);
         let catalogue = loaded.catalogue;
-        assert_eq!(catalogue.sources().len(), 11);
+        assert_eq!(catalogue.sources().len(), 12);
         assert_eq!(catalogue.revision().version.as_deref(), Some("example-1"));
         let topo = catalogue.get("example.topo").unwrap();
         let Reader::TileTemplate(reader) = &topo.reader else {
@@ -288,6 +288,20 @@ mod tests {
         let geoid = catalogue.get("example.geoid-relief").unwrap();
         let refused = geoid.ellipsoidal_heights().unwrap_err();
         assert!(refused.contains("EPSG:5773"), "{refused}");
+        let regional = catalogue.get("example.regional-ortho").unwrap();
+        let Reader::Wms(get) = &regional.reader else {
+            panic!("a map service")
+        };
+        let at = tuile_core::raster::ImageryCoord {
+            level: 1,
+            x: 2,
+            y: 1,
+        };
+        let url = get.template().url(at, &get.tiling());
+        assert!(
+            url.contains("CRS=EPSG:4326") && url.ends_with("BBOX=-90,0,0,90"),
+            "{url}"
+        );
         let described = catalogue.get("example.described").unwrap();
         assert!(matches!(
             &described.reader,
@@ -315,7 +329,7 @@ mod tests {
              licence = \"CC0-1.0\"\nattribution = \"x\"\n\n[[source]]\nname = \"No id\"\n"
         );
         let loaded = read(&text);
-        assert_eq!(loaded.catalogue.sources().len(), 11);
+        assert_eq!(loaded.catalogue.sources().len(), 12);
         assert_eq!(loaded.refusals.len(), 2, "{:?}", loaded.refusals);
         assert_eq!(loaded.refusals[0].entry, "example.broken");
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("template"));
@@ -324,7 +338,7 @@ mod tests {
             "{}",
             loaded.refusals[0]
         );
-        assert_eq!(loaded.refusals[1].entry, "#12");
+        assert_eq!(loaded.refusals[1].entry, "#13");
     }
 
     /// One entry, written with `extra` lines, as the only one of a document.
@@ -390,6 +404,9 @@ mod tests {
     fn each_field_is_held_to_the_schema() {
         let cases = [
             ("kind = \"vector\"\nreader = \"tile-template\"\n", "kind"),
+            ("kind = \"imagery\"\nreader = \"wms\"\nurl = \"https://m.example.org/wms\"\nservice_version = \"1.2\"\nlayers = \"a\"\nformat = \"image/png\"\ncrs = 3857\n", "service_version"),
+            ("kind = \"imagery\"\nreader = \"wms\"\nurl = \"https://m.example.org/wms\"\nservice_version = \"1.3.0\"\nformat = \"image/png\"\ncrs = 3857\n", "layers"),
+            ("kind = \"imagery\"\nreader = \"wms\"\nurl = \"https://m.example.org/wms\"\nservice_version = \"1.3.0\"\nlayers = \"a\"\nformat = \"image/png\"\ncrs = 3857\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\n", "template"),
             ("kind = \"imagery\"\nreader = \"guess\"\n", "reader"),
             ("kind = \"imagery\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\n", "crs"),
             ("kind = \"terrain\"\nreader = \"quantized-mesh\"\nurl = \"https://t.example.org/layer.json\"\n", "vertical_datum"),
@@ -429,8 +446,8 @@ mod tests {
         ));
         let twice = EXAMPLE.to_owned() + &EXAMPLE[EXAMPLE.find("[[source]]").unwrap()..];
         let loaded = read(&twice);
-        assert_eq!(loaded.catalogue.sources().len(), 11);
-        assert_eq!(loaded.refusals.len(), 11);
+        assert_eq!(loaded.catalogue.sources().len(), 12);
+        assert_eq!(loaded.refusals.len(), 12);
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("id"));
     }
 

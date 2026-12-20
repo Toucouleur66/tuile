@@ -17,6 +17,9 @@
 //! | `{q}`, `{quadkey}` | the level, column and row interleaved as a quadtree key |
 //! | `{s}` | one of [`TileTemplate::with_subdomains`], spread by tile |
 //! | `{switch:a,b,c}` | one of `a`, `b` or `c`, spread by tile |
+//! | `{bbox}` | the tile's extent in its grid's coordinates (metres on web-mercator, degrees on the geographic grid), in the [`AxisOrder`] the server reads |
+//! | `{width}`, `{height}` | the tile's size in pixels |
+//! | `{proj}` | the grid's EPSG code: `EPSG:3857` or `EPSG:4326` |
 //! | `{Name}`, any other | the named parameter `Name` ([`TileTemplate::with_param`]) |
 //!
 //! The order of the words is the server's: `…/{z}/{y}/{x}` (row before
@@ -31,7 +34,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::raster::{ImageryCoord, TilingScheme};
+use crate::geo::WGS84_A;
+use crate::raster::{ImageryCoord, Projection, TilingScheme};
 
 /// How a tile server writes a level in its URLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -53,6 +57,17 @@ impl LevelFormat {
     }
 }
 
+/// The order a server reads the coordinates of a box in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AxisOrder {
+    /// `min east, min north, max east, max north`: longitude (or x) first.
+    #[default]
+    EastNorth,
+    /// `min north, min east, max north, max east`: latitude first, as a map
+    /// service of version 1.3.0 reads geographic coordinates.
+    NorthEast,
+}
+
 /// One word of a template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Piece {
@@ -65,6 +80,13 @@ enum Piece {
     /// The row counted from the south edge.
     RowFromSouth,
     Quadkey,
+    /// The tile's extent in its grid's coordinates.
+    BBox,
+    /// The tile's width and height in pixels.
+    Width,
+    Height,
+    /// The grid's EPSG code.
+    Proj,
     /// `{s}`: a subdomain of the template's list.
     Subdomain,
     /// `{switch:…}`: a subdomain of its own list.
@@ -83,6 +105,10 @@ impl Piece {
             "-y" | "reverseY" => Self::RowFromSouth,
             "q" | "quadkey" => Self::Quadkey,
             "s" => Self::Subdomain,
+            "bbox" => Self::BBox,
+            "width" => Self::Width,
+            "height" => Self::Height,
+            "proj" => Self::Proj,
             _ => match word.strip_prefix("switch:") {
                 Some(list) => Self::Switch(list.split(',').map(str::to_owned).collect()),
                 None => Self::Param(word.to_owned()),
@@ -96,7 +122,7 @@ impl Piece {
             Self::Level => Tells::LEVEL,
             Self::Column => Tells::COLUMN,
             Self::Row | Self::RowFromSouth => Tells::ROW,
-            Self::Quadkey => Tells::ALL,
+            Self::Quadkey | Self::BBox => Tells::ALL,
             _ => Tells::NONE,
         }
     }
@@ -126,6 +152,7 @@ pub struct TileTemplate {
     level: LevelFormat,
     subdomains: Vec<String>,
     params: BTreeMap<String, String>,
+    axes: AxisOrder,
 }
 
 impl TileTemplate {
@@ -139,6 +166,7 @@ impl TileTemplate {
             level: LevelFormat::Decimal,
             subdomains: Vec::new(),
             params: BTreeMap::new(),
+            axes: AxisOrder::EastNorth,
         }
     }
 
@@ -151,6 +179,13 @@ impl TileTemplate {
     #[must_use]
     pub fn with_level_format(mut self, format: LevelFormat) -> Self {
         self.level = format;
+        self
+    }
+
+    /// The same template, `{bbox}` written in `axes` order.
+    #[must_use]
+    pub fn with_axis_order(mut self, axes: AxisOrder) -> Self {
+        self.axes = axes;
         self
     }
 
@@ -205,13 +240,13 @@ impl TileTemplate {
         for piece in &self.pieces {
             self.check_filled(what, piece)?;
         }
-        let probe = self.url_for(
+        let probe = self.url(
             ImageryCoord {
                 level: 0,
                 x: 0,
                 y: 0,
             },
-            1,
+            &TilingScheme::web_mercator(),
         );
         url::Url::parse(probe.trim())
             .map(|_| ())
@@ -237,11 +272,7 @@ impl TileTemplate {
     /// The URL of tile `c` of `scheme`, as text: every word filled in, the
     /// rest as written.
     pub fn url(&self, c: ImageryCoord, scheme: &TilingScheme) -> String {
-        self.url_for(c, scheme.tiles_at(c.level).1)
-    }
-
-    /// The URL of `c` on a grid `rows` tiles tall at its level.
-    fn url_for(&self, c: ImageryCoord, rows: u64) -> String {
+        let rows = scheme.tiles_at(c.level).1;
         let mut out = String::with_capacity(self.text.len() + 16);
         for piece in &self.pieces {
             match piece {
@@ -253,6 +284,9 @@ impl TileTemplate {
                     out.push_str(&rows.saturating_sub(1).saturating_sub(c.y).to_string());
                 }
                 Piece::Quadkey => out.push_str(&quadkey(c)),
+                Piece::BBox => out.push_str(&bbox(c, scheme, self.axes)),
+                Piece::Width | Piece::Height => out.push_str(&scheme.tile_size.to_string()),
+                Piece::Proj => out.push_str(epsg(scheme.projection)),
                 Piece::Subdomain => out.push_str(spread(&self.subdomains, c).unwrap_or("{s}")),
                 Piece::Switch(list) => out.push_str(spread(list, c).unwrap_or_default()),
                 Piece::Param(name) => match self.params.get(name) {
@@ -299,6 +333,39 @@ fn push_text(out: &mut Vec<Piece>, text: &str) {
     match out.last_mut() {
         Some(Piece::Text(last)) => last.push_str(text),
         _ => out.push(Piece::Text(text.to_owned())),
+    }
+}
+
+/// The EPSG code of a grid's projection.
+pub fn epsg(projection: Projection) -> &'static str {
+    match projection {
+        Projection::WebMercator => "EPSG:3857",
+        Projection::Geographic => "EPSG:4326",
+    }
+}
+
+/// Tile `c`'s extent in its grid's coordinates — metres of EPSG:3857, or
+/// degrees of EPSG:4326 — written as `axes` says.
+fn bbox(c: ImageryCoord, scheme: &TilingScheme, axes: AxisOrder) -> String {
+    let (x0, y0, x1, y1) = scheme.tile_extent(c);
+    // Normalized x grows east, y grows south: the box's south edge is y1.
+    let (west, south, east, north) = match scheme.projection {
+        Projection::WebMercator => {
+            let half = std::f64::consts::PI * WGS84_A;
+            let x = |n: f64| (2.0 * n - 1.0) * half;
+            let y = |n: f64| (1.0 - 2.0 * n) * half;
+            (x(x0), y(y1), x(x1), y(y0))
+        }
+        Projection::Geographic => (
+            x0 * 360.0 - 180.0,
+            90.0 - y1 * 180.0,
+            x1 * 360.0 - 180.0,
+            90.0 - y0 * 180.0,
+        ),
+    };
+    match axes {
+        AxisOrder::EastNorth => format!("{west},{south},{east},{north}"),
+        AxisOrder::NorthEast => format!("{south},{west},{north},{east}"),
     }
 }
 
