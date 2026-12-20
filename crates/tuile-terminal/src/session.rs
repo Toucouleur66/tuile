@@ -61,6 +61,13 @@ pub fn main(host: impl ViewerHost + 'static) -> ! {
     match run(&options, start) {
         Ok(()) => std::process::exit(0),
         Err(error) => {
+            // `run` is over, so the terminal is back on its main screen (its
+            // guard is dropped). stderr is still the log's, though, where
+            // `run` diverted it while the picture was up: printed there, the
+            // reason left a session that ended at once with nothing on the
+            // screen. Put it back, then say it.
+            tracing::error!("{error:#}");
+            crate::screen::restore_stderr();
             eprintln!("Error: {error:#}");
             std::process::exit(EXIT_FAILED)
         }

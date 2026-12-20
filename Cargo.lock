@@ -3676,6 +3676,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "escape8259"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f1f0d310082fd5de539d4f41601182241147498444a7695c520288a0cdbead6"
+
+[[package]]
 name = "euclid"
 version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5405,6 +5411,18 @@ dependencies = [
  "libc",
  "plain",
  "redox_syscall 0.8.1",
+]
+
+[[package]]
+name = "libtest-mimic"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14e6ba06f0ade6e504aff834d7c34298e5155c6baca353cc6a4aaff2f9fd7f33"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "clap",
+ "escape8259",
 ]
 
 [[package]]
@@ -10478,16 +10496,19 @@ dependencies = [
  "anstyle",
  "anstyle-lossy",
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
  "crossterm",
  "flate2",
  "icy_sixel 0.7.0",
  "image",
+ "libtest-mimic",
  "png 0.18.1",
  "portable-pty",
  "ratatui",
  "ratatui-image",
  "rustix 1.1.4",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "tuile-viewer",

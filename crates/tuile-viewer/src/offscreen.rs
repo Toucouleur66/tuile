@@ -122,7 +122,11 @@ impl std::fmt::Display for Refused {
         match self {
             Self::NoGpu(why) => write!(f, "no GPU to draw with: {why}"),
             Self::Busy => f.write_str("another headless viewer runs in this process"),
-            Self::Session(why) => write!(f, "the session did not start: {why}"),
+            Self::Session(why) => write!(
+                f,
+                "the session did not start: {}",
+                crate::native::limits::explain(why)
+            ),
         }
     }
 }
@@ -284,6 +288,8 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         ),
         None => (None, None),
     };
+    // Before anything opens a file: a shell started from an icon allows 256.
+    crate::native::limits::lift_the_open_file_limit();
     let gpu = pollster::block_on(tuile_wgpu::GpuContext::headless_choosing(
         start.imagery_compression,
         switchable,
