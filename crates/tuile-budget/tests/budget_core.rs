@@ -4662,6 +4662,55 @@ mod stats {
         );
     }
 
+    /// `BudgetStats::reread_pressure` counts the tiles read again because
+    /// the pressure crossed `Normal`, on the step it does and on no other:
+    /// a drape worn finer than its need reads the pressure, so its tile is
+    /// counted the step the pressure leaves `Normal`, not the step after,
+    /// and not at all when it moves from `Warning` to `Critical`. Red with
+    /// the readers left uncounted (the first count 0), counted on every step
+    /// under pressure (the second), or on every change of pressure (the
+    /// change under `Normal`).
+    #[test]
+    fn the_pressures_readers_are_counted_the_step_it_crosses_normal() {
+        use tuile_budget::{Measured, TierSample};
+        let mut r = Rig::interactive();
+        let a = t(3, 2, 2);
+        // The deficit's dwell is hours: the finer drape stays worn.
+        r.b.measure(Measured {
+            interval: 1,
+            network: TierSample {
+                latency_us: 4_000_000_000,
+                bytes_per_ms: 0,
+                failures_permille: 0,
+                samples: 20,
+            },
+            ..Measured::default()
+        });
+        r.settle(&drawn_draped(&[a], 4), 20);
+        let need = drawn_at_ratio(&[a], 5.0);
+        for _ in 0..30 {
+            let d = r.step(&need);
+            assert_eq!(d.stats.reread_pressure, 0, "no change of pressure yet");
+            r.complete(&d);
+        }
+        let mut change = |p: Pressure| {
+            r.b.set_pressure(p);
+            let d = r.step(&need);
+            r.complete(&d);
+            let first = d.stats.reread_pressure;
+            let d = r.step(&need);
+            r.complete(&d);
+            (first, d.stats.reread_pressure)
+        };
+        let (first, after) = change(Pressure::Warning);
+        assert!(
+            first > 0,
+            "{RED}: the pressure left Normal, no reader counted"
+        );
+        assert_eq!(after, 0, "{RED}: counted again the step after");
+        assert_eq!(change(Pressure::Critical), (0, 0), "{RED}: under Normal");
+    }
+
     /// The switch from the finer drape to the tile's own level never leaves
     /// a step without a drawable drape (I1, never black ground): the finer
     /// one is worn until the own level is drawable, the own level from the

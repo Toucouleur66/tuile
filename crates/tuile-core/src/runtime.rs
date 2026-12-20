@@ -346,6 +346,28 @@ pub type Breather = Arc<dyn Fn() -> Pause + Send + Sync>;
 /// this one's answer at every step.
 pub type Clock = Arc<dyn Fn() -> Micros + Send + Sync>;
 
+/// The tiles the budget read again this step because an input their wants
+/// read moved (`BudgetStats::reread_pressure`, `reread_price`,
+/// `reread_shed`): one DEBUG event of target `tuile_budget::reread` when
+/// there were any, with the frame and the three counts as integer fields.
+/// What a change of pressure to or from `Normal`, of the restore cost
+/// pricing the deficit's dwell, or of the optional classes' shedding cost
+/// the step. Read after `decide`, from its statistics: nothing traced goes
+/// back into the budget, and with the level off nothing is formatted.
+fn trace_reread(frame: u64, s: &crate::budget::BudgetStats) {
+    if s.reread_pressure == 0 && s.reread_price == 0 && s.reread_shed == 0 {
+        return;
+    }
+    tracing::debug!(
+        target: "tuile_budget::reread",
+        frame,
+        pressure = s.reread_pressure,
+        price = s.reread_price,
+        shed = s.reread_shed,
+        "wants read again for an input that moved"
+    );
+}
+
 /// A monotonic clock from now. On wasm, where the standard clock panics, a
 /// host passes its own ([`GeometryServer::with_clock`]); this one then
 /// counts steps as 16 ms each, so a session still ages.
@@ -2405,6 +2427,7 @@ impl State {
             .decide_into(input.with_presence(&presence), &mut d);
         let decide_wall = Micros(deciding.elapsed().as_micros().min(u128::from(u64::MAX)) as u64);
         self.sse_scale_milli = d.sse_scale_milli;
+        trace_reread(self.frame, &d.stats);
 
         let m = crate::metrics::metrics();
         m.traversals.inc();
@@ -4745,6 +4768,126 @@ mod tests {
     /// Once the view has settled, every drawn tile wears a drape of the layer
     /// it needs (I1 extended by D-A1), the drapes were loaded beside the
     /// meshes, and nothing bare is drawn.
+    /// A buffer a test's subscriber writes into, read back after.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("buffer").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Captured {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().expect("buffer").clone()).expect("utf8")
+        }
+    }
+
+    /// A JSON subscriber listening at DEBUG, one flat object per event,
+    /// written into the returned buffer (`determinism`'s test does the same
+    /// at INFO).
+    fn json_capture() -> (Captured, impl tracing::Subscriber + Send + Sync + 'static) {
+        let sink = Captured::default();
+        let made = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || made.clone())
+            .finish();
+        (sink, subscriber)
+    }
+
+    /// The statistics of a step that read `pressure` tiles again for the
+    /// pressure and `shed` for the shedding.
+    fn reread(
+        mut s: crate::budget::BudgetStats,
+        pressure: u32,
+        shed: u32,
+    ) -> crate::budget::BudgetStats {
+        s.reread_pressure = pressure;
+        s.reread_shed = shed;
+        s
+    }
+
+    /// **A step's re-reads are one DEBUG event of target
+    /// `tuile_budget::reread`, its counts integer fields**, and a step that
+    /// read nothing again emits none. Red with the event left out, a field
+    /// renamed or formatted into the message, or an event on every step.
+    #[test]
+    #[allow(clippy::panic, reason = "the parse failure IS the assertion")]
+    fn a_steps_rereads_are_one_debug_event_with_integer_fields() {
+        let (sink, subscriber) = json_capture();
+        tracing::subscriber::with_default(subscriber, || {
+            trace_reread(7, &crate::budget::BudgetStats::default());
+            trace_reread(8, &reread(crate::budget::BudgetStats::default(), 3, 1));
+        });
+        let raw = sink.text();
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "one event, for the step that read again: {raw}"
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(lines[0]).unwrap_or_else(|e| panic!("not JSON: {e}\n{raw}"));
+        assert_eq!(v["target"], "tuile_budget::reread");
+        assert_eq!(v["level"], "DEBUG");
+        assert_eq!(v["frame"], 8);
+        assert_eq!(v["pressure"], 3, "a count must arrive as a number");
+        assert_eq!(v["price"], 0);
+        assert_eq!(v["shed"], 1);
+    }
+
+    /// **A DEBUG subscriber changes nothing the session decides**: the same
+    /// session, stepped by the same clock, gives the same statistics'
+    /// digest and the same number of starts at every step with a subscriber
+    /// listening at DEBUG and with none. Red with a traced value read back
+    /// into a decision.
+    #[test]
+    fn a_debug_subscriber_changes_no_decision() {
+        struct Watch(Arc<Mutex<Vec<(u64, u64, usize)>>>);
+        impl BudgetObserver for Watch {
+            fn step(&mut self, s: &StepRecord<'_>) {
+                self.0.lock().expect("steps").push((
+                    s.step,
+                    s.decisions.stats.digest(),
+                    s.decisions.start.len(),
+                ));
+            }
+        }
+        fn run(dir: &std::path::Path) -> Vec<(u64, u64, usize)> {
+            let (mut stream, server, _, _, _) = draped_session(dir);
+            let steps = Arc::new(Mutex::new(Vec::new()));
+            let tick = Arc::new(AtomicU64::new(0));
+            let server = server
+                .with_observer(Box::new(Watch(Arc::clone(&steps))))
+                .with_clock(Arc::new(move || {
+                    Micros(tick.fetch_add(16_667, Ordering::SeqCst))
+                }));
+            let mut server = Box::pin(server.run());
+            let mut consumer = Consumer::default();
+            look(&stream, near_view(), 1);
+            assert!(settle(&mut server, &mut stream, &mut consumer));
+            let out = steps.lock().expect("steps").clone();
+            assert!(!out.is_empty(), "no step observed");
+            out
+        }
+        let a = tempfile::tempdir().expect("tempdir");
+        let quiet = run(a.path());
+        let b = tempfile::tempdir().expect("tempdir");
+        let (_sink, subscriber) = json_capture();
+        let traced = tracing::subscriber::with_default(subscriber, || run(b.path()));
+        assert_eq!(quiet, traced, "a DEBUG subscriber changed the decisions");
+    }
+
     /// **A host's observer sees every step the meter sees, with its events**:
     /// each decision step reaches it, in order, and the loads that landed are
     /// in the events it is handed, one by one. Red with the observer not

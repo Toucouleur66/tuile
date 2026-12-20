@@ -34,6 +34,22 @@ mod server;
 mod soak;
 mod world;
 
+/// Writes the test's `tracing` events to its output, filtered by
+/// `TUILE_LOG` (the repository's filter; nothing when it is unset), for as
+/// long as the guard lives: `TUILE_LOG=tuile_budget::sim=debug` shows the
+/// simulation's DEBUG events (`tuile_budget::sim::*`). With the level off an
+/// event costs a level check, nothing is formatted.
+pub(crate) fn traced() -> tracing::subscriber::DefaultGuard {
+    let filter = tracing_subscriber::EnvFilter::try_from_env("TUILE_LOG")
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("off"));
+    tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_test_writer()
+            .finish(),
+    )
+}
+
 /// Every allocation of this binary goes through the counter; it counts only
 /// on a thread that armed it (`alloc::counted`).
 #[global_allocator]

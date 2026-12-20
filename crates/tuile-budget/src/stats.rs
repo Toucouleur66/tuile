@@ -507,6 +507,21 @@ pub struct BudgetStats {
     /// §5.3): time-driven events, like a load's timeout. Not in
     /// [`BudgetStats::digest`].
     pub rewants: u32,
+    /// Tiles whose wants were read again this step because the pressure
+    /// moved to or from [`Pressure::Normal`](crate::Pressure::Normal): the
+    /// tiles whose wants read it (a drape worn finer than its need). Zero on
+    /// a change between two pressures under `Normal`, and on a step that
+    /// reads every tile anyway. An instrument of the work bound (P6.4):
+    /// what a change of pressure costs. Not in [`BudgetStats::digest`].
+    pub reread_pressure: u32,
+    /// Tiles whose wants were read again this step because the restore cost
+    /// pricing the deficit's dwell moved: the tiles with a deficit want.
+    /// Not in [`BudgetStats::digest`].
+    pub reread_price: u32,
+    /// Tiles whose wants were read again this step because the shedding of
+    /// the optional classes moved: the tiles with water. Not in
+    /// [`BudgetStats::digest`].
+    pub reread_shed: u32,
     /// Why the level-of-detail scale rose or could not come down this
     /// step: [`ScaleCause`]'s bits, 0 when nothing held it. An instrument
     /// of the relaxation (which state of the step coarsens the view). Not

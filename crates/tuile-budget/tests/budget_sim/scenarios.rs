@@ -655,6 +655,7 @@ fn backgrounding_and_foregrounding_refill_without_a_hole() {
     ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
 )]
 fn a_lossy_stalling_network_never_blocks_the_view() {
+    let _log = crate::traced();
     let mut p = Profile::desktop();
     for s in [&mut p.net.meshes, &mut p.net.imagery] {
         s.fail_permille = 50;
@@ -663,6 +664,12 @@ fn a_lossy_stalling_network_never_blocks_the_view() {
     let mut sim = Sim::new(p, 11);
     let stop = settle(&mut sim, 30.0);
     let took = sim.converged_after(stop).expect(RED);
+    tracing::debug!(
+        target: "tuile_budget::sim::converged",
+        scenario = "a_lossy_stalling_network_never_blocks_the_view",
+        took_us = took.0,
+        "converged after the motion stopped"
+    );
     assert!(took <= Micros::from_secs(20), "{took:?}");
 }
 

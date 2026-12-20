@@ -494,6 +494,8 @@ pub(super) struct Downstream {
     rewant_at: std::collections::BTreeMap<TileId, Micros>,
     /// The tiles `rewant` gave this step.
     rewanted: u32,
+    /// The tiles read again this step for an input that moved.
+    reread: Reread,
     /// The deadlines are not kept: the next cancel looks at every load.
     deadlines_lost: bool,
     /// Prunes in a row that found the arena's room far more than its
@@ -515,6 +517,17 @@ struct WantsMoved {
     shed: bool,
     /// The restore cost in force, which prices the deficit's dwell.
     price: bool,
+}
+
+/// The tiles a step read again because an input their wants read moved
+/// (`WantsMoved`), by input: the readers registered for it, before the
+/// step's duplicates are removed. None when every tile is read
+/// (`wants_pass`'s `all`). Reported in [`BudgetStats`].
+#[derive(Clone, Copy, Debug, Default)]
+struct Reread {
+    pressure: u32,
+    price: u32,
+    shed: u32,
 }
 
 /// A step's lists and batches, refilled in place.
@@ -1133,6 +1146,9 @@ impl Downstream {
         st.underdraped += s.underdraped;
         st.held += s.held;
         st.rewants += self.rewanted;
+        st.reread_pressure += self.reread.pressure;
+        st.reread_price += self.reread.price;
+        st.reread_shed += self.reread.shed;
         st.deficit.mesh_under_tiles += sel.fallback;
         st.deficit.mesh_under_levels += sel.depth_levels();
         st.deficit.mesh_over_tiles += s.held;
@@ -1998,6 +2014,7 @@ impl Budget {
         // The deficit wants that fell due.
         let now = self.now;
         self.down.rewanted = 0;
+        self.down.reread = Reread::default();
         while let Some(&Reverse((at, t))) = self.down.rewant.peek() {
             if at > now {
                 break;
@@ -2014,15 +2031,18 @@ impl Budget {
             add(&mut dirty, self.down.wants.keys().map(|r| r.0.tile()));
         } else {
             if pressure {
+                self.down.reread.pressure = sat_u32(self.down.pressure_readers.len());
                 add(&mut dirty, self.down.pressure_readers.iter().copied());
             }
             if price {
                 self.walk(self.down.deficit_readers.len());
+                self.down.reread.price = sat_u32(self.down.deficit_readers.len());
                 add(&mut dirty, self.down.deficit_readers.keys().copied());
             }
             if shed {
                 // A tile with water wants its seas, or no longer does.
                 self.walk(self.down.shed_readers.len());
+                self.down.reread.shed = sat_u32(self.down.shed_readers.len());
                 add(&mut dirty, self.down.shed_readers.keys().copied());
             }
         }
