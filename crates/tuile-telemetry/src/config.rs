@@ -17,6 +17,9 @@
 //! OTEL_SERVICE_NAME             service.name (else the host's)
 //! OTEL_METRIC_EXPORT_INTERVAL   milliseconds between two pushes (15000)
 //! OTEL_SDK_DISABLED=true        nothing at all, whatever else is set
+//! TUILE_TELEMETRY_LOG_TARGETS   which `tracing` events are sent as OTLP log records,
+//!                               as `target=level,target2=level` (crate::bridge).
+//!                               Unset or empty: none. Native hosts only.
 //! TUILE_PROFILING_ENDPOINT      Pyroscope's base URL. Unset: no profiles.
 //! TUILE_PROFILING_HEADERS       as OTEL_EXPORTER_OTLP_HEADERS; the OTLP headers
 //!                               when unset (one token for both, as a collector
@@ -123,6 +126,11 @@ pub struct Config {
     pub service_name: Option<String>,
     /// Between two pushes.
     pub interval: Duration,
+    /// The `tracing` events sent as log records, as directives
+    /// `target=level,target2=level` (see `crate::bridge` on a native build).
+    /// A value, not a switch: `None` or empty sends no event. Naming a target
+    /// states that its fields are fit to leave the machine.
+    pub log_targets: Option<String>,
     pub profiling: Profiling,
 }
 
@@ -134,6 +142,7 @@ impl Default for Config {
             attributes: Vec::new(),
             service_name: None,
             interval: DEFAULT_INTERVAL,
+            log_targets: None,
             profiling: Profiling::default(),
         }
     }
@@ -173,6 +182,7 @@ impl Config {
                 pairs(&list).map_err(|why| format!("OTEL_RESOURCE_ATTRIBUTES: {why}"))?;
         }
         config.service_name = set("OTEL_SERVICE_NAME");
+        config.log_targets = set("TUILE_TELEMETRY_LOG_TARGETS");
         if let Some(ms) = set("OTEL_METRIC_EXPORT_INTERVAL") {
             config.interval =
                 interval_ms(&ms).map_err(|why| format!("OTEL_METRIC_EXPORT_INTERVAL {why}"))?;
@@ -223,6 +233,7 @@ impl Config {
             } else {
                 self.interval
             },
+            log_targets: self.log_targets.or(fallback.log_targets),
             profiling,
         }
     }
@@ -365,6 +376,7 @@ mod tests {
             ("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=test"),
             ("OTEL_SERVICE_NAME", "my-viewer"),
             ("OTEL_METRIC_EXPORT_INTERVAL", "5000"),
+            ("TUILE_TELEMETRY_LOG_TARGETS", " tuile_budget=debug "),
             (
                 "TUILE_PROFILING_ENDPOINT",
                 "https://collector.example/pyroscope",
@@ -390,6 +402,7 @@ mod tests {
         );
         assert_eq!(config.service_name.as_deref(), Some("my-viewer"));
         assert_eq!(config.interval, Duration::from_secs(5));
+        assert_eq!(config.log_targets.as_deref(), Some("tuile_budget=debug"));
         let p = &config.profiling;
         assert_eq!(
             p.endpoint.as_deref(),
