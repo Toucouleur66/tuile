@@ -10396,6 +10396,7 @@ dependencies = [
  "chrono",
  "glam 0.33.2",
  "image",
+ "libm",
  "mcap",
  "serde",
  "serde_json",

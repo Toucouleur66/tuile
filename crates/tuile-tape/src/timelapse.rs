@@ -226,10 +226,8 @@ impl TimeLapse {
     /// moved geometrically ([`Ends`]).
     pub fn fovy_at(&self, frame: u32) -> f64 {
         self.ramped(frame, self.fovy_deg, self.ends.fovy_deg, |a, b, s| {
-            let half = |deg: f64| (deg.to_radians() / 2.0).tan();
-            2.0 * (half(a).powf(1.0 - s) * half(b).powf(s))
-                .atan()
-                .to_degrees()
+            let half = |deg: f64| libm::tan(deg.to_radians() / 2.0);
+            2.0 * libm::atan(libm::pow(half(a), 1.0 - s) * libm::pow(half(b), s)).to_degrees()
         })
     }
 
@@ -277,7 +275,7 @@ impl TimeLapse {
         let along = n / f64::from(self.frames());
         let seconds = n / f64::from(self.fps.max(1));
         let swing = if self.pitch_swing_deg != 0.0 && self.pitch_period_s > 0.0 {
-            self.pitch_swing_deg * (std::f64::consts::TAU * seconds / self.pitch_period_s).sin()
+            self.pitch_swing_deg * libm::sin(std::f64::consts::TAU * seconds / self.pitch_period_s)
         } else {
             0.0
         };
@@ -315,11 +313,12 @@ impl TimeLapse {
         // The sun's weight: whole while it is up and through civil twilight.
         let w = step(-9.0, -3.0, sun.elevation_deg);
         let m = step(-4.0, 1.0, moon.elevation_deg) * (1.0 - w);
-        let towards = |az: f64| glam::DVec2::new(az.to_radians().sin(), az.to_radians().cos());
+        let towards =
+            |az: f64| glam::DVec2::new(libm::sin(az.to_radians()), libm::cos(az.to_radians()));
         let mut dir = towards(sun.azimuth_deg) * w + towards(moon.azimuth_deg) * m;
         let rest = 1.0 - w - m;
         dir += towards(sun.azimuth_deg) * rest;
-        let heading = dir.x.atan2(dir.y);
+        let heading = libm::atan2(dir.x, dir.y);
         let elevation = sun.elevation_deg * (w + rest) + moon.elevation_deg * m;
         // The body ten degrees under the picture's top edge, never under the
         // base pitch, and never so high that the horizon — the geometric
@@ -328,9 +327,7 @@ impl TimeLapse {
         // a winter night (60° over the Pyrenees) still in it with it.
         let half = self.fovy_deg / 2.0;
         let radius = 6_371_000.0;
-        let dip = (radius / (radius + self.height_m.max(0.0)))
-            .acos()
-            .to_degrees();
+        let dip = libm::acos(radius / (radius + self.height_m.max(0.0))).to_degrees();
         let highest = (half - dip - 0.1 * self.fovy_deg).max(self.pitch_deg);
         let pitch = (elevation - half + 10.0).clamp(self.pitch_deg, highest) + swing;
         (heading, pitch.to_radians())
@@ -354,7 +351,7 @@ impl TimeLapse {
         let turn = match self.frame {
             CameraFrame::Earth => DMat3::IDENTITY,
             CameraFrame::Inertial => {
-                DMat3::from_rotation_z(-EARTH_ROTATION * n * self.clock().seconds_per_frame)
+                rotation_z(-EARTH_ROTATION * n * self.clock().seconds_per_frame)
             }
         };
         Frame {
@@ -579,6 +576,18 @@ pub fn parse_utc(text: &str) -> Option<f64> {
 /// The eye of `camera` as a vector.
 pub fn eye(camera: &Frame) -> DVec3 {
     DVec3::from_array(camera.position)
+}
+
+/// A turn about the Earth's axis, by libm's sine and cosine: the same matrix,
+/// to the bit, on every target. The system libraries differ in the last place
+/// for some angles, and a tape is compared byte for byte.
+fn rotation_z(angle: f64) -> DMat3 {
+    let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+    DMat3::from_cols(
+        glam::DVec3::new(cos, sin, 0.0),
+        glam::DVec3::new(-sin, cos, 0.0),
+        glam::DVec3::Z,
+    )
 }
 
 #[cfg(test)]
@@ -842,6 +851,14 @@ mod tests {
     /// and payload. Compared as tapes are ([`crate::messages`]), not as
     /// files: the container writes its summary in a hash map's order, which
     /// changes from one run of the same program to the next.
+    ///
+    /// The same bytes on every target: a camera's sines and cosines are
+    /// libm's, not the platform's, whose last place differs between systems
+    /// for some angles. `spin` and `swing-inertial` were written again when
+    /// that was made so — the ones recorded before carried one Linux
+    /// library's last places in 14 and 4 of their messages, a unit in the
+    /// last digit of a direction, which no other target gives; `held` did
+    /// not move.
     #[test]
     fn a_tape_of_todays_arguments_is_byte_for_byte_the_same() {
         for (name, text) in GOLDEN_TAPES {
