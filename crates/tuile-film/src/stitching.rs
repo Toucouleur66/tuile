@@ -107,7 +107,10 @@ fn same_vertices(a: &Stitch, b: &Stitch) -> bool {
                     && a.local.map(f32::to_bits) == b.local.map(f32::to_bits)
             })
     });
+    // A tile cut into pieces is its pieces' vertices: two cuts are the same
+    // vertices only when they are the same cut, planned alike.
     inserts
+        && a.cut == b.cut
         && a.pins.iter().zip(&b.pins).all(|(a, b)| {
             a.len() == b.len()
                 && a.iter().zip(b).all(|(a, b)| {
@@ -303,6 +306,7 @@ impl Stitching {
     fn drawn_mesh(&self, held: &Held) -> DecodedMesh {
         let mut mesh = if held.told.inserts.iter().all(Vec::is_empty)
             && held.told.pins.iter().all(Vec::is_empty)
+            && held.told.cut.is_none()
         {
             DecodedMesh::clone(&held.mesh)
         } else {
@@ -352,16 +356,17 @@ impl Stitching {
                     entered,
                 ));
             }
-            let (positions, indices) = if held.told.inserts.iter().all(Vec::is_empty) {
-                // As `drawn_mesh`, without copying what heights do not read:
-                // the vertices move, the triangles are the mesh's own.
-                let mut positions = mesh.positions.clone();
-                self.offset(held, &mut positions, mesh.uvs.as_deref());
-                (Part::from(positions), Part::entered(mesh, indices_of))
-            } else {
-                let drawn = self.drawn_mesh(held);
-                (Part::from(drawn.positions), Part::from(drawn.indices))
-            };
+            let (positions, indices) =
+                if held.told.inserts.iter().all(Vec::is_empty) && held.told.cut.is_none() {
+                    // As `drawn_mesh`, without copying what heights do not read:
+                    // the vertices move, the triangles are the mesh's own.
+                    let mut positions = mesh.positions.clone();
+                    self.offset(held, &mut positions, mesh.uvs.as_deref());
+                    (Part::from(positions), Part::entered(mesh, indices_of))
+                } else {
+                    let drawn = self.drawn_mesh(held);
+                    (Part::from(drawn.positions), Part::from(drawn.indices))
+                };
             // A vertex the plan left where it was — the same bits — is
             // where it was: its place is read, not worked out again. A
             // plan's inserts come after the mesh's own vertices.
@@ -426,7 +431,11 @@ impl Stitching {
                 edges: &held.edges,
             })
             .collect();
-        let plans = stitch::plan(&tiles, (2, 1), self.band);
+        // An ancestor standing in is cut to what is missing: the pieces of
+        // it no finer drawn tile covers (`stitch::plan_cut`).
+        let meshes: Vec<Option<&DecodedMesh>> =
+            drawn.iter().map(|(_, held)| Some(&*held.mesh)).collect();
+        let plans = stitch::plan_cut(&tiles, &meshes, (2, 1), self.band);
         let keys: Vec<TileKey> = drawn.iter().map(|(key, _)| *key).collect();
         let mut told = Vec::new();
         for (key, plan) in keys.into_iter().zip(plans) {

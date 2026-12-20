@@ -595,9 +595,13 @@ impl ContentPump {
     /// The rule follows what is really drawn at this instant: every tile
     /// drawn as ground — an ancestor standing in for a tile that has not
     /// arrived too, since an edge beside it is a seam like any other and
-    /// nothing is hung under it. The plan is worked out again only when that
-    /// set changes; between two changes this puts the bands that morph
-    /// where the eye has them, and costs nothing while it stays.
+    /// nothing is hung under it. An ancestor standing in is drawn only over
+    /// what is missing: cut into the pieces no finer drawn tile covers, each
+    /// stitched to its neighbours (`tuile_core::stitch::plan_cut`), so the
+    /// ground is one surface — none of it twice, none of it bare. The plan
+    /// is worked out again only when that set changes; between two changes
+    /// this puts the bands that morph where the eye has them, and costs
+    /// nothing while it stays.
     fn restitch(&mut self, gpu: &GpuContext) {
         self.frame += 1;
         // Nothing the plan reads has changed since it was last worked out —
@@ -648,7 +652,14 @@ impl ContentPump {
                         })
                     })
                     .collect();
-                tuile_core::stitch::plan(&tiles, (2, 1), tuile_core::stitch::BAND)
+                // An ancestor standing in is cut to what is missing: the
+                // pieces of it no finer drawn tile covers, each stitched to
+                // what is drawn beside it.
+                let meshes: Vec<Option<&tuile_core::content::DecodedMesh>> = located
+                    .iter()
+                    .map(|(id, _)| self.prepared.get(id).and_then(|t| t.cut_source()))
+                    .collect();
+                tuile_core::stitch::plan_cut(&tiles, &meshes, (2, 1), tuile_core::stitch::BAND)
             };
             let continuous = setting == Some(Morphing::Continuous);
             // Tiles that came late — asked for before they were on the GPU —
