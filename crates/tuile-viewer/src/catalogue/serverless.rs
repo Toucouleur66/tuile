@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use tuile_catalogue::Catalogue;
 use tuile_core::fetch::{Credential, FsFetcher, TileFetcher};
-use tuile_core::raster::{ImageryCoord, ImageryProvider as _};
+use tuile_core::raster::ImageryCoord;
 use tuile_planetary::Sources;
-use tuile_terrain::{TerrainSource as _, TileCoord};
+use tuile_terrain::TileCoord;
 
 use super::{asset_of, CatalogueSources, Fetchers};
 
