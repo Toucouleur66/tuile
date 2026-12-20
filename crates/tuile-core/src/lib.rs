@@ -28,6 +28,7 @@ pub mod source;
 pub mod stitch;
 pub mod storage;
 pub mod stored;
+pub mod sun_map;
 pub mod surface;
 pub mod texels;
 pub mod tiles3d;

@@ -520,6 +520,12 @@ pub struct HostFrame<'a> {
     /// Kept until the host sets it again; `None`, the default, leaves the
     /// imagery as it is. The field's time is the host's to advance.
     pub sea: &'a mut Option<tuile_sea::SeaField>,
+    /// Cast shadows ([`tuile_wgpu::Shadows`]): the ground shaded where
+    /// other ground stands between it and the sun, read off a map of the
+    /// ground's depth down the sun's rays drawn before each frame, as the
+    /// film draws its own. Kept until the host sets it again; `None`, the
+    /// default, draws none and costs nothing.
+    pub shadows: &'a mut Option<tuile_wgpu::Shadows>,
     /// The wall's present, Unix seconds UTC: what the clock's methods take.
     pub wall: f64,
     /// The relief the viewer itself stands on, read through
@@ -702,6 +708,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            shadows: &mut None,
             wall: 0.0,
             ground: None,
             viewport: (1920, 1080),
@@ -727,6 +734,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            shadows: &mut None,
             wall: 0.0,
             ground: None,
             viewport: (1920, 1080),
@@ -744,6 +752,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            shadows: &mut None,
             wall: 0.0,
             ground: None,
             viewport: (0, 0),
@@ -980,6 +989,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            shadows: &mut None,
             wall: 0.0,
             ground: Some(&ridge),
             viewport: (1920, 1080),
@@ -1001,6 +1011,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            shadows: &mut None,
             wall: 0.0,
             ground: None,
             viewport: (1920, 1080),
@@ -1022,6 +1033,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            shadows: &mut None,
             wall: 0.0,
             ground: None,
             viewport: (1000, 1000),
