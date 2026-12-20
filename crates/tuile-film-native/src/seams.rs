@@ -350,8 +350,17 @@ impl Observer for SeamLog {
                     edges: &held.edges,
                 })
                 .collect();
+            // As the renderer plans them: an ancestor standing in cut to
+            // what is missing (`stitch::plan_cut`).
+            let meshes: Vec<Option<&tuile_core::content::DecodedMesh>> = held
+                .iter()
+                .map(|held| match held.content.meshes.as_slice() {
+                    [mesh] => Some(mesh),
+                    _ => None,
+                })
+                .collect();
             held.iter()
-                .zip(stitch::plan(&tiles, (2, 1), stitch::BAND))
+                .zip(stitch::plan_cut(&tiles, &meshes, (2, 1), stitch::BAND))
                 .map(|(held, plan)| stitch::displaced(&held.content, &plan, stitch::BAND, 1.0))
                 .collect()
         } else {

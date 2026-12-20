@@ -565,6 +565,16 @@ impl PreparedTile {
         !self.source.is_empty()
     }
 
+    /// The tile's one mesh as it came, which a stitch may cut into the
+    /// pieces it draws beside finer tiles (`tuile_core::stitch::plan_cut`):
+    /// `None` for a tile of several meshes, or of none kept, drawn whole.
+    pub(crate) fn cut_source(&self) -> Option<&DecodedMesh> {
+        match self.source.as_slice() {
+            [mesh] => Some(mesh),
+            _ => None,
+        }
+    }
+
     /// Puts the tile on the line `plan` says it shares with its
     /// neighbours: the mesh split and pinned as it says, with buffers made
     /// again from the mesh as it came (`tuile_core::stitch::drawn_mesh`):
@@ -592,10 +602,17 @@ impl PreparedTile {
             tuile_core::metrics::metrics().stitch_overflows.inc();
         }
         let told = &self.stitching.told;
-        if told.sides == plan.sides && told.inserts == plan.inserts && told.pins == plan.pins {
+        if told.sides == plan.sides
+            && told.inserts == plan.inserts
+            && told.pins == plan.pins
+            && told.cut == plan.cut
+        {
             return false;
         }
-        if told.inserts != plan.inserts || told.pins != plan.pins {
+        // A tile cut into the pieces that are its own to draw — finer tiles
+        // drawn within it — is made again from them: the new buffers made
+        // before the old are let go, in the frame the finer tiles are drawn.
+        if told.inserts != plan.inserts || told.pins != plan.pins || told.cut != plan.cut {
             for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
                 let cut = tuile_core::stitch::drawn_mesh(mesh, self.origin_ecef, plan);
                 if gpu.spares_buffers() {
