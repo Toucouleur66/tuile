@@ -28,7 +28,7 @@
 //! | `vertical_datum` | a terrain's: `ellipsoid` (WGS 84 ellipsoidal heights) or `EPSG:<code>` of a vertical reference; required, never guessed |
 //! | `zoom`, `bbox` | the levels served, `[min, max]`; the area covered, `[west, south, east, north]` in degrees (west past east crosses the antimeridian) |
 //! | `licence`, `attribution` | SPDX identifier where one exists; the credit kept on screen |
-//! | `permissions` | `may_store`, `may_derive`, `may_mix_with_others`, `may_use_commercially`: `yes`, `no` or `unknown` (the default) |
+//! | `permissions` | `may_store`, `may_derive`, `may_mix_with_others`, `may_use_commercially`, `may_prefetch`: `yes`, `no` or `unknown` (the default) |
 //! | `credential` | `name` of the secret the host resolves, and the `header` it goes in (`Authorization` by default) or, for a source that takes its key in no header, the `query` parameter added at the request; never a value |
 //! | `docs` | the provider's documentation |
 //! | `accuracy` | `gsd` (m), `positional` and `vertical` (`measure`: `rmse`, `ce90`/`le90`, `std-dev`; `value_m`), `surface` (`dtm`, `dsm`), `processing:level`, `processing:lineage`, and `documented_by` |
@@ -296,7 +296,7 @@ pub enum Permission {
     Unknown,
 }
 
-/// The four permissions a host acts on.
+/// The permissions a host acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Permissions {
     /// Its tiles may be kept: a cache, a store for offline use.
@@ -307,6 +307,9 @@ pub struct Permissions {
     pub may_mix_with_others: Permission,
     /// It may be used commercially; `No` for an evaluation or a trial.
     pub may_use_commercially: Permission,
+    /// Its tiles may be asked for ahead of need: the preloading of where
+    /// the view is going. `No` loads a tile only when it is drawn.
+    pub may_prefetch: Permission,
 }
 
 /// A credential, by the name of the secret the host resolves.
@@ -1197,6 +1200,7 @@ fn read_permissions(raw: Option<RawPermissions>) -> Result<Permissions, Fault> {
             "permissions.may_use_commercially",
             raw.may_use_commercially,
         )?,
+        may_prefetch: read_permission("permissions.may_prefetch", raw.may_prefetch)?,
     })
 }
 

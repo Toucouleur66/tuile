@@ -154,6 +154,31 @@ impl Catalogue {
         &self.revision
     }
 
+    /// This catalogue over `under`: its own entries, in its order, then
+    /// those of `under` whose id it does not give. An entry of this one
+    /// wins over an entry of `under` with its id. Its revision is this
+    /// one's version, and a digest of both digests: either changing changes
+    /// it.
+    pub fn over(&self, under: &Catalogue) -> Catalogue {
+        let mut sources = self.sources.clone();
+        sources.extend(
+            under
+                .sources
+                .iter()
+                .filter(|s| self.get(&s.id).is_none())
+                .cloned(),
+        );
+        let both = format!("{}{}", self.revision.digest, under.revision.digest);
+        Catalogue {
+            sources,
+            revision: Revision {
+                version: self.revision.version.clone(),
+                generated_at: self.revision.generated_at.clone(),
+                digest: digest(both.as_bytes()),
+            },
+        }
+    }
+
     /// What `next` adds, changes and removes from this one, by id, each in
     /// its document's order.
     pub fn changes_to(&self, next: &Catalogue) -> Changes {
@@ -320,6 +345,9 @@ mod tests {
         );
         assert_eq!(keyed.permissions.may_mix_with_others, Permission::No);
         assert_eq!(keyed.permissions.may_use_commercially, Permission::No);
+        assert_eq!(keyed.permissions.may_prefetch, Permission::No);
+        let open = catalogue.get("example.aerial").unwrap();
+        assert_eq!(open.permissions.may_prefetch, Permission::Unknown);
         let terrain = catalogue.get("example.terrain").unwrap();
         assert_eq!(
             (terrain.kind, terrain.vertical_datum),
@@ -392,6 +420,40 @@ mod tests {
             loaded.refusals[0]
         );
         assert_eq!(loaded.refusals[1].entry, "#17");
+    }
+
+    /// A catalogue over another keeps its own entries first and wins by id;
+    /// the other's entries it does not give follow, and its revision changes
+    /// with either.
+    #[test]
+    fn a_catalogue_over_another_wins_by_id() {
+        let entry = |id: &str, name: &str| {
+            format!(
+                "[[source]]\nid = \"{id}\"\nname = \"{name}\"\nkind = \"imagery\"\n\
+                 reader = \"tile-template\"\ntemplate = \"https://t.example.org/{{z}}/{{x}}/{{y}}\"\n\
+                 crs = 3857\nlicence = \"CC0-1.0\"\nattribution = \"x\"\n"
+            )
+        };
+        let given = read(&format!(
+            "schema_version = 1\n{}{}",
+            entry("example.a", "Given A"),
+            entry("example.c", "Given C")
+        ))
+        .catalogue;
+        let built_in = read(&format!(
+            "schema_version = 1\n{}{}",
+            entry("example.b", "Built-in B"),
+            entry("example.a", "Built-in A")
+        ))
+        .catalogue;
+        let merged = given.over(&built_in);
+        let names: Vec<&str> = merged.sources().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Given A", "Given C", "Built-in B"]);
+        assert_ne!(merged.revision().digest, given.revision().digest);
+        assert_ne!(
+            merged.revision().digest,
+            given.over(&given).revision().digest
+        );
     }
 
     /// One entry, written with `extra` lines, as the only one of a document.

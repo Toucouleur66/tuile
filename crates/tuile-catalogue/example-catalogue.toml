@@ -84,7 +84,7 @@ crs = 3857
 zoom = [1, 20]
 licence = "proprietary"
 attribution = "© Example imagery company"
-permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "no", may_use_commercially = "no" }
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "no", may_use_commercially = "no", may_prefetch = "no" }
 
 [source.credential]
 name = "EXAMPLE_IMAGERY_KEY"
