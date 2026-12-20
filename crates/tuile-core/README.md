@@ -16,7 +16,7 @@ Module map (see `docs/10-crate-core.md`):
 - [`tileset`] — tileset.json (1.0/1.1) serde types + flat tile arena
 - [`implicit`] — implicit-tiling types (subtree decoding lands in M2)
 - [`content`] — glb / b3dm → [`content::DecodedTileContent`]
-- [`geo`] — WGS84 ↔ ECEF, regions → OBB
+- [`geo`] — the body's ellipsoid (the Earth's WGS84 by default, or any [`geo::Body`]) ↔ body-fixed Cartesian, regions → OBB
 - [`math`] — f64 OBB / sphere / frustum / distances
 - [`raster`] — imagery overlays: providers, tiling schemes, UV mapping
 - [`traversal`] — pure SSE selection, multi-view
