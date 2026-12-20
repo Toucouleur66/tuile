@@ -137,6 +137,12 @@ struct Atmosphere {
     // is not nought.
     refraction: array<vec4f, 64>,
     refraction_range: vec4f,
+    // The medium's refraction for every height the light reaches, radians
+    // (`RefractionField`): 24 rows of heights from the ground, 64 true
+    // elevations a row, four a vec4; and x the top row's height, y the
+    // margin under each row's horizon, z 1 when any lift is not nought.
+    refraction_field: array<vec4f, 384>,
+    refraction_field_range: vec4f,
     // x: the sun's distance from the eye, y: the Moon's, metres (0: none):
     // what orders the discs near to far; z: the share of the air's grade
     // the veil over the ground takes (`SkyLook::air_veil`); w: nothing.
@@ -362,6 +368,76 @@ fn seen_at(t: vec3f) -> vec3f {
     var lift = 0.0;
     for (var k = 0; k < 12; k++) { lift = refraction_at(e + lift); }
     return turned_up(t, lift);
+}
+
+// The field's layout: `refraction::FIELD_HEIGHTS` and `FIELD_ELEVATIONS`.
+const FIELD_HEIGHTS: u32 = 24u;
+const FIELD_ELEVATIONS: u32 = 64u;
+
+// The geometric horizon's dip from `height` over the tables' ground,
+// radians, without the cancellation of acos(R / (R + h)):
+// `refraction::dip`.
+fn horizon_dip(height: f32) -> f32 {
+    let h = max(height, 0.0);
+    return atan2(sqrt(h * (2.0 * LUT_RADIUS + h)), LUT_RADIUS);
+}
+
+// The height of the field's row `k`: the top times (k / 23)².
+fn field_row_height(k: u32) -> f32 {
+    let v = f32(k) / f32(FIELD_HEIGHTS - 1u);
+    return atmosphere.refraction_field_range.x * v * v;
+}
+
+// Row `k`'s lift at true elevation `e`, between its entries
+// (`RefractionField::in_row`).
+fn field_in_row(k: u32, e: f32) -> f32 {
+    let lowest = -horizon_dip(field_row_height(k)) - atmosphere.refraction_field_range.y;
+    let span = 1.5707964 - lowest;
+    let u = sqrt(clamp((e - lowest) / span, 0.0, 1.0));
+    let x = u * f32(FIELD_ELEVATIONS - 1u);
+    let j = min(u32(floor(x)), FIELD_ELEVATIONS - 2u);
+    let f = x - f32(j);
+    let i0 = k * FIELD_ELEVATIONS + j;
+    let i1 = i0 + 1u;
+    return mix(atmosphere.refraction_field[i0 / 4u][i0 % 4u], atmosphere.refraction_field[i1 / 4u][i1 % 4u], f);
+}
+
+// How much a body truly at elevation `e` (radians, over the horizontal of
+// a point `height` over the ground) is lifted there: the field read at the
+// same elevation over each row's own horizon (`RefractionField::lift`).
+fn refraction_lift(height: f32, e: f32) -> f32 {
+    let top = atmosphere.refraction_field_range.x;
+    let h = clamp(height, 0.0, top);
+    let v = sqrt(h / top) * f32(FIELD_HEIGHTS - 1u);
+    let k = min(u32(floor(v)), FIELD_HEIGHTS - 2u);
+    let f = v - f32(k);
+    let over = e + horizon_dip(h);
+    let below = field_in_row(k, over - horizon_dip(field_row_height(k)));
+    let above = field_in_row(k + 1u, over - horizon_dip(field_row_height(k + 1u)));
+    return mix(below, above, f);
+}
+
+// The zenith cosine a body truly at zenith cosine `mu` is seen at from a
+// point `height` over the ground: where its light comes from there
+// (`RefractionField::lifted_mu`). `mu` itself where nothing is bent.
+fn lifted_mu(height: f32, mu: f32) -> f32 {
+    if (atmosphere.refraction_field_range.z == 0.0) { return mu; }
+    let e = asin(clamp(mu, -1.0, 1.0));
+    return sin(min(e + refraction_lift(height, e), 1.5707964));
+}
+
+// The direction a body truly along the unit `t` is seen along from a point
+// `height` over the ground whose zenith is `up`: lifted in its vertical
+// plane (`RefractionField::lifted_towards`).
+fn lifted_towards(t: vec3f, up: vec3f, height: f32) -> vec3f {
+    if (atmosphere.refraction_field_range.z == 0.0) { return t; }
+    let s = clamp(dot(t, up), -1.0, 1.0);
+    let flat = t - up * s;
+    let l = length(flat);
+    if (l < 1e-6) { return t; }
+    let e = asin(s);
+    let a = min(e + refraction_lift(height, e), 1.5707964);
+    return flat / l * cos(a) + up * sin(a);
 }
 
 // The share of light left along a ray to the top of the air; from above

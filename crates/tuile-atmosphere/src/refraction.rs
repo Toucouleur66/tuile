@@ -228,6 +228,157 @@ impl RefractionTable {
     }
 }
 
+/// Heights of the [`RefractionField`]: rows from the ground to the air's
+/// top, packed towards the ground as `height = top v²`.
+pub const FIELD_HEIGHTS: usize = 24;
+
+/// True elevations a row of the [`RefractionField`] holds, packed towards
+/// the row's horizon as the eye's table is.
+pub const FIELD_ELEVATIONS: usize = 64;
+
+/// How far under a row's geometric horizon its first true elevation lies:
+/// past the lowest sun a point at that height still sees, lifted.
+pub const FIELD_MARGIN_DEG: f64 = 2.0;
+
+/// The geometric horizon's dip from `height` metres over the tables'
+/// ground, radians: written without the cancellation of `acos(R/(R+h))`,
+/// as the shaders write it.
+pub fn dip(height: f64) -> f64 {
+    let h = height.max(0.0);
+    (h * (2.0 * LUT_RADIUS + h)).sqrt().atan2(LUT_RADIUS)
+}
+
+/// The medium's refraction for every height the light reaches: how much a
+/// body truly at an elevation is lifted for a point at any height over the
+/// ground — a ground fragment, a sample of the air's march — where the
+/// eye's [`RefractionTable`] holds one height and is read the other way
+/// (from the apparent elevation).
+///
+/// [`FIELD_HEIGHTS`] rows, each the lift `apparent − true` at
+/// [`FIELD_ELEVATIONS`] true elevations from under that row's horizon to
+/// the zenith; between rows the field is read at the same elevation over
+/// each row's own horizon, so that the steep lift of a body grazing a
+/// point's horizon is followed down the heights rather than smeared
+/// across them. Each row is the eye's table at that height, inverted.
+/// Built once for a medium; read bilinearly, continuous in both.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefractionField {
+    /// The height of the last row, metres: the air's top.
+    pub top: f64,
+    /// The lifts, radians, row by row from the ground.
+    pub lifts: Vec<f64>,
+}
+
+impl RefractionField {
+    /// The field of `params`' medium. Some 20 ms: built once for a medium
+    /// ([`Self::of`]), never a frame.
+    pub fn new(params: &AtmosphereParams) -> Self {
+        let top = params.thickness.max(1.0);
+        let mut lifts = Vec::with_capacity(FIELD_HEIGHTS * FIELD_ELEVATIONS);
+        for k in 0..FIELD_HEIGHTS {
+            let h = Self::row_height(top, k);
+            let table = RefractionTable::new(params, h);
+            let lowest = Self::lowest(h);
+            for j in 0..FIELD_ELEVATIONS {
+                let u = j as f64 / (FIELD_ELEVATIONS - 1) as f64;
+                let e = RefractionTable::elevation_at(lowest, u);
+                lifts.push(table.apparent_of(e) - e);
+            }
+        }
+        Self { top, lifts }
+    }
+
+    /// The field of `params`' medium, built at its first asking and kept:
+    /// a frame's uniform reads it without tracing a ray.
+    pub fn of(params: &AtmosphereParams) -> std::sync::Arc<Self> {
+        type Kept = Vec<([u64; 3], std::sync::Arc<RefractionField>)>;
+        static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Vec::new());
+        let key = [
+            params.refractivity.to_bits(),
+            params.refractivity_scale_height.to_bits(),
+            params.thickness.to_bits(),
+        ];
+        let mut kept = KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, field)) = kept.iter().find(|(k, _)| *k == key) {
+            return field.clone();
+        }
+        let field = std::sync::Arc::new(Self::new(params));
+        // A handful of media at most in a process: a film's, a viewer's.
+        if kept.len() >= 8 {
+            kept.remove(0);
+        }
+        kept.push((key, field.clone()));
+        field
+    }
+
+    /// The height of row `k`, metres.
+    pub fn row_height(top: f64, k: usize) -> f64 {
+        let v = k as f64 / (FIELD_HEIGHTS - 1) as f64;
+        top * v * v
+    }
+
+    /// A row's first true elevation: under its horizon by the margin.
+    fn lowest(height: f64) -> f64 {
+        -dip(height) - FIELD_MARGIN_DEG.to_radians()
+    }
+
+    /// Row `k`'s lift at true elevation `e`, between its entries.
+    fn in_row(&self, k: usize, e: f64) -> f64 {
+        let lowest = Self::lowest(Self::row_height(self.top, k));
+        let span = std::f64::consts::FRAC_PI_2 - lowest;
+        let u = ((e - lowest) / span).clamp(0.0, 1.0).sqrt();
+        let x = u * (FIELD_ELEVATIONS - 1) as f64;
+        let j = (x.floor() as usize).min(FIELD_ELEVATIONS - 2);
+        let f = x - j as f64;
+        let row = &self.lifts[k * FIELD_ELEVATIONS..(k + 1) * FIELD_ELEVATIONS];
+        row[j] * (1.0 - f) + row[j + 1] * f
+    }
+
+    /// How much a body truly at elevation `true_elevation` (radians, over
+    /// the horizontal of a point `height` metres up) is lifted there.
+    pub fn lift(&self, height: f64, true_elevation: f64) -> f64 {
+        let h = height.clamp(0.0, self.top);
+        let v = (h / self.top).sqrt() * (FIELD_HEIGHTS - 1) as f64;
+        let k = (v.floor() as usize).min(FIELD_HEIGHTS - 2);
+        let f = v - k as f64;
+        // The same elevation over each row's horizon as over the point's.
+        let over = true_elevation + dip(h);
+        let row = |k: usize| self.in_row(k, over - dip(Self::row_height(self.top, k)));
+        row(k) * (1.0 - f) + row(k + 1) * f
+    }
+
+    /// The zenith cosine a body truly at zenith cosine `mu` is seen at
+    /// from a point `height` metres up: where its light comes from there.
+    pub fn lifted_mu(&self, height: f64, mu: f64) -> f64 {
+        let e = mu.clamp(-1.0, 1.0).asin();
+        (e + self.lift(height, e))
+            .min(std::f64::consts::FRAC_PI_2)
+            .sin()
+    }
+
+    /// The direction a body truly along the unit `towards` is seen along
+    /// from a point `height` metres up whose zenith is `up`: lifted in its
+    /// vertical plane. At the zenith, itself.
+    pub fn lifted_towards(
+        &self,
+        towards: glam::DVec3,
+        up: glam::DVec3,
+        height: f64,
+    ) -> glam::DVec3 {
+        let mu = towards.dot(up).clamp(-1.0, 1.0);
+        let flat = towards - up * mu;
+        let l = flat.length();
+        if l < 1e-12 {
+            return towards;
+        }
+        let e = mu.asin();
+        let a = (e + self.lift(height, e)).min(std::f64::consts::FRAC_PI_2);
+        flat / l * a.cos() + up * a.sin()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,5 +512,110 @@ mod tests {
             arcmin(height)
         );
         assert!((oblateness - 0.8).abs() < 0.05, "{oblateness}");
+    }
+
+    /// The field is each height's own table, inverted: against the eye's
+    /// table built at heights between its rows and read from the true
+    /// elevation (`apparent_of`), within a tenth of an arcminute over the
+    /// horizontal at every height; and from under each point's horizon up,
+    /// within a fifth to 10 km. Higher, a body under the point's horizon
+    /// lights it along rays grazing the ground, where the lift is steepest
+    /// and the field's rows coarsest: only that is left out.
+    #[test]
+    fn the_field_is_each_heights_table_inverted() {
+        let p = AtmosphereParams::default();
+        let start = std::time::Instant::now();
+        let field = RefractionField::new(&p);
+        println!("the field built in {:?}", start.elapsed());
+        for h in [
+            0.0, 3.0, 37.0, 150.0, 500.0, 1_000.0, 2_000.0, 3_000.0, 5_000.0, 9_000.0, 20_000.0,
+            45_000.0,
+        ] {
+            let table = RefractionTable::new(&p, h);
+            let under = -dip(h).to_degrees() - 0.5;
+            let (mut worst, mut at) = (0.0f64, 0.0);
+            let mut deg = under;
+            while deg < 80.0 {
+                let e = deg.to_radians();
+                let want = table.apparent_of(e) - e;
+                let got = field.lift(h, e);
+                let tolerance = if deg >= 0.0 {
+                    0.1
+                } else if h <= 10_000.0 {
+                    0.2
+                } else {
+                    f64::INFINITY
+                };
+                let off = arcmin((got - want).abs());
+                assert!(
+                    off <= tolerance,
+                    "{h} m, {deg:.2}°: lifted {:.3}′ against the table's {:.3}′",
+                    arcmin(got),
+                    arcmin(want)
+                );
+                if off > worst && off.is_finite() && tolerance.is_finite() {
+                    (worst, at) = (off, deg);
+                }
+                deg += if deg < 4.0 { 0.05 } else { 1.0 };
+            }
+            println!("{h} m: worst {worst:.3}′ at {at:.2}°");
+        }
+    }
+
+    /// The field has no step: on either side of each row's height, of the
+    /// ground and of each row's horizon, a micrometre or a nanoradian
+    /// apart, the lift is the same within a thousandth of an arcminute —
+    /// it is read bilinearly, each row at the same elevation over its own
+    /// horizon, and the horizon's dip is continuous in the height.
+    #[test]
+    fn the_field_is_continuous() {
+        let field = RefractionField::of(&AtmosphereParams::default());
+        let top = field.top;
+        let mut worst = 0.0f64;
+        let mut heights: Vec<f64> = (1..FIELD_HEIGHTS - 1)
+            .map(|k| RefractionField::row_height(top, k))
+            .collect();
+        heights.extend([0.0, 2.0, 911.0, 3_000.0]);
+        for &h in &heights {
+            for hundredths in -400..400 {
+                let e = (f64::from(hundredths) / 100.0).to_radians();
+                let below = field.lift((h - 1e-6).max(0.0), e);
+                let above = field.lift(h + 1e-6, e);
+                worst = worst.max((above - below).abs());
+                let before = field.lift(h, e - 1e-9);
+                let after = field.lift(h, e + 1e-9);
+                worst = worst.max((after - before).abs());
+            }
+            // Across the elevation of each of the row's entries.
+            let lowest = RefractionField::lowest(h);
+            for j in 0..FIELD_ELEVATIONS {
+                let u = j as f64 / (FIELD_ELEVATIONS - 1) as f64;
+                let e = RefractionTable::elevation_at(lowest, u);
+                worst = worst.max((field.lift(h, e + 1e-9) - field.lift(h, e - 1e-9)).abs());
+            }
+        }
+        assert!(arcmin(worst) < 1e-3, "a step of {:.5}′", arcmin(worst));
+    }
+
+    /// An airless world lifts nothing anywhere, and a body seen from a
+    /// point is lifted in its own vertical plane.
+    #[test]
+    fn the_field_lifts_in_the_vertical_plane_and_nothing_without_air() {
+        let none = RefractionField::new(&AtmosphereParams {
+            refractivity: 0.0,
+            ..AtmosphereParams::default()
+        });
+        assert!(none.lifts.iter().all(|&v| v == 0.0));
+        let field = RefractionField::of(&AtmosphereParams::default());
+        let up = glam::DVec3::Z;
+        let e = (-0.4f64).to_radians();
+        let t = glam::DVec3::new(0.6 * e.cos(), 0.8 * e.cos(), e.sin());
+        let seen = field.lifted_towards(t, up, 100.0);
+        assert!((seen.length() - 1.0).abs() < 1e-12);
+        assert!((seen.x / seen.y - 0.75).abs() < 1e-12);
+        let lifted = seen.z.asin() - e;
+        assert!((lifted - field.lift(100.0, e)).abs() < 1e-12);
+        assert!((field.lifted_mu(100.0, e.sin()) - seen.z).abs() < 1e-12);
+        assert!(arcmin(lifted) > 25.0, "{}", arcmin(lifted));
     }
 }
