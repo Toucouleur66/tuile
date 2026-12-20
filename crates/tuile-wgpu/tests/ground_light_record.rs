@@ -1297,6 +1297,7 @@ enum Seam {
 
 /// `fine` beside `west` drawn by one pump as `seam` says, the picture
 /// taken from `camera`; with the pump, to read what the stitch did.
+#[allow(clippy::too_many_arguments)]
 fn drawn_beside(
     gpu: &GpuContext,
     fine: &[(TileId, DecodedTileContent)],
