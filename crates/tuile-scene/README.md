@@ -107,7 +107,7 @@ notation and the spelling of a number leave it unchanged. JSON numbers are
 read correctly rounded (serde_json's `float_roundtrip`), like Rust's own
 parser on the YAML side, so a number has one double in both notations.
 
-The **JSON Schema** (draft 2020-12) is emitted from the types
+The **JSON Schema** (draft-07) is emitted from the types
 ([`schema::json_schema`]) and committed as `schema/scene.schema.json`; a
 test holds the two equal. The schema gives the shape; the ranges, the order
 of key times and the conflicts between keys are the model's refusals.

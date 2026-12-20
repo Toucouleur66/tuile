@@ -19,9 +19,13 @@ use serde_json::Value;
 
 use crate::document::Document;
 
-/// The JSON Schema (draft 2020-12) of a document.
+/// The JSON Schema (draft-07) of a document.
+///
+/// Draft-07, not 2020-12: the generators of the language surfaces read a
+/// pair (`[time, value]`) as a typed tuple only from draft-07's array form
+/// of `items`; 2020-12's `prefixItems` comes out as `unknown`.
 pub fn json_schema() -> Value {
-    let generator = SchemaSettings::draft2020_12().into_generator();
+    let generator = SchemaSettings::draft07().into_generator();
     let mut schema = generator.into_root_schema_for::<Document>();
     RecursiveTransform(forbid_null).transform(&mut schema);
     schema.to_value()
