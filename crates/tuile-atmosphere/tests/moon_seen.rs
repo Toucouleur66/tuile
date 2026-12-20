@@ -855,15 +855,105 @@ fn pictures_of_the_dusk_moon() {
 /// luminance in cd/m².
 const SUN_LUX: f64 = 128_000.0;
 
+/// The eye's point-spread function, in sr⁻¹, at `theta` radians from a
+/// source: the CIE's general disability glare equation (CIE 146:2002,
+/// after Vos and van den Berg), the veiling luminance over the illuminance
+/// at the eye, for an observer of `age` years and ocular pigmentation `p`
+/// (0 very dark eyes, 0.5 brown, 1 light blue-green) — both the host's.
+/// Its range is 0.1° to 100°: nearer, it is held at 0.1°.
+fn cie_glare(theta: f64, age: f64, p: f64) -> f64 {
+    let t = theta.to_degrees().clamp(0.1, 100.0);
+    10.0 / t.powi(3) + (5.0 / (t * t) + 0.1 * p / t) * (1.0 + (age / 62.5).powi(4)) + 0.0025 * p
+}
+
+/// The eye's glare over `drawn` from the Moon's light in it, in the
+/// model's units, on every `step`-th pixel and filled between: the light
+/// of each block of `block` pixels of the disc spread by [`cie_glare`].
+fn moon_glare(
+    view: &View,
+    drawn: &[Seen],
+    block: usize,
+    step: usize,
+    age: f64,
+    p: f64,
+) -> Vec<[f64; 3]> {
+    let n = view.size;
+    let omega = view.pixel * view.pixel;
+    let mut sources: Vec<(DVec3, [f64; 3])> = Vec::new();
+    for bj in (0..n).step_by(block) {
+        for bi in (0..n).step_by(block) {
+            let mut light = [0.0f64; 3];
+            let mut at = DVec3::ZERO;
+            let mut w = 0.0;
+            for j in bj..(bj + block).min(n) {
+                for i in bi..(bi + block).min(n) {
+                    let s = drawn[j * n + i];
+                    let l = [0, 1, 2].map(|c| f64::from(s.moon[c] * s.through[c]) * omega);
+                    let y = 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
+                    if y > 0.0 {
+                        (0..3).for_each(|c| light[c] += l[c]);
+                        at += view.line(i, j) * y;
+                        w += y;
+                    }
+                }
+            }
+            if w > 0.0 {
+                sources.push((at.normalize(), light));
+            }
+        }
+    }
+    let coarse = n.div_ceil(step) + 1;
+    let mut grid = vec![[0.0f64; 3]; coarse * coarse];
+    for cj in 0..coarse {
+        for ci in 0..coarse {
+            let d = view.line((ci * step).min(n - 1), (cj * step).min(n - 1));
+            let mut g = [0.0f64; 3];
+            for (s, l) in &sources {
+                let f = cie_glare(d.dot(*s).clamp(-1.0, 1.0).acos(), age, p);
+                (0..3).for_each(|c| g[c] += l[c] * f);
+            }
+            grid[cj * coarse + ci] = g;
+        }
+    }
+    (0..n * n)
+        .map(|k| {
+            let (x, y) = ((k % n) as f64 / step as f64, (k / n) as f64 / step as f64);
+            let (i0, j0) = (x.floor() as usize, y.floor() as usize);
+            let (fx, fy) = (x - i0 as f64, y - j0 as f64);
+            let g = |i: usize, j: usize| grid[j.min(coarse - 1) * coarse + i.min(coarse - 1)];
+            [0, 1, 2].map(|c| {
+                (1.0 - fy) * ((1.0 - fx) * g(i0, j0)[c] + fx * g(i0 + 1, j0)[c])
+                    + fy * ((1.0 - fx) * g(i0, j0 + 1)[c] + fx * g(i0 + 1, j0 + 1)[c])
+            })
+        })
+        .collect()
+}
+
+/// `drawn` with `glare` (the model's units) added, pre-exposed.
+fn with_glare(sky: &Sky, drawn: &[Seen], glare: &[[f64; 3]]) -> Vec<Seen> {
+    let i = sky.uniform.illuminance;
+    drawn
+        .iter()
+        .zip(glare)
+        .map(|(s, g)| {
+            let mut s = *s;
+            (0..3).for_each(|c| s.sky[c] += (g[c] * f64::from(i[c])) as f32);
+            s
+        })
+        .collect()
+}
+
 /// The dusk's three radiances in cd/m² — the sky in front of the Moon,
 /// the night side's earthshine and the brightest of the crescent, as the
 /// engine computes them — and the exposure and the display's shoulder as
 /// numbers, at this harness's meter (not the film's: see
-/// `tuile-film-native`'s `dusk_moon_frames`). A report: it prints. Run
-/// with `--ignored --nocapture`.
+/// `tuile-film-native`'s `dusk_moon_frames`), and the pictures again with
+/// the eye's glare (CIE 146:2002, a 25-year-old's brown eyes) and with the
+/// sky at middle grey. A report: it prints and draws. Run with
+/// `--ignored --nocapture`.
 #[test]
-#[ignore = "a report: prints the dusk's luminances"]
-fn the_dusk_in_candela() {
+#[ignore = "a report: prints the dusk's luminances and draws its pictures"]
+fn the_dusk_in_candela_and_its_pictures_with_the_eye_s_glare() {
     let Some(mut gpu) = gpu() else {
         eprintln!("skipping GPU test: no usable adapter with compute");
         return;
@@ -955,6 +1045,67 @@ fn the_dusk_in_candela() {
             d[0], d[1], d[2]
         );
     }
+    let (age, p) = (25.0, 0.5);
+    let glare = moon_glare(&view, &drawn, 2, 1, age, p);
+    let beside = at(-(rho_px + 6.0) * a, -(rho_px + 6.0) * b);
+    let k_beside =
+        ((h + (rho_px + 6.0) * b) as usize) * view.size + (h - (rho_px + 6.0) * a) as usize;
+    println!(
+        "glare just outside the night limb {:.4} cd/m² over the sky's {:.4}",
+        luma(glare[k_beside].map(|v| v as f32)) * SUN_LUX,
+        model([0, 1, 2].map(|c| behind(&sky, &beside)[c] / i[c]))
+    );
+    let glared = with_glare(&sky, &drawn, &glare);
+    save(&sky, &view, &glared, 2, 1.0, "dusk-long-lens-eye-glare");
+    let middle = 0.18 / gl(sky_px);
+    println!("sky at middle grey: {:.2} EV", middle.log2());
+    save(
+        &sky,
+        &view,
+        &drawn,
+        2,
+        middle,
+        "dusk-long-lens-sky-at-middle-grey",
+    );
+    save(
+        &sky,
+        &view,
+        &glared,
+        2,
+        middle,
+        "dusk-long-lens-sky-at-middle-grey-eye-glare",
+    );
+    // Close: a 2° field on 2160 rows.
+    let pixel = 2.0 * 1f64.to_radians().tan() / 2160.0;
+    let size = (2.4 * rho(&sky) / pixel) as usize;
+    let view = View::about(sky.to_moon, pixel, size);
+    let drawn = draw(&mut gpu, &sky, &view);
+    let glare = moon_glare(&view, &drawn, 8, 6, age, p);
+    let glared = with_glare(&sky, &drawn, &glare);
+    save(&sky, &view, &glared, 1, 1.0, "dusk-close-eye-glare");
+    save(
+        &sky,
+        &view,
+        &glared,
+        1,
+        middle,
+        "dusk-close-sky-at-middle-grey-eye-glare",
+    );
+    // The time-lapse's own: 60° on 720 rows, one sample a pixel.
+    let pixel = wide(1);
+    let view = View::about(sky.to_moon, pixel, 40);
+    let drawn = draw(&mut gpu, &sky, &view);
+    let glare = moon_glare(&view, &drawn, 1, 1, age, p);
+    let glared = with_glare(&sky, &drawn, &glare);
+    save(&sky, &view, &glared, 1, 1.0, "dusk-wide-ss1-eye-glare");
+    save(
+        &sky,
+        &view,
+        &glared,
+        1,
+        middle,
+        "dusk-wide-ss1-sky-at-middle-grey-eye-glare",
+    );
 }
 
 /// What the surface's law (`MoonSurface::law_at`, the CPU twin of

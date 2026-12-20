@@ -426,14 +426,15 @@ impl Disc {
         }
     }
 
-    /// How glaring a lens it is read through: the Moon's glare is a fifth
-    /// of the sun's about far less light, and needs a lens sixteen times as
-    /// glaring to stand tens of levels over a dark frame, where a step of
-    /// the fade reads over the rounding.
+    /// How glaring a lens it is read through: the Moon's glare is the
+    /// sun's spread about far less light, and needs a lens 3.2 times as
+    /// glaring — the sixteen it needed while its glare was cut to a fifth —
+    /// to stand tens of levels over a dark frame, where a step of the fade
+    /// reads over the rounding.
     fn glare(self) -> f32 {
         match self {
             Disc::Sun => 1.0,
-            Disc::Moon => 16.0,
+            Disc::Moon => 3.2,
         }
     }
 

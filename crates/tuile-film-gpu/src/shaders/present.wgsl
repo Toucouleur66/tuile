@@ -92,10 +92,10 @@ fn glare(d: vec3f) -> vec3f {
     let m = seen_at(atmosphere.moon.xyz);
     let moon_framed = framed(m, atmosphere.moon_disc.w * max(atmosphere.discs.y, 0.0));
     if (atmosphere.moon.w > 0.0 && moon_framed > 0.0 && !hidden(m)) {
-        // A fifth of the sun's: the Moon's disc, exposed for the night it
-        // lights, keeps its phase readable under its own glow.
+        // The lens spreads the Moon's light as it spreads the sun's: one
+        // point-spread function for every source.
         light += glare_of(n, m, body_light(h, dot(atmosphere.up.xyz, m), atmosphere.moon_disc.w)
-            * moonlight(), right, up) * 0.2 * moon_framed;
+            * moonlight(), right, up) * moon_framed;
     }
     return light * atmosphere.illuminance.xyz;
 }
