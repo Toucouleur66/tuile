@@ -22,7 +22,20 @@ const PROBE: &str = r"
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
     let p = probes[id.x];
-    results[id.x] = vec4f(refraction_lift(p.x, p.y), lifted_mu(p.x, sin(p.y)), 0.0, 0.0);
+    if (p.z == 0.0) {
+        results[id.x] = vec4f(refraction_lift(p.x, p.y), lifted_mu(p.x, sin(p.y)), 0.0, 0.0);
+    } else {
+        // The lights over level ground `p.x` metres up under the frame's
+        // eye: the sun's beam and the zenith cosine it comes down at, or
+        // level ground's sky light.
+        let up = atmosphere.up.xyz;
+        let l = ground_lights(p.x, up);
+        if (p.z == 1.0) {
+            results[id.x] = vec4f(l.sun, dot(up, l.to_sun));
+        } else {
+            results[id.x] = vec4f(l.level, 0.0);
+        }
+    }
 }
 ";
 
@@ -94,6 +107,11 @@ fn gpu() -> Option<Gpu> {
 /// A frame's uniform: the default medium, a sun 20° up, from sea level at
 /// 45° north.
 fn uniform() -> AtmosphereUniform {
+    uniform_under(20.0)
+}
+
+/// [`uniform`] under a sun truly `elevation` degrees up, due north.
+fn uniform_under(elevation: f64) -> AtmosphereUniform {
     let air = LutAtmosphere::today();
     let look = SkyLook::default();
     let at = Geodetic {
@@ -102,7 +120,7 @@ fn uniform() -> AtmosphereUniform {
         height: 0.0,
     };
     let enu = enu_frame(at);
-    let e = 20f64.to_radians();
+    let e = elevation.to_radians();
     let light = air.light(
         &air,
         at,
@@ -129,17 +147,26 @@ fn uniform() -> AtmosphereUniform {
 /// For each `(height, true elevation)`: the shader's lift and seen zenith
 /// cosine.
 fn probe(gpu: &mut Gpu, points: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    use wgpu::util::DeviceExt;
-    let device = &gpu.device;
-    gpu.queue
-        .write_buffer(&gpu.atmosphere.uniform, 0, bytemuck::bytes_of(&uniform()));
     let probes: Vec<[f32; 4]> = points
         .iter()
         .map(|&(h, e)| [h as f32, e as f32, 0.0, 0.0])
         .collect();
+    run(gpu, &uniform(), &probes)
+        .into_iter()
+        .map(|r| (f64::from(r[0]), f64::from(r[1])))
+        .collect()
+}
+
+/// The probe over `probes` under `uniform`: one vec4 each.
+fn run(gpu: &mut Gpu, uniform: &AtmosphereUniform, probes: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    use wgpu::util::DeviceExt;
+    let device = &gpu.device;
+    gpu.queue
+        .write_buffer(&gpu.atmosphere.uniform, 0, bytemuck::bytes_of(uniform));
+    let points = probes;
     let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
-        contents: bytemuck::cast_slice(&probes),
+        contents: bytemuck::cast_slice(probes),
         usage: wgpu::BufferUsages::STORAGE,
     });
     let size = (points.len() * 16) as u64;
@@ -186,7 +213,7 @@ fn probe(gpu: &mut Gpu, points: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let data = read.slice(..).get_mapped_range().expect("mapped").to_vec();
     let f: &[f32] = bytemuck::cast_slice(&data);
     (0..points.len())
-        .map(|i| (f64::from(f[4 * i]), f64::from(f[4 * i + 1])))
+        .map(|i| [f[4 * i], f[4 * i + 1], f[4 * i + 2], f[4 * i + 3]])
         .collect()
 }
 
@@ -235,4 +262,65 @@ fn the_shaders_field_is_the_cpus() {
         .position(|&(h, e)| h == 0.0 && e > 0.0)
         .expect("a point over the horizon at sea level");
     assert!(read[i].0 > 0.004, "{}", read[i].0);
+}
+
+/// The ground is lit by the sun where the air shows it from there
+/// (`ground_lights`): over level ground at sea level, a sun truly 0.3°
+/// under the horizon — under it by more than its radius, so that it sends
+/// nothing along its true direction — is lifted over it and sends its beam,
+/// coming down at the zenith cosine the field gives; and a sun truly 0.5°
+/// up sends what the tables give at its lifted elevation, the CPU's
+/// (`LutAtmosphere::sunlight` at `RefractionField::lifted_mu`), within the
+/// tables' f32 reading. The sky's light on that ground stays the one at
+/// the sun's true elevation (`level_irradiance`): it is the air's.
+#[test]
+fn the_ground_is_lit_by_the_sun_the_air_lifts() {
+    let Some(mut gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    let air = LutAtmosphere::today();
+    let field = RefractionField::of(&AtmosphereParams::default());
+    for elevation in [-0.3f64, 0.5] {
+        let u = uniform_under(elevation);
+        let both = run(&mut gpu, &u, &[[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 2.0, 0.0]]);
+        let (read, level) = (both[0], both[1]);
+        let mu = elevation.to_radians().sin();
+        let lifted = field.lifted_mu(0.0, mu);
+        let r = tuile_atmosphere::hillaire::LUT_RADIUS;
+        let along_true = air.sunlight(r, mu);
+        let beam = air.sunlight(r, lifted);
+        println!("{elevation}°: the shader's beam {read:?}, the CPU's {beam:?}, along the true sun {along_true:?}");
+        assert!(
+            (f64::from(read[3]) - lifted).abs() < 2e-6,
+            "{elevation}°: the beam comes down at {}, the field lifts it to {lifted}",
+            read[3]
+        );
+        for c in 0..3 {
+            let want = beam[c] * f64::from(u.ground[c]);
+            let got = f64::from(read[c]);
+            assert!(
+                (got / want - 1.0).abs() < 0.02,
+                "{elevation}° channel {c}: the shader's beam {got}, the CPU's {want}"
+            );
+        }
+        let sky = air.level_irradiance(0.0, mu);
+        let lifted_sky = air.level_irradiance(0.0, lifted);
+        for c in 0..3 {
+            let want = sky[c] * f64::from(u.ground[c]) + f64::from(u.added[c]);
+            let lifted_want = lifted_sky[c] * f64::from(u.ground[c]) + f64::from(u.added[c]);
+            let got = f64::from(level[c]);
+            assert!(
+                (got / want - 1.0).abs() < 0.02 && (lifted_want / want - 1.0).abs() > 0.05,
+                "{elevation}° channel {c}: the shader's sky {got}, the CPU's at the true sun \
+                 {want}, at the lifted one {lifted_want}"
+            );
+        }
+        if elevation < 0.0 {
+            assert!(
+                along_true.iter().all(|&v| v == 0.0),
+                "the true sun is set: {along_true:?}"
+            );
+        }
+    }
 }

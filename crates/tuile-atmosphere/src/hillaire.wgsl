@@ -760,25 +760,34 @@ fn sky_view_uv_of(d: vec3f, light: vec3f) -> vec2f {
 // units, whatever its facing: level ground's sky light, under the sun and
 // the Moon, the night floor on it; and the sun's and the Moon's light
 // through the air above it, before the cosine of a facing.
+//
+// Each body's beam comes down where the air's refraction shows the body
+// from the point (`lifted_towards`): along that direction, through the air
+// of a straight line at that elevation — the line the bent one stays close
+// to. The sky's light is read at the body's true elevation: it is scattered
+// by the air above, where the body is lifted by less, and that air's
+// own light is the air's to answer for, not the ground's.
 struct GroundLights {
     level: vec3f,
     sun: vec3f,
     moon: vec3f,
+    to_sun: vec3f,
+    to_moon: vec3f,
 }
 
 fn ground_lights(height: f32, up: vec3f) -> GroundLights {
-    let sun_dir = atmosphere.sun.xyz;
-    let moon_dir = atmosphere.moon.xyz;
-    let mu_s = dot(up, sun_dir);
-    let mu_m = dot(up, moon_dir);
+    let sun_dir = lifted_towards(atmosphere.sun.xyz, up, height);
+    let moon_dir = lifted_towards(atmosphere.moon.xyz, up, height);
     let g = atmosphere.ground.xyz;
     var l: GroundLights;
-    l.level = g * level_irradiance(height, mu_s) + atmosphere.added.xyz;
-    l.sun = g * sunlight(height, mu_s);
+    l.to_sun = sun_dir;
+    l.to_moon = moon_dir;
+    l.level = g * level_irradiance(height, dot(up, atmosphere.sun.xyz)) + atmosphere.added.xyz;
+    l.sun = g * sunlight(height, dot(up, sun_dir));
     l.moon = vec3f(0.0);
     if (atmosphere.moon.w > 0.0) {
-        l.level += g * level_irradiance(height, mu_m) * moonlight();
-        l.moon = g * body_light(height, mu_m, atmosphere.moon_disc.w) * moonlight();
+        l.level += g * level_irradiance(height, dot(up, atmosphere.moon.xyz)) * moonlight();
+        l.moon = g * body_light(height, dot(up, moon_dir), atmosphere.moon_disc.w) * moonlight();
     }
     return l;
 }
@@ -789,9 +798,9 @@ fn ground_lights(height: f32, up: vec3f) -> GroundLights {
 // stands against the frame's — the night floor on all of it. `lit` takes
 // the sun's share a shadow leaves.
 fn ground_own_light(lights: GroundLights, normal: vec3f, frame_sky: vec3f, lit: f32) -> vec3f {
-    var direct = lights.sun * max(dot(normal, atmosphere.sun.xyz), 0.0) * lit;
+    var direct = lights.sun * max(dot(normal, lights.to_sun), 0.0) * lit;
     if (atmosphere.moon.w > 0.0) {
-        direct += lights.moon * max(dot(normal, atmosphere.moon.xyz), 0.0);
+        direct += lights.moon * max(dot(normal, lights.to_moon), 0.0);
     }
     let ratio = lights.level / max(atmosphere.level_ref.xyz, vec3f(1e-30));
     let sky = max(frame_sky, vec3f(0.0)) * ratio;

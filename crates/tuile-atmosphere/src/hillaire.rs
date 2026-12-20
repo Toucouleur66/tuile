@@ -772,17 +772,26 @@ impl LutAtmosphere {
         let enu: DMat3 = enu_frame(at);
         let to_sun = moment.to_sun_ecef.try_normalize().unwrap_or(enu.z_axis);
         let sun = enu.transpose() * to_sun;
+        // Where each body's beam comes down from on the ground: lifted by
+        // the air's refraction at that ground's height (`RefractionField`),
+        // through the air of a straight line at that elevation. Its sky is
+        // the air's, read at its true elevation (`ground_lights`).
+        let field = crate::refraction::RefractionField::of(&self.params);
+        let sun_seen = field.lifted_towards(sun, DVec3::Z, height);
 
-        // The reference: a sun 45° up through a clear day's air, here.
+        // The reference: a sun truly 45° up through a clear day's air, here,
+        // its beam coming down where that air lifts it.
         let up45 = std::f64::consts::FRAC_1_SQRT_2;
-        let reference_sun = reference.sunlight(r, up45);
+        let up45_seen =
+            crate::refraction::RefractionField::of(reference.params()).lifted_mu(height, up45);
+        let reference_sun = reference.sunlight(r, up45_seen);
         let reference_sky =
             reference.sky_irradiance(height, DVec3::new(up45, 0.0, up45), &[DVec3::Z])[0];
         let mut scale = [0.0f64; 3];
         let mut calibrated = [0.0f64; 3];
         for c in 0..3 {
             calibrated[c] = f64::from(calibration.sun[c]) * up45 + f64::from(calibration.sky[c]);
-            let physical = (reference_sun[c] * up45 + reference_sky[c]) / PI;
+            let physical = (reference_sun[c] * up45_seen + reference_sky[c]) / PI;
             scale[c] = calibrated[c] / physical.max(1e-12);
         }
         // What one unit of the model's irradiance is on the ground, in the
@@ -791,7 +800,7 @@ impl LutAtmosphere {
 
         // Each light's sky, as an L1 harmonic, and its beam.
         let sun_sky = self.sky_harmonic(height, sun, SUN_ANGULAR_RADIUS, enu);
-        let transmitted = self.sunlight(r, sun.z);
+        let transmitted = self.sunlight(r, sun_seen.z);
         let moon = moment.moon.map(|m| {
             let to_moon = m.to_moon_ecef.try_normalize().unwrap_or(-enu.z_axis);
             let local = enu.transpose() * to_moon;
@@ -816,17 +825,17 @@ impl LutAtmosphere {
         let mut level_sun = [0.0f64; 3];
         for c in 0..3 {
             sun_rgb[c] = (transmitted[c] * ground[c]) as f32;
-            level_sun[c] = transmitted[c] * sun.z.max(0.0) * ground[c];
+            level_sun[c] = transmitted[c] * sun_seen.z.max(0.0) * ground[c];
             let mut a = sun_sky.mean[c];
             let mut gradient = sun_sky.gradient[c];
-            level[c] = transmitted[c] * sun.z.max(0.0) + sun_sky.level[c];
+            level[c] = transmitted[c] * sun_seen.z.max(0.0) + sun_sky.level[c];
             if let Some((m, _, local, strength, sky)) = &moon {
-                let beam =
-                    self.body_light(r, local.z, f64::from(m.angular_radius))[c] * strength[c];
+                let seen = field.lifted_mu(height, local.z);
+                let beam = self.body_light(r, seen, f64::from(m.angular_radius))[c] * strength[c];
                 moon_rgb[c] = (beam * ground[c]) as f32;
                 a += sky.mean[c] * strength[c];
                 gradient += sky.gradient[c] * strength[c];
-                level[c] += beam * local.z.max(0.0) + sky.level[c] * strength[c];
+                level[c] += beam * seen.max(0.0) + sky.level[c] * strength[c];
             }
             sky_sh[0][c] = (a * ground[c]) as f32;
             let g = gradient * ground[c];
@@ -843,18 +852,20 @@ impl LutAtmosphere {
         let tabled = |height: f64, up: DVec3| -> [f64; 3] {
             let r = LUT_RADIUS + height.max(0.0);
             let mu_s = to_sun.dot(up);
-            let beam = self.sunlight(r, mu_s);
+            let seen_s = field.lifted_mu(height, mu_s);
+            let beam = self.sunlight(r, seen_s);
             let sky = self.level_irradiance(height, mu_s);
             let mut out = [0.0; 3];
             for c in 0..3 {
-                out[c] = beam[c] * mu_s.max(0.0) + sky[c];
+                out[c] = beam[c] * seen_s.max(0.0) + sky[c];
             }
             if let Some((to_moon, strength, rho)) = moon_at {
                 let mu_m = to_moon.dot(up);
-                let beam = self.body_light(r, mu_m, rho);
+                let seen_m = field.lifted_mu(height, mu_m);
+                let beam = self.body_light(r, seen_m, rho);
                 let sky = self.level_irradiance(height, mu_m);
                 for c in 0..3 {
-                    out[c] += (beam[c] * mu_m.max(0.0) + sky[c]) * strength[c];
+                    out[c] += (beam[c] * seen_m.max(0.0) + sky[c]) * strength[c];
                 }
             }
             for c in 0..3 {
@@ -864,7 +875,7 @@ impl LutAtmosphere {
         };
         // The sun's beam alone on level ground of anywhere, from the tables.
         let beam_on = |height: f64, up: DVec3| -> [f64; 3] {
-            let mu_s = to_sun.dot(up);
+            let mu_s = field.lifted_mu(height, to_sun.dot(up));
             let beam = self.sunlight(LUT_RADIUS + height.max(0.0), mu_s);
             [0, 1, 2].map(|c| beam[c] * mu_s.max(0.0) * ground[c])
         };
@@ -1048,7 +1059,7 @@ impl LutAtmosphere {
         // The sky's light alone on level ground here, from the tables, as a
         // fragment reads its own: what the frame's harmonic is set against.
         let mut level_reference = [0.0f32; 3];
-        let sky_here = self.level_irradiance(height, to_sun.dot(enu.z_axis));
+        let sky_here = self.level_irradiance(height, sun.z);
         let moon_sky = moon_at.map(|(to_moon, strength, _)| {
             let e = self.level_irradiance(height, to_moon.dot(enu.z_axis));
             [0, 1, 2].map(|c| e[c] * strength[c])
@@ -1840,12 +1851,16 @@ mod tests {
         clear().light(clear(), at, day(to_sun), &[], CALIBRATION)
     }
 
+    /// The frame's light on level ground facing `up`, each body's beam
+    /// coming down where the air's refraction shows it from that ground.
     fn level(light: &SkyLight, up: DVec3) -> [f64; 3] {
         let i = &light.illumination;
-        let sun = i.to_sun_ecef.dot(up).max(0.0);
+        let field = crate::refraction::RefractionField::of(clear().params());
+        let lifted = |t: DVec3| field.lifted_towards(t, up, light.height).dot(up).max(0.0);
+        let sun = lifted(i.to_sun_ecef);
         let mut out = [0.0; 3];
         if let Some(moon) = i.moon {
-            let cos = moon.to_moon_ecef.dot(up).max(0.0);
+            let cos = lifted(moon.to_moon_ecef);
             for c in 0..3 {
                 out[c] += f64::from(moon.moon_rgb[c]) * cos;
             }
@@ -2228,8 +2243,9 @@ mod tests {
     }
 
     /// `hillaire.wgsl`'s `ground_light`, on the CPU: a fragment's own sun
-    /// and sky from the tables, the frame's harmonic scaled by its level
-    /// sky against the frame's.
+    /// and sky from the tables — the sun's beam where the air's refraction
+    /// shows it from the fragment, its sky at its true elevation — the
+    /// frame's harmonic scaled by its level sky against the frame's.
     fn fragment_light(
         light: &SkyLight,
         air: &LutAtmosphere,
@@ -2239,9 +2255,13 @@ mod tests {
         let i = &light.illumination;
         let up = enu_frame(at).z_axis;
         let r = LUT_RADIUS + at.height;
-        let mu_s = i.to_sun_ecef.dot(up);
-        let sky = air.level_irradiance(at.height, mu_s);
-        let beam = air.sunlight(r, mu_s);
+        let to_sun = crate::refraction::RefractionField::of(air.params()).lifted_towards(
+            i.to_sun_ecef,
+            up,
+            at.height,
+        );
+        let sky = air.level_irradiance(at.height, i.to_sun_ecef.dot(up));
+        let beam = air.sunlight(r, to_sun.dot(up));
         let mut out = [0.0; 3];
         for c in 0..3 {
             let g = f64::from(light.ground[c]);
@@ -2251,10 +2271,36 @@ mod tests {
                 + f64::from(i.sky_sh[1][c]) * normal.x
                 + f64::from(i.sky_sh[2][c]) * normal.y
                 + f64::from(i.sky_sh[3][c]) * normal.z;
-            let direct = g * beam[c] * normal.dot(i.to_sun_ecef).max(0.0);
+            let direct = g * beam[c] * normal.dot(to_sun).max(0.0);
             out[c] = (frame_sky.max(0.0) * ratio + direct).max(f64::from(light.least[c]));
         }
         out
+    }
+
+    /// The frame's light comes down where the air's refraction shows the
+    /// sun from the ground: a sun truly 0.3° under a sea-level horizon —
+    /// more than its radius under it, so that along its true direction it
+    /// sends nothing — is lifted over it, and the frame's sun and its beam
+    /// on level ground are what the tables give at its lifted elevation.
+    #[test]
+    fn the_frames_sun_is_where_the_air_lifts_it() {
+        let light = lit(-0.3, 0.0);
+        let at = place(0.0);
+        let up = enu_frame(at).z_axis;
+        let mu = light.illumination.to_sun_ecef.dot(up);
+        let lifted = crate::refraction::RefractionField::of(clear().params()).lifted_mu(0.0, mu);
+        assert!(mu < -0.004 && lifted > 0.002, "{mu} lifted to {lifted}");
+        assert!(clear().sunlight(LUT_RADIUS, mu).iter().all(|&v| v == 0.0));
+        let beam = clear().sunlight(LUT_RADIUS, lifted);
+        for c in 0..3 {
+            let want = beam[c] * f64::from(light.ground[c]);
+            let got = f64::from(light.illumination.sun_rgb[c]);
+            assert!(want > 0.0);
+            assert!(
+                (got / want - 1.0).abs() < 1e-5,
+                "channel {c}: the frame's sun {got}, the tables' at the lifted sun {want}"
+            );
+        }
     }
 
     #[test]

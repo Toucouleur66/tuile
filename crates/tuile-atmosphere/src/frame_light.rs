@@ -250,11 +250,14 @@ pub fn reference_physical(height: f64) -> [f64; 3] {
 /// [`crate::LutAtmosphere::light`] sums it.
 pub fn reference_physical_exact(reference: &LutAtmosphere, height: f64) -> [f64; 3] {
     let up45 = std::f64::consts::FRAC_1_SQRT_2;
+    // Its beam coming down where the air lifts a sun truly 45° up.
+    let up45_seen =
+        crate::refraction::RefractionField::of(reference.params()).lifted_mu(height.max(0.0), up45);
     let r = crate::hillaire::LUT_RADIUS + height.max(0.0);
-    let sun = reference.sunlight(r, up45);
+    let sun = reference.sunlight(r, up45_seen);
     let sky =
         reference.sky_irradiance(height.max(0.0), DVec3::new(up45, 0.0, up45), &[DVec3::Z])[0];
-    [0, 1, 2].map(|c| (sun[c] * up45 + sky[c]) / std::f64::consts::PI)
+    [0, 1, 2].map(|c| (sun[c] * up45_seen + sky[c]) / std::f64::consts::PI)
 }
 
 /// What one frame's light is made from: everything the GPU needs that is
