@@ -5,9 +5,7 @@
 //! back through a terminal emulator (`tuile_terminal::replay`): what they
 //! leave on the screen, and what they take back.
 
-use tuile_terminal::chrome::{
-    blank_picture, draw_help, draw_status, erase_from, Placed, StatsMode, REPORT_LINES,
-};
+use tuile_terminal::chrome::{draw_help, draw_status, rescaled, Placed, StatsMode, REPORT_LINES};
 use tuile_terminal::encode::{Encoder, Frame, Span};
 use tuile_terminal::output::{Colours, Output, TerminalSize};
 use tuile_terminal::replay::Replay;
@@ -40,7 +38,6 @@ fn frame(placed: &Placed) -> Vec<u8> {
 /// session sends them.
 fn picture(encoder: &mut Encoder, placed: &Placed, rgba: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
-    erase_from(&mut bytes, placed.layout.rows, placed.terminal_rows);
     encoder
         .encode(
             Frame {
@@ -103,34 +100,70 @@ fn a_short_terminal_cuts_the_page_and_says_so() {
 }
 
 /// **A resize while the help is up**: the terminal is now another size, the
-/// page is written again for it and covers it whole; closed, the picture
-/// is the one that size draws, with nothing of the page or of the old size.
+/// page is written again for it and covers it whole; closed, the last frame
+/// is shown rescaled to the new size at once, and the engine's frame of that
+/// size then replaces it: nothing of the page, nothing blank.
 #[test]
 fn a_resize_while_the_help_is_up_leaves_nothing_of_either_size() {
-    let (placed, mut encoder, _) = session(70, 30, StatsMode::Compact);
-    let mut page = Vec::new();
-    draw_help(&mut page, &placed, CELLS);
-
-    let (placed, mut encoder_new, mut screen) = session(90, 40, StatsMode::Compact);
+    let old = Placed::new(CELLS, terminal(70, 30), None, StatsMode::Compact);
+    let old_frame = frame(&old);
+    let (placed, mut encoder, mut screen) = session(90, 40, StatsMode::Compact);
     let rgba = frame(&placed);
-    // What a bigger terminal holds when the page is written: the old
-    // picture, drawn as the old engine frame was.
-    screen.feed(&picture(&mut encoder_new, &placed, &rgba));
+    // A bigger terminal holding the page written for it.
     let mut page = Vec::new();
     draw_help(&mut page, &placed, CELLS);
     screen.feed(&page);
     let text = screen.text();
     assert!(text.contains("show or hide this help"));
     assert!(!text.contains('\u{2580}'));
-    // Closed: blank where there is no frame of the new size yet, then the frame.
-    let mut blank = Vec::new();
-    blank_picture(&mut blank, &placed);
-    screen.feed(&blank);
-    screen.feed(&picture(&mut encoder_new, &placed, &rgba));
+    // Closed, the engine not yet at the new size: the old frame, rescaled.
+    let shown = rescaled(&old_frame, old.layout.frame, placed.layout.frame);
+    screen.feed(&picture(&mut encoder, &placed, &shown));
+    assert_every_picture_row_has_ground(&screen, &placed);
+    // Then the engine's own frame of the size.
+    screen.feed(&picture(&mut encoder, &placed, &rgba));
     let (_, _, mut fresh) = session(90, 40, StatsMode::Compact);
     fresh.feed(&picture(&mut Encoder::new(CELLS), &placed, &rgba));
     assert_eq!(screen.screen_state(), fresh.screen_state());
-    let _ = &mut encoder;
+}
+
+/// Every row the picture covers holds picture (a half block), none is blank.
+fn assert_every_picture_row_has_ground(screen: &Replay, placed: &Placed) {
+    let text = screen.text();
+    let rows: Vec<&str> = text.lines().collect();
+    for row in 0..usize::from(placed.layout.rows) {
+        assert!(
+            rows.get(row).is_some_and(|r| r.contains('\u{2580}')),
+            "row {row} of {} is blank: {text}",
+            placed.layout.rows
+        );
+    }
+}
+
+/// **A layout change never shows a blank picture**: the stats go from
+/// compact to full and back, the picture's rows change, and at every step
+/// every row the picture covers holds ground: the old frame rescaled, until
+/// the engine's own arrives.
+#[test]
+fn a_change_of_layout_never_shows_a_blank_picture() {
+    let (mut placed, mut encoder, mut screen) = session(70, 30, StatsMode::Compact);
+    let mut rgba = frame(&placed);
+    screen.feed(&picture(&mut encoder, &placed, &rgba));
+    assert_every_picture_row_has_ground(&screen, &placed);
+    for stats in [StatsMode::Full, StatsMode::Off, StatsMode::Compact] {
+        let next = Placed::new(CELLS, terminal(70, 30), None, stats);
+        assert_ne!(next.layout.rows, placed.layout.rows, "{stats:?}");
+        let shown = rescaled(&rgba, placed.layout.frame, next.layout.frame);
+        screen.feed(&picture(&mut encoder, &next, &shown));
+        assert_every_picture_row_has_ground(&screen, &next);
+        // The status under the picture is what the mode says.
+        assert_eq!(
+            screen.text().contains("write rate"),
+            stats == StatsMode::Full
+        );
+        rgba = frame(&next);
+        placed = next;
+    }
 }
 
 /// An image the APC graphics protocol holds is deleted by the page, and the

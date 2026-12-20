@@ -410,9 +410,8 @@ impl Stream {
 
     /// The screen as `ui` says it, at once: the rows under the picture
     /// erased and drawn again, the help page if it is up, else the last
-    /// frame written again (when it is the size the picture is now; if not,
-    /// the engine's next one is on its way, and the cells of a help page
-    /// just closed are blank until then). One synchronized update.
+    /// frame written again (rescaled when the picture's size changed, until
+    /// the engine's next one arrives). One synchronized update.
     fn show(
         &mut self,
         out: &mut impl std::io::Write,
@@ -422,13 +421,25 @@ impl Stream {
         let placed = &ui.placed;
         self.bytes.clear();
         self.bytes.extend_from_slice(BEGIN_FRAME);
-        chrome::erase_from(&mut self.bytes, placed.layout.rows, placed.terminal_rows);
         if ui.help {
             chrome::draw_help(&mut self.bytes, placed, self.encoder.output());
-        } else if self.last_size == placed.layout.frame {
+        } else if self.last_size != (0, 0) {
+            // The last frame, at the size the picture is now: the engine's
+            // own when it has that size, else that frame rescaled, shown
+            // until the engine's arrives — a picture is never replaced by a
+            // blank.
+            let pixels = if self.last_size == placed.layout.frame {
+                None
+            } else {
+                Some(chrome::rescaled(
+                    &self.frame,
+                    self.last_size,
+                    placed.layout.frame,
+                ))
+            };
             let frame = Frame {
-                rgba: &self.frame,
-                size: self.last_size,
+                rgba: pixels.as_deref().unwrap_or(&self.frame),
+                size: placed.layout.frame,
             };
             let span = Span {
                 cols: placed.layout.cols,

@@ -149,18 +149,12 @@ fn padded(text: &str, cols: u16) -> String {
     line
 }
 
-/// Erases the rows from `first` to the bottom of the terminal.
-pub fn erase_from(out: &mut Vec<u8>, first: u16, terminal_rows: u16) {
-    for row in first..terminal_rows {
-        row_at(out, row);
-        out.extend_from_slice(b"\x1b[0m\x1b[2K");
-    }
-}
-
 /// The status line, and under it the report when the stats are full: each
 /// line the width of the picture, so a line over another leaves nothing of
-/// it. When the layout changes, [`erase_from`] the picture's last row first:
-/// the panel of before, the rows a bigger picture covered, go.
+/// it. Every row under the picture is written whole whenever the status is
+/// shown, and the picture covers every other row, so nothing needs erasing
+/// when the layout changes (a row is the picture's or the status's, never
+/// neither).
 pub fn draw_status(out: &mut Vec<u8>, placed: &Placed, line: &str, report: &str) {
     if placed.stats == StatsMode::Off {
         return;
@@ -178,7 +172,27 @@ pub fn draw_status(out: &mut Vec<u8>, placed: &Placed, line: &str, report: &str)
     }
 }
 
-/// Every cell of the picture written blank.
+/// `rgba`, a frame of `from` pixels, drawn at `to` pixels by nearest
+/// neighbour: what is shown at once when the layout changes, until the
+/// engine's frame of the new size arrives. The old picture is replaced by a
+/// picture, never by a blank.
+pub fn rescaled(rgba: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    let (fw, fh) = (from.0.max(1) as usize, from.1.max(1) as usize);
+    let (tw, th) = (to.0 as usize, to.1 as usize);
+    let mut out = Vec::with_capacity(tw * th * 4);
+    for y in 0..th {
+        let sy = (y * fh / th.max(1)).min(fh - 1);
+        for x in 0..tw {
+            let sx = (x * fw / tw.max(1)).min(fw - 1);
+            let at = (sy * fw + sx) * 4;
+            out.extend_from_slice(rgba.get(at..at + 4).unwrap_or(&[0, 0, 0, 255]));
+        }
+    }
+    out
+}
+
+/// Every cell of the picture written blank: only for a session that has had
+/// no frame at all.
 pub fn blank_picture(out: &mut Vec<u8>, placed: &Placed) {
     for row in 0..placed.layout.rows {
         row_at(out, row);
@@ -242,6 +256,21 @@ mod tests {
             rows,
             pixels: Some((800, u32::from(rows) * 20)),
         }
+    }
+
+    #[test]
+    fn a_frame_is_rescaled_by_nearest_neighbour() {
+        // Two pixels across, one down: left red, right green.
+        let rgba = [255, 0, 0, 255, 0, 255, 0, 255];
+        let big = rescaled(&rgba, (2, 1), (4, 2));
+        assert_eq!(big.len(), 4 * 2 * 4);
+        let pixel = |x: usize, y: usize| &big[(y * 4 + x) * 4..][..4];
+        assert_eq!(pixel(0, 0), &[255, 0, 0, 255]);
+        assert_eq!(pixel(1, 1), &[255, 0, 0, 255]);
+        assert_eq!(pixel(2, 0), &[0, 255, 0, 255]);
+        assert_eq!(pixel(3, 1), &[0, 255, 0, 255]);
+        let small = rescaled(&rgba, (2, 1), (1, 1));
+        assert_eq!(small, [255, 0, 0, 255]);
     }
 
     #[test]
