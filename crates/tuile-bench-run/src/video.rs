@@ -22,7 +22,7 @@
 //!
 //! The codec string a browser's decoder is configured with (`avc1.PPCCLL`,
 //! `av01.P.LLT.DD`) is derived from the stream's configuration
-//! ([`codec_string`]) and stated in the manifest (`capture.codec_string`).
+//! ([`Stream::codec_string`]) and stated in the manifest (`capture.codec_string`).
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
