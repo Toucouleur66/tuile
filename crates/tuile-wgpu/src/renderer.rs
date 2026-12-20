@@ -894,10 +894,6 @@ impl TileRenderer {
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
         }
-        // The clouds of these tiles, after the ground's layers: tested
-        // against the depth they left, the ground's marks untouched.
-        self.points
-            .render(pass, &self.view_bg, tiles.iter().copied());
         // A wireframe is not a surface and has no layers to add; drawing them
         // would fill the lines back in.
         if !wireframing && tiles.iter().any(|t| t.needs_more_passes()) {
@@ -914,6 +910,11 @@ impl TileRenderer {
                 }
             }
         }
+        // The clouds of these tiles, after every pass of the ground (which
+        // shares their group 3 slot): tested against the depth it left, its
+        // marks untouched.
+        self.points
+            .render(pass, &self.view_bg, tiles.iter().copied());
         if let Some((buf, count)) = &self.line_buf {
             pass.set_pipeline(&self.lines);
             pass.set_bind_group(0, &self.view_bg, &[]);
