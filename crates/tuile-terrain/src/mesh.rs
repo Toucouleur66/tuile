@@ -1492,6 +1492,7 @@ pub fn globe_shell(colour: [f32; 4]) -> DecodedTileContent {
     }
 
     DecodedTileContent {
+        points: Vec::new(),
         shed: Vec::new(),
         apart: None,
         water: None,

@@ -346,10 +346,13 @@ const UNREAD_POINT_EXTENSIONS: [&str; 3] = [
 /// What the glTF JSON says of its POINTS primitives that the typed document
 /// does not show: their custom attributes (`_INTENSITY`, `_FEATURE_ID_0`,
 /// …), and any extension that compresses them.
+/// A primitive's custom attributes: `(attribute name, accessor index)`.
+type CustomAttributes = Vec<(Arc<str>, usize)>;
+
 #[derive(Debug, Default)]
 pub(crate) struct RawPoints {
-    /// `(mesh, primitive)` → `(attribute name, accessor index)`.
-    custom: Vec<((usize, usize), Vec<(Arc<str>, usize)>)>,
+    /// `(mesh, primitive)` → its custom attributes.
+    custom: Vec<((usize, usize), CustomAttributes)>,
     /// The first unread extension a point primitive uses.
     pub(crate) refused: Option<String>,
 }
@@ -395,7 +398,7 @@ impl RawPoints {
     }
 }
 
-fn extension_named<'v>(object: &'v serde_json::Value) -> Option<&'v str> {
+fn extension_named(object: &serde_json::Value) -> Option<&str> {
     let extensions = object["extensions"].as_object()?;
     UNREAD_POINT_EXTENSIONS
         .into_iter()
