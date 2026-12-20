@@ -659,3 +659,240 @@ fn a_point_cloud_is_charged_what_it_uploads() {
     assert_eq!(content.cost_held(true), bare.cost_held(true).plus(points));
     assert_eq!(content.byte_size(), 3 * 12 + 3 * 2);
 }
+
+// ---- Compressed triangle primitives --------------------------------------
+//
+// Here beside the compressed points: the same stream, the same decoder, the
+// same twin method; only the triangles are new.
+
+const GRID: usize = 8;
+const UV_BITS: i32 = 12;
+
+/// An 8 × 8 grid of vertices 1 m apart, gently warped in height, with UVs
+/// over [0, 1]; two triangles a cell, counter-clockwise.
+fn grid() -> (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>) {
+    let mut positions = Vec::new();
+    let mut uvs = Vec::new();
+    for j in 0..GRID {
+        for i in 0..GRID {
+            let (x, y) = (i as f32, j as f32);
+            positions.push([x, ((x * 0.7).sin() + (y * 0.4).cos()) * 0.5, y]);
+            uvs.push([x / (GRID - 1) as f32, y / (GRID - 1) as f32]);
+        }
+    }
+    let mut indices = Vec::new();
+    for j in 0..GRID - 1 {
+        for i in 0..GRID - 1 {
+            let a = (j * GRID + i) as u32;
+            let (b, c, d) = (a + 1, a + GRID as u32, a + GRID as u32 + 1);
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    (positions, uvs, indices)
+}
+
+/// The grid as a compressed mesh stream, sequential (0) or edgebreaker (1):
+/// POSITION is attribute 0, TEXCOORD_0 1.
+fn compressed_grid(method: i32) -> Vec<u8> {
+    use draco_core::{
+        DataType, EncoderBuffer, EncoderOptions, GeometryAttributeType, Mesh, MeshEncoder,
+        PointAttribute, PointIndex,
+    };
+    let (positions, uvs, indices) = grid();
+    let mut mesh = Mesh::new();
+    mesh.set_num_points(positions.len());
+    for (kind, components, bytes) in [
+        (
+            GeometryAttributeType::Position,
+            3,
+            positions
+                .iter()
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            GeometryAttributeType::TexCoord,
+            2,
+            uvs.iter().flatten().flat_map(|v| v.to_le_bytes()).collect(),
+        ),
+    ] {
+        let mut a = PointAttribute::new();
+        a.init(kind, components, DataType::Float32, false, positions.len());
+        a.buffer_mut().write(0, &bytes);
+        mesh.add_attribute(a);
+    }
+    for [a, b, c] in indices.as_chunks::<3>().0 {
+        mesh.add_face([PointIndex(*a), PointIndex(*b), PointIndex(*c)]);
+    }
+    let mut options = EncoderOptions::new();
+    options.set_encoding_method(method);
+    options.set_attribute_int(0, "quantization_bits", POSITION_BITS);
+    options.set_attribute_int(1, "quantization_bits", UV_BITS);
+    let mut encoder = MeshEncoder::new();
+    encoder.set_mesh(mesh);
+    let mut out = EncoderBuffer::new();
+    encoder.encode(&options, &mut out).expect("encode");
+    out.data().to_vec()
+}
+
+/// The grid as a glb triangle primitive: plain, or `stream` with its
+/// accessors (indices included) pointing at no view.
+fn grid_glb(stream: Option<&[u8]>) -> Vec<u8> {
+    let (positions, uvs, indices) = grid();
+    let mut bin = Vec::new();
+    let (views, at, extension) = match stream {
+        Some(stream) => {
+            bin.extend_from_slice(stream);
+            (
+                serde_json::json!([{ "buffer": 0, "byteOffset": 0, "byteLength": stream.len() }]),
+                [None, None, None],
+                serde_json::json!({ "KHR_draco_mesh_compression": {
+                    "bufferView": 0, "attributes": { "POSITION": 0, "TEXCOORD_0": 1 } } }),
+            )
+        }
+        None => {
+            bin.extend(positions.iter().flatten().flat_map(|v| v.to_le_bytes()));
+            let u = bin.len();
+            bin.extend(uvs.iter().flatten().flat_map(|v| v.to_le_bytes()));
+            let i = bin.len();
+            bin.extend(indices.iter().flat_map(|v| (*v as u16).to_le_bytes()));
+            (
+                serde_json::json!([
+                    { "buffer": 0, "byteOffset": 0, "byteLength": u },
+                    { "buffer": 0, "byteOffset": u, "byteLength": i - u },
+                    { "buffer": 0, "byteOffset": i, "byteLength": bin.len() - i }
+                ]),
+                [Some(0), Some(1), Some(2)],
+                serde_json::json!({}),
+            )
+        }
+    };
+    let accessor = |view: Option<usize>, component: u32, count: usize, kind: &str| {
+        let mut a = serde_json::json!({ "componentType": component, "count": count, "type": kind });
+        if let Some(v) = view {
+            a["bufferView"] = v.into();
+        }
+        a
+    };
+    let json = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "extensionsUsed": ["KHR_draco_mesh_compression"],
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{
+            "attributes": { "POSITION": 0, "TEXCOORD_0": 1 },
+            "indices": 2,
+            "extensions": extension }] }],
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": views,
+        "accessors": [
+            accessor(at[0], 5126, positions.len(), "VEC3"),
+            accessor(at[1], 5126, uvs.len(), "VEC2"),
+            accessor(at[2], 5123, indices.len(), "SCALAR")
+        ]
+    });
+    glb(&json, &bin)
+}
+
+fn mesh_of(glb: &[u8]) -> crate::content::DecodedMesh {
+    let mut content = decode(glb, &hints(DMat4::IDENTITY, DVec3::ZERO, 0.0)).expect("decode");
+    assert!(content.points.is_empty());
+    assert_eq!(content.meshes.len(), 1);
+    content.meshes.remove(0)
+}
+
+/// Each triangle as its corners' twin vertex ids, rotated so that the
+/// smallest comes first (orientation kept), sorted.
+fn triangle_set(indices: &[u32], twin_of: &[usize]) -> Vec<[usize; 3]> {
+    let mut set: Vec<[usize; 3]> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| {
+            let c = [
+                twin_of[t[0] as usize],
+                twin_of[t[1] as usize],
+                twin_of[t[2] as usize],
+            ];
+            let first = (0..3).min_by_key(|k| c[*k]).unwrap_or(0);
+            [c[first], c[(first + 1) % 3], c[(first + 2) % 3]]
+        })
+        .collect();
+    set.sort_unstable();
+    set
+}
+
+/// A compressed triangle primitive decodes to its plain twin's mesh: each
+/// vertex within its grid of its twin (vertices 1 m apart, so the nearest is
+/// the twin), each UV within its own grid, and the same triangles with the
+/// same orientation; sequential and edgebreaker.
+#[test]
+fn a_compressed_triangle_primitive_decodes_to_its_twin() {
+    let twin = mesh_of(&grid_glb(None));
+    // The grid spans 7 m (heights within 1 m); positions are at most 7 m
+    // from the origin.
+    let step = 7.0 / f64::from((1u32 << POSITION_BITS) - 1);
+    let bound = step / 2.0 + 4.0 * f64::from(f32::EPSILON) * (7.0 + 7.0);
+    // The same law over a range of 1: three f32 operations of the encoder
+    // on values up to 1 (2 · 3 ε), and the decoded UV's own f32 (ε).
+    let uv_bound = 1.0 / f64::from((1u32 << UV_BITS) - 1) / 2.0 + 7.0 * f64::from(f32::EPSILON);
+    let twin_uvs = twin.uvs.as_ref().expect("uvs");
+    for method in [0, 1] {
+        let mesh = mesh_of(&grid_glb(Some(&compressed_grid(method))));
+        assert_eq!(
+            mesh.positions.len(),
+            twin.positions.len(),
+            "method {method}"
+        );
+        let uvs = mesh.uvs.as_ref().expect("uvs");
+        let twin_of: Vec<usize> = mesh
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let (j, gap) = twin
+                    .positions
+                    .iter()
+                    .map(|q| (local(*p) - local(*q)).abs().max_element())
+                    .enumerate()
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .expect("a twin vertex");
+                assert!(gap <= bound, "method {method}, vertex {i}: {gap}");
+                for k in 0..2 {
+                    let d = f64::from((uvs[i][k] - twin_uvs[j][k]).abs());
+                    assert!(d <= uv_bound, "method {method}, uv {i}: {d}");
+                }
+                j
+            })
+            .collect();
+        let identity: Vec<usize> = (0..twin.positions.len()).collect();
+        assert_eq!(
+            triangle_set(&mesh.indices, &twin_of),
+            triangle_set(&twin.indices, &identity),
+            "method {method}: the same triangles"
+        );
+    }
+}
+
+/// A stream holding more triangles than its index accessor states is
+/// refused before anything is allocated for them.
+#[test]
+fn a_compressed_mesh_claiming_more_triangles_is_refused() {
+    let (_, _, indices) = grid();
+    let mut glb_bytes = grid_glb(Some(&compressed_grid(0)));
+    let needle = format!("\"count\":{}", indices.len());
+    let fewer = format!("\"count\":{}", indices.len() - 3);
+    assert_eq!(needle.len(), fewer.len());
+    let at = glb_bytes
+        .windows(needle.len())
+        .position(|w| w == needle.as_bytes())
+        .expect("the index count");
+    glb_bytes[at..at + needle.len()].copy_from_slice(fewer.as_bytes());
+    let err = decode(&glb_bytes, &hints(DMat4::IDENTITY, DVec3::ZERO, 0.0)).expect_err("refused");
+    assert!(
+        err.to_string().contains("claims more than its tile states"),
+        "{err}"
+    );
+}

@@ -26,9 +26,9 @@ Tile tree. Fields to model (serde):
 - **glTF POINTS primitives (1.1)**: decoded into the same point-cloud content — positions (`KHR_mesh_quantization` integers read), `COLOR_0`, `NORMAL`, custom `_` attributes as typed columns. A point primitive compressed with `KHR_draco_mesh_compression` is decoded (the same decoder as pnts, bounded by its accessors' counts); one compressed with meshopt is refused by the extension's name. `EXT_structural_metadata` property tables are not resolved yet.
 - **i3dm, cmpt**: out of scope for now. Return a typed `Unsupported` error, not a panic.
 - glTF extensions met in real tilesets: `EXT_meshopt_compression` / `KHR_meshopt_compression` with `KHR_mesh_quantization`, `KHR_draco_mesh_compression`, `KHR_texture_basisu` (KTX2). Status:
-  - none is read today: uncompressed meshes + JPEG/PNG textures;
+  - read today: uncompressed and `KHR_draco_mesh_compression` meshes, JPEG/PNG textures;
   - **meshopt is planned built into the core's glTF decoding, always on — no feature flag** — on a pure-Rust decoder (a lapoule-dev fork of `meshoptimizer-rs`, pinned by revision, wasm-clean), see `10-crate-core.md`;
-  - Draco and `KHR_texture_basisu` are not scheduled. (KTX2 is already read for *imagery tiles*, `core::stored` — not for glTF textures.)
+  - `KHR_draco_mesh_compression` is decoded (points and triangle meshes, `tuile_pnts::compressed`). `KHR_texture_basisu` is not scheduled. (KTX2 is already read for *imagery tiles*, `core::stored` — not for glTF textures.)
 
 ## 3. Coordinates and up-axis
 

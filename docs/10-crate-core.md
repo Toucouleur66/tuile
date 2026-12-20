@@ -123,7 +123,7 @@ pub struct ImageryPlan { pub target: ImageryFormat, pub encode: ImageryEncode } 
 
 - Supported today: plain glb (and the glb inside b3dm) with JPEG/PNG textures.
 - *Planned* — **meshopt, built in**: reading `EXT_meshopt_compression` / `KHR_meshopt_compression` and `KHR_mesh_quantization` will be part of the core's glTF decoding, always on — **no `meshopt` feature**. It will rest on a fork of the pure-Rust `meshoptimizer-rs` crate under lapoule-dev, pinned by revision, with no C or C++ dependency, wasm-clean, and checked against the reference implementation's vectors. Nothing of it is on `main` yet.
-- `KHR_draco_mesh_compression` is decoded on POINTS primitives (`tuile_pnts::compressed`); not yet on triangle primitives.
+- `KHR_draco_mesh_compression` is decoded on POINTS and triangle primitives (`tuile_pnts::compressed`), bounded by the accessors' counts (the index accessor bounds the triangles).
 - Not supported: `KHR_texture_basisu` on glTF textures. (KTX2 is read today for *imagery tiles* — `stored` — not for glTF textures.)
 
 ## Required tests (non-negotiable)
