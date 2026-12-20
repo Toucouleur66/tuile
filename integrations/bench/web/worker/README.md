@@ -4,12 +4,29 @@ Serves the comparison page and exposes the bench's object store read-only. It
 sits behind an access policy and checks the policy's token itself on every
 request, so a misrouted request without a valid token gets nothing.
 
+Every reading of a run happens here: the worker opens a run's one file,
+`runs/<scenario>/<digest>/<version>/<run>/session.mcap`, through the bucket
+binding by byte ranges with the MCAP indexed reader (`src/mcap/`), and answers
+the page's read-only API (`../shared/api.ts`). The store's bytes are never
+served as such: no route reaches an object by its key.
+
 | Request | Answer |
 |---|---|
-| `GET\|HEAD /store/_list?prefix=<dir>` | `{ prefix, prefixes, objects: [{ key, size }] }`, one level, `/` as the delimiter. The prefix is a directory under `runs/` or `scenarios/`; anything else is 400 |
-| `GET\|HEAD /store/<key>` | the object, with `Range` (206, `Content-Range`; 416 past the end). Only a run's `session.mcap` (its one file, read by ranges) and a scenario's `scenario.toml` are served: no tape, no corridor archives |
+| `GET /api/v1/scenarios` | scenario name to its digests, listed by prefix under `runs/` |
+| `GET /api/v1/runs?scenario=<s>&digest=<d>` | engine version to its finished runs (manifest and summary each); an unfinished run is left out, told by two ranged reads |
+| `GET /api/v1/run/<s>/<d>/<version>/<run>` | the run: manifest, summary, its timeline windows, whether it carries `/anomalies`, the flight, `/video` |
+| `GET /api/v1/run/<...>/timeline/<w>` | the drawn frames of window `w` (3600 steps): frame, step, tape instant, wall instant, pace |
+| `GET /api/v1/run/<...>/anomalies/<w>` | the `/anomalies` rows of window `w`, by detector, as columns |
+| `GET /api/v1/run/<...>/flight` | the flight as composed, per tape frame, or `null` |
+| `GET /api/v1/run/<...>/video/<n>[?after=<p>]` | the H.264 access units from the key frame at or before drawn frame `n` (or from `p + 1`), framed as `shared/api.ts` says; the codec string and whether the decoder restarts in headers |
 | anything else | the page's static files (also behind the token) |
-| any write method | 405 |
+| any method but GET and HEAD | 405 |
+
+A run's responses are cached as immutable: a finished run never changes. A
+segment of a path is letters, digits, `.`, `_` and `-` and never `.` or `..`
+(`src/keys.ts`), so no request reaches a tape, a corridor archive or anything
+outside `runs/`. A run without the manifest is 404, a session that does not
+read as the contract says is 422 with a readable message.
 
 - No token: 401. A token that is not valid (signature, issuer, audience,
   expiry, algorithm, unknown key): 403. The worker refuses everything (500) if
@@ -22,12 +39,15 @@ request, so a misrouted request without a valid token gets nothing.
 
 ## Tests
 
-`npm test` (from `integrations/bench/web`) runs the worker under miniflare,
-the local emulation of the platform: its object-store binding, its assets
-binding, and the signing-key fetch answered locally (the test fails on any other
-outbound request). They cover the token cases, the listing, whole objects and
-byte ranges, HEAD, read-only, the key allowlist. They do not run on a real
-platform.
+`npm test` (from `integrations/bench/web`) calls the worker's entry
+(`handle`) in node, over a bucket in memory (`test/worker/memory-bucket.ts`),
+with a stub for the page and a local signing-key fetch. They cover the token
+cases, the key cache, the missing access configuration, every API route and
+its refusals, read-only and HEAD; the page's own reading goes through the same
+API in `test/worker/session.test.ts` and `store.test.ts`. They do not cover the
+platform's own bindings and cache, nor a real deploy: `wrangler` bundles the
+TypeScript entry (`src/index.ts`) at deploy time, and nothing in CI runs that
+bundle.
 
 ## Deploying (done by the owner, not by this repository)
 

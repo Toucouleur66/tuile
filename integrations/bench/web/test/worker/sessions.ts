@@ -4,7 +4,7 @@
 // Small sessions for the tests, written with the sample generator's writer
 // (the MCAP library's own, zstd chunks).
 
-import { fakeAccessUnit, writeSession, type DrawnFrame, type SessionInput, type VideoMessage } from '../samples/session-writer.ts';
+import { fakeAccessUnit, writeSession, type DrawnFrame, type SessionInput, type VideoMessage } from '../../samples/session-writer.ts';
 
 export const GOP = 4;
 const DETECTORS = ['hole_missing', 'hole_coarse', 'hole_texture_late', 'holes', 'flicker', 'texture_change', 'vertex_change', 'download_delay'];

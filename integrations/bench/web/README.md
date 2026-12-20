@@ -7,9 +7,12 @@ strips along tape time. The contract it reads is `docs/23-flight-bench.md`
 
 Astro (static output, `dist/`) and strict TypeScript, no UI framework: the page
 is one static document (`src/pages/index.astro`) and modules under `src/lib/`
-that run in the browser. Two runtime dependencies, `@mcap/core` (the MCAP
-indexed reader) and `fzstd` (zstd, the one chunk compression the engine's
-writer uses); versions pinned exactly, lockfile committed.
+that run in the browser. The page reads runs only through the edge worker's
+read-only API (`shared/api.ts`, `worker/`): it never opens a `session.mcap`
+itself, and its bundle carries no MCAP reader. The worker's two runtime
+dependencies are `@mcap/core` (the MCAP indexed reader) and `fzstd` (zstd, the
+one chunk compression the engine's writer uses); versions pinned exactly,
+lockfile committed.
 
 ## Run it
 
@@ -23,31 +26,24 @@ npm run serve            # build, then http://127.0.0.1:8099/  (node serve.mjs [
 npm run dev              # astro dev, the store read from $BENCH_STORE (default ./sample-store)
 ```
 
-The page reads a store through two requests only:
-
-| Request | Answer |
-|---|---|
-| `GET <store>/_list?prefix=<key prefix>` | `{ "prefix", "prefixes": ["<prefix>a/", ...], "objects": [{ "key", "size" }] }`, one level, `/` as the delimiter |
-| `GET\|HEAD <store>/<key>` | the object, with `Range` support (206) |
-
-`<store>` is `/store` on the page's own origin (`?store=/path` picks another
-path of the same origin). The development server and `astro dev` answer both
-from a directory; the edge worker (`worker/`, see its README) answers both from
-the bucket. The specification has no index file: the page lists by prefix.
+The page reads runs through the worker's API (`/api/v1`, `shared/api.ts`; the
+routes are listed in `worker/README.md`). The development server and `astro dev`
+answer that API from a directory (`lib-files.mjs`, `apiMiddleware`) with the
+worker's own code; the deployed worker answers it from the bucket. There is no
+index file: the worker lists by prefix.
 
 The address bar carries the selection and the instant:
 `?s=<scenario>&d=<digest>&b=<version>/<run>&n=<version>/<run>&t=<tape s>&g=<gain>`.
 
-## What the page reads per run
+## What the worker reads per run
 
 One file, `runs/<scenario>/<digest>/<version>/<run>/session.mcap`
-(docs/23-flight-bench.md, sections 3.2 to 3.4 and 3.7), **by HTTP byte
-ranges, never downloaded whole**: a `HEAD` for its size, then the MCAP indexed
-reader (`McapIndexedReader` over `src/lib/range.ts`) asks for the footer, the
-summary section and only the chunks holding the messages it wants. A store
-that answers a range request with anything but 206 is refused, never sliced.
+(docs/23-flight-bench.md, sections 3.2 to 3.4 and 3.7), **by byte ranges of
+the bucket binding, never whole**: its size from the object's metadata, then
+the MCAP indexed reader (`worker/src/mcap/`) asks for the footer, the summary
+section and only the chunks holding the messages a route needs.
 
-| What | Where in `session.mcap` | Module |
+| What | Where in `session.mcap` | Module (`worker/src/mcap/`) |
 |---|---|---|
 | finished or not | the last 37 bytes (footer and closing magic), then the summary section, whose metadata index must name `tuile.bench.manifest`: two ranged reads | `finished.ts` |
 | the manifest (scenario, GPU class, picture size, validity, `capture.gop`) | metadata record `tuile.bench.manifest`: `schema` `"1"`, `json` one object | `manifest.ts` |
@@ -55,10 +51,14 @@ that answers a range request with anything but 206 is refused, never sliced.
 | the drawn frames: step, tape instant, pace | `/viewer/pace`, one message per drawn frame | `session.ts` |
 | each drawn frame's wall instant | `/viewer/frame` of the frame's step (joined by the step's stamp, `step × 1/60 s`) | `session.ts` |
 | the anomaly strips | `/anomalies` (`tuile.Anomaly`): one row per drawn frame per detector | `anomalies.ts` |
-| segments, ground speed, height above ground | `/flight/segments` and `/flight/frame`, keyed by tape frame, joined through `/viewer/pace` `tape_s` | `flight.ts` |
+| segments, ground speed, height above ground | `/flight/segments` and `/flight/frame`, keyed by tape frame | `flight.ts` |
 | the pictures | `/video` (`foxglove.CompressedVideo`, H.264 Annex B, sequence = drawn frame) | `video.ts` |
 
-A metadata record of a `schema` the page does not know is refused; a topic
+The page assembles the timeline from the windows it is given
+(`shared/timeline.ts`): the frames joined to the anomalies by frame and to the
+flight through `/viewer/pace` `tape_s`.
+
+A metadata record of a `schema` the worker does not know is refused; a topic
 message whose `version` is not 1 is refused, naming it; unknown keys, fields
 and detectors are ignored. A session without `/viewer/pace` or `/viewer/frame`
 is refused with a message naming the missing topic. A session without
@@ -76,13 +76,14 @@ The aux planes (`/aux/*`) and every other topic of the session are not read.
 ## The page
 
 - **Frame accuracy.** Drawn frame *n* is `/video` message of sequence *n*.
-  The page reads, through the file's message index, the messages from the key
+  The worker reads, through the file's message index, the messages from the key
   frame at or before *n* (`capture.gop × ⌊n / capture.gop⌋`, or a later one
-  after a gap in the capture, told by its IDR slice) to *n*, feeds them to the
-  browser's WebCodecs `VideoDecoder` and shows the last decoded frame; stepping
-  forward within a group feeds only the next messages. The codec string comes
-  from the first key frame's SPS. No `<video>` element. Only the chunks holding
-  those messages are fetched.
+  after a gap in the capture, told by its IDR slice) to *n* and sends their
+  access units; the page feeds them to the browser's WebCodecs `VideoDecoder`
+  and shows the last decoded frame. Stepping forward within a group asks only
+  for the units after the frame the decoder holds (`?after=`). The codec string
+  comes from the group's key frame's SPS. No `<video>` element. Only the chunks
+  holding those messages are fetched from the bucket.
 - **Alignment.** By tape instant (`src/lib/align.ts`, pure, tested): each
   side shows its last frame drawn at or before the instant. When that frame
   has been on screen longer than 2.5 times the run's median frame duration (a

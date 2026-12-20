@@ -8,10 +8,13 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { fakeAccessUnit } from '../samples/session-writer.ts';
-import { openSession } from '../src/lib/session.ts';
-import { cadenceKey, codecOf, decodeVideoMessage, feedPlan, frameOf, isKeyframe, nalUnits, readUpTo, stampOf, type VideoChunk } from '../src/lib/video.ts';
-import { memoryStore } from './memory-store.ts';
+import { fakeAccessUnit } from '../../samples/session-writer.ts';
+import { decodeUnits, encodeUnits, VIDEO_HEADERS, VIDEO_TYPE } from '../../shared/api.ts';
+import { videoRequest } from '../../src/lib/video.ts';
+import { openSession } from '../../worker/src/mcap/session.ts';
+import { cadenceKey, codecOf, decodeVideoMessage, feedPlan, frameOf, isKeyframe, nalUnits, readUpTo, stampOf, videoAnswer, type VideoChunk } from '../../worker/src/mcap/video.ts';
+import { apiFetch } from './api-harness.ts';
+import { memoryBucket } from './memory-bucket.ts';
 import { FRAMES, GOP, session, videoFor } from './sessions.ts';
 
 const chunk = (frame: number, keyframe: boolean): VideoChunk => ({ frame, keyframe, data: new Uint8Array(0) });
@@ -73,8 +76,8 @@ test('the messages to feed for frame n: from the last key frame at or before it;
 test('reading up to frame n through the index: from its key frame, without fetching the whole file', async () => {
   const frames = [...FRAMES, ...FRAMES.map((f) => ({ ...f, step: f.step + 20, tape_s: f.tape_s + 1, wall: f.wall + 1 }))];
   const file = await session({ frames, video: videoFor(frames.length), anomalies: undefined });
-  const { fetch, served } = memoryStore({ 'r/session.mcap': file });
-  const s = await openSession('/store/r/session.mcap', fetch);
+  const { bucket, served } = memoryBucket({ 'r/session.mcap': file });
+  const s = await openSession(bucket, 'r');
   const before = served.bytes;
   const chunks = await readUpTo(s.reader, 10, GOP);
   assert.deepEqual(chunks.map((c) => [c.frame, c.keyframe]), [[8, true], [9, false], [10, false]]);
@@ -87,8 +90,48 @@ test('reading up to frame n through the index: from its key frame, without fetch
 test('after a gap in the capture, the first frame after it is the key frame read from', async () => {
   const frames = [...FRAMES, ...FRAMES.map((f) => ({ ...f, step: f.step + 20, tape_s: f.tape_s + 1, wall: f.wall + 1 }))];
   const file = await session({ frames, video: videoFor(frames.length, { gapAt: 5 }), anomalies: undefined });
-  const s = await openSession('/store/r/session.mcap', memoryStore({ 'r/session.mcap': file }).fetch);
+  const s = await openSession(memoryBucket({ 'r/session.mcap': file }).bucket, 'r');
   assert.deepEqual((await readUpTo(s.reader, 7, GOP)).map((c) => [c.frame, c.keyframe]), [[4, true], [6, true], [7, false]]);
   assert.deepEqual(feedPlan(await readUpTo(s.reader, 7, GOP), -1, 7).feed.map((c) => c.frame), [6, 7]);
   await assert.rejects(async () => feedPlan(await readUpTo(s.reader, 5, GOP), -1, 5), /frame 5 was not captured/);
+});
+
+test('a video response frames each unit with its frame and key flag, and is refused cut short', () => {
+  const units = [
+    { frame: 8, key: true, data: fakeAccessUnit([7, 8, 5], 8) },
+    { frame: 9, key: false, data: fakeAccessUnit([1], 9) },
+  ];
+  const body = encodeUnits(units);
+  assert.deepEqual(decodeUnits(body), units);
+  assert.throws(() => decodeUnits(body.subarray(0, body.length - 1)), /cut short/);
+  assert.throws(() => decodeUnits(body.subarray(0, 5)), /header is cut short/);
+});
+
+test('the page asks for frame n alone, or for what follows the frame its decoder holds', () => {
+  assert.equal(videoRequest('runs/s/d/v/r', 10, -1), '/api/v1/run/s/d/v/r/video/10');
+  assert.equal(videoRequest('runs/s/d/v/r', 10, 8), '/api/v1/run/s/d/v/r/video/10?after=8');
+  // A position at or past n is no help: from the key frame again.
+  assert.equal(videoRequest('runs/s/d/v/r', 10, 10), '/api/v1/run/s/d/v/r/video/10');
+});
+
+test('the worker answers frame n with its group from the key frame, or only what follows `after`, and the codec of the group', async () => {
+  const frames = [...FRAMES, ...FRAMES.map((f) => ({ ...f, step: f.step + 20, tape_s: f.tape_s + 1, wall: f.wall + 1 }))];
+  const file = await session({ frames, video: videoFor(frames.length), anomalies: undefined });
+  const s = await openSession(memoryBucket({ 'r/session.mcap': file }).bucket, 'r');
+  const whole = await videoAnswer(s.reader, 10, GOP);
+  assert.deepEqual([whole.reset, whole.units.map((u) => u.frame), whole.codec], [true, [8, 9, 10], 'avc1.4d0028']);
+  const on = await videoAnswer(s.reader, 10, GOP, 9);
+  assert.deepEqual([on.reset, on.units.map((u) => u.frame)], [false, [10]]);
+  // Through the API: the units in the response's framing, the codec and the reset in its headers.
+  const key = 'runs/s/d/v1/r1';
+  const fetch = apiFetch(memoryBucket({ [`${key}/session.mcap`]: await session({ frames, video: videoFor(frames.length) }) }).bucket);
+  const res = await fetch(videoRequest(key, 10, 9));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), VIDEO_TYPE);
+  assert.equal(res.headers.get(VIDEO_HEADERS.reset), '0');
+  assert.equal(res.headers.get(VIDEO_HEADERS.codec), 'avc1.4d0028');
+  assert.deepEqual(decodeUnits(new Uint8Array(await res.arrayBuffer())).map((u) => [u.frame, u.key]), [[10, false]]);
+  const missing = await fetch(videoRequest(key, 99, -1));
+  assert.equal(missing.status, 422);
+  assert.match(((await missing.json()) as { error: string }).error, /frame 99 was not captured/);
 });

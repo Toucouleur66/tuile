@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { arrangementForKey, arrangementPanes, blinkArrangement, rangeLabel, segmentAt, trackRange, validateSegments } from '../src/lib/tracks.ts';
-import { validateTimeline } from '../src/lib/store.ts';
+import { validateTimeline } from '../shared/timeline.ts';
 
 const segs = [
   { kind: 'path', start_s: 0, end_s: 2 },

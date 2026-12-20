@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-// Shared by the worker and the development server.
+// The development server's: the worker reads a run from its session and
+// serves no byte range of its own.
 
 /** Parse a single-range `Range` header against a size: {start, end} inclusive, null (none), or 'bad'. */
 export function parseRange(header, size) {

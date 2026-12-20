@@ -10,22 +10,14 @@
 // The summary (summary.ts) is a record of the same form.
 
 import type { McapIndexedReader } from '@mcap/core';
+import type { Manifest } from '../../../shared/api.ts';
 import { fail } from './decode.ts';
+
+export type { Manifest } from '../../../shared/api.ts';
 
 export const MANIFEST_RECORD = 'tuile.bench.manifest';
 /** The record schema this page reads. */
 export const RECORD_SCHEMA = '1';
-
-/** The part of the manifest the page reads. */
-export interface Manifest {
-  scenario: { name: string; digest: string };
-  engine?: { version?: string };
-  run?: { id?: string };
-  host: { gpu?: string; driver?: string };
-  render: { viewport: [number, number]; wall_period_s?: number };
-  capture?: { codec?: string; gop?: number; b_frames?: number };
-  validity?: { valid?: boolean; reasons?: string[]; unevaluated?: string[] };
-}
 
 /** The JSON object of a metadata record, or null when the file has no such record. Refuses an unknown schema. */
 export async function readRecord(reader: McapIndexedReader, name: string): Promise<unknown> {

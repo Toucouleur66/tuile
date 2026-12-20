@@ -2,14 +2,16 @@
 // Copyright (c) lapoule.dev
 
 // The comparison page: before (top), difference (middle), new (bottom), with
-// each run's anomaly strips along tape time. Every run is one file,
-// `session.mcap`, read by ranges.
+// each run's anomaly strips along tape time. Runs are read through the
+// worker's API (shared/api.ts); the page never reads a `session.mcap`.
 
 import { frameAt, neighbourEpisode, stallThreshold, tapeRange, type FrameAt } from './align.ts';
 import { differenceLabel, gainFromSlider, pixelDifference, Renderer, scaleLabel, sliderFromGain } from './diff.ts';
 import { FIGURES, repetitionsReport, type RepetitionsReport } from './figures.ts';
 import { formatSelection, parseSelection, type Selection } from './state.ts';
-import { comparable, listRuns, listScenarios, loadRun, loadRunMeta, type Run, type RunMeta } from './store.ts';
+import type { RunEntry } from '../../shared/api.ts';
+import { listRuns, listScenarios, loadRun, runMeta, type Run, type RunMeta } from './client.ts';
+import { comparable } from './compare.ts';
 import { anomalyStarts, describe, drawSegmentBar, drawStrip, drawTrack, orderedStrips, sharedMax } from './timeline.ts';
 import { arrangementForKey, arrangementPanes, blinkArrangement, rangeLabel, segmentAt, TRACKS, trackRange, trackValues, type Arrangement } from './tracks.ts';
 import { VideoSource } from './video.ts';
@@ -30,13 +32,10 @@ const SIDE_ID: Record<Side, string> = { before: 'b', next: 'n' };
 const SIDE_INDEX: Record<Side, 0 | 1> = { before: 0, next: 1 };
 
 const query = new URLSearchParams(location.search);
-const storeParam = query.get('store');
-// The store is read through this origin only: a path, never another site.
-const BASE = storeParam && /^\/[A-Za-z0-9._/-]*$/.test(storeParam) ? storeParam.replace(/\/$/, '') : '/store';
 
 interface App {
   scenarios: Record<string, string[]>;
-  runs: Record<string, string[]>;
+  runs: Record<string, RunEntry[]>;
   sel: Selection;
   run: Record<Side, Run | null>;
   source: Record<Side, VideoSource | null>;
@@ -133,7 +132,7 @@ function updateUrl() {
     ...viewToQuery(app.view),
   };
   try {
-    history.replaceState(null, '', `?${formatSelection(sel)}${BASE === '/store' ? '' : `&store=${BASE}`}`);
+    history.replaceState(null, '', `?${formatSelection(sel)}`);
   } catch { /* a sandboxed frame may refuse; the link is then simply not updated */ }
 }
 let urlTimer = 0;
@@ -152,7 +151,7 @@ async function init() {
     return;
   }
   try {
-    app.scenarios = await listScenarios(BASE);
+    app.scenarios = await listScenarios();
   } catch (e) {
     banner(`The store cannot be listed: ${(e as Error).message}`);
     return;
@@ -173,7 +172,7 @@ async function chooseScenario(fromUrl: boolean) {
   app.sel.scenario = scenario;
   app.sel.digest = digest;
   try {
-    app.runs = await listRuns(BASE, scenario, digest);
+    app.runs = await listRuns(scenario, digest);
   } catch (e) {
     banner(`Runs cannot be listed: ${(e as Error).message}`);
     return;
@@ -183,24 +182,25 @@ async function chooseScenario(fromUrl: boolean) {
     banner('No finished run for this scenario.');
     return;
   }
+  const ids = (v: string) => (app.runs[v] ?? []).map((r) => r.id);
   const pick = (ref: string | undefined): [string, string] | null => {
     const [v, r] = (ref ?? '').split('/');
-    return app.runs[v] && app.runs[v].includes(r) ? [v, r] : null;
+    return ids(v).includes(r) ? [v, r] : null;
   };
   const beforeVersion = versions.at(-2) ?? versions[0];
-  const [bv, br] = (fromUrl && pick(app.sel.before)) || [beforeVersion, app.runs[beforeVersion].at(-1) ?? ''];
+  const [bv, br] = (fromUrl && pick(app.sel.before)) || [beforeVersion, ids(beforeVersion).at(-1) ?? ''];
   const last = versions[versions.length - 1];
-  const [nv, nr] = (fromUrl && pick(app.sel.next)) || [last, app.runs[last].at(-1) ?? ''];
+  const [nv, nr] = (fromUrl && pick(app.sel.next)) || [last, ids(last).at(-1) ?? ''];
   fill(select('b-version'), versions, bv);
-  fill(select('b-run'), app.runs[bv], br);
+  fill(select('b-run'), ids(bv), br);
   fill(select('n-version'), versions, nv);
-  fill(select('n-run'), app.runs[nv], nr);
+  fill(select('n-run'), ids(nv), nr);
   await apply(fromUrl ? app.sel.t : 0);
 }
 
 function onVersion(side: Side) {
   const id = SIDE_ID[side];
-  const runs = app.runs[select(`${id}-version`).value];
+  const runs = (app.runs[select(`${id}-version`).value] ?? []).map((r) => r.id);
   fill(select(`${id}-run`), runs, undefined);
   select(`${id}-run`).value = runs.at(-1) ?? '';
   return apply(app.t);
@@ -219,7 +219,7 @@ async function apply(t0: number | undefined) {
   const { scenario, digest } = app.sel;
   let runs: { before: Run; next: Run };
   try {
-    const [before, next] = await Promise.all(SIDES.map((s) => loadRun(BASE, `runs/${scenario}/${digest}/${refs[s]}`)));
+    const [before, next] = await Promise.all(SIDES.map((s) => loadRun(`runs/${scenario}/${digest}/${refs[s]}`)));
     if (gen !== app.generation) return;
     runs = { before, next };
     app.run = runs;
@@ -255,7 +255,8 @@ async function apply(t0: number | undefined) {
   layout();
   if (verdict.ok) {
     try {
-      const sources = await Promise.all(SIDES.map((s) => VideoSource.open(runs[s].session.reader, runs[s].timeline.frames, runs[s].manifest.capture?.gop)));
+      for (const s of SIDES) if (!runs[s].video) throw new Error(`${s === 'before' ? 'Before' : 'New'} run's session has no /video topic: the run kept no pictures.`);
+      const sources = SIDES.map((s) => VideoSource.open(runs[s].key, runs[s].timeline.frames));
       if (gen !== app.generation) {
         for (const v of sources) v.close();
         return;
@@ -833,7 +834,7 @@ async function loadRepetitions() {
   const { scenario, digest } = app.sel;
   const versions = [select('b-version').value, select('n-version').value];
   try {
-    const sides = await Promise.all(versions.map((v) => Promise.all((app.runs[v] ?? []).map((r) => loadRunMeta(BASE, `runs/${scenario}/${digest}/${v}/${r}`)))));
+    const sides = versions.map((v) => (app.runs[v] ?? []).map(runMeta));
     const classes = [...new Set(sides.flat().map((r) => `${r.host.gpu} | ${r.host.driver}`))];
     renderRepetitions(body, versions, sides, repetitionsReport(sides[0], sides[1], classes));
   } catch (e) {

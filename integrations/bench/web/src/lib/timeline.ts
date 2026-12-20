@@ -5,8 +5,7 @@
 // time for each run that has been checked.
 
 import { episodeStarts, flaggedFrames, stallThreshold } from './align.ts';
-import type { Checked } from './anomalies.ts';
-import type { Timeline } from './session.ts';
+import type { Checked, Timeline } from '../../shared/timeline.ts';
 import type { Range } from './tracks.ts';
 
 /** A wait above this many seconds counts as an anomaly episode when jumping (a page choice, not the checker's). */
