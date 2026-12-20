@@ -10378,6 +10378,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "tuile-camera",
  "tuile-core",
  "tuile-metrics",

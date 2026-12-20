@@ -31,6 +31,9 @@ tuile-metrics = { version = "0.19.0", path = "../tuile-metrics" }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["time"] }
+# The layer that carries `tracing` events to the logs push (`bridge`): the
+# workspace's own subscriber crate, already in every native host.
+tracing-subscriber = { workspace = true, optional = true }
 
 # CPU profiles: the sampling profiler Pyroscope's own Rust agent ships
 # (pprof-rs, a `SIGPROF` timer), pushed to Pyroscope. A desktop's only — on
@@ -65,7 +68,7 @@ features = [
 
 [features]
 # The push from a native process, on a tokio runtime.
-native = ["dep:reqwest", "dep:tokio"]
+native = ["dep:reqwest", "dep:tokio", "dep:tracing-subscriber"]
 # CPU profiles to Pyroscope (macOS and Linux; nothing elsewhere).
 profiling = ["dep:pyroscope"]
 
