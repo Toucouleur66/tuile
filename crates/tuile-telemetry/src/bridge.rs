@@ -162,7 +162,11 @@ impl Shared {
     /// is sent. `Err` when they cannot be read (and nothing is sent).
     pub(crate) fn arm(&self, directives: Option<&str>) -> Result<bool, String> {
         self.disarm();
-        let Some(text) = directives.map(str::trim).filter(|t| !t.is_empty()) else {
+        // Only separators and blanks name nothing: empty, as unset is.
+        let Some(text) = directives
+            .map(str::trim)
+            .filter(|t| t.split(',').any(|part| !part.trim().is_empty()))
+        else {
             return Ok(false);
         };
         let targets = parse_targets(text)?;
