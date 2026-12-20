@@ -8,11 +8,13 @@
 //! running north and south, hills near the eye, a 3 000 m summit — cut
 //! into the geographic quadtree's tiles down to the eye, the ellipsoid
 //! around it, one colour on every tile, drawn under the physical
-//! atmosphere. Four scenes, each a fixed camera and a fixed sun:
+//! atmosphere. Five scenes, each a fixed camera and a fixed sun:
 //!
 //! - `ground-sunset`: from 2 m over the plain, west, the sun truly 0.7°
 //!   under the horizon at the eye's meridian — the hills between seen
 //!   where the air still lifts the sun over them, or not;
+//! - `ground-sunset-low`: the same camera, the sun truly 0.3° under the
+//!   horizon — over it where the air lifts it at sea level;
 //! - `summit-sunset`: the same instant from the summit, over the ridges
 //!   and the plain to the horizon;
 //! - `terminator-high`: the same instant from 300 km east of the eye,
@@ -217,6 +219,16 @@ fn scenes() -> Vec<Scene> {
             direction: towards(0.0, 45.0, 270.0, 0.2),
             fovy_deg: 8.0,
             to_sun: sunset,
+            moon: None,
+        },
+        // The same, the sun truly 0.3° under the horizon: lifted over it
+        // at sea level, where −0.7° stays set.
+        Scene {
+            name: "ground-sunset-low",
+            eye: plain,
+            direction: towards(0.0, 45.0, 270.0, 0.2),
+            fovy_deg: 8.0,
+            to_sun: towards(0.0, 45.0, 270.0, -0.3),
             moon: None,
         },
         Scene {
