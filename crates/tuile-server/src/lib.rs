@@ -7,5 +7,9 @@
 //! It does not know about USD.
 
 pub mod file;
+pub mod object;
+pub mod storage;
 
 pub use file::FileCatalogue;
+pub use object::ObjectStorage;
+pub use storage::FileStorage;

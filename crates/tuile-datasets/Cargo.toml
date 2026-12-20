@@ -17,7 +17,12 @@ workspace = true
 [dependencies]
 async-trait = { workspace = true }
 bytes = { workspace = true }
+# An entry is edited as the generic value the catalogue reads it from; a
+# document written as TOML is read into the same value (the catalogue crate's
+# own pair, pure Rust, builds for wasm32).
+serde_json = { workspace = true }
 thiserror = { workspace = true }
+toml = "1.1"
 # The entry types and their validation: the one schema, never a second.
 tuile-catalogue = { version = "0.19.0", path = "../tuile-catalogue" }
 
