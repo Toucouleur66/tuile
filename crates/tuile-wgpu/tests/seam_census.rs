@@ -78,7 +78,8 @@ const DIAGNOSTIC_GEOMETRY: f32 = 3.0;
 const FRAMES: u32 = 48;
 /// The most frames the camera then holds still at the glide's end, counted,
 /// for the finer tiles to land: it stops sooner once every wanted tile is
-/// drawn as itself ([`settled`]). A level a load's hold, fourteen levels deep.
+/// drawn as itself and nothing that can change the selection is pending
+/// ([`at_rest`]). A level a load's hold, fourteen levels deep.
 const SETTLE_FRAMES: u32 = 720;
 /// The frames of the close-up, stitched and then again unstitched.
 const CLOSE_UP_FRAMES: u32 = 2;
@@ -613,11 +614,25 @@ struct Count {
     pinned: usize,
     /// Tiles drawn whose band is part-way through a morph.
     sliding: usize,
+    /// Tiles the session's last pass refined past on a guess: content whose
+    /// heights, once landed, may change what it selects
+    /// (`Metrics::tiles_unsettled`).
+    unsettled: u64,
 }
 
 /// Whether every wanted tile is drawn as itself.
 fn settled(c: &Count) -> bool {
     c.drawn > 0 && c.coarser == 0 && c.lost == 0
+}
+
+/// Whether the ground is settled for good: every wanted tile drawn as
+/// itself, and no tile the selection was refined past on a guess still to
+/// land. A guessed volume becomes exact when its parent's heights land, and
+/// the next pass may then refine further: ground drawn whole while such a
+/// tile is pending is a selection of the moment, which the order loads land
+/// in — the renderer's pace — decides.
+fn at_rest(c: &Count) -> bool {
+    settled(c) && c.unsettled == 0
 }
 
 /// One frame drawn and counted, its line printed: frame, open pixels, the
@@ -660,11 +675,12 @@ fn frame(
         .filter(|t| pump.band_morph(**t).is_some_and(|f| f < 1.0))
         .count();
     println!(
-        "census {label} frame {k:3}: open {open:6} px, drawn {:3} at levels {levels:?}, wanted exact {} coarser {} lost {}, pinned {pinned:3}, sliding {sliding:3}, overflowed {}",
+        "census {label} frame {k:3}: open {open:6} px, drawn {:3} at levels {levels:?}, wanted exact {} coarser {} lost {}, unsettled {}, pinned {pinned:3}, sliding {sliding:3}, overflowed {}",
         drawn.len(),
         m.frame_exact.get(),
         m.frame_coarser.get(),
         m.frame_lost.get(),
+        m.tiles_unsettled.get(),
         m.stitch_overflows.get() - before,
     );
     elapsed.set(elapsed.get() + started.elapsed());
@@ -680,6 +696,7 @@ fn frame(
         lost: m.frame_lost.get(),
         pinned,
         sliding,
+        unsettled: m.tiles_unsettled.get(),
     }
 }
 
@@ -834,6 +851,7 @@ fn census_of_a_glide_over_relief() {
     let mut landed = false;
     let last = camera(TO);
     let mut next = 0;
+    let mut stopped = None;
     for k in 0..FRAMES + SETTLE_FRAMES {
         next = k + 1;
         let pose = along((f64::from(k) / f64::from(FRAMES - 1)).min(1.0));
@@ -844,10 +862,20 @@ fn census_of_a_glide_over_relief() {
         if landed && n.open > 0 {
             open.push((k, n.open));
         }
-        if k >= FRAMES && settled(&n) {
+        let rest = k >= FRAMES && at_rest(&n);
+        stopped = Some(n);
+        if rest {
             break;
         }
     }
+    let stopped = stopped.expect("the census drew no frame");
+    assert!(
+        at_rest(&stopped),
+        "the still phase ran its {SETTLE_FRAMES} frames without coming to rest: {} wanted tiles drawn by an ancestor, {} drawn by nothing, {} tiles refined past on a guess whose heights had not landed",
+        stopped.coarser,
+        stopped.lost,
+        stopped.unsettled
+    );
     assert!(
         open.is_empty(),
         "frames with ground open (frame, pixels): {open:?}"
