@@ -9,6 +9,7 @@ import { test } from 'vitest';
 import { writeSession } from '../../samples/session-writer.ts';
 import { listRuns, loadRun, runMeta } from '../../src/lib/client.ts';
 import { comparable, type Comparable } from '../../src/lib/compare.ts';
+import { openSession } from '../../worker/src/mcap/session.ts';
 import { listScenarios, openRun, runFinished, listRuns as workerListRuns } from '../../worker/src/runs.ts';
 import { apiFetch } from './api-harness.ts';
 import { memoryBucket } from './memory-bucket.ts';
@@ -90,7 +91,18 @@ test('run metadata for the repetitions view comes from the listing: validity, re
   const listed = await listRuns('s', 'd', apiFetch(bucket));
   const m = runMeta(listed.v[0]);
   assert.deepEqual([m.id, m.valid, m.reasons, m.host.gpu, (m.summary as { holes: { screen_seconds: number } }).holes.screen_seconds], ['r1', false, ['readback_full'], 'G', 1.5]);
-  assert.ok(served.bytes < bytes.length / 4, `served ${served.bytes} of ${bytes.length}`);
+  // Nothing of the run's topics: no byte the listing read lies in a chunk of
+  // the data section, whatever share of a small sample its summary section
+  // and records are.
+  const opened = await openSession(memoryBucket({ 'runs/s/d/v/r1/session.mcap': bytes }).bucket, 'runs/s/d/v/r1');
+  const chunks = opened.reader.chunkIndexes.map((c) => [Number(c.chunkStartOffset), Number(c.chunkStartOffset + c.chunkLength) - 1] as const);
+  assert.ok(chunks.length > 0, 'the sample has no chunk to keep out of');
+  assert.equal(served.whole, 0);
+  for (const range of served.ranges) {
+    const [from, to] = range.split('-').map(Number);
+    const inside = chunks.find(([start, end]) => from <= end && to >= start);
+    assert.equal(inside, undefined, `the listing read ${range}, inside the chunk at ${inside?.join('-')}`);
+  }
   const noSummary = memoryBucket({ 'runs/s/d/v/r1/session.mcap': await writeSession({ frames: FRAMES, video: videoFor(FRAMES.length), manifest: MANIFEST }) });
   assert.equal(runMeta((await listRuns('s', 'd', apiFetch(noSummary.bucket))).v[0]).summary, null);
 });
