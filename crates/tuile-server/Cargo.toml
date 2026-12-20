@@ -1,0 +1,26 @@
+[package]
+name = "tuile-server"
+description = "The dataset server: a catalogue of datasets listed, described, served and administered, with its storage on files and buckets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+bytes = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
+tuile-catalogue = { version = "0.19.0", path = "../tuile-catalogue" }
+tuile-datasets = { version = "0.19.0", path = "../tuile-datasets" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["fs", "rt", "macros"] }

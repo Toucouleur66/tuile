@@ -10332,6 +10332,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuile-datasets"
+version = "0.19.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-executor",
+ "thiserror 2.0.18",
+ "tuile-catalogue",
+]
+
+[[package]]
 name = "tuile-decode-bench"
 version = "0.19.0"
 dependencies = [
@@ -10798,6 +10809,18 @@ dependencies = [
  "glam 0.33.2",
  "tuile-core",
  "wgpu",
+]
+
+[[package]]
+name = "tuile-server"
+version = "0.19.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "tempfile",
+ "tokio",
+ "tuile-catalogue",
+ "tuile-datasets",
 ]
 
 [[package]]
