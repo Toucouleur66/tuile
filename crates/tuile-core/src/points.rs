@@ -452,6 +452,9 @@ fn custom_attributes(prim: &serde_json::Value) -> Vec<(Arc<str>, usize)> {
         .collect()
 }
 
+/// Decoded attributes as `(accessor index, packed elements)`.
+type DecodedAccessors = Vec<(usize, Vec<u8>)>;
+
 /// A primitive's compressed stream: the buffer view holding it, and the
 /// accessor each of its attributes fills, by the stream's attribute id.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -486,7 +489,7 @@ impl Compressed {
         doc: &gltf::Document,
         buffers: &[gltf::buffer::Data],
         faces: u64,
-    ) -> Result<(Vec<(usize, Vec<u8>)>, Vec<[u32; 3]>), ContentError> {
+    ) -> Result<(DecodedAccessors, Vec<[u32; 3]>), ContentError> {
         const MISSING: ContentError =
             ContentError::Malformed("glTF compressed stream names no accessor or view");
         let accessors = self
@@ -567,7 +570,7 @@ fn accessor_bytes(
 /// for a compressed primitive its decoded attributes, by accessor.
 pub(crate) struct Source<'a> {
     pub(crate) buffers: &'a [gltf::buffer::Data],
-    decoded: Vec<(usize, Vec<u8>)>,
+    decoded: DecodedAccessors,
     /// A compressed mesh's triangles, from its stream.
     faces: Vec<[u32; 3]>,
 }
