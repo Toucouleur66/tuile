@@ -5,7 +5,10 @@
 //! (`tuile_atmosphere::disc::disc_seen`, `disc_seen` in `seen.wgsl`) and
 //! the roll-off of highlights (`tuile_atmosphere::look::roll_off`,
 //! `roll_off`), each held to the shader along the same lines of sight and
-//! colours, read back from a compute probe.
+//! colours, read back from a compute probe. The disc's light comes from
+//! along the line itself and crosses the air along it: the medium's
+//! refraction, which `sky_seen` turns a line of sight by before it calls
+//! `disc_seen`, is not the disc's and not twinned here.
 
 #![cfg(feature = "wgpu")]
 
@@ -26,7 +29,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let line = probes[2u * id.x];
     let colour = probes[2u * id.x + 1u];
     let n = normalize(line.xyz);
-    let disc = disc_seen(n, line.w, body_of(0u));
+    let disc = disc_seen(n, n, line.w, body_of(0u));
     results[3u * id.x] = vec4f(disc.radiance, disc.cover);
     results[3u * id.x + 1u] = vec4f(transmittance(atmosphere.sun.w, dot(atmosphere.up.xyz, n)), 0.0);
     results[3u * id.x + 2u] = vec4f(roll_off(colour.xyz, colour.w), 0.0);
@@ -224,16 +227,34 @@ fn probe(gpu: &mut Gpu, u: &AtmosphereUniform, probes: &[[f32; 8]]) -> Vec<Read>
         .collect()
 }
 
+/// How far the shader's reading of a direction in f32 may move it: a few
+/// parts in a hundred million of a radian, with a margin.
+const F32_DIRECTION: f64 = 1e-7;
+
+/// A line of sight about the sun, the pixel it is drawn for, and the same
+/// line moved by [`F32_DIRECTION`] either way across the disc.
+struct Line {
+    n: DVec3,
+    pixel: f64,
+    moved: [DVec3; 2],
+}
+
 /// Lines of sight about the sun at `apart` disc radii from its centre and
 /// pixels of `per_disc` pixels to the disc's radius.
-fn lines(sun: DVec3, scale: f64) -> Vec<(DVec3, f64)> {
+fn lines(sun: DVec3, scale: f64) -> Vec<Line> {
     let across = sun.any_orthonormal_vector();
     let rho = SUN_ANGULAR_RADIUS * scale;
+    let at = |angle: f64| (sun + across * angle.tan()).normalize();
     let mut out = Vec::new();
     for per_disc in [0.5, 2.0, 4.0, 8.0, 40.0] {
         let pixel = rho / per_disc;
         for apart in [0.0, 0.3, 0.7, 0.95, 1.0, 1.05, 1.5, 3.0] {
-            out.push(((sun + across * (apart * rho).tan()).normalize(), pixel));
+            let angle = apart * rho;
+            out.push(Line {
+                n: at(angle),
+                pixel,
+                moved: [at(angle - F32_DIRECTION), at(angle + F32_DIRECTION)],
+            });
         }
     }
     out
@@ -260,30 +281,46 @@ fn the_discs_twin_is_the_shaders() {
         let lines = lines(sun, scale);
         let probes: Vec<[f32; 8]> = lines
             .iter()
-            .map(|(n, pixel)| {
-                let n = n.as_vec3();
-                [n.x, n.y, n.z, *pixel as f32, 0.0, 0.0, 0.0, 0.5]
+            .map(|line| {
+                let n = line.n.as_vec3();
+                [n.x, n.y, n.z, line.pixel as f32, 0.0, 0.0, 0.0, 0.5]
             })
             .collect();
         let read = probe(&mut gpu, &u, &probes);
         let body = Emitter::sun(sun, scale);
         // The shader reads its directions in f32: a few parts in a hundred
         // million of a radian, a few thousandths of the finest pixel here —
-        // what the edge's ramp is allowed to differ by.
+        // what the edge's ramp is allowed to differ by. And by as much as
+        // the twin itself changes over that angle: at the limb the law
+        // `μ^α` falls with an infinite slope, and the f32 directions move
+        // the point of the disc a line stands for by a part in a hundred
+        // thousand of its radius — the law there by a tenth of itself, half
+        // a percent of the disc's peak.
         let peak = disc_seen(sun, SUN_ANGULAR_RADIUS / 100.0, &body).radiance;
-        for ((n, pixel), r) in lines.iter().zip(&read) {
-            let cpu = disc_seen(*n, *pixel, &body);
+        for (line, r) in lines.iter().zip(&read) {
+            let pixel = line.pixel;
+            let cpu = disc_seen(line.n, pixel, &body);
             assert!(
                 close(cpu.cover, f64::from(r.cover), 1e-3, 3e-3),
                 "{elevation}° ×{scale} pixel {pixel}: cover {} against the shader's {}",
                 cpu.cover,
                 r.cover
             );
-            for c in 0..3 {
+            let moved = line.moved.map(|m| disc_seen(m, pixel, &body).radiance);
+            for (c, &peak) in peak.iter().enumerate() {
                 let t = f64::from(r.transmittance[c]);
-                let expected = cpu.radiance * t;
+                let expected = cpu.radiance[c] * t;
+                let wobble = moved
+                    .iter()
+                    .map(|m| (m[c] - cpu.radiance[c]).abs())
+                    .fold(0.0, f64::max);
                 assert!(
-                    close(expected, f64::from(r.radiance[c]), 2e-3, 3e-3 * peak * t),
+                    close(
+                        expected,
+                        f64::from(r.radiance[c]),
+                        2e-3,
+                        (3e-3 * peak + wobble) * t
+                    ),
                     "{elevation}° ×{scale} pixel {pixel} channel {c}: {expected} against the \
                      shader's {}",
                     r.radiance[c]

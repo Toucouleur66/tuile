@@ -142,7 +142,7 @@ pub struct AtmosphereUniform {
     pub planet_colours: [[f32; 4]; 6],
     /// The sun's disc: x its true angular radius, y its solid angle, z its
     /// limb darkening's variance along any axis, in units of its radius
-    /// squared ([`crate::LimbDarkening::variance`], the green channel's) —
+    /// squared ([`crate::disc::image_variance`], the green channel's) —
     /// all worked out in f64 here, never folded by a shader; w: nothing.
     pub sun_disc: [f32; 4],
     /// The sun's limb darkening ([`crate::LimbDarkening`]), lowered to
@@ -197,7 +197,7 @@ pub struct AtmosphereUniform {
 
 // Where the disc is drawn on the CPU too (`crate::disc`), and read from
 // here as before.
-pub use crate::disc::{disc_solid_angle, SUN_LIMB_DARKENING};
+pub use crate::disc::disc_solid_angle;
 
 /// How many apparent elevations the uniform's refraction holds:
 /// [`crate::refraction::TABLE_SIZE`].
@@ -406,7 +406,7 @@ impl AtmosphereUniform {
             sun_disc: [
                 crate::hillaire::SUN_ANGULAR_RADIUS as f32,
                 disc_solid_angle(crate::hillaire::SUN_ANGULAR_RADIUS) as f32,
-                sun_limb.variance()[1] as f32,
+                crate::disc::image_variance(&sun_limb) as f32,
                 0.0,
             ],
             sun_limb: limb_u.map(|v| v as f32),
