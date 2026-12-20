@@ -28,7 +28,86 @@ pub fn json_schema() -> Value {
     let generator = SchemaSettings::draft07().into_generator();
     let mut schema = generator.into_root_schema_for::<Document>();
     RecursiveTransform(forbid_null).transform(&mut schema);
-    schema.to_value()
+    let mut value = schema.to_value();
+    name_by_value(&mut value);
+    value
+}
+
+/// `schemars` names the instances of a generic type by number (`Expr`,
+/// `Expr2`…) in the order it meets them, which says nothing and moves when a
+/// field moves. The generated types of the language surfaces carry these
+/// names, so each `Expr…` and `Keys…` is named here by the value it holds:
+/// `ExprNumber`, `ExprAngle`, `ExprTriple`.
+fn name_by_value(root: &mut Value) {
+    let Some(definitions) = root.get("definitions").and_then(Value::as_object) else {
+        return;
+    };
+    let kind_of_keys = |keys: &Value| -> Option<&'static str> {
+        let value = keys.pointer("/properties/keys/items/items/1")?;
+        if value.get("$ref").and_then(Value::as_str) == Some("#/definitions/Degrees") {
+            Some("Angle")
+        } else {
+            match value.get("type").and_then(Value::as_str) {
+                Some("number") => Some("Number"),
+                Some("array") => Some("Triple"),
+                _ => None,
+            }
+        }
+    };
+    let mut renames: Vec<(String, String)> = Vec::new();
+    for (name, definition) in definitions {
+        if name.starts_with("Keys") {
+            if let Some(kind) = kind_of_keys(definition) {
+                renames.push((name.clone(), format!("Keys{kind}")));
+            }
+        } else if name.starts_with("Expr") {
+            let keys = definition
+                .pointer("/anyOf/1/allOf/0/$ref")
+                .and_then(Value::as_str)
+                .and_then(|r| r.strip_prefix("#/definitions/"))
+                .and_then(|k| definitions.get(k));
+            if let Some(kind) = keys.and_then(kind_of_keys) {
+                renames.push((name.clone(), format!("Expr{kind}")));
+            }
+        }
+    }
+    if let Some(Value::Object(definitions)) = root.get_mut("definitions") {
+        let taken: Vec<(String, Value)> = renames
+            .iter()
+            .filter_map(|(old, new)| definitions.remove(old).map(|d| (new.clone(), d)))
+            .collect();
+        definitions.extend(taken);
+    }
+    let renames: Vec<(String, String)> = renames
+        .into_iter()
+        .map(|(old, new)| {
+            (
+                format!("#/definitions/{old}"),
+                format!("#/definitions/{new}"),
+            )
+        })
+        .collect();
+    rename_refs(root, &renames);
+}
+
+fn rename_refs(value: &mut Value, renames: &[(String, String)]) {
+    match value {
+        Value::Object(entries) => {
+            for (key, item) in entries.iter_mut() {
+                if key == "$ref" {
+                    if let Value::String(target) = item {
+                        if let Some((_, new)) = renames.iter().find(|(old, _)| old == target) {
+                            *target = new.clone();
+                        }
+                    }
+                } else {
+                    rename_refs(item, renames);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| rename_refs(item, renames)),
+        _ => {}
+    }
 }
 
 /// The schema as committed: pretty-printed, two spaces, a final newline.
