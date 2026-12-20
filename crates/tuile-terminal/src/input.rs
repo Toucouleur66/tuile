@@ -298,11 +298,6 @@ pub(crate) const MOUSE: &[MouseBinding] = &[
     },
 ];
 
-/// The gesture an event makes, if any.
-pub fn gesture(event: &Event) -> Option<Gesture> {
-    gesture_in(event, false)
-}
-
 /// The gesture an event makes while a panel is open (`panel`) or not: the
 /// panel's own keys come first.
 pub fn gesture_in(event: &Event, panel: bool) -> Option<Gesture> {
@@ -312,12 +307,6 @@ pub fn gesture_in(event: &Event, panel: bool) -> Option<Gesture> {
         Event::Resize(cols, rows) => Some(Gesture::Resize(*cols, *rows)),
         _ => None,
     }
-}
-
-/// The binding a key is, if any, with no panel open.
-#[cfg(test)]
-pub(crate) fn binding_of(key: &KeyEvent) -> Option<&'static Binding> {
-    binding_in(key, false)
 }
 
 /// The binding a key is, if any: the panel's first while one is open.
@@ -333,6 +322,7 @@ pub(crate) fn binding_in(key: &KeyEvent, panel: bool) -> Option<&'static Binding
         .or_else(|| among(BINDINGS))
 }
 
+#[cfg(test)]
 fn from_key(key: &KeyEvent) -> Option<Gesture> {
     from_key_in(key, false)
 }
