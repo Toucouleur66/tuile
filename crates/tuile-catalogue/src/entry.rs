@@ -9,6 +9,11 @@
 //! | `id` | stable identifier, `[a-z0-9][a-z0-9._-]*`, at most 128 characters |
 //! | `name` | what a person reads |
 //! | `kind` | `imagery`, `map`, `overlay` (drawn above a base), `terrain`, `tileset` (3D Tiles) |
+//! | `collection` | the group it is listed under (STAC `collection`) |
+//! | `description` | text for a reader (STAC `description`) |
+//! | `fallback` | a raster layer: the id of the source drawn where it has nothing, shallower than its first level or outside its box; the host's base layer when absent |
+//! | `content` | a tileset: its 3D Tiles content formats (`b3dm`, `i3dm`, `pnts`, `cmpt`, `glb`, `gltf`), so a host lists one it cannot draw as not yet drawable |
+//! | `in_account` | an `asset-service` entry: `false` when the asset is not yet added to the account the credential belongs to |
 //! | `reader` | how it is read, by level (see the crate): `tile-template`, `tilejson`, `wms`, `quantized-mesh`, `3d-tiles`; `asset-service`; `connector` |
 //! | `body` | the body it lies on: `earth` (the default), `moon`, `mars` |
 //! | `template`, `level_format`, `subdomains`, `params`, `crs`, `tile_size` | a tile template's, see [`tuile_core::template`]; `level_format` is `decimal` or `zero-padded-N`; `crs` 3857 or 4326, never assumed; `tile_size` 256 unless said |
@@ -134,25 +139,74 @@ impl Reader {
     }
 }
 
+/// The grid a template's tiles are cut on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grid {
+    /// EPSG:3857.
+    WebMercator,
+    /// EPSG:4326, two root tiles.
+    Geographic,
+    /// A projected tile matrix set of another system, by its EPSG code:
+    /// read into the catalogue, not drawn ([`Need::ProjectedGrid`]).
+    Projected(u32),
+}
+
 /// A tile template, filled in, and the grid it is cut on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TemplateReader {
     pub template: TileTemplate,
-    /// On the geographic grid (EPSG:4326) rather than web-mercator.
-    pub geographic: bool,
+    pub grid: Grid,
     pub tile_size: u32,
 }
 
 impl TemplateReader {
-    /// The grid, as deep and as shallow as `coverage` says it is served.
-    pub fn tiling(&self, coverage: &Coverage) -> TilingScheme {
-        let scheme = template_tiling(self.geographic, None).with_tile_size(self.tile_size);
-        match coverage.zoom {
+    /// The grid, as deep and as shallow as `coverage` says it is served;
+    /// `None` for a projected grid, which no engine grid holds.
+    pub fn tiling(&self, coverage: &Coverage) -> Option<TilingScheme> {
+        let geographic = match self.grid {
+            Grid::WebMercator => false,
+            Grid::Geographic => true,
+            Grid::Projected(_) => return None,
+        };
+        let scheme = template_tiling(geographic, None).with_tile_size(self.tile_size);
+        Some(match coverage.zoom {
             Some((min, max)) => scheme.with_levels(min, max),
             None => scheme,
+        })
+    }
+}
+
+/// What drawing a source asks of the host beyond the readers and grids
+/// every host has: a host compares it with what it holds, and lists a source
+/// whose need it lacks as not yet drawable, with this as the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Need {
+    /// Tiles on a projected tile matrix set.
+    ProjectedGrid(u32),
+    /// A body other than the Earth.
+    Body(Body),
+    /// A 3D Tiles content format (`b3dm`, `i3dm`, `pnts`, `cmpt`, `glb`).
+    Content(String),
+    /// Heights above a vertical reference other than the ellipsoid.
+    VerticalDatum(u32),
+    /// The asset added to the account its credential belongs to.
+    AddedToAccount,
+}
+
+impl std::fmt::Display for Need {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProjectedGrid(code) => write!(f, "projected tile matrix set (EPSG:{code})"),
+            Self::Body(body) => write!(f, "a body other than the Earth ({body:?})"),
+            Self::Content(format) => write!(f, "3D Tiles content {format}"),
+            Self::VerticalDatum(code) => write!(f, "heights above EPSG:{code}, not the ellipsoid"),
+            Self::AddedToAccount => f.write_str("not added to the account"),
         }
     }
 }
+
+/// The 3D Tiles content formats an entry may declare.
+const CONTENT_FORMATS: [&str; 6] = ["b3dm", "i3dm", "pnts", "cmpt", "glb", "gltf"];
 
 /// How a terrain read from image tiles encodes a height in a pixel's
 /// colour.
@@ -284,6 +338,19 @@ pub struct Source {
     pub name: String,
     pub kind: Kind,
     pub body: Body,
+    /// The group it is listed under (STAC `collection`).
+    pub collection: Option<String>,
+    /// What a reader should know of it, as text (STAC `description`).
+    pub description: Option<String>,
+    /// The source drawn where this one has nothing: shallower than its
+    /// first level, outside its box. By id; the host's base layer when
+    /// none is named.
+    pub fallback: Option<String>,
+    /// A tileset's 3D Tiles content formats, as declared.
+    pub content: Vec<String>,
+    /// An asset-service entry: whether the asset is added to the account
+    /// the credential belongs to. True unless said.
+    pub in_account: bool,
     pub reader: Reader,
     pub vertical_datum: Option<VerticalDatum>,
     /// A terrain read from image tiles: how their colours are heights.
@@ -343,6 +410,22 @@ impl Source {
         let kind = Kind::read(&raw.kind).map_err(|e| Fault::at("kind", e))?;
         let body = read_body(raw.body.as_deref())?;
         let reader = read_reader(&raw)?;
+        let content = read_content(kind, raw.content.clone())?;
+        if raw.in_account.is_some() && reader.level() != Level::AssetService {
+            return Err(Fault::at(
+                "in_account",
+                "only an asset of the asset service is added to an account",
+            ));
+        }
+        if let Some(fallback) = &raw.fallback {
+            check_id(fallback).map_err(|f| Fault::at("fallback", f.reason))?;
+            if *fallback == raw.id || !kind.is_raster() {
+                return Err(Fault::at(
+                    "fallback",
+                    "a raster layer falls back on another source",
+                ));
+            }
+        }
         let elevation_encoding = read_encoding(kind, &reader, raw.elevation_encoding.as_deref())?;
         check_kind_and_reader(kind, &reader, elevation_encoding.is_some())?;
         let vertical_datum = read_datum(kind, raw.vertical_datum.as_deref())?;
@@ -357,6 +440,11 @@ impl Source {
             name: raw.name,
             kind,
             body,
+            collection: raw.collection.filter(|c| !c.trim().is_empty()),
+            description: raw.description.filter(|d| !d.trim().is_empty()),
+            fallback: raw.fallback,
+            content,
+            in_account: raw.in_account.unwrap_or(true),
             reader,
             vertical_datum,
             elevation_encoding,
@@ -381,6 +469,30 @@ impl Source {
     /// The level of its reader.
     pub fn level(&self) -> Level {
         self.reader.level()
+    }
+
+    /// What drawing it asks beyond the readers and grids every host has
+    /// ([`Need`]): empty for a source any host draws.
+    pub fn needs(&self) -> Vec<Need> {
+        let mut needs = Vec::new();
+        if let Reader::TileTemplate(TemplateReader {
+            grid: Grid::Projected(code),
+            ..
+        }) = self.reader
+        {
+            needs.push(Need::ProjectedGrid(code));
+        }
+        if self.body != Body::Earth {
+            needs.push(Need::Body(self.body));
+        }
+        needs.extend(self.content.iter().cloned().map(Need::Content));
+        if let Some(VerticalDatum::Epsg(code)) = self.vertical_datum {
+            needs.push(Need::VerticalDatum(code));
+        }
+        if !self.in_account {
+            needs.push(Need::AddedToAccount);
+        }
+        needs
     }
 
     /// Whether its heights can be placed by an engine that measures them
@@ -655,7 +767,17 @@ fn read_template(raw: &RawSource) -> Result<TemplateReader, Fault> {
         .template
         .as_deref()
         .ok_or_else(|| Fault::at("template", "a tile template is given"))?;
-    let geographic = read_grid(raw.crs)?;
+    let grid = match raw.crs {
+        Some(3857) => Grid::WebMercator,
+        Some(4326) => Grid::Geographic,
+        Some(code) if code > 0 => Grid::Projected(code),
+        _ => {
+            return Err(Fault::at(
+                "crs",
+                "the grid is stated by its EPSG code, never assumed",
+            ))
+        }
+    };
     let mut template = TileTemplate::parse(text)
         .with_level_format(read_level_format(raw.level_format.as_deref())?);
     if let Some(subdomains) = &raw.subdomains {
@@ -680,9 +802,34 @@ fn read_template(raw: &RawSource) -> Result<TemplateReader, Fault> {
     }
     Ok(TemplateReader {
         template,
-        geographic,
+        grid,
         tile_size,
     })
+}
+
+/// A tileset's declared content formats: each one of 3D Tiles'.
+fn read_content(kind: Kind, given: Option<Vec<String>>) -> Result<Vec<String>, Fault> {
+    let Some(formats) = given else {
+        return Ok(Vec::new());
+    };
+    if kind != Kind::Tileset {
+        return Err(Fault::at(
+            "content",
+            "only a tileset declares its content formats",
+        ));
+    }
+    match formats
+        .iter()
+        .find(|f| !CONTENT_FORMATS.contains(&f.as_str()))
+    {
+        Some(other) => Err(Fault::at(
+            "content",
+            format!(
+                "{other:?} is not a 3D Tiles content format: b3dm, i3dm, pnts, cmpt, glb, gltf"
+            ),
+        )),
+        None => Ok(formats),
+    }
 }
 
 /// A tile's size in pixels: 256 unless said.
