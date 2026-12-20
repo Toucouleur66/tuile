@@ -1078,24 +1078,24 @@ document holds it back.
 
 | Lot | What | Red test | Hours | Depends on | State |
 |---|---|---|---|---|---|
-| L0 | Budget sink: `/budget/need`, `/budget/events`, `/budget/decisions`, `/budget/draw`, `/budget/frame`; the fetcher's `/fetch/done`, `/fetch/cancels` | a headless fixture run reads back one tile's wanted → started → loaded → drawable → uploaded → drawn chain | 10 | — | free |
-| L0x | `/budget/exchanges` | a forced exchange reads back with its victim, its allowance before and after, and a refused one with its reason | 4 | #480 | after #480 |
-| L1a | `tuile-tape`: optional `tuile.pace` metadata, sampling a pose by instant | an old tape round-trips byte for byte; a pose at an instant between two frames is their interpolation; a tape with no period and no caller's period is refused | 4 | — | free |
-| L1b | `tuile-viewer`: `Pace::Wall` / `Pace::Frame` on the app and the headless entry; `/viewer/pace` | with a refresh slower than the tape, a wall-paced run ends at the tape's duration and draws the poses of the wall instants | 5 | L1a | after L1a |
-| L2 | Headless capture through the readback buffer; `/viewer/frame`, `/viewer/uploads` in the headless log; the invariant of §4 as part of the verdict | a sink made slow makes the run invalid with `readback_full`, and no frame waits | 8 | — | free |
-| L3 | Waypoints at a height above the ground | `crates/tuile-tape/tests/agl.rs` | — | — | #494, in review |
-| L4 | The capture encoded into the session's video topic: the film's hardware encoder (a software encoder where no card is present), H.264 with no B-frames, one `/video` message per captured drawn frame; messages, never an mp4 | `/video` messages equal captured frames, each at its drawn frame, key frames at the cadence of §3.4, and a decoded message is the frame drawn | 6 | L2 | after L2 |
-| L5 | Aux targets in the real pass: ids, depth, luma; `/aux/draws`; written as topics of `session.mcap` | on a fixture, the centre pixel's id is the draw item drawn there | 14 | L2 | after L2 |
-| L6 | Corridor bake (GLO-30 → quantized-mesh, orthos → PMTiles) and the shaped loopback server | on loopback, the measured latency and bandwidth fall within the profile's spread | 12 | — | free |
-| L7 | `tuile-bench` crate; scenario composer, the flight as composed written into the tape (`/flight/*`) and copied into the session when it is flown | a synthetic ground: the path at `agl=300` stays at 300 m ± the follow tolerance; segments that do not join are refused | 6 | L3 | after #494 |
-| L8a–e | Checker, writing `/anomalies` and `tuile.bench.summary` into the session: lifecycle and `hole_missing`; `hole_coarse` and `hole_texture_late`; `flicker`; `texture_change`; `vertex_change` | each one: a synthetic session with one known hole, flicker or pop is found where it is, and a still one finds nothing | 5 × 5 | L0, L5 | after L0, L5 |
-| L9 | Runner beside the headless runner; `/server/requests` into the session; manifest; validity | a local directory store receives the layout of §3.2: one `session.mcap`, complete, carrying `tuile.bench.manifest` as its data section's last record; a session without it is listed as unfinished | 8 | L1b, L2, L4, L6 | after those |
-| L10 | Launch from CI: image built per commit, job run by federated identity | the launcher's assembled request for a commit; the batch API's dry run | 8 | L9 | after L9 |
-| L11 | `integrations/bench/`: bucket, job, access policy, image build | an apply previews with no change on a second run | 6 | L9 | after L9 |
-| L12 | Edge worker and page | range and listing answers of the worker; the tape-instant alignment function | 18 | L8, L11 | after L8, L11 |
-| L13 | `lab/bench`: package and three notebooks, reading `session.mcap` only: the lifecycle waterfall per level across versions; deficit along the trajectory against speed and height above the ground; the anatomy of swaps (pop size against cause) | strict typing; a reader test on a small generated MCAP session | 8 | L8 | after L8 |
+| L0 | Budget sink: `/budget/need`, `/budget/events`, `/budget/decisions`, `/budget/draw`, `/budget/frame`; the fetcher's `/fetch/done`, `/fetch/cancels` | a headless fixture run reads back one tile's wanted → started → loaded → drawable → uploaded → drawn chain | 10 | — | on `main` (`crates/tuile-viewer/src/control/topics.rs`) |
+| L0x | `/budget/exchanges` | a forced exchange reads back with its victim, its allowance before and after, and a refused one with its reason | 4 | #480 | free since #480 merged; not written |
+| L1a | `tuile-tape`: optional `tuile.pace` metadata, sampling a pose by instant | an old tape round-trips byte for byte; a pose at an instant between two frames is their interpolation; a tape with no period and no caller's period is refused | 4 | — | on `main` (#496) |
+| L1b | `tuile-viewer`: `Pace::Wall` / `Pace::Frame` on the app and the headless entry; `/viewer/pace` | with a refresh slower than the tape, a wall-paced run ends at the tape's duration and draws the poses of the wall instants | 5 | L1a | on `main` (#503) |
+| L2 | Headless capture through the readback buffer; `/viewer/frame`, `/viewer/uploads` in the headless log; the invariant of §4 as part of the verdict | a sink made slow makes the run invalid with `readback_full`, and no frame waits | 8 | — | on `main` (#515 and its follow-ups) |
+| L3 | Waypoints at a height above the ground | `crates/tuile-tape/tests/agl.rs` | — | — | on `main` (#494) |
+| L4 | The capture encoded into the session's video topic: the film's hardware encoder (a software encoder where no card is present), H.264 with no B-frames, one `/video` message per captured drawn frame; messages, never an mp4 | `/video` messages equal captured frames, each at its drawn frame, key frames at the cadence of §3.4, and a decoded message is the frame drawn | 6 | L2 | half: #559 encodes every drawn frame while it is drawn, but into `frames.mp4`; the `/video` messages inside `session.mcap` are not written |
+| L5 | Aux targets in the real pass: ids, depth, luma; `/aux/draws`; written as topics of `session.mcap` | on a fixture, the centre pixel's id is the draw item drawn there | 14 | L2 | not written |
+| L6 | Corridor bake (GLO-30 → quantized-mesh, orthos → PMTiles) and the shaped loopback server | on loopback, the measured latency and bandwidth fall within the profile's spread | 12 | — | #517 (corridor format, shaped server), #558 (bake) |
+| L7 | `tuile-bench` crate; scenario composer, the flight as composed written into the tape (`/flight/*`) and copied into the session when it is flown | a synthetic ground: the path at `agl=300` stays at 300 m ± the follow tolerance; segments that do not join are refused | 6 | L3 | composer on `main` (#509, #514); flight topics #541 |
+| L8a–e | Checker, writing `/anomalies` and `tuile.bench.summary` into the session: lifecycle and `hole_missing`; `hole_coarse` and `hole_texture_late`; `flicker`; `texture_change`; `vertex_change` | each one: a synthetic session with one known hole, flicker or pop is found where it is, and a still one finds nothing | 5 × 5 | L0, L5 | not written |
+| L9 | Runner beside the headless runner; `/server/requests` into the session; manifest; validity | a local directory store receives the layout of §3.2: one `session.mcap`, complete, carrying `tuile.bench.manifest` as its data section's last record; a session without it is listed as unfinished | 8 | L1b, L2, L4, L6 | not written |
+| L10 | Launch from CI: image built per commit, job run by federated identity | the launcher's assembled request for a commit; the batch API's dry run | 8 | L9 | not written |
+| L11 | `integrations/bench/`: bucket, job, access policy, image build | an apply previews with no change on a second run | 6 | L9 | not written; §8 says what it needs |
+| L12 | Edge worker and page | range and listing answers of the worker; the tape-instant alignment function | 18 | L8, L11 | #592 (worker reads the session, read-only API, page reads through it); waits on L8 and L11 to show real runs |
+| L13 | `lab/bench`: package and three notebooks, reading `session.mcap` only: the lifecycle waterfall per level across versions; deficit along the trajectory against speed and height above the ground; the anatomy of swaps (pop size against cause) | strict typing; a reader test on a small generated MCAP session | 8 | L8 | #614 (lab), #542 (reads `session.mcap`); waits on L8 for real anomalies |
 
-L0, L1a, L2 and L6 can start at once, in parallel.
+What is left, in the order it unblocks the rest: L9 (the runner: it is what makes a run at all), L4's `/video` messages, L0x, L5, then L8a–e; L10 and L11 need the owner's accounts (§8) and come last. The table's state is kept true by the pull request that changes it.
 
 ## 8. What only the owner can do
 
@@ -1121,6 +1121,28 @@ this list says only what needs the owner's hand, once.
 - Confirm the licences of §3.1 for the corridor's sources.
 - Confirm that the aux planes are topics of `session.mcap` (§3.5), not a
   file of their own: read from "one file", not stated in those words.
+
+### 8.1 What a deployment needs, piece by piece
+
+Nothing below exists in the repository, and nothing in the repository creates
+it: no bucket, credential or deployment is made by a test, a script or a CI job.
+Each line says what must exist and where the repository reads it.
+
+| Piece | What must exist | Read by | How it is given |
+|---|---|---|---|
+| The store | One object-store bucket holding `scenarios/`, `corridors/` and `runs/` (§3.2) | the job (writes), the edge worker (reads), the notebooks (read) | its name, `BENCH_BUCKET`, at deploy time |
+| The job's credential | Read and write on that bucket only | the runner, inside the GPU job | the GPU platform's secret store, under the name `tuile-bench-store`; never in the repository or in CI |
+| The notebooks' credential | Read-only on that bucket | `lab/bench`, on a person's machine | that person's environment; never committed |
+| The edge worker | A worker on the edge platform's account that holds the domain, with: the bucket bound read-only as `BUCKET`; the built page (`integrations/bench/web/dist`) bound as `ASSETS`; `run_worker_first`; no development or preview address | `integrations/bench/web/wrangler.toml` (a template) | `npm run render-config` fills `BENCH_BUCKET`, `BENCH_DOMAIN`, `ACCESS_TEAM`, `ACCESS_AUD` from the environment and writes `wrangler.generated.toml`, ignored by git |
+| The access policy | An access application in front of `BENCH_DOMAIN`: its team domain, its identity provider, the people allowed | the worker checks the policy's signed token on every request (`worker/src/access.ts`) and refuses without it | `ACCESS_TEAM` (the team domain) and `ACCESS_AUD` (the application's audience tag) |
+| The image | The runner's container image, built per commit by the GPU platform's image build service (L10) | the job | the image build service, enabled on the platform's project |
+| CI's identity | A federated identity pool and provider for this repository, and a service identity that may build the image and start the job (L10) | the launch workflow | repository **variables**, not secrets: the identity provider, the service identity, the project |
+| A spending bound | A billing budget alert on the GPU platform's project | the owner | the platform's console |
+
+The deployment itself goes through the repository's continuous delivery once
+L10 and L11 are written; until then nothing is deployed. No piece above is
+needed to run the bench's tests: the worker's are run in node over a bucket in
+memory, the page's against a directory (`npm run serve`).
 
 ## 9. Open risks, and what is not verified
 
