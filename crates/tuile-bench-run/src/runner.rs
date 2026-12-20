@@ -14,15 +14,16 @@
 //!    budget's topics and the flight written into its session log.
 //! 4. The session is written into the store at
 //!    `runs/<scenario>/<digest>/<engine-version>/<run-id>/session.mcap` with
-//!    `/server/requests` and the manifest added, the manifest last (§3.3).
-//!    It is written beside its key first and renamed into place, so a store
-//!    never holds half a session under the run's name; nothing is
-//!    overwritten.
+//!    `/server/requests`, `/video` and the manifest added, the manifest last
+//!    (§3.3), then checked ([`crate::check`]): `/anomalies`, the summary and
+//!    the manifest completed, the manifest still last. It is written beside
+//!    its key first and renamed into place once checked, so a store never
+//!    holds half a session, nor an unchecked one, under the run's name;
+//!    nothing is overwritten.
 //!
-//! What the runner cannot judge is left to the checker (L8), which writes
-//! the session again with `/anomalies`, the summary and the manifest
-//! completed: `topics_dropped` is listed in `validity.unevaluated` until
-//! then, so a run is not counted before it is checked.
+//! What the runner cannot judge it leaves to the checker: `topics_dropped`
+//! is listed in `validity.unevaluated` until the checker reads
+//! `/budget/dropped`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -443,6 +444,7 @@ pub fn run(options: &RunOptions) -> Result<Stored, String> {
     let additions = Additions {
         topics,
         records: vec![manifest_record(&manifest)?],
+        replaced: Vec::new(),
     };
     let dir = options.store.join(&key);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -452,12 +454,16 @@ pub fn run(options: &RunOptions) -> Result<Stored, String> {
             std::fs::File::create(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
         session::copy_with(&recorded_bytes, std::io::BufWriter::new(file), &additions)?;
     }
+    drop(recorded_bytes);
+    // Checked before it is stored (§3.4): `/anomalies`, the summary, and the
+    // manifest completed by the checker, last.
+    let checked = crate::check::check_file(&partial)?;
     std::fs::rename(&partial, &destination)
         .map_err(|e| format!("{}: {e}", destination.display()))?;
     Ok(Stored {
         key,
         path: destination,
-        manifest,
+        manifest: checked.manifest,
     })
 }
 

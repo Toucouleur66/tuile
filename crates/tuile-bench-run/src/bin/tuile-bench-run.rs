@@ -8,6 +8,9 @@
 //! `runs/<scenario>/<digest>/<engine-version>/<run-id>/session.mcap`. Prints
 //! the run's key and its validity.
 //!
+//! `tuile-bench-run check <session.mcap>` checks a stored session in place
+//! (lot L8): `/anomalies`, the summary and the manifest completed.
+//!
 //! Required:
 //! - `--engine-version v<version>-<12 hex>` and `--commit <40 hex>`: the
 //!   engine that runs, as the job that launched it knows it.
@@ -29,9 +32,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("run") => run(&args[1..]),
+        Some("check") => check(&args[1..]),
         _ => Err(
             "usage: tuile-bench-run run <scenario-dir> <corridor-dir> <store-dir> \
-             --engine-version <v> --commit <hash> --readback-bytes-max <bytes> [options]"
+             --engine-version <v> --commit <hash> --readback-bytes-max <bytes> [options]\n\
+             \x20      tuile-bench-run check <session.mcap>"
                 .to_owned(),
         ),
     };
@@ -39,6 +44,24 @@ fn main() {
         eprintln!("tuile-bench-run: {e}");
         std::process::exit(1);
     }
+}
+
+/// Checks a stored session in place: `/anomalies`, the summary and the
+/// manifest completed. A run is checked when it is made; this is for a
+/// session stored before the checker existed. A checked session is refused.
+fn check(args: &[String]) -> Result<(), String> {
+    let [path] = args else {
+        return Err("check takes one session.mcap".to_owned());
+    };
+    let checked = tuile_bench_run::check::check_file(std::path::Path::new(path))?;
+    println!(
+        "valid: {}  reasons: {}  unevaluated: {}",
+        checked.manifest["validity"]["valid"],
+        checked.manifest["validity"]["reasons"],
+        checked.manifest["checker"]["unevaluated"]
+    );
+    println!("{}", checked.summary);
+    Ok(())
 }
 
 fn option(args: &[String], name: &str) -> Option<String> {
