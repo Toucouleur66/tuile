@@ -3455,6 +3455,82 @@ mod tests {
         assert_eq!(url.as_str(), "https://tiles.example/relief/03/2/6.webp");
     }
 
+    /// A fake key-value tile service: it answers a tile, a PNG made here,
+    /// only to a request that names its layer, style, format, matrix set and
+    /// a level, row and column inside its grid, and records what it was asked.
+    struct KeyValueService {
+        asked: std::sync::Mutex<Vec<Url>>,
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    impl crate::fetch::TileFetcher for KeyValueService {
+        async fn fetch(&self, url: &Url) -> Result<Bytes, FetchError> {
+            self.asked.lock().unwrap().push(url.clone());
+            let query: std::collections::HashMap<String, String> = url
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            let number = |key: &str| query.get(key).and_then(|v| v.parse::<u64>().ok());
+            let well_asked = query.get("LAYER").map(String::as_str) == Some("ORTHO.2021")
+                && query.get("STYLE").map(String::as_str) == Some("normal")
+                && query.get("FORMAT").map(String::as_str) == Some("image/png")
+                && query.get("TILEMATRIXSET").map(String::as_str) == Some("PM")
+                && matches!(
+                    (number("TILEMATRIX"), number("TILEROW"), number("TILECOL")),
+                    (Some(z), Some(row), Some(col)) if row < 1 << z && col < 1 << z
+                );
+            if !well_asked {
+                return Err(FetchError::NotFound(url.clone()));
+            }
+            let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([30, 60, 90, 255]));
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png)
+                .expect("encode");
+            Ok(Bytes::from(png.into_inner()))
+        }
+    }
+
+    /// A tile service addressed by key-value parameters — its layer, style
+    /// and format named, a matrix set, the level, row and column under the
+    /// service's own words — is read through a template, and a tile comes
+    /// back from a server that checks every parameter.
+    #[test]
+    fn a_key_value_tile_service_is_read_through_its_template() {
+        let service = Arc::new(KeyValueService {
+            asked: std::sync::Mutex::new(Vec::new()),
+        });
+        let template = TileTemplate::parse(
+            "https://tiles.example/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER={Layer}\
+             &STYLE={Style}&TILEMATRIXSET=PM&TILEMATRIX={TileMatrix}&TILEROW={TileRow}\
+             &TILECOL={TileCol}&FORMAT=image/png",
+        )
+        .with_param("Layer", "ORTHO.2021")
+        .with_param("Style", "normal");
+        assert_eq!(template.check("the template"), Ok(()));
+        let provider = TemplateProvider::from_template(
+            template,
+            service.clone(),
+            TilingScheme::web_mercator().with_levels(6, 19),
+        );
+        let at = ImageryCoord {
+            level: 12,
+            x: 2_100,
+            y: 1_460,
+        };
+        let tile = futures_executor::block_on(provider.fetch_tile(at)).expect("a tile");
+        assert_eq!((tile.value.width, tile.value.height), (4, 4));
+        let asked = service.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert!(
+            asked[0]
+                .as_str()
+                .contains("TILEMATRIX=12&TILEROW=1460&TILECOL=2100"),
+            "{}",
+            asked[0]
+        );
+    }
+
     /// A 1×1 solid texture as a shareable layer source.
     fn solid(rgba: [u8; 4]) -> Arc<DecodedTexture> {
         Arc::new(DecodedTexture::from_rgba8(1, 1, rgba.to_vec()))
