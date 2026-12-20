@@ -65,6 +65,8 @@ pub(crate) struct RawSource {
     // Terrain.
     #[serde(default)]
     pub vertical_datum: Option<String>,
+    #[serde(default)]
+    pub elevation_encoding: Option<String>,
 
     // Coverage.
     #[serde(default)]

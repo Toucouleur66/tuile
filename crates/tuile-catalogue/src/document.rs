@@ -238,7 +238,7 @@ mod tests {
         let loaded = read(EXAMPLE);
         assert_eq!(loaded.refusals, [], "{:?}", loaded.refusals);
         let catalogue = loaded.catalogue;
-        assert_eq!(catalogue.sources().len(), 9);
+        assert_eq!(catalogue.sources().len(), 11);
         assert_eq!(catalogue.revision().version.as_deref(), Some("example-1"));
         let topo = catalogue.get("example.topo").unwrap();
         let Reader::TileTemplate(reader) = &topo.reader else {
@@ -279,6 +279,15 @@ mod tests {
         let aerial = catalogue.get("example.aerial").unwrap();
         assert!(aerial.coverage.bbox.unwrap().contains(7.0, 46.0));
         assert_eq!(aerial.accuracy.as_ref().unwrap().gsd_m, Some(0.1));
+        let relief = catalogue.get("example.relief").unwrap();
+        assert_eq!(
+            relief.elevation_encoding,
+            Some(crate::entry::ElevationEncoding::Terrarium)
+        );
+        assert_eq!(relief.ellipsoidal_heights(), Ok(()));
+        let geoid = catalogue.get("example.geoid-relief").unwrap();
+        let refused = geoid.ellipsoidal_heights().unwrap_err();
+        assert!(refused.contains("EPSG:5773"), "{refused}");
         let described = catalogue.get("example.described").unwrap();
         assert!(matches!(
             &described.reader,
@@ -306,7 +315,7 @@ mod tests {
              licence = \"CC0-1.0\"\nattribution = \"x\"\n\n[[source]]\nname = \"No id\"\n"
         );
         let loaded = read(&text);
-        assert_eq!(loaded.catalogue.sources().len(), 9);
+        assert_eq!(loaded.catalogue.sources().len(), 11);
         assert_eq!(loaded.refusals.len(), 2, "{:?}", loaded.refusals);
         assert_eq!(loaded.refusals[0].entry, "example.broken");
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("template"));
@@ -315,7 +324,7 @@ mod tests {
             "{}",
             loaded.refusals[0]
         );
-        assert_eq!(loaded.refusals[1].entry, "#10");
+        assert_eq!(loaded.refusals[1].entry, "#12");
     }
 
     /// One entry, written with `extra` lines, as the only one of a document.
@@ -384,6 +393,8 @@ mod tests {
             ("kind = \"imagery\"\nreader = \"guess\"\n", "reader"),
             ("kind = \"imagery\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\n", "crs"),
             ("kind = \"terrain\"\nreader = \"quantized-mesh\"\nurl = \"https://t.example.org/layer.json\"\n", "vertical_datum"),
+            ("kind = \"terrain\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\ncrs = 3857\nvertical_datum = \"ellipsoid\"\n", "elevation_encoding"),
+            ("kind = \"imagery\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\ncrs = 3857\nelevation_encoding = \"terrarium\"\n", "elevation_encoding"),
             ("kind = \"imagery\"\nreader = \"quantized-mesh\"\nurl = \"https://t.example.org/layer.json\"\n", "kind"),
             ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\nsubdomains = [\"a\"]\n", "subdomains"),
             ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\nbbox = [10.0, 5.0, 20.0, 1.0]\n", "bbox"),
@@ -418,8 +429,8 @@ mod tests {
         ));
         let twice = EXAMPLE.to_owned() + &EXAMPLE[EXAMPLE.find("[[source]]").unwrap()..];
         let loaded = read(&twice);
-        assert_eq!(loaded.catalogue.sources().len(), 9);
-        assert_eq!(loaded.refusals.len(), 9);
+        assert_eq!(loaded.catalogue.sources().len(), 11);
+        assert_eq!(loaded.refusals.len(), 11);
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("id"));
     }
 

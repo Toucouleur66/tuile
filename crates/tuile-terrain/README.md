@@ -17,6 +17,9 @@ the globe pipeline (`docs/03-roadmap.md`, MG).
 - [`heightfield`] — a relief (a [`heightfield::Grid`] of samples, or any
   [`heightfield::Heights`]) served as quantized-mesh tiles, the
   [`ellipsoid`] around it
+- [`rgb`] — elevation encoded in the colours of image tiles (Terrarium,
+  Terrain-RGB), served as quantized-mesh tiles whose neighbours agree on
+  their edges
 - [`http`] — terrain from any `layer.json` URL, through a
   [`tuile_core::fetch::TileFetcher`]
 
