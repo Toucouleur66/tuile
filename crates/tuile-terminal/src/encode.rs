@@ -52,6 +52,14 @@ impl std::fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
+/// What an encode spent in the two stages the APC graphics output has apart
+/// from the rest: zlib and base64. Zero for an output without them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stages {
+    pub compress: std::time::Duration,
+    pub base64: std::time::Duration,
+}
+
 /// Encodes frame after frame for one output. Stateful only where the
 /// protocol keeps images by number.
 #[derive(Debug)]
@@ -59,6 +67,7 @@ pub struct Encoder {
     output: Output,
     /// The APC graphics image on screen, if any.
     shown: Option<u32>,
+    stages: Stages,
 }
 
 impl Encoder {
@@ -66,7 +75,13 @@ impl Encoder {
         Self {
             output,
             shown: None,
+            stages: Stages::default(),
         }
+    }
+
+    /// The stages of the last [`Encoder::encode`].
+    pub fn stages(&self) -> Stages {
+        self.stages
     }
 
     pub fn output(&self) -> Output {
@@ -82,12 +97,13 @@ impl Encoder {
         out: &mut Vec<u8>,
     ) -> Result<(), EncodeError> {
         check(frame)?;
+        self.stages = Stages::default();
         out.extend_from_slice(b"\x1b[1;1H");
         match self.output {
             Output::HalfBlocks(colours) => cells::half_blocks(frame, colours, out),
             Output::ApcGraphics => {
                 let id = apc::next_id(self.shown);
-                apc::transmit_and_place(frame, span, id, out)?;
+                self.stages = apc::transmit_and_place(frame, span, id, out)?;
                 if let Some(old) = self.shown.replace(id) {
                     apc::delete(old, out);
                 }

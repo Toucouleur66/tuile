@@ -12,5 +12,6 @@ pub mod probe;
 pub mod replay;
 pub mod screen;
 mod session;
+pub mod stats;
 
 pub use session::main;

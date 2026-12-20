@@ -16,7 +16,7 @@ use std::io::Write as _;
 use base64::Engine as _;
 
 use super::cells::push_number;
-use super::{EncodeError, Frame, Span};
+use super::{EncodeError, Frame, Span, Stages};
 
 /// The largest chunk of base64 one command may carry.
 pub const CHUNK: usize = 4096;
@@ -37,9 +37,15 @@ pub(super) fn transmit_and_place(
     span: Span,
     id: u32,
     out: &mut Vec<u8>,
-) -> Result<(), EncodeError> {
+) -> Result<Stages, EncodeError> {
+    let began = std::time::Instant::now();
     let compressed = zlib(frame.rgba)?;
+    let compressed_at = std::time::Instant::now();
     let payload = base64::engine::general_purpose::STANDARD.encode(compressed);
+    let stages = Stages {
+        compress: compressed_at - began,
+        base64: compressed_at.elapsed(),
+    };
     let chunks: Vec<&[u8]> = payload.as_bytes().chunks(CHUNK).collect();
     for (index, chunk) in chunks.iter().enumerate() {
         let more = u32::from(index + 1 < chunks.len());
@@ -54,7 +60,7 @@ pub(super) fn transmit_and_place(
         out.extend_from_slice(chunk);
         out.extend_from_slice(b"\x1b\\");
     }
-    Ok(())
+    Ok(stages)
 }
 
 fn header(size: (u32, u32), span: Span, id: u32, out: &mut Vec<u8>) {
