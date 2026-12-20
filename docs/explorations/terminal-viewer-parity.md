@@ -108,6 +108,50 @@ links or keys of `menu::KEYS` or a flag: they need a terminal key, a picker or
 a palette line, and no shared code; two (37, 40) need a read from the
 application.
 
+## What is shared, what is not
+
+Four front ends: the **window** (desktop, `native/`), the **page** (web/wasm,
+`web/`), the **handheld shell** (iOS and Android: the same `native/` code with
+a bundle, `native/mod.rs` `bundled`, `cfg(target_os)`), and the **terminal**
+(off screen, `offscreen.rs`). Facts from the code, `crates/tuile-viewer/src`.
+
+| Concern | Shared implementation | Copies |
+|---|---|---|
+| The application: frame step, gestures, camera controller, controls, credits bar, steering | `app/` (`App`), `tuile-camera`, `tuile-ui` | none: every front end builds an `App` from a `ViewerConfig` |
+| `ViewerConfig` (what the application is told at start) | the struct, `app/mod.rs:76` | **three constructions**: `native/mod.rs:488` (window, handheld), `web/page.rs:189` (page), `offscreen.rs:374` (terminal and the headless runner, through `control/mod.rs`) |
+| Settings and their file (lighting, compression, encode level, clock, air) | **after the fix of this series: `native/settings.rs` `scene()`**, used by the window and the terminal | the page resolves the same values itself: `web/options.rs` (`lighting`, `clock`, `imagery_compression`, `imagery_encode_level`), `air` left at the default (`web/page.rs`); the headless runner names its own baseline (`control/mod.rs`, on purpose) |
+| What the person last chose (menu lighting, compression) | files in the support directory (`host::lighting_file`, `compression_file`), read by `native::compression_kept`/`lighting_kept` | the page keeps them in its own storage (`keeps_choices`) |
+| Defaults of the look (lighting off, clock now, air tuning) | `lighting.rs`, `tuile-atmosphere` | none; but the terminal ignored the kept choice and the settings page before this series |
+| The start flags | `start.rs` (`parse`, `usage`), read by the window and, through `offscreen::from_command_line`, the terminal | the page's `Options` (`web/options.rs`) is the same list as JSON, with its own parser |
+| Actions, `tuile://` | `steer.rs` (`parse_url_among`, `Command`), applied by `app/command.rs` | none: the window's URL handler (`desktop.rs`), scripts, the control socket and the terminal's `apply_link` all send `Request::Url`; `menu::KEYS` for the keys |
+| Imagery layer list | `embed::layers()` (the host's), `steer::layer_named` | none |
+| Camera gestures | `app/input.rs` (`press`, `wheel`, `pan`…); the terminal maps cells to pixels (`tuile-terminal/src/session.rs`) | key bindings are per front end: the window's (`app/input.rs`, `menu::KEYS`), the terminal's table (`tuile-terminal/src/input.rs`) |
+| Budget configuration | `Profile::budget()` (`profile.rs:310`), the budget crate | the page's profile (`web/page.rs`, `profile`); the headless runner's device (`control` `Device`) |
+| Telemetry | `telemetry.rs`, `tuile-telemetry` | started separately: `telemetry::start` in `native/mod.rs:529` (not on a phone), `start_web` in `web/page.rs:180` and `web/worker.rs:68`; **not started by the terminal** |
+| Credits / attribution | `app/credits.rs`, `ImageryChoice::attribution` | the bar is drawn in the frame by every front end; the terminal has no text of it |
+| Tilesets (3D Tiles) | `app/tilesets.rs` | the window offers the host's list (`native/mod.rs`, `embedder.tilesets()`); the terminal passes `tilesets: Vec::new()` and `switchable: false`; the page passes its `offered` |
+
+The order in which the copies should fold into the shared layer, smallest
+first, each its own pull request:
+
+1. **Settings** (done by the `fix` pull request of this series): the window
+   and the terminal call one `settings::scene`. Next: the page calls it too
+   (`web/options.rs` resolves the same four values with its own functions; the
+   page has no files, so `Kept` becomes its storage), and the air's tuning
+   stops being `default()` there.
+2. **`ViewerConfig` from one function**: the three constructions share a
+   builder taking the front end's differences (frame host, window, controls,
+   requests, backends, retries) and filling the rest (`controller`, clock,
+   air, compression, lighting, tilesets, `keeps_choices`), so that a new
+   field cannot be forgotten in one of them (the failure that made the
+   terminal's light differ).
+3. **Tilesets**: the terminal uses the host's offer as the window does.
+4. **Telemetry start** behind one call, with the front end's transport.
+5. **Key tables**: `menu::KEYS` exported as the one table of the letter keys,
+   the terminal's help written from it (as it is from its own).
+6. **The page's options and the flags** from one description (a schema, as
+   the scene plan emits one), last: the largest and the most visible.
+
 ## Credits and attribution (a licence matter)
 
 The imagery's credit must be visible in the terminal too. **Today it is only
