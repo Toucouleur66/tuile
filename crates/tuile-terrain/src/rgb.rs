@@ -442,7 +442,11 @@ mod tests {
             .iter()
             .map(|&i| {
                 let i = i as usize;
-                let along = if side % 2 == 0 { mesh.v[i] } else { mesh.u[i] };
+                let along = if side.is_multiple_of(2) {
+                    mesh.v[i]
+                } else {
+                    mesh.u[i]
+                };
                 (
                     (along * 1e6).round() as i64,
                     lo + mesh.height[i] * (hi - lo),
