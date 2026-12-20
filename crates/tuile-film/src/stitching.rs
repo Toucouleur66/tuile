@@ -114,7 +114,6 @@ fn same_vertices(a: &Stitch, b: &Stitch) -> bool {
                     a.along.to_bits() == b.along.to_bits()
                         && a.local.map(f32::to_bits) == b.local.map(f32::to_bits)
                         && a.normal.map(f32::to_bits) == b.normal.map(f32::to_bits)
-                        && a.lift.to_bits() == b.lift.to_bits()
                 })
         })
 }
@@ -127,11 +126,6 @@ pub struct Restitch {
     /// pinned sides on their pins (`stitch::drawn_mesh`), when those
     /// changed: to upload in place of the one it holds.
     pub mesh: Option<Mesh>,
-    /// With `mesh`: how far the ground is above each of its vertices,
-    /// little-endian floats (`stitch::drawn_with_lifts`) — what the air
-    /// adds to the height it reads at a vertex a pin put on the finest
-    /// tile's vertex there: the pin's rounding. Empty without a mesh.
-    pub lifts: Vec<u8>,
     /// `Stitch::packed`: the strips its vertex stages read.
     pub strips: Vec<[f32; 4]>,
     /// The furthest any vertex moves, in metres.
@@ -448,16 +442,10 @@ impl Stitching {
                 !same_vertices(&held.told, &plan),
             );
             if moves || splits {
-                let (mesh, lifts) = if splits {
-                    let (drawn, lifts) =
-                        stitch::drawn_with_lifts(&held.mesh, held.edges.origin, &plan);
-                    (
-                        Some(encoded(&drawn, held.edges.origin.to_array(), held.factor)),
-                        lifts.iter().flat_map(|l| l.to_le_bytes()).collect(),
-                    )
-                } else {
-                    (None, Vec::new())
-                };
+                let mesh = splits.then(|| {
+                    let drawn = stitch::drawn_mesh(&held.mesh, held.edges.origin, &plan);
+                    encoded(&drawn, held.edges.origin.to_array(), held.factor)
+                });
                 let reach = plan
                     .sides
                     .iter()
@@ -467,7 +455,6 @@ impl Stitching {
                 told.push(Restitch {
                     key,
                     mesh,
-                    lifts,
                     strips: plan.packed(),
                     reach,
                 });
@@ -493,7 +480,6 @@ mod tests {
             along: 0.5,
             local: [1.0, 2.0, 3.0],
             normal,
-            lift: 0.0,
         };
         let with = |normal: [f32; 3]| Stitch {
             pins: [vec![pin(normal)], Vec::new(), Vec::new(), Vec::new()],

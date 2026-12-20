@@ -274,9 +274,12 @@ impl DecodedTileContent {
     }
 }
 
-/// The vertex a consumer uploads per position: position, normal and uv, as
-/// f32 — what the cost estimator charges per vertex.
-pub const VERTEX_STRIDE: u64 = 32;
+/// The vertex a consumer uploads per position — what the cost estimator
+/// charges per vertex: the position, three f32; the normal folded onto the
+/// octahedron, two ([`crate::stitch::folded_normal`]); the uv, two. 28
+/// bytes. A renderer's vertex is held to it (`tuile_wgpu::Vertex`), so the
+/// estimate and the upload cannot drift apart.
+pub const VERTEX_STRIDE: u64 = (3 + 2 + 2) * std::mem::size_of::<f32>() as u64;
 
 impl DecodedTileContent {
     /// What this content costs a consumer that uploads it, by the budget's

@@ -174,11 +174,9 @@ struct MaterialUniform {
 
 struct VsIn {
     @location(0) position: vec3f,
-    // The normal folded onto the octahedron (xy, `unfolded_normal` from
-    // `tuile_core::stitch::WGSL`) and the
-    // lift (z): how far the ground is above the vertex, metres — what a
-    // stitch pin took away from it (`prepare::Vertex`).
-    @location(1) normal_lift: vec3f,
+    // The normal folded onto the octahedron (`unfolded_normal` from
+    // `tuile_core::stitch::WGSL`, `prepare::Vertex`).
+    @location(1) normal: vec2f,
     @location(2) uv: vec2f,
 }
 
@@ -204,22 +202,21 @@ fn vs_main(in: VsIn) -> VsOut {
     // origin: a point two tiles share is the same bits from both.
     let world = vec4f((tile.model * vec4f(stitched(in.position, in.uv), 1.0)).xyz + tile.fine.xyz, 1.0);
     out.clip = view.view_proj * world;
-    out.normal = (tile.model * vec4f(unfolded_normal(in.normal_lift.xy), 0.0)).xyz;
+    out.normal = (tile.model * vec4f(unfolded_normal(in.normal), 0.0)).xyz;
     out.uv = in.uv;
     out.world = world.xyz;
-    // The ground's height, for the air: where the vertex's source put it —
-    // before a band slides it — and raised by its lift where a pin moved
-    // it onto the finest tile's vertex there (the pin's rounding,
-    // millimetres). Two tiles sharing a pin have it at the same place with
-    // the same lift: they read the same ground.
+    // The ground's height, for the air: where the vertex is before a band
+    // slides it — where its source put it, or on a pin, the finest tile's
+    // vertex there. Two tiles sharing a pin have it at the same place: they
+    // read the same ground.
     let ground = (tile.model * vec4f(in.position, 1.0)).xyz + tile.fine.xyz;
     if (atmosphere.shape.w != 0.0) {
         // Over the physical atmosphere's sphere: its centre from the eye,
         // and the eye from the origin.
         let centre = atmosphere.centre.xyz + atmosphere.eye.xyz;
-        out.height = length(ground - centre) - atmosphere.centre.w + in.normal_lift.z;
+        out.height = length(ground - centre) - atmosphere.centre.w;
     } else {
-        out.height = length(ground - view.air.earth.xyz) - view.air.earth.w + in.normal_lift.z;
+        out.height = length(ground - view.air.earth.xyz) - view.air.earth.w;
     }
     return out;
 }

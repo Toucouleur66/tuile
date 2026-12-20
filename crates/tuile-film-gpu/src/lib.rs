@@ -165,15 +165,9 @@ impl Shot {
 pub struct TileMesh<'a> {
     pub origin_ecef: [f64; 3],
     pub positions: &'a [u8],
-    /// A plain normal a vertex, three floats. Uploaded folded, with the
-    /// vertex's lift beside it (`tuile_core::stitch::normal_and_lift`).
+    /// A plain normal a vertex, three floats. Uploaded folded, two floats
+    /// a vertex (`tuile_core::stitch::folded_normal`).
     pub normals: &'a [u8],
-    /// How far the ground is above each vertex, one float a vertex
-    /// (`tuile_core::stitch::drawn_with_lifts`): what a stitch pin took
-    /// away from the ground there. Empty: none anywhere. Carried in the
-    /// third float of the vertex's normal, so a mesh without normals
-    /// carries none.
-    pub lifts: &'a [u8],
     pub uvs: &'a [u8],
     pub indices: &'a [u8],
     pub index_count: u32,
@@ -2341,19 +2335,16 @@ impl FilmGpu {
             (Vec3::ZERO, 0.0)
         };
         let positions = buffer("film positions", mesh.positions);
-        // The normal folded, the lift beside it: twelve bytes a vertex, as a
-        // plain normal was.
+        // The normal folded: eight bytes a vertex.
         let folded: Vec<u8> = mesh
             .normals
             .as_chunks::<12>()
             .0
             .iter()
-            .enumerate()
-            .flat_map(|(i, n)| {
+            .flat_map(|n| {
                 let float = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                 let normal = [float(&n[0..4]), float(&n[4..8]), float(&n[8..12])];
-                let lift = mesh.lifts.get(4 * i..4 * i + 4).map_or(0.0, float);
-                tuile_core::stitch::normal_and_lift(normal, lift)
+                tuile_core::stitch::folded_normal(normal)
             })
             .flat_map(f32::to_le_bytes)
             .collect();

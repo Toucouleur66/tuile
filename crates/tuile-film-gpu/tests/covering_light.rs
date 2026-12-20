@@ -174,7 +174,6 @@ fn render_stated(
             origin_ecef: q.centre.to_array(),
             positions: &le(&p),
             normals: &[],
-            lifts: &[],
             uvs: &le(&uv),
             indices: &le(&i),
             index_count: 6,

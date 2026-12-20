@@ -38,29 +38,27 @@ const STITCH_AT: u64 = 64;
 const FINE_AT: u64 = 80;
 const STRIPS_AT: u64 = 96;
 
-/// Interleaved vertex layout: position, normal and lift, uv.
+/// Interleaved vertex layout: position, normal, uv.
 ///
-/// The second attribute is three floats, as a normal was: the normal in
-/// the first two, folded onto the octahedron
-/// ([`tuile_core::stitch::normal_and_lift`]), and the
-/// lift in the third — how far the ground is above the vertex, metres,
-/// along the vertical: what a stitch pin took away from the ground there
-/// (`tuile_core::stitch::Pin::lift`), zero for every vertex not on a pin.
-/// What reads the ground's height (the air) adds it to the height the
-/// vertex's place gives. The vertex is 32 bytes as it always was.
+/// The normal is two floats, folded onto the octahedron
+/// ([`tuile_core::stitch::folded_normal`]): the vertex is 28 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
     pub position: [f32; 3],
-    pub normal_lift: [f32; 3],
+    pub normal: [f32; 2],
     pub uv: [f32; 2],
 }
+
+// The vertex is what the budget's estimate charges a vertex: the two move
+// together or the build stops.
+const _: () = assert!(std::mem::size_of::<Vertex>() as u64 == tuile_core::content::VERTEX_STRIDE);
 
 impl Vertex {
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Vertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2],
     };
 }
 
@@ -599,14 +597,13 @@ impl PreparedTile {
         }
         if told.inserts != plan.inserts || told.pins != plan.pins {
             for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
-                let (cut, lifts) =
-                    tuile_core::stitch::drawn_with_lifts(mesh, self.origin_ecef, plan);
+                let cut = tuile_core::stitch::drawn_mesh(mesh, self.origin_ecef, plan);
                 if gpu.spares_buffers() {
                     // GL with staged writes: the cut mesh written over the
                     // buffers it had where it fits, and into buffers with
                     // room to spare where it does not — a seam that moves
                     // again finds them. The bytes counted are the buffers'.
-                    let vertices = vertices_of(&cut, &lifts);
+                    let vertices = vertices_of(&cut);
                     let v: &[u8] = bytemuck::cast_slice(&vertices);
                     let i: &[u8] = bytemuck::cast_slice(&cut.indices);
                     if v.len() as u64 <= prepared.vertex_buf.size()
@@ -628,7 +625,7 @@ impl PreparedTile {
                     prepared.index_count = cut.indices.len() as u32;
                     continue;
                 }
-                let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, &cut, &lifts);
+                let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, &cut);
                 self.gpu_bytes = self.gpu_bytes + bytes
                     - (prepared.vertex_buf.size() + prepared.index_buf.size()) as usize;
                 prepared.index_count = cut.indices.len() as u32;
@@ -1833,7 +1830,7 @@ fn prepare_mesh(
     sea: &wgpu::TextureView,
     gpu_bytes: &mut usize,
 ) -> PreparedMesh {
-    let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, mesh, &[]);
+    let (vertex_buf, index_buf, bytes) = mesh_buffers(gpu, mesh);
     *gpu_bytes += bytes;
     let (material_bgs, material_bufs) = materials(
         gpu,
@@ -1941,10 +1938,6 @@ fn materials(
     (material_bgs, material_bufs)
 }
 
-/// A mesh's vertex and index buffers, and their size in bytes.
-/// `mesh`'s vertex and index buffers, and their bytes: each vertex with
-/// its lift from `lifts` (`tuile_core::stitch::drawn_with_lifts`), zero past its
-/// end — a mesh no pin moved, any mesh that is not ground.
 /// A buffer holding `bytes` with an eighth more room, for a mesh that will
 /// be cut again a few vertices larger ([`GpuContext::spares_buffers`]).
 fn spare_buffer(
@@ -1964,12 +1957,9 @@ fn spare_buffer(
     buffer
 }
 
-fn mesh_buffers(
-    gpu: &GpuContext,
-    mesh: &DecodedMesh,
-    lifts: &[f32],
-) -> (wgpu::Buffer, wgpu::Buffer, usize) {
-    let vertices = vertices_of(mesh, lifts);
+/// `mesh`'s vertex and index buffers, and their bytes.
+fn mesh_buffers(gpu: &GpuContext, mesh: &DecodedMesh) -> (wgpu::Buffer, wgpu::Buffer, usize) {
+    let vertices = vertices_of(mesh);
     let vertex_buf = gpu.buffer_with(
         "tuile vertices",
         wgpu::BufferUsages::VERTEX,
@@ -1990,7 +1980,7 @@ pub(crate) fn mesh_bytes(mesh: &DecodedMesh) -> usize {
 }
 
 /// `mesh`'s vertices as uploaded: [`mesh_buffers`]' data.
-pub(crate) fn vertices_of(mesh: &DecodedMesh, lifts: &[f32]) -> Vec<Vertex> {
+pub(crate) fn vertices_of(mesh: &DecodedMesh) -> Vec<Vertex> {
     let normals = match &mesh.normals {
         Some(n) => n.clone(),
         None => compute_normals(&mesh.positions, &mesh.indices),
@@ -2000,9 +1990,8 @@ pub(crate) fn vertices_of(mesh: &DecodedMesh, lifts: &[f32]) -> Vec<Vertex> {
         .enumerate()
         .map(|(i, p)| Vertex {
             position: *p,
-            normal_lift: tuile_core::stitch::normal_and_lift(
+            normal: tuile_core::stitch::folded_normal(
                 normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]),
-                lifts.get(i).copied().unwrap_or(0.0),
             ),
             uv: mesh
                 .uvs
@@ -2037,13 +2026,18 @@ fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// **A vertex is 32 bytes, as it was**, and a mesh's bytes — what the
-    /// budget is charged — are its vertices and its indices, the lift
-    /// making no difference.
+    /// **A vertex is 28 bytes**, its normal folded to two floats, and a
+    /// mesh's bytes — what the budget is charged — are its vertices and its
+    /// indices.
     #[test]
-    fn a_vertex_stays_32_bytes_and_a_mesh_its_cost() {
-        assert_eq!(std::mem::size_of::<Vertex>(), 32);
-        assert_eq!(Vertex::LAYOUT.array_stride, 32);
+    fn a_vertex_is_28_bytes_and_a_mesh_its_cost() {
+        assert_eq!(std::mem::size_of::<Vertex>(), 28);
+        assert_eq!(Vertex::LAYOUT.array_stride, 28);
+        assert_eq!(
+            tuile_core::content::VERTEX_STRIDE,
+            28,
+            "what the estimate charges"
+        );
         let offsets: Vec<(u64, wgpu::VertexFormat)> = Vertex::LAYOUT
             .attributes
             .iter()
@@ -2053,8 +2047,8 @@ mod tests {
             offsets,
             vec![
                 (0, wgpu::VertexFormat::Float32x3),
-                (12, wgpu::VertexFormat::Float32x3),
-                (24, wgpu::VertexFormat::Float32x2),
+                (12, wgpu::VertexFormat::Float32x2),
+                (20, wgpu::VertexFormat::Float32x2),
             ],
             "the layout every pipeline binds"
         );
@@ -2065,13 +2059,8 @@ mod tests {
             indices: vec![0, 1, 2, 2, 3, 4, 4, 5, 6],
             material: tuile_core::content::MaterialDesc::default(),
         };
-        assert_eq!(mesh_bytes(&mesh), 7 * 32 + 9 * 4);
-        let lifted = vertices_of(&mesh, &[1.0e5; 7]);
-        let plain = vertices_of(&mesh, &[]);
-        assert_eq!(std::mem::size_of_val(lifted.as_slice()), 7 * 32);
-        assert_eq!(std::mem::size_of_val(plain.as_slice()), 7 * 32);
-        assert!(plain.iter().all(|v| v.normal_lift[2] == 0.0));
-        assert!(lifted.iter().all(|v| v.normal_lift[2] == 1.0e5));
+        assert_eq!(mesh_bytes(&mesh), 7 * 28 + 9 * 4);
+        assert_eq!(std::mem::size_of_val(vertices_of(&mesh).as_slice()), 7 * 28);
     }
 
     use tuile_core::texels::ImageryCompression;

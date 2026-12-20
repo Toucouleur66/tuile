@@ -383,12 +383,6 @@ pub struct Pin {
     /// what each tile touching it says there, so that two neighbours light
     /// their shared edge alike. Zero when no tile there has normals.
     pub normal: [f32; 3],
-    /// How far the ground is above the pin, metres, along the vertical:
-    /// the vertex of the finest tile with one at the point, less where the
-    /// pin is — the pin's own rounding onto its grid, millimetres. What
-    /// reads the ground's height there (the air) reads it with this added,
-    /// and every tile that has the point reads the same.
-    pub lift: f32,
 }
 
 /// What stitching asks of one tile. See the module.
@@ -1013,7 +1007,7 @@ impl<'g, 'a> Book<'g, 'a> {
     /// summed in the tiles' order so that it is one number whoever asks.
     /// Zero when none has normals.
     ///
-    /// The finest only, as for the ground's height ([`Pin::lift`]): a
+    /// The finest only, as for the ground's height at the point: a
     /// coarse tile states a point between two of its vertices by
     /// interpolating theirs, hundreds of metres apart, and misses the
     /// relief between; a finer one states the relief there. Every tile that
@@ -1253,7 +1247,6 @@ pub fn plan(tiles: &[Tile<'_>], roots: (u64, u64), band: f32) -> Vec<Stitch> {
                             along: *along,
                             local: (point.pinned - origin).as_vec3().to_array(),
                             normal: point.normal.to_array(),
-                            lift: (point.at.length() - point.pinned.length()) as f32,
                         })
                     })
                     .collect();
@@ -1480,10 +1473,8 @@ pub fn split(mesh: &DecodedMesh, origin: DVec3, inserts: &[Vec<Insert>; 4]) -> D
 
 /// A unit normal folded onto the octahedron `|x| + |y| + |z| = 1` and
 /// flattened: two numbers for three, the lower hemisphere folded over the
-/// upper. A stitched vertex carries it in the first two of three floats,
-/// its [`Pin::lift`] in the third, so a renderer's vertex keeps the size it
-/// had with a plain normal. [`unfolded_normal`] and the shaders' `unfolded_normal`
-/// ([`WGSL`]) turn it back. A zero normal (a mesh that has none) comes back
+/// upper: what a stitched vertex carries for its normal. [`unfolded_normal`]
+/// and the shaders' `unfolded_normal` ([`WGSL`]) turn it back. A zero normal (a mesh that has none) comes back
 /// as the vertical of its frame, `+z`.
 pub fn folded_normal(n: [f32; 3]) -> [f32; 2] {
     let n = Vec3::from(n);
@@ -1509,15 +1500,7 @@ pub fn unfolded_normal(e: [f32; 2]) -> [f32; 3] {
     n.normalize().to_array()
 }
 
-/// The three floats a stitched vertex carries for its normal: the normal
-/// folded ([`folded_normal`]), then how far the ground is above the vertex
-/// ([`drawn_with_lifts`]).
-pub fn normal_and_lift(normal: [f32; 3], lift: f32) -> [f32; 3] {
-    let [x, y] = folded_normal(normal);
-    [x, y, lift]
-}
-
-/// The shaders' half of [`normal_and_lift`]: `unfolded_normal`, which every
+/// The shaders' half of [`folded_normal`]: `unfolded_normal`, which every
 /// renderer that reads a stitched vertex's normal prepends to its own
 /// source, so the interactive path and the film unfold one way.
 pub const WGSL: &str = include_str!("stitch.wgsl");
@@ -1527,24 +1510,9 @@ pub const WGSL: &str = include_str!("stitch.wgsl");
 /// the surface on a pinned side put on its pin, lit by its normal. A renderer
 /// uploads this when either changes; [`Stitch::offset`] moves the rest.
 pub fn drawn_mesh(mesh: &DecodedMesh, origin: DVec3, stitch: &Stitch) -> DecodedMesh {
-    drawn_with_lifts(mesh, origin, stitch).0
-}
-
-/// [`drawn_mesh`], and how far the ground is above each of its vertices,
-/// metres: a surface vertex put on a pin by the pin's [`Pin::lift`], every
-/// other vertex — where its source put it, or a skirt's foot — by nothing.
-/// What reads the ground's height (the air) reads it at the vertex as the
-/// mesh holds it, before any band slides it, raised by this: the ground,
-/// never a chord's depth, and the same in every tile that has the point.
-pub fn drawn_with_lifts(
-    mesh: &DecodedMesh,
-    origin: DVec3,
-    stitch: &Stitch,
-) -> (DecodedMesh, Vec<f32>) {
     let mut out = split(mesh, origin, &stitch.inserts);
-    let mut lifts = vec![0.0f32; out.positions.len()];
     let Some(uvs) = out.uvs.clone() else {
-        return (out, lifts);
+        return out;
     };
     for (side, pins) in stitch.pins.iter().enumerate() {
         if pins.is_empty() {
@@ -1559,7 +1527,6 @@ pub fn drawn_with_lifts(
             // it stays where it hangs.
             if on_top[i].is_some() {
                 out.positions[i] = pin.local;
-                lifts[i] = pin.lift;
             }
             // One normal at the point, whichever tile draws it — and a
             // skirt's foot its edge's, as the ground's rule gives it
@@ -1569,7 +1536,7 @@ pub fn drawn_with_lifts(
             }
         }
     }
-    (out, lifts)
+    out
 }
 
 /// The pin of `pins`, on `side`, that the vertex at `uv` is put on: the

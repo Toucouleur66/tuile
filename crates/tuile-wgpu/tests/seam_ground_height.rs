@@ -11,7 +11,7 @@
 //! more air, a square of light along the seam with an X through it from
 //! the tile's centre. The finest tile with a vertex at a point now decides
 //! it (`tuile_core::stitch`): the fine corner stays where its source put
-//! it, the coarse side takes it, and a pin's lift is only its rounding.
+//! it, the coarse side takes it, and the air reads the ground at the pin.
 //!
 //! Minimal ocean tiles: level-5 fans (four triangles from a centre vertex)
 //! east of the level-1 border at 90°W, and west of it the same ground as
@@ -481,10 +481,17 @@ fn blocks() -> (
 /// ground's.** The fine block planned with a level-4 and with a level-3
 /// side across the border, each as fans and dense, as the engine plans it:
 /// at every pin, the height the air reads — the pin's distance from the
-/// Earth's centre and its lift — is the same in every tile that has the
-/// point, and is the distance from the centre of the ground a source puts
-/// there (the vertex of whichever tile has one at the point), to 5 cm;
-/// and the vertex the mesh puts on the pin carries that lift. No GPU.
+/// Earth's centre — is the same in every tile that has the point, and is
+/// the distance from the centre of the ground a source puts there (the
+/// vertex of whichever tile has one at the point) to within the pin's
+/// rounding; and the mesh puts a vertex on the pin. No GPU.
+///
+/// The rounding: a pin is the point on a grid on which it is exact in
+/// `f32` about every origin touching it (`stitch::Pin`), a power of two at
+/// or above 1/2²³ of the way to the farthest; rounding to its nearest node
+/// moves a point by at most half a step on each of three axes, (√3/2)·step.
+/// Taken here with the farthest origin of every tile drawn, which is no
+/// nearer than the farthest touching the pin.
 #[test]
 fn a_point_two_tiles_share_carries_one_ground_height() {
     let (fine, wests) = blocks();
@@ -524,7 +531,7 @@ fn a_point_two_tiles_share_carries_one_ground_height() {
         for (((id, content), plan), own) in all.iter().zip(&plans).zip(&edges) {
             let origin = content.local_origin_ecef;
             let mesh = &content.meshes[0];
-            let (drawn, lifts) = stitch::drawn_with_lifts(mesh, origin, plan);
+            let drawn = stitch::drawn_mesh(mesh, origin, plan);
             // How deep the tile's own side is where each pin is: its chord.
             for (side, pins) in plan.pins.iter().enumerate() {
                 for pin in pins {
@@ -540,7 +547,13 @@ fn a_point_two_tiles_share_carries_one_ground_height() {
             }
             for pin in plan.pins.iter().flatten() {
                 let at = origin + Vec3::from(pin.local).as_dvec3();
-                let height = at.length() + f64::from(pin.lift);
+                let height = at.length();
+                let far = all
+                    .iter()
+                    .map(|(_, c)| (at - c.local_origin_ecef).abs().max_element())
+                    .fold(0.0, f64::max);
+                let rounding =
+                    power_of_two_above(far / f64::from(1u32 << 23)) * 3.0f64.sqrt() / 2.0;
                 let g = ecef_to_geodetic(at);
                 // The source's vertex at the pin's place: the nearest in
                 // direction (a pin is a few kilometres off the vertical of
@@ -555,30 +568,17 @@ fn a_point_two_tiles_share_carries_one_ground_height() {
                     .expect("a source vertex");
                 let ground = source.length();
                 assert!(
-                    (height - ground).abs() < 0.05,
-                    "{name}, {id:?}: a pin {:.0} m under the ellipsoid carries {:.1} m for the \
-                     ground",
+                    (height - ground).abs() <= rounding,
+                    "{name}, {id:?}: a pin {:.0} m under the ellipsoid carries {:.3} m for the \
+                     ground, past its rounding {rounding:.3} m",
                     g.height,
                     height - ground
                 );
                 pins += 1;
                 carried.push((at, height, *id));
-                // The vertex the mesh puts on the pin carries its lift.
-                for (p, lift) in drawn.positions.iter().zip(&lifts) {
-                    if *p == pin.local && *lift != pin.lift {
-                        assert_eq!(
-                            *lift, 0.0,
-                            "{name}, {id:?}: a vertex on a pin, another lift"
-                        );
-                    }
-                }
                 assert!(
-                    drawn
-                        .positions
-                        .iter()
-                        .zip(&lifts)
-                        .any(|(p, lift)| *p == pin.local && *lift == pin.lift),
-                    "{name}, {id:?}: no vertex on the pin carries its lift"
+                    drawn.positions.contains(&pin.local),
+                    "{name}, {id:?}: no vertex on the pin"
                 );
             }
         }
