@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f8a1ff89439d0e962778f54a003294cfdf4da030c980159cb0303cbed6182c1d # shrinks to document = Document { scene: 0, time: None, sky: None, atmosphere: None, look: None, ground: None, layers: Some([Layer { name: "layer-0", kind: Imagery, from: Tiles(Tiles { template: "https://tiles.example/{z}/{x}/{y}.webp?v=2", scheme: None, levels: Some([0, 10]) }), credential: None, attribution: None }]), camera: None }

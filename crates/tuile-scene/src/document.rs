@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-//! The document's root, and `time` as far as the sky and the air need it.
+//! The document's root, and `time`: its date and its pace.
 
 use std::borrow::Cow;
 
@@ -11,11 +11,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::atmosphere::Atmosphere;
+use crate::camera::Camera;
 use crate::decode::{self, refuse, Result, Shape, Shaped};
 use crate::error::{ErrorKind, SceneError};
 use crate::look::Look;
 use crate::path::Path;
 use crate::sky::Sky;
+use crate::source::{Ground, Layer};
 use crate::write::{self, Digest};
 
 /// The version of the scene language this model reads: `scene: 0`.
@@ -98,7 +100,8 @@ impl JsonSchema for At {
     }
 }
 
-/// `time`: the scene's clock. This version reads its date, `at`.
+/// `time`: the scene's clock. This version reads its date, `at`, and a
+/// constant `pace`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
@@ -106,12 +109,42 @@ pub struct Time {
     /// The scene's date at the first picture; `now` by default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<At>,
+    /// Scene seconds for each shown second, at least 0: 1 is real time (the
+    /// default), 60 an hour a minute, 0 the world held while the pictures go
+    /// on. A constant in this version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pace: Option<f64>,
 }
 
-pub(crate) const TIME_LATER: &[(&str, &str)] = &[
-    ("pace", "`time.pace`, scene seconds for each shown second,"),
-    ("chapters", "`time.chapters`"),
-];
+pub(crate) const TIME_LATER: &[(&str, &str)] = &[("chapters", "`time.chapters`")];
+
+/// `time`'s form, on the tree: a pace that varies is not in this version.
+pub(crate) fn check_time(value: &Value, path: &Path) -> Result<()> {
+    match value.get("pace") {
+        Some(Value::Object(_)) => refuse(
+            &path.key("pace"),
+            ErrorKind::NotInThisVersion {
+                what: "a pace that varies, `time.pace` as an expression,".to_owned(),
+            },
+        ),
+        _ => Ok(()),
+    }
+}
+
+impl Time {
+    fn check(&self, path: &Path) -> Result<()> {
+        match self.pace {
+            Some(pace) => decode::within(
+                pace,
+                &path.key("pace"),
+                0.0,
+                f64::MAX,
+                "a pace: the scene's clock never runs backwards",
+            ),
+            None => Ok(()),
+        }
+    }
+}
 
 /// A scene document: the root, with the parts this version reads.
 ///
@@ -134,15 +167,19 @@ pub struct Document {
     pub atmosphere: Option<Atmosphere>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground: Option<Ground>,
+    /// Everything drawn, in order. This version reads `imagery` layers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Vec<Layer>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Camera>,
 }
 
 pub(crate) const ROOT_LATER: &[(&str, &str)] = &[
     ("needs", "`needs`"),
     ("define", "`define`"),
     ("import", "`import`"),
-    ("ground", "`ground`"),
-    ("layers", "`layers`"),
-    ("camera", "`camera`"),
 ];
 
 /// `scene`: the version this model reads.
@@ -190,6 +227,9 @@ impl Default for Document {
             sky: None,
             atmosphere: None,
             look: None,
+            ground: None,
+            layers: None,
+            camera: None,
         }
     }
 }
@@ -223,6 +263,18 @@ impl Document {
         }
         if let Some(look) = &self.look {
             look.check(&path.key("look"))?;
+        }
+        if let Some(time) = &self.time {
+            time.check(&path.key("time"))?;
+        }
+        if let Some(ground) = &self.ground {
+            ground.check(&path.key("ground"))?;
+        }
+        if let Some(layers) = &self.layers {
+            Layer::check_list(layers, &path.key("layers"))?;
+        }
+        if let Some(camera) = &self.camera {
+            camera.check(&path.key("camera"))?;
         }
         Ok(())
     }

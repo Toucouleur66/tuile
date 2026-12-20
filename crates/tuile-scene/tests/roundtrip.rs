@@ -9,8 +9,10 @@
 use proptest::prelude::*;
 use tuile_scene::atmosphere::{Haze, Towns};
 use tuile_scene::brought::Colour;
+use tuile_scene::camera::{Camera, Place, Pose};
 use tuile_scene::look::{Auto, Daylight, Exposure, GroundLight, WhiteBalance};
 use tuile_scene::sky::{Body, ConstantBody, Direction, Ephemeris, Sun};
+use tuile_scene::source::{Ground, Layer, LayerKind, Provider, Scheme, Tiles};
 use tuile_scene::{
     from_json, from_yaml, read, write, Air, At, Atmosphere, Degrees, Document, Expr, Look, Preset,
     Sky, Switch, Time,
@@ -151,22 +153,115 @@ fn document() -> impl Strategy<Value = Document> {
         Just("2026-06-21T13:05:00Z"),
         Just("2026-12-21T07:45:30.5+01:00"),
     ]
-    .prop_map(|text| Time {
-        at: Some(At::parse(text).unwrap()),
-    });
-    (
+    .prop_map(|text| At::parse(text).unwrap());
+    let time = (
         proptest::option::of(at),
-        proptest::option::of(sky()),
-        proptest::option::of(atmosphere()),
-        proptest::option::of(look()),
+        proptest::option::of(prop_oneof![Just(0.0), Just(1.0), 0.0f64..10_000.0]),
     )
-        .prop_map(|(time, sky, atmosphere, look)| Document {
-            time,
-            sky,
-            atmosphere,
-            look,
-            ..Document::default()
+        .prop_map(|(at, pace)| Time { at, pace });
+    (
+        (
+            proptest::option::of(time),
+            proptest::option::of(sky()),
+            proptest::option::of(atmosphere()),
+            proptest::option::of(look()),
+        ),
+        (
+            proptest::option::of(ground()),
+            proptest::option::of(layers()),
+            proptest::option::of(camera()),
+        ),
+    )
+        .prop_map(
+            |((time, sky, atmosphere, look), (ground, layers, camera))| Document {
+                time,
+                sky,
+                atmosphere,
+                look,
+                ground,
+                layers,
+                camera,
+                ..Document::default()
+            },
+        )
+}
+
+fn camera() -> impl Strategy<Value = Camera> {
+    (
+        -180.0f64..=180.0,
+        -90.0f64..=90.0,
+        -500.0f64..1e8,
+        -360.0f64..=360.0,
+        -90.0f64..=90.0,
+    )
+        .prop_map(|(lon, lat, height_m, heading_deg, pitch_deg)| {
+            Camera::Pose(Pose {
+                eye: Place { lon, lat, height_m },
+                heading_deg,
+                pitch_deg,
+            })
         })
+}
+
+fn catalogue_id() -> impl Strategy<Value = String> {
+    "[a-z0-9][a-z0-9._-]{0,20}"
+}
+
+fn ground() -> impl Strategy<Value = Ground> {
+    (
+        prop_oneof![
+            Just(Provider::Url(
+                "https://tiles.example/terrain/layer.json".to_owned()
+            )),
+            catalogue_id().prop_map(Provider::Catalogue),
+        ],
+        proptest::option::of("[A-Za-z0-9._-]{1,12}"),
+        proptest::option::of("[ -~]{0,24}"),
+    )
+        .prop_map(|(from, credential, attribution)| Ground {
+            from,
+            credential,
+            attribution,
+        })
+}
+
+fn layers() -> impl Strategy<Value = Vec<Layer>> {
+    let from = prop_oneof![
+        (
+            proptest::option::of(prop_oneof![
+                Just(Scheme::Webmercator),
+                Just(Scheme::Geographic)
+            ]),
+            proptest::option::of((0u32..=10, 10u32..=30)),
+        )
+            .prop_map(|(scheme, levels)| Provider::Tiles(Tiles {
+                template: "https://tiles.example/{z}/{x}/{y}.webp?v=2".to_owned(),
+                scheme,
+                levels: levels.map(|(a, b)| [a, b]),
+            })),
+        catalogue_id().prop_map(Provider::Catalogue),
+    ];
+    prop::collection::vec(
+        (
+            from,
+            proptest::option::of("[A-Za-z0-9._-]{1,12}"),
+            proptest::option::of("[ -~]{0,24}"),
+        ),
+        0..4,
+    )
+    .prop_map(|items| {
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(i, (from, credential, attribution))| Layer {
+                name: format!("layer-{i}"),
+                kind: LayerKind::Imagery,
+                from,
+                credential,
+                attribution,
+            })
+            .collect()
+    })
 }
 
 proptest! {

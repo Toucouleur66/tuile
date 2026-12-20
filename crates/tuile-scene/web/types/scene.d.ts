@@ -94,6 +94,19 @@ export type BroughtBody = {
 };
 
 /**
+ * `camera`: in this version, one fixed pose.
+ */
+export type Camera =
+  /**
+   * The eye held at one pose for the whole scene.
+   */
+  | CameraPose;
+
+export type CameraPose = {
+  pose: Pose;
+};
+
+/**
  * A colour (section 4, "Values"): a hex string is sRGB, as every design
  * tool writes it; four numbers are linear red, green, blue and alpha.
  */
@@ -166,6 +179,12 @@ export type Document = {
   sky?: Sky;
   atmosphere?: Atmosphere;
   look?: Look;
+  ground?: Ground;
+  /**
+   * Everything drawn, in order. This version reads `imagery` layers.
+   */
+  layers?: Layer[];
+  camera?: Camera;
 };
 
 /**
@@ -225,6 +244,21 @@ export type ExprNumber =
   | KeysNumber;
 
 /**
+ * `ground`: the relief everything stands on.
+ */
+export type Ground = {
+  from: Provider;
+  /**
+   * The name of the credential the host resolves for this source.
+   */
+  credential?: string;
+  /**
+   * Whose relief, as the picture must credit it.
+   */
+  attribution?: string;
+};
+
+/**
  * How the ground is lit.
  */
 export type GroundLight =
@@ -278,6 +312,35 @@ export type KeysNumber = {
    */
   keys: [number, number][];
 };
+
+/**
+ * One layer of `layers`.
+ */
+export type Layer = {
+  /**
+   * The layer's name, unique in the scene: `[A-Za-z0-9._-]`.
+   */
+  name: string;
+  kind: LayerKind;
+  from: Provider;
+  /**
+   * The name of the credential the host resolves for this source.
+   */
+  credential?: string;
+  /**
+   * Whose pictures, as the picture must credit them.
+   */
+  attribution?: string;
+};
+
+/**
+ * The kinds of layer this version reads.
+ */
+export type LayerKind =
+  /**
+   * Pictures by tile, draped on the ground.
+   */
+  | "imagery";
 
 /**
  * `look`.
@@ -339,6 +402,45 @@ export type Off = "off";
 export type ParamType = "number" | "angle" | "point" | "pose" | "colour" | "text" | "bool";
 
 /**
+ * A place: WGS 84 longitude and latitude in degrees, and a height in
+ * metres above the ellipsoid.
+ */
+export type Place = {
+  /**
+   * Degrees, east positive, -180 to 180.
+   */
+  lon: number;
+  /**
+   * Degrees, north positive, -90 to 90.
+   */
+  lat: number;
+  /**
+   * Metres above the WGS 84 ellipsoid. Not above the ground: the relief
+   * is a source, not known when the document is read.
+   */
+  height_m: number;
+};
+
+/**
+ * An eye and where it looks.
+ */
+export type Pose = {
+  /**
+   * Where the eye is.
+   */
+  eye: Place;
+  /**
+   * Degrees clockwise from true north, a full turn either way.
+   */
+  heading_deg: number;
+  /**
+   * Degrees of the line of sight below the horizon: 0 level, 90 straight
+   * down, negative up.
+   */
+  pitch_deg: number;
+};
+
+/**
  * A shipped atmosphere, by name: a partial overlay of the defaults, as
  * the calibration file's `[[preset]]` entries are.
  */
@@ -352,6 +454,51 @@ export type Preset =
    * A hazy summer's day: the engine's `AtmosphereParams::hazy`.
    */
   | "hazy";
+
+/**
+ * Where a source comes from: its provider, and that provider's own way of
+ * naming the thing.
+ */
+export type Provider =
+  /**
+   * An address that speaks a protocol the engine knows: for the ground,
+   * a quantized-mesh terrain's `layer.json`.
+   */
+  | ProviderUrl
+  /**
+   * Imagery from a URL template.
+   */
+  | ProviderTiles
+  /**
+   * The id of an entry of the source catalogue the host loaded:
+   * lower case, `[a-z0-9._-]`.
+   */
+  | ProviderCatalogue;
+
+export type ProviderCatalogue = {
+  catalogue: string;
+};
+
+export type ProviderTiles = {
+  tiles: Tiles;
+};
+
+export type ProviderUrl = {
+  url: string;
+};
+
+/**
+ * A tiling scheme of an imagery template.
+ */
+export type Scheme =
+  /**
+   * Web Mercator (EPSG:3857), one tile at level 0, row 0 in the north.
+   */
+  | "webmercator"
+  /**
+   * Geographic (EPSG:4326), two tiles at level 0, row 0 in the north.
+   */
+  | "geographic";
 
 /**
  * `sky`.
@@ -400,13 +547,39 @@ export type Sun =
 export type Switch = "on" | "off";
 
 /**
- * `time`: the scene's clock. This version reads its date, `at`.
+ * Imagery from a URL template.
+ */
+export type Tiles = {
+  /**
+   * An `http` or `https` address naming `{z}`, `{x}` and `{y}`.
+   */
+  template: string;
+  /**
+   * `webmercator` when left out.
+   */
+  scheme?: Scheme;
+  /**
+   * The first and last level the template serves, each from 0 to 30.
+   * Deeper than the last, its tiles are stretched.
+   */
+  levels?: [number, number];
+};
+
+/**
+ * `time`: the scene's clock. This version reads its date, `at`, and a
+ * constant `pace`.
  */
 export type Time = {
   /**
    * The scene's date at the first picture; `now` by default.
    */
   at?: At;
+  /**
+   * Scene seconds for each shown second, at least 0: 1 is real time (the
+   * default), 60 an hour a minute, 0 the world held while the pictures go
+   * on. A constant in this version.
+   */
+  pace?: number;
 };
 
 /**

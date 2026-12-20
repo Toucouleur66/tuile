@@ -203,6 +203,19 @@ pub enum ErrorKind {
         name: String,
         known: &'static [&'static str],
     },
+    /// An address that is not one the providers read.
+    #[error("`{text}` is not an address here: {why}")]
+    BadAddress { text: String, why: &'static str },
+    /// An address that carries a credential: a document is shared, a
+    /// credential never is.
+    #[error("the address carries a credential ({parameter}): a document never holds one; name it with `credential:` and the host resolves it")]
+    CredentialInAddress { parameter: String },
+    /// A name or an id outside its alphabet.
+    #[error("`{text}` is not a name here: letters, digits, `.`, `_` and `-`, and at least one (a catalogue's ids are in lower case)")]
+    BadIdentifier { text: String },
+    /// `from` naming more than one provider, or none.
+    #[error("a source comes from exactly one provider; this one names {count}")]
+    OneProvider { count: usize },
 }
 
 impl ErrorKind {
@@ -242,6 +255,10 @@ impl ErrorKind {
             Self::ParameterType { .. } => "parameter-type",
             Self::DuplicateName { .. } => "duplicate-name",
             Self::UnknownPreset { .. } => "unknown-preset",
+            Self::BadAddress { .. } => "bad-address",
+            Self::CredentialInAddress { .. } => "credential-in-address",
+            Self::BadIdentifier { .. } => "bad-identifier",
+            Self::OneProvider { .. } => "one-provider",
             Self::Unreadable { .. } => "unreadable",
         }
     }

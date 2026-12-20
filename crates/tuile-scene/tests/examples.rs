@@ -35,8 +35,9 @@ fn the_designs_look_reads() {
     assert_eq!(look.white_balance, [1.0; 3]);
 }
 
-/// The design's `time` example holds `pace` and `chapters`, which this
-/// version does not read: refused by capability, naming the first.
+/// The design's `time` example holds `chapters` and a `pace` that varies,
+/// which this version does not read: refused by capability, naming the
+/// first.
 #[test]
 fn the_designs_time_is_refused_for_its_pace_and_chapters() {
     let error = fragment(include_str!("examples/design-7-time.yaml")).unwrap_err();
@@ -260,11 +261,12 @@ fn every_example_reads_back_from_both_notations() {
 
 /// The documents every surface builds (Rust, TypeScript, Python), with the
 /// digest each must reach. The digests were computed outside this crate.
-const SHARED: [(&str, &str); 4] = [
+const SHARED: [(&str, &str); 5] = [
     ("empty", include_str!("shared/empty.json")),
     ("evening", include_str!("shared/evening.json")),
     ("diagram", include_str!("shared/diagram.json")),
     ("bodies", include_str!("shared/bodies.json")),
+    ("view", include_str!("shared/view.json")),
 ];
 
 #[test]
@@ -287,4 +289,86 @@ fn the_shared_documents_reach_their_digests() {
             "{name}"
         );
     }
+}
+
+/// A whole first scene — date, pace, eye, relief, pictures — reads the same
+/// in both notations, and compiles to what a host opens on.
+#[test]
+fn the_first_scene_reads_in_both_notations_and_compiles() {
+    use tuile_scene::{Place, Pose, Provider, Scheme, Tiles};
+
+    let yaml = from_yaml(include_str!("examples/view.yaml")).unwrap();
+    let json = from_json(include_str!("examples/view.json")).unwrap();
+    assert_eq!(yaml, json);
+    assert_eq!(yaml.digest(), json.digest());
+
+    let scene = yaml.compile();
+    assert_eq!(scene.pace, 30.0);
+    assert_eq!(
+        scene.at,
+        At::Instant {
+            text: "2026-06-21T19:12:00+02:00".to_owned(),
+            unix_seconds: 1_782_061_920.0,
+        }
+    );
+    assert_eq!(
+        scene.view,
+        Some(Pose {
+            eye: Place {
+                lon: 0.1418,
+                lat: 42.9365,
+                height_m: 3100.0,
+            },
+            heading_deg: 290.0,
+            pitch_deg: 8.0,
+        })
+    );
+    let ground = scene.ground.unwrap();
+    assert_eq!(
+        ground.from,
+        Provider::Url("https://tiles.example/terrain/layer.json".to_owned())
+    );
+    assert_eq!(ground.attribution.as_deref(), Some("Example relief"));
+    assert_eq!(scene.imagery.len(), 1);
+    assert_eq!(scene.imagery[0].name, "aerial");
+    assert_eq!(
+        scene.imagery[0].from,
+        Provider::Tiles(Tiles {
+            template: "https://tiles.example/aerial/{z}/{x}/{y}.webp?v=2".to_owned(),
+            scheme: Some(Scheme::Webmercator),
+            levels: Some([0, 19]),
+        })
+    );
+}
+
+/// Sources named by a catalogue's ids, one with the name of a credential.
+#[test]
+fn sources_are_named_by_the_hosts_catalogue() {
+    use tuile_scene::Provider;
+
+    let scene = from_yaml(include_str!("examples/catalogue.yaml"))
+        .unwrap()
+        .compile();
+    assert_eq!(
+        scene.ground.unwrap().from,
+        Provider::Catalogue("example.terrain".to_owned())
+    );
+    let names: Vec<&str> = scene.imagery.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["survey", "topo"]);
+    assert_eq!(
+        scene.imagery[0].credential.as_deref(),
+        Some("EXAMPLE_TILES_KEY")
+    );
+    assert_eq!(scene.imagery[1].credential, None);
+}
+
+/// The empty document leaves the eye, the relief and the pictures to the
+/// host, and runs in real time.
+#[test]
+fn the_empty_document_leaves_the_view_and_the_sources_to_the_host() {
+    let scene = from_yaml("scene: 0\n").unwrap().compile();
+    assert_eq!(scene.pace, tuile_scene::compile::REAL_TIME_PACE);
+    assert_eq!(scene.view, None);
+    assert_eq!(scene.ground, None);
+    assert!(scene.imagery.is_empty());
 }

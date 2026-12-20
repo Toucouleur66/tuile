@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! Where the ground and its pictures come from (section 6): `ground`, and
+//! the `imagery` layers of `layers`.
+//!
+//! A source is written where it is used. It has a provider (`from`) and,
+//! at most, the *name* of a credential that the host resolves: never a
+//! key, a token or a password.
+//!
+//! ```yaml
+//! ground:
+//!   from: { url: "https://tiles.example/terrain/layer.json" }
+//! layers:
+//!   - name: aerial
+//!     kind: imagery
+//!     from: { tiles: { template: "https://tiles.example/{z}/{x}/{y}.webp",
+//!                      scheme: webmercator, levels: [0, 19] } }
+//!     attribution: "© Example"
+//!   - name: survey
+//!     kind: imagery
+//!     from: { catalogue: example.aerial }
+//! ```
+//!
+//! Providers read by this version:
+//!
+//! | provider | for | names a thing by |
+//! |---|---|---|
+//! | `url` | the ground | the address of a quantized-mesh terrain's `layer.json` |
+//! | `tiles` | an imagery layer | a URL template with `{z}`, `{x}` and `{y}`, a tiling scheme, a level range |
+//! | `catalogue` | both | the id of an entry of the source catalogue the host loaded |
+//!
+//! A scene that writes no `ground` stands on the host's own relief, and one
+//! with no imagery layer shows the host's own pictures.
+
+use std::collections::BTreeSet;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::decode::{self, refuse, Result};
+use crate::error::ErrorKind;
+use crate::path::Path;
+
+/// Query parameters that carry a credential in an address. An address that
+/// holds one is refused: a document is shared, a credential never is. The
+/// source names its credential instead (`credential:`), and the host
+/// resolves it. Compared without regard to case.
+pub const CREDENTIAL_PARAMETERS: &[&str] = &[
+    "key",
+    "apikey",
+    "api_key",
+    "token",
+    "access_token",
+    "accesstoken",
+    "secret",
+    "password",
+    "signature",
+    "sig",
+];
+
+/// A tiling scheme of an imagery template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(rename_all = "lowercase")]
+pub enum Scheme {
+    /// Web Mercator (EPSG:3857), one tile at level 0, row 0 in the north.
+    Webmercator,
+    /// Geographic (EPSG:4326), two tiles at level 0, row 0 in the north.
+    Geographic,
+}
+
+/// Imagery from a URL template.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct Tiles {
+    /// An `http` or `https` address naming `{z}`, `{x}` and `{y}`.
+    pub template: String,
+    /// `webmercator` when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<Scheme>,
+    /// The first and last level the template serves, each from 0 to 30.
+    /// Deeper than the last, its tiles are stretched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub levels: Option<[u32; 2]>,
+}
+
+/// The deepest level a template may name: a tile of level 30 is about
+/// four centimetres at the equator, past any imagery that exists.
+pub const DEEPEST_LEVEL: u32 = 30;
+
+/// A template's form, on the tree: an address naming `{z}`, `{x}` and
+/// `{y}`, and levels that are whole, from 0 to the deepest, the last at or
+/// after the first.
+pub(crate) fn check_tiles(value: &Value, path: &Path) -> Result<()> {
+    let Value::Object(entries) = value else {
+        return Ok(());
+    };
+    if let Some(template) = entries.get("template") {
+        let at = path.key("template");
+        let text = decode::string(template, &at)?;
+        check_address(text, &at)?;
+        for placeholder in ["{z}", "{x}", "{y}"] {
+            if !text.contains(placeholder) {
+                return refuse(
+                    &at,
+                    ErrorKind::BadAddress {
+                        text: text.to_owned(),
+                        why: "a tile template names `{z}`, `{x}` and `{y}`",
+                    },
+                );
+            }
+        }
+    }
+    let Some(levels) = entries.get("levels") else {
+        return Ok(());
+    };
+    let at = path.key("levels");
+    let Some([first, last]) = levels.as_array().map(Vec::as_slice) else {
+        return decode::wrong(&at, "a list of numbers of the right length", levels);
+    };
+    let mut whole = [0.0; 2];
+    for (i, level) in [first, last].into_iter().enumerate() {
+        let at = at.index(i);
+        let level = decode::number(level, &at)?;
+        decode::within(level, &at, 0.0, f64::from(DEEPEST_LEVEL), "a tile level")?;
+        if level.fract() != 0.0 {
+            return decode::wrong(&at, "a whole tile level", &Value::from(level));
+        }
+        whole[i] = level;
+    }
+    if whole[0] > whole[1] {
+        return refuse(
+            &at.index(1),
+            ErrorKind::OutOfRange {
+                value: whole[1],
+                min: whole[0],
+                max: f64::from(DEEPEST_LEVEL),
+                bound: "the last level, at or after the first",
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Where a source comes from: its provider, and that provider's own way of
+/// naming the thing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    /// An address that speaks a protocol the engine knows: for the ground,
+    /// a quantized-mesh terrain's `layer.json`.
+    Url(String),
+    /// Imagery from a URL template.
+    Tiles(Tiles),
+    /// The id of an entry of the source catalogue the host loaded:
+    /// lower case, `[a-z0-9._-]`.
+    Catalogue(String),
+}
+
+pub(crate) const FROM_LATER: &[(&str, &str)] = &[
+    ("archive", "a single-file tile archive, `archive`,"),
+    ("inline", "a value written in the document, `inline`,"),
+    (
+        "asset-service",
+        "an asset service's asset, `asset-service`,",
+    ),
+    ("tile-service", "a tile service's layer, `tile-service`,"),
+    ("host", "data the host provides, `host`,"),
+    (
+        "collection",
+        "a collection of dated acquisitions, `collection`,",
+    ),
+];
+
+/// What a source is for: what it must give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gives {
+    Terrain,
+    Raster,
+}
+
+/// A provider's form, on the tree: one provider, its address or its
+/// catalogue id well formed.
+pub(crate) fn check_provider(value: &Value, path: &Path) -> Result<()> {
+    let Value::Object(entries) = value else {
+        return Ok(());
+    };
+    if entries.len() != 1 {
+        return refuse(
+            path,
+            ErrorKind::OneProvider {
+                count: entries.len(),
+            },
+        );
+    }
+    if let Some(url) = entries.get("url") {
+        let at = path.key("url");
+        check_address(decode::string(url, &at)?, &at)?;
+    }
+    if let Some(id) = entries.get("catalogue") {
+        let at = path.key("catalogue");
+        let id = decode::string(id, &at)?;
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+        {
+            return refuse(
+                &at,
+                ErrorKind::BadIdentifier {
+                    text: id.to_owned(),
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+impl Provider {
+    /// What it gives fits what its place needs.
+    fn check(&self, path: &Path, gives: Gives) -> Result<()> {
+        match (self, gives) {
+            (Provider::Url(_), Gives::Raster) => refuse(
+                &path.key("url"),
+                ErrorKind::NotInThisVersion {
+                    what: "an imagery layer from the address of a description (TileJSON)"
+                        .to_owned(),
+                },
+            ),
+            (Provider::Tiles(_), Gives::Terrain) => refuse(
+                &path.key("tiles"),
+                ErrorKind::NotInThisVersion {
+                    what: "a relief from a template of elevation tiles".to_owned(),
+                },
+            ),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// An address: `http` or `https`, with no credential in its query.
+fn check_address(text: &str, path: &Path) -> Result<()> {
+    let rest = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"));
+    let Some(rest) = rest.filter(|r| !r.is_empty()) else {
+        return refuse(
+            path,
+            ErrorKind::BadAddress {
+                text: text.to_owned(),
+                why: "an address starts with `https://` or `http://`",
+            },
+        );
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return refuse(
+            path,
+            ErrorKind::CredentialInAddress {
+                parameter: "the address's user information".to_owned(),
+            },
+        );
+    }
+    if let Some((_, query)) = rest.split_once('?') {
+        let query = query.split('#').next().unwrap_or_default();
+        for pair in query.split('&') {
+            let name = pair.split('=').next().unwrap_or_default();
+            if CREDENTIAL_PARAMETERS
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(name))
+            {
+                return refuse(
+                    path,
+                    ErrorKind::CredentialInAddress {
+                        parameter: name.to_owned(),
+                    },
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The name of a credential, which the host resolves with the rights of
+/// whoever is watching. Never its value.
+fn check_credential(name: &str, path: &Path) -> Result<()> {
+    check_identifier(name, path)
+}
+
+/// A name: `[A-Za-z0-9._-]`, at least one.
+fn check_identifier(name: &str, path: &Path) -> Result<()> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    {
+        return refuse(
+            path,
+            ErrorKind::BadIdentifier {
+                text: name.to_owned(),
+            },
+        );
+    }
+    Ok(())
+}
+
+/// `ground`: the relief everything stands on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct Ground {
+    pub from: Provider,
+    /// The name of the credential the host resolves for this source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    /// Whose relief, as the picture must credit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
+}
+
+pub(crate) const GROUND_LATER: &[(&str, &str)] = &[
+    ("ref", "a relief named in `define`, `ref`,"),
+    (
+        "accept",
+        "what may be given up when frames run late, `accept`,",
+    ),
+];
+
+impl Ground {
+    pub(crate) fn check(&self, path: &Path) -> Result<()> {
+        self.from.check(&path.key("from"), Gives::Terrain)?;
+        if let Some(credential) = &self.credential {
+            check_credential(credential, &path.key("credential"))?;
+        }
+        Ok(())
+    }
+}
+
+/// The kinds of layer this version reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(rename_all = "lowercase")]
+pub enum LayerKind {
+    /// Pictures by tile, draped on the ground.
+    Imagery,
+}
+
+/// A layer kind of the design that this version does not read is refused
+/// by capability.
+pub(crate) fn check_kind(value: &Value, path: &Path) -> Result<()> {
+    match value {
+        Value::String(word) if LATER_KINDS.contains(&word.as_str()) => refuse(
+            path,
+            ErrorKind::NotInThisVersion {
+                what: format!("the layer kind `{word}`"),
+            },
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Layer kinds of the design that this version does not read.
+const LATER_KINDS: &[&str] = &[
+    "tileset", "path", "trail", "scatter", "icon", "text", "polygon", "mesh", "column", "arc",
+    "grid", "model", "picture", "card", "sea",
+];
+
+/// One layer of `layers`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct Layer {
+    /// The layer's name, unique in the scene: `[A-Za-z0-9._-]`.
+    pub name: String,
+    pub kind: LayerKind,
+    pub from: Provider,
+    /// The name of the credential the host resolves for this source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    /// Whose pictures, as the picture must credit them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
+}
+
+pub(crate) const LAYER_LATER: &[(&str, &str)] = &[
+    ("opacity", "a layer's opacity, `opacity`,"),
+    ("visible", "a layer's visibility, `visible`,"),
+    (
+        "accept",
+        "what may be given up when frames run late, `accept`,",
+    ),
+    ("space", "a layer's space, `space`,"),
+    ("tap", "what a tap on a layer does, `tap`,"),
+];
+
+impl Layer {
+    fn check(&self, path: &Path) -> Result<()> {
+        check_identifier(&self.name, &path.key("name"))?;
+        match self.kind {
+            LayerKind::Imagery => self.from.check(&path.key("from"), Gives::Raster)?,
+        }
+        if let Some(credential) = &self.credential {
+            check_credential(credential, &path.key("credential"))?;
+        }
+        Ok(())
+    }
+
+    /// `layers`: each layer at its place, each name once.
+    pub(crate) fn check_list(layers: &[Self], path: &Path) -> Result<()> {
+        let mut names = BTreeSet::new();
+        for (i, layer) in layers.iter().enumerate() {
+            let at = path.index(i);
+            layer.check(&at)?;
+            if !names.insert(layer.name.as_str()) {
+                return refuse(
+                    &at.key("name"),
+                    ErrorKind::DuplicateName {
+                        name: layer.name.clone(),
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+}

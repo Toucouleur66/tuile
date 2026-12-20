@@ -1,0 +1,17 @@
+{
+  "look": { "ground": "lit" },
+  "atmosphere": { "use": "clear" },
+  "layers": [
+    {
+      "attribution": "© Example aerial survey",
+      "from": { "tiles": { "levels": [0.0, 19], "scheme": "webmercator",
+                           "template": "https://tiles.example/aerial/{z}/{x}/{y}.webp?v=2" } },
+      "kind": "imagery",
+      "name": "aerial"
+    }
+  ],
+  "ground": { "attribution": "Example relief", "from": { "url": "https://tiles.example/terrain/layer.json" } },
+  "camera": { "pose": { "pitch_deg": 8.0, "heading_deg": 290, "eye": { "height_m": 3.1e3, "lat": 42.9365, "lon": 0.1418 } } },
+  "time": { "pace": 30, "at": "2026-06-21T19:12:00+02:00" },
+  "scene": 0
+}

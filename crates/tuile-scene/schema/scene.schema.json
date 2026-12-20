@@ -163,6 +163,24 @@
       ],
       "type": "object"
     },
+    "Camera": {
+      "description": "`camera`: in this version, one fixed pose.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The eye held at one pose for the whole scene.",
+          "properties": {
+            "pose": {
+              "$ref": "#/definitions/Pose"
+            }
+          },
+          "required": [
+            "pose"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Colour": {
       "anyOf": [
         {
@@ -335,6 +353,27 @@
       ],
       "description": "A property's value: a constant, or a function of the part's clock."
     },
+    "Ground": {
+      "additionalProperties": false,
+      "description": "`ground`: the relief everything stands on.",
+      "properties": {
+        "attribution": {
+          "description": "Whose relief, as the picture must credit it.",
+          "type": "string"
+        },
+        "credential": {
+          "description": "The name of the credential the host resolves for this source.",
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/definitions/Provider"
+        }
+      },
+      "required": [
+        "from"
+      ],
+      "type": "object"
+    },
     "GroundLight": {
       "description": "How the ground is lit.",
       "oneOf": [
@@ -454,6 +493,46 @@
       ],
       "type": "object"
     },
+    "Layer": {
+      "additionalProperties": false,
+      "description": "One layer of `layers`.",
+      "properties": {
+        "attribution": {
+          "description": "Whose pictures, as the picture must credit them.",
+          "type": "string"
+        },
+        "credential": {
+          "description": "The name of the credential the host resolves for this source.",
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/definitions/Provider"
+        },
+        "kind": {
+          "$ref": "#/definitions/LayerKind"
+        },
+        "name": {
+          "description": "The layer's name, unique in the scene: `[A-Za-z0-9._-]`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "from"
+      ],
+      "type": "object"
+    },
+    "LayerKind": {
+      "description": "The kinds of layer this version reads.",
+      "oneOf": [
+        {
+          "const": "imagery",
+          "description": "Pictures by tile, draped on the ground.",
+          "type": "string"
+        }
+      ]
+    },
     "Look": {
       "additionalProperties": false,
       "description": "`look`.",
@@ -554,6 +633,63 @@
       ],
       "type": "string"
     },
+    "Place": {
+      "additionalProperties": false,
+      "description": "A place: WGS 84 longitude and latitude in degrees, and a height in\nmetres above the ellipsoid.",
+      "properties": {
+        "height_m": {
+          "description": "Metres above the WGS 84 ellipsoid. Not above the ground: the relief\nis a source, not known when the document is read.",
+          "format": "double",
+          "type": "number"
+        },
+        "lat": {
+          "description": "Degrees, north positive, -90 to 90.",
+          "format": "double",
+          "type": "number"
+        },
+        "lon": {
+          "description": "Degrees, east positive, -180 to 180.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "lon",
+        "lat",
+        "height_m"
+      ],
+      "type": "object"
+    },
+    "Pose": {
+      "additionalProperties": false,
+      "description": "An eye and where it looks.",
+      "properties": {
+        "eye": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Place"
+            }
+          ],
+          "description": "Where the eye is."
+        },
+        "heading_deg": {
+          "description": "Degrees clockwise from true north, a full turn either way.",
+          "format": "double",
+          "type": "number"
+        },
+        "pitch_deg": {
+          "description": "Degrees of the line of sight below the horizon: 0 level, 90 straight\ndown, negative up.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "eye",
+        "heading_deg",
+        "pitch_deg"
+      ],
+      "type": "object"
+    },
     "Preset": {
       "description": "A shipped atmosphere, by name: a partial overlay of the defaults, as\nthe calibration file's `[[preset]]` entries are.",
       "oneOf": [
@@ -565,6 +701,65 @@
         {
           "const": "hazy",
           "description": "A hazy summer's day: the engine's `AtmosphereParams::hazy`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Provider": {
+      "description": "Where a source comes from: its provider, and that provider's own way of\nnaming the thing.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An address that speaks a protocol the engine knows: for the ground,\na quantized-mesh terrain's `layer.json`.",
+          "properties": {
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Imagery from a URL template.",
+          "properties": {
+            "tiles": {
+              "$ref": "#/definitions/Tiles"
+            }
+          },
+          "required": [
+            "tiles"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The id of an entry of the source catalogue the host loaded:\nlower case, `[a-z0-9._-]`.",
+          "properties": {
+            "catalogue": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "catalogue"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Scheme": {
+      "description": "A tiling scheme of an imagery template.",
+      "oneOf": [
+        {
+          "const": "webmercator",
+          "description": "Web Mercator (EPSG:3857), one tile at level 0, row 0 in the north.",
+          "type": "string"
+        },
+        {
+          "const": "geographic",
+          "description": "Geographic (EPSG:4326), two tiles at level 0, row 0 in the north.",
           "type": "string"
         }
       ]
@@ -639,9 +834,42 @@
       ],
       "type": "string"
     },
+    "Tiles": {
+      "additionalProperties": false,
+      "description": "Imagery from a URL template.",
+      "properties": {
+        "levels": {
+          "description": "The first and last level the template serves, each from 0 to 30.\nDeeper than the last, its tiles are stretched.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "scheme": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Scheme"
+            }
+          ],
+          "description": "`webmercator` when left out."
+        },
+        "template": {
+          "description": "An `http` or `https` address naming `{z}`, `{x}` and `{y}`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "template"
+      ],
+      "type": "object"
+    },
     "Time": {
       "additionalProperties": false,
-      "description": "`time`: the scene's clock. This version reads its date, `at`.",
+      "description": "`time`: the scene's clock. This version reads its date, `at`, and a\nconstant `pace`.",
       "properties": {
         "at": {
           "anyOf": [
@@ -650,6 +878,11 @@
             }
           ],
           "description": "The scene's date at the first picture; `now` by default."
+        },
+        "pace": {
+          "description": "Scene seconds for each shown second, at least 0: 1 is real time (the\ndefault), 60 an hour a minute, 0 the world held while the pictures go\non. A constant in this version.",
+          "format": "double",
+          "type": "number"
         }
       },
       "type": "object"
@@ -700,6 +933,19 @@
   "properties": {
     "atmosphere": {
       "$ref": "#/definitions/Atmosphere"
+    },
+    "camera": {
+      "$ref": "#/definitions/Camera"
+    },
+    "ground": {
+      "$ref": "#/definitions/Ground"
+    },
+    "layers": {
+      "description": "Everything drawn, in order. This version reads `imagery` layers.",
+      "items": {
+        "$ref": "#/definitions/Layer"
+      },
+      "type": "array"
     },
     "look": {
       "$ref": "#/definitions/Look"

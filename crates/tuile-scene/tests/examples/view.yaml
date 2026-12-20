@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+#
+# A whole first scene: when, how fast, from where, on what relief and with
+# which pictures. Every address is an example host; nothing is fetched.
+scene: 0
+time:
+  at: "2026-06-21T19:12:00+02:00"
+  pace: 30                     # half a minute of the scene each second
+camera:
+  pose:
+    eye: { lon: 0.1418, lat: 42.9365, height_m: 3100 }
+    heading_deg: 290
+    pitch_deg: 8               # a little below the horizon
+ground:
+  from: { url: "https://tiles.example/terrain/layer.json" }
+  attribution: "Example relief"
+layers:
+  - name: aerial
+    kind: imagery
+    from:
+      tiles:
+        template: "https://tiles.example/aerial/{z}/{x}/{y}.webp?v=2"
+        scheme: webmercator
+        levels: [0, 19]
+    attribution: "© Example aerial survey"
+atmosphere:
+  use: clear
+look:
+  ground: lit
