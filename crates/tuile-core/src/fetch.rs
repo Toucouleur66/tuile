@@ -247,6 +247,63 @@ pub trait TileFetcher: Send + Sync {
     }
 }
 
+/// A fetcher that carries a credential as one query parameter of every URL
+/// it asks for: for a source that takes its key in the URL and in no header.
+///
+/// The value is added at the request only: it is never in a template, a
+/// catalogue or a store key, and what an error says withholds it as every
+/// query value ([`redact`]). Prefer a header ([`Credential`]) where the
+/// source takes one.
+pub struct QueryCredential<F: ?Sized> {
+    inner: std::sync::Arc<F>,
+    param: String,
+    value: String,
+}
+
+impl<F: TileFetcher + ?Sized> QueryCredential<F> {
+    /// `inner`, asking every URL with `param=value` added.
+    pub fn new(inner: std::sync::Arc<F>, param: &str, value: &str) -> Self {
+        Self {
+            inner,
+            param: param.trim().to_owned(),
+            value: value.trim().to_owned(),
+        }
+    }
+
+    /// `url` with the credential added, replacing a parameter of its name.
+    fn carried(&self, url: &Url) -> Url {
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(name, _)| name != self.param.as_str())
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect();
+        let mut out = url.clone();
+        out.query_pairs_mut()
+            .clear()
+            .extend_pairs(kept)
+            .append_pair(&self.param, &self.value);
+        out
+    }
+}
+
+impl<F: ?Sized> std::fmt::Debug for QueryCredential<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "QueryCredential({}=<withheld>)", self.param)
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl<F: TileFetcher + ?Sized> TileFetcher for QueryCredential<F> {
+    async fn fetch(&self, url: &Url) -> Result<Bytes, FetchError> {
+        self.inner.fetch(&self.carried(url)).await
+    }
+
+    async fn fetch_cacheable(&self, url: &Url) -> Result<Fetched<Bytes>, FetchError> {
+        self.inner.fetch_cacheable(&self.carried(url)).await
+    }
+}
+
 /// Reads `file://` URLs from the local filesystem. Meant for tests and the
 /// local viewer; blocking reads, deliberately simple. Not available on wasm
 /// (no filesystem, and `Url::to_file_path` is compiled out there).
@@ -322,6 +379,45 @@ impl TileFetcher for HttpFetcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a fetcher was asked for, answering not found for every URL.
+    #[derive(Default)]
+    struct Asked(std::sync::Mutex<Vec<Url>>);
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    impl TileFetcher for Asked {
+        async fn fetch(&self, url: &Url) -> Result<Bytes, FetchError> {
+            self.0.lock().expect("asked").push(url.clone());
+            Err(FetchError::NotFound(url.clone()))
+        }
+    }
+
+    /// A credential carried in the query is on the URL asked, replaces a
+    /// parameter of its name, keeps the others, and is withheld from what
+    /// the error and the fetcher's debug print say.
+    #[test]
+    fn a_query_credential_is_on_the_request_and_nowhere_else() {
+        let asked = std::sync::Arc::new(Asked::default());
+        let keyed = QueryCredential::new(std::sync::Arc::clone(&asked), "key", "S3CR3T");
+        let url = Url::parse("https://tiles.test/3/4/5.png?style=a&key=old").expect("url");
+        let error = futures_executor::block_on(keyed.fetch(&url)).expect_err("not found");
+        let sent = asked.0.lock().expect("asked")[0].clone();
+        let pairs: Vec<(String, String)> = sent
+            .query_pairs()
+            .map(|(n, v)| (n.into_owned(), v.into_owned()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("style".to_owned(), "a".to_owned()),
+                ("key".to_owned(), "S3CR3T".to_owned())
+            ]
+        );
+        for said in [error.to_string(), format!("{keyed:?}")] {
+            assert!(!said.contains("S3CR3T"), "{said}");
+        }
+    }
 
     /// A cookie a server hands out is read by name with its lifetime; a
     /// JSON answer by field with its `expires_in`; anything else is none.
