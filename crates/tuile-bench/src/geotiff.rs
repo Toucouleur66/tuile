@@ -295,7 +295,7 @@ impl GeoTiff {
                 ))
             }
         };
-        let crs = Crs::from_epsg(epsg).map_err(&refuse)?;
+        let crs = Crs::from_epsg(epsg).map_err(refuse)?;
         if model == 1 {
             if let Some(unit) = keys.get(&KEY_PROJ_LINEAR_UNITS) {
                 if *unit != LINEAR_UNIT_METRE {
