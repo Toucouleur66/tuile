@@ -135,18 +135,41 @@ pub(crate) fn running() -> Settings {
 
 /// Reads the configuration at start: `flag`'s file when the command line
 /// named one — an error in it is the command line's error — else, on a
-/// desktop, `config.tuile` in the support directory if it is there, else
+/// desktop, `default_file` in the support directory if it is there, else
 /// the settings an earlier import kept. Returns the settings the process
 /// runs with.
 ///
 /// `name` is the application's: its support directory is read before the
-/// process has adopted its identity.
+/// process has adopted its identity. `default_file` is the person's own
+/// file for this front end: [`DEFAULT_CONFIG_FILE`] for the window, a file
+/// of its own for a front end that must not read the window's.
+///
+/// Reading writes nothing: the file is held for this session only, and the
+/// kept settings and the secure storage are as they were.
 pub(crate) fn start(
     section: &str,
     flag: Option<&Path>,
     host: &dyn crate::host::Host,
     name: &str,
+    default_file: &str,
 ) -> Result<Settings, ConfigError> {
+    let (settings, session) = read_start(section, flag, host, name, default_file)?;
+    if let Some(read) = session {
+        let _ = SESSION.set(read);
+    }
+    let _ = RUNNING.set(settings.clone());
+    Ok(settings)
+}
+
+/// [`start`] without adopting anything: the settings the process would run
+/// with, and the file read for the session, if one was.
+pub(crate) fn read_start(
+    section: &str,
+    flag: Option<&Path>,
+    host: &dyn crate::host::Host,
+    name: &str,
+    default_file: &str,
+) -> Result<(Settings, Option<config_file::ConfigFile>), ConfigError> {
     let dir = crate::host::support_dir_of(host, name);
     let stored = || {
         stored_settings(
@@ -158,7 +181,7 @@ pub(crate) fn start(
         Some(path) => Some(read_session(path, section)?),
         None => dir
             .as_ref()
-            .map(|d| d.join(DEFAULT_CONFIG_FILE))
+            .map(|d| d.join(default_file))
             .filter(|path| !host.is_handheld() && path.is_file())
             .and_then(|path| match read_session(&path, section) {
                 Ok(read) => Some(read),
@@ -168,24 +191,18 @@ pub(crate) fn start(
                 }
             }),
     };
-    let settings = match session {
-        Some(read) => {
-            let settings = if read.settings == Settings::default() {
-                stored()
-            } else {
-                read.settings.clone()
-            };
-            tracing::info!(
-                token = read.token.is_some(),
-                "configuration file read for this session"
-            );
-            let _ = SESSION.set(read);
-            settings
-        }
-        None => stored(),
+    if let Some(read) = &session {
+        // That a token was found, never which.
+        tracing::info!(
+            token = read.token.is_some(),
+            "configuration file read for this session"
+        );
+    }
+    let settings = match &session {
+        Some(read) if read.settings != Settings::default() => read.settings.clone(),
+        _ => stored(),
     };
-    let _ = RUNNING.set(settings.clone());
-    Ok(settings)
+    Ok((settings, session))
 }
 
 fn read_session(path: &Path, section: &str) -> Result<config_file::ConfigFile, ConfigError> {
@@ -761,15 +778,293 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("a support directory");
         std::fs::write(dir.join(SETTINGS_FILE), "[ion]\nterrain = 42\n").expect("settings");
         let host = Home(home.path().to_owned());
-        let read = |flag: Option<&Path>| start("ion", flag, &host, "Tuile Other").expect("read");
+        let read = |flag: Option<&Path>| {
+            read_start("ion", flag, &host, "Tuile Other", DEFAULT_CONFIG_FILE)
+                .expect("read")
+                .0
+        };
         assert_eq!(read(None).terrain, Some(42));
         let given = home.path().join("given.tuile");
         std::fs::write(&given, "[ion]\nterrain = 7\n").expect("a file");
         assert_eq!(read(Some(&given)).terrain, Some(7));
         let wrong = home.path().join("wrong.tuile");
         std::fs::write(&wrong, "[ion]\nterrain = \"x\"\n").expect("a file");
-        let error = start("ion", Some(&wrong), &host, "Tuile Other").expect_err("refused");
+        let error = read_start(
+            "ion",
+            Some(&wrong),
+            &host,
+            "Tuile Other",
+            DEFAULT_CONFIG_FILE,
+        )
+        .expect_err("refused");
         assert_eq!(error.key, "ion.terrain");
+    }
+
+    /// A machine, on macOS's layout, whose home is a temporary directory:
+    /// an environment, a secure storage, and the token of the file the
+    /// session read — as the real machine has them.
+    struct Session {
+        home: std::path::PathBuf,
+        vars: Vec<(&'static str, &'static str)>,
+        secret: Option<&'static str>,
+        configured: Option<String>,
+    }
+
+    impl crate::host::Host for Session {
+        fn var(&self, name: &str) -> Option<String> {
+            if name == "HOME" {
+                return Some(self.home.display().to_string());
+            }
+            self.vars
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+        fn read(&self, path: &Path) -> std::io::Result<String> {
+            std::fs::read_to_string(path)
+        }
+        fn is_macos(&self) -> bool {
+            true
+        }
+        fn configured(&self) -> Option<String> {
+            self.configured.clone()
+        }
+        fn secret(&self, _key: &str) -> Option<String> {
+            self.secret.map(str::to_owned)
+        }
+    }
+
+    const VARIABLE: &str = "SOME_TOKEN";
+    const TERMINAL_FILE: &str = "terminal.tuile";
+
+    fn support(home: &Path) -> std::path::PathBuf {
+        let dir = home.join("Library/Application Support/Tuile");
+        std::fs::create_dir_all(&dir).expect("a support directory");
+        dir
+    }
+
+    fn token_file(token: &str) -> String {
+        format!("[ion]\ntoken = \"{token}\"\n")
+    }
+
+    /// The token a terminal session would find, and where from.
+    fn found(
+        home: &Path,
+        flag: Option<&Path>,
+        env: bool,
+        secret: Option<&'static str>,
+    ) -> Option<(String, crate::host::TokenFrom)> {
+        let mut machine = Session {
+            home: home.to_owned(),
+            vars: if env {
+                vec![(VARIABLE, "from-env")]
+            } else {
+                vec![]
+            },
+            secret,
+            configured: None,
+        };
+        let (_, session) = read_start("ion", flag, &machine, "Tuile", TERMINAL_FILE).expect("read");
+        machine.configured = session.and_then(|s| s.token).map(|t| t.expose().to_owned());
+        crate::host::token(&machine, VARIABLE).ok()
+    }
+
+    /// The order: the environment, `--config`'s file, `terminal.tuile`, then
+    /// what the window application stored. Each is beaten by the one before
+    /// it, and found when it is alone.
+    #[test]
+    fn the_token_comes_from_the_environment_then_the_flag_then_the_default_file_then_the_store() {
+        use crate::host::TokenFrom;
+        let home = tempfile::tempdir().expect("a home");
+        let dir = support(home.path());
+        let given = home.path().join("given.tuile");
+        std::fs::write(&given, token_file("from-flag")).expect("a file");
+        std::fs::write(dir.join(TERMINAL_FILE), token_file("from-default")).expect("a file");
+        let secret = Some("from-store");
+
+        let all = |env, flag: Option<&Path>| found(home.path(), flag, env, secret);
+        assert_eq!(
+            all(true, Some(given.as_path())),
+            Some(("from-env".into(), TokenFrom::Environment))
+        );
+        assert_eq!(
+            all(false, Some(given.as_path())),
+            Some(("from-flag".into(), TokenFrom::ConfigFile))
+        );
+        assert_eq!(
+            all(false, None),
+            Some(("from-default".into(), TokenFrom::ConfigFile))
+        );
+        std::fs::remove_file(dir.join(TERMINAL_FILE)).expect("removed");
+        assert_eq!(
+            all(false, None),
+            Some(("from-store".into(), TokenFrom::SecureStorage))
+        );
+        assert_eq!(found(home.path(), None, false, None), None);
+    }
+
+    /// The window's own file is the window's: a terminal reads `terminal.tuile`.
+    #[test]
+    fn the_terminal_does_not_read_the_windows_default_file() {
+        let home = tempfile::tempdir().expect("a home");
+        let dir = support(home.path());
+        std::fs::write(dir.join(DEFAULT_CONFIG_FILE), token_file("the-windows")).expect("a file");
+        assert_eq!(found(home.path(), None, false, None), None);
+        assert_ne!(DEFAULT_CONFIG_FILE, TERMINAL_FILE);
+    }
+
+    /// A file `--config` names that is wrong is refused, by its name and the
+    /// key; one that is missing is refused too. A default file that is not
+    /// there is not an error.
+    #[test]
+    fn a_config_file_that_cannot_be_read_is_refused_by_name() {
+        let home = tempfile::tempdir().expect("a home");
+        support(home.path());
+        let machine = Session {
+            home: home.path().to_owned(),
+            vars: vec![],
+            secret: None,
+            configured: None,
+        };
+        let read = |flag: &Path| read_start("ion", Some(flag), &machine, "Tuile", TERMINAL_FILE);
+
+        let malformed = home.path().join("broken.tuile");
+        std::fs::write(&malformed, format!("[ion]\ntoken = {FAKE}\n")).expect("a file");
+        let error = read(&malformed).expect_err("refused");
+        assert_eq!(error.file, "broken.tuile");
+        assert!(error.to_string().starts_with("broken.tuile:"), "{error}");
+        assert!(!error.to_string().contains(FAKE), "{error}");
+
+        let wrong = home.path().join("wrong.tuile");
+        std::fs::write(&wrong, "[ion]\ntoken = 7\n").expect("a file");
+        let error = read(&wrong).expect_err("refused");
+        assert_eq!(
+            (error.file.as_str(), error.key.as_str()),
+            ("wrong.tuile", "ion.token")
+        );
+
+        let absent = home.path().join("absent.tuile");
+        let error = read(&absent).expect_err("refused");
+        assert_eq!(error.file, "absent.tuile");
+
+        let (settings, session) =
+            read_start("ion", None, &machine, "Tuile", TERMINAL_FILE).expect("silence");
+        assert!(session.is_none());
+        assert_eq!(settings, Settings::default());
+    }
+
+    /// Reading a file for a session writes nothing and keeps nothing: the
+    /// support directory is as it was, and no settings file appears.
+    #[test]
+    fn reading_a_file_writes_nothing() {
+        let home = tempfile::tempdir().expect("a home");
+        let dir = support(home.path());
+        std::fs::write(dir.join(TERMINAL_FILE), file("terrain = 42\n")).expect("a file");
+        let given = home.path().join("given.tuile");
+        std::fs::write(&given, file("terrain = 7\n")).expect("a file");
+        let listing = |path: &Path| {
+            let mut all: Vec<_> = walk(path)
+                .into_iter()
+                .map(|p| (p.clone(), std::fs::read(&p).expect("readable")))
+                .collect();
+            all.sort();
+            all
+        };
+        fn walk(path: &Path) -> Vec<std::path::PathBuf> {
+            let mut files = Vec::new();
+            for entry in std::fs::read_dir(path).expect("a directory").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    files.extend(walk(&path));
+                } else {
+                    files.push(path);
+                }
+            }
+            files
+        }
+        let before = listing(home.path());
+        let machine = Session {
+            home: home.path().to_owned(),
+            vars: vec![],
+            secret: None,
+            configured: None,
+        };
+        for flag in [None, Some(given.as_path())] {
+            let (settings, session) =
+                read_start("ion", flag, &machine, "Tuile", TERMINAL_FILE).expect("read");
+            assert!(session.is_some());
+            assert!(settings.terrain.is_some());
+        }
+        assert_eq!(listing(home.path()), before);
+        assert!(!dir.join(SETTINGS_FILE).exists());
+    }
+
+    /// A writer the log goes to, to be read back.
+    #[derive(Clone, Default)]
+    struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("a log").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Log {
+        type Writer = Log;
+        fn make_writer(&'a self) -> Log {
+            self.clone()
+        }
+    }
+
+    /// The token is in no log line and in no `Debug` of what was read: not
+    /// from a file that reads, not from one that is wrong.
+    #[test]
+    fn the_token_is_in_no_log_line_and_no_debug_output() {
+        let home = tempfile::tempdir().expect("a home");
+        let dir = support(home.path());
+        std::fs::write(
+            dir.join(TERMINAL_FILE),
+            format!("[ion]\ntoken = 5 # {FAKE}\n"),
+        )
+        .expect("a file");
+        let given = home.path().join("given.tuile");
+        std::fs::write(&given, file("terrain = 7\n")).expect("a file");
+        let machine = Session {
+            home: home.path().to_owned(),
+            vars: vec![],
+            secret: None,
+            configured: None,
+        };
+        let log = Log::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        let (settings, session) = tracing::subscriber::with_default(subscriber, || {
+            // The default file is wrong (said in the log, ignored), then the
+            // flag's file reads.
+            let ignored = read_start("ion", None, &machine, "Tuile", TERMINAL_FILE);
+            assert!(ignored.expect("ignored").1.is_none());
+            read_start("ion", Some(&given), &machine, "Tuile", TERMINAL_FILE).expect("read")
+        });
+        let text = String::from_utf8(log.0.lock().expect("a log").clone()).expect("text");
+        // Whether a line shows up here depends on which thread met its call
+        // site first, so the lines themselves are not asserted: only that
+        // none of them carries the token.
+        assert!(!text.contains(FAKE), "{text}");
+        let session = session.expect("a session");
+        assert!(session.token.is_some());
+        for debugged in [
+            format!("{session:?}"),
+            format!("{settings:?}"),
+            format!("{:?}", session.token),
+        ] {
+            assert!(!debugged.contains(FAKE), "{debugged}");
+        }
     }
 
     #[test]

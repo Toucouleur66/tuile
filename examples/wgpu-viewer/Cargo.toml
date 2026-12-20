@@ -29,6 +29,13 @@ tuile-viewer = { version = "0.19.0", path = "../../crates/tuile-viewer" }
 # headless run's.
 url = { workspace = true }
 
+# The viewer in a terminal (`src/bin/tuile-terminal.rs`): this host's
+# application, off screen, sent to the terminal as pixels or half-block cells.
+# A desktop's program: a phone's build has no terminal to draw in, and keeps to
+# the window's.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tuile-terminal = { version = "0.19.0", path = "../../crates/tuile-terminal" }
+
 # The headless runner (`examples/headless`): this host's application, driven
 # through its control API over the real catalog — through a catalog proxy
 # served in the runner's process, which alone holds the token. Run on demand:
@@ -61,6 +68,3 @@ tuile-tape = { version = "0.19.0", path = "../../crates/tuile-tape" }
 arrow-array = "58.4.0"
 arrow-schema = "58.4.0"
 parquet = { version = "58.4.0", default-features = false, features = ["arrow", "snap"] }
-# The viewer in a terminal (`examples/terminal`): this host's application,
-# off screen, sent to the terminal as pixels or half-block cells.
-tuile-terminal = { version = "0.19.0", path = "../../crates/tuile-terminal" }

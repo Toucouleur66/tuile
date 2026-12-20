@@ -40,10 +40,22 @@ pub fn main(host: impl ViewerHost + 'static) -> ! {
         Ok(split) => split,
         Err(why) => usage_error(&why),
     };
-    let start = match offscreen::from_command_line(host, &rest) {
-        Ok(Asked::Start(start)) if !options.help => *start,
-        Ok(Asked::Start(_)) => help(&[]),
+    if options.help {
+        // The help never waits on a configuration file, which may be the
+        // very thing that is wrong.
+        let flags = ["--help".to_owned()];
+        match offscreen::from_command_line(host, &flags, crate::options::CONFIG_FILE) {
+            Ok(Asked::Help(viewer)) => help(viewer.as_bytes()),
+            _ => help(&[]),
+        }
+    }
+    let start = match offscreen::from_command_line(host, &rest, crate::options::CONFIG_FILE) {
+        Ok(Asked::Start(start)) => *start,
         Ok(Asked::Help(viewer)) => help(viewer.as_bytes()),
+        Ok(Asked::Refused(why)) => {
+            eprintln!("tuile-terminal: {why}");
+            std::process::exit(EXIT_USAGE)
+        }
         Err(why) => usage_error(&why),
     };
     match run(&options, start) {

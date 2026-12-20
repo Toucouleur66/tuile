@@ -162,6 +162,7 @@ pub fn main(embedder: impl ViewerHost) -> ! {
         flag.as_deref(),
         &host::Machine,
         &identity.name,
+        crate::import::DEFAULT_CONFIG_FILE,
     ) {
         Ok(settings) => settings,
         Err(error) => {
