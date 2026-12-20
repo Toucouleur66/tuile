@@ -87,9 +87,10 @@ the Moon from the frame's own eye.
   (`refraction.rs`: Bouguer's invariant traced in f64 for the eye's
   height, tabulated by apparent elevation, held to Bennett and
   Sæmundsson at sea level). The discs and the stars are drawn where their
-  light comes from: a disc at the horizon lifted about half a degree and
-  flattened, the glare about where it is seen. The light on the ground
-  and in the air keeps the sun's true direction.
+  light comes from, dimmed by the air along the line of sight: a disc at
+  the horizon lifted about half a degree and flattened, the glare about
+  where it is seen. The light on the ground and in the air keeps the
+  sun's true direction.
 - **The Moon's disc.** Lit by Akimov's disk function in its phase (no
   limb darkening at full, a wide fade into the terminator), its light the
   published magnitude law spread by it; earthshine on its night side from

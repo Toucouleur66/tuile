@@ -10,15 +10,17 @@
 //! drawn along it, with stars and without (less `stars_seen`'s), and the
 //! difference is the stars' light. A star is put where a test wants it by
 //! turning the catalogue: the brightest star, Sirius, is turned onto the
-//! line of sight. What the display shows is the frame's own response: its
-//! exposure (the look's, metered on level ground), its white balance and
-//! highlight roll-off, the sRGB curve — 8 bits.
+//! line, and the probe looks where the air's refraction shows a body truly
+//! along it (`seen_at`). What the display shows is the frame's own
+//! response: its exposure (the look's, metered on level ground), its white
+//! balance and highlight roll-off, the sRGB curve — 8 bits.
 
 #![cfg(feature = "wgpu")]
 
 use glam::{DMat3, DQuat, DVec3};
 use tuile_atmosphere::gpu::{layout, AtmosphereGpu, AtmosphereUniform, SkyViewPass};
 use tuile_atmosphere::hillaire::{Moment, LUT_RADIUS};
+use tuile_atmosphere::refraction::RefractionTable;
 use tuile_atmosphere::stars::StarTable;
 use tuile_atmosphere::{AtmosphereParams, LutAtmosphere, Moon, Moonlight, SkyLook, Sun};
 use tuile_core::geo::{enu_frame, geodetic_to_ecef, Geodetic};
@@ -92,13 +94,17 @@ const PROBE: &str = r"
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
     let p = probes[id.x];
-    let n = normalize(p.xyz);
+    // Where a body truly along the line is seen: lifted by the air's
+    // refraction, which `sky_seen` turns the line of sight back down by.
+    let n = seen_at(normalize(p.xyz));
     // `sky_seen` takes the pixel's angle, a star's image 0.8 of it — and its
     // discs are drawn for that pixel too: the sky without the stars is the
-    // same line of sight less what `sky_seen` adds of them.
+    // same line of sight less what `sky_seen` adds of them, the stars where
+    // the light seen along it comes from.
     let seen = sky_seen(n, p.w / 0.8);
     results[3u * id.x] = vec4f(seen, 0.0);
-    results[3u * id.x + 1u] = vec4f(seen - stars_seen(n, p.w) * atmosphere.illuminance.xyz, 0.0);
+    results[3u * id.x + 1u] =
+        vec4f(seen - stars_seen(refracted(n), n, p.w) * atmosphere.illuminance.xyz, 0.0);
     results[3u * id.x + 2u] = vec4f(transmittance(atmosphere.sun.w, dot(atmosphere.up.xyz, n)), 0.0);
 }
 ";
@@ -489,8 +495,10 @@ fn the_air_dims_and_reddens_a_star_near_the_horizon_by_its_transmittance() {
         let (_, e, colour) = sirius();
         let s = f64::from(sigma());
         let peak = e / (2.0 * std::f64::consts::PI * s * s);
-        let mu = (90.0 - el).to_radians().cos();
-        let cpu = air.transmittance(LUT_RADIUS + pic().height, mu);
+        // Along the line the star is seen on, lifted by the refraction.
+        let seen_el = RefractionTable::new(&AtmosphereParams::default(), pic().height)
+            .apparent_of(f64::to_radians(el));
+        let cpu = air.transmittance(LUT_RADIUS + pic().height, seen_el.sin());
         let stars = seen.stars();
         for c in 0..3 {
             let want = peak

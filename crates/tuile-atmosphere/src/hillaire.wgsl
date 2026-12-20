@@ -783,18 +783,20 @@ fn behind_a_disc(n: vec3f) -> bool {
     return false;
 }
 
-// The stars and the planets along the unit `n`, in the model's units (per unit of the sun's
-// irradiance outside the air), `sigma` the radius of a star's image in
-// radians (about a pixel). The Bright Star Catalogue (`stars.rs`): each
-// star's irradiance from its magnitude, 10^(−0.4 (V − V☉)), its colour a
-// black body's of its B−V in units of the sun's, its image a Gaussian of
-// unit integral — energy-conserving wherever it falls on the pixels — and
-// all of it through the air before it, the same transmittance the sun's
-// light comes through. Never switched off: by day a star is a few
-// millionths of the sky's light in its pixel and the camera's response
-// alone decides whether it shows. Hidden by the sun's and the Moon's discs;
-// the planet hides it in `sky_seen`, the terrain by being drawn over it.
-fn stars_seen(n: vec3f, sigma: f32) -> vec3f {
+// The stars and the planets along the unit `n` — the direction the light
+// comes from — in the model's units (per unit of the sun's irradiance
+// outside the air), `sigma` the radius of a star's image in radians (about
+// a pixel). The Bright Star Catalogue (`stars.rs`): each star's irradiance
+// from its magnitude, 10^(−0.4 (V − V☉)), its colour a black body's of its
+// B−V in units of the sun's, its image a Gaussian of unit integral —
+// energy-conserving wherever it falls on the pixels — and all of it
+// through the air before it along the pixel's own line of sight `sight`,
+// the same transmittance the sun's light comes through. Never switched
+// off: by day a star is a few millionths of the sky's light in its pixel
+// and the camera's response alone decides whether it shows. Hidden by the
+// sun's and the Moon's discs; the planet hides it in `sky_seen`, the
+// terrain by being drawn over it.
+fn stars_seen(n: vec3f, sight: vec3f, sigma: f32) -> vec3f {
     if (sigma <= 0.0 || behind_a_disc(n)) { return vec3f(0.0); }
     let c = vec3f(dot(atmosphere.stars_x.xyz, n), dot(atmosphere.stars_y.xyz, n), dot(atmosphere.stars_z.xyz, n));
     let cell = star_texel(star_cell(c));
@@ -822,7 +824,7 @@ fn stars_seen(n: vec3f, sigma: f32) -> vec3f {
             sum += atmosphere.planet_colours[p].rgb * (planet.w * exp(-d2 * k));
         }
     }
-    let mu = dot(atmosphere.up.xyz, n);
+    let mu = dot(atmosphere.up.xyz, sight);
     return sum * (k / ATMOSPHERE_PI) * transmittance(atmosphere.sun.w, mu);
 }
 

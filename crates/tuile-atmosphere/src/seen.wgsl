@@ -71,9 +71,9 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
     // Behind the air, unless the planet stands before it.
     if (grounded) { return sky; }
     var beyond = vec3f(0.0);
-    // The discs, the nearer in front of the farther, where the light seen
-    // along `n` comes from — the medium's refraction lifts and flattens
-    // them — through the air along `n`.
+    // The discs, the nearer in front of the farther, and the stars, where
+    // the light seen along `n` comes from — the medium's refraction lifts
+    // and flattens them — through the air along `n`.
     let seen = refracted(n);
     let sun = disc_seen(seen, n, pixel, body_of(0u));
     let moon = disc_seen(seen, n, pixel, body_of(1u));
@@ -84,7 +84,7 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
         far = moon;
     }
     beyond += near.radiance + far.radiance * (1.0 - near.cover);
-    beyond += stars_seen(seen, 0.8 * pixel);
+    beyond += stars_seen(seen, n, 0.8 * pixel);
     return sky + beyond * atmosphere.illuminance.xyz;
 }
 
