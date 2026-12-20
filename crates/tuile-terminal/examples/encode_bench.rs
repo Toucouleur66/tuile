@@ -22,10 +22,10 @@ use ratatui::layout::{Rect, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::{Image, Resize};
-use tuile_terminal::encode::{Encoder, Frame, Span};
+use tuile_terminal::encode::{Encoder, Frame, Span, Stages};
 use tuile_terminal::output::{Colours, Output};
 
-/// A cell of the pixel protocols, pixels.
+/// A cell of the pixel protocols, pixels, when a case does not say.
 const CELL: (u32, u32) = (10, 20);
 /// Encodes timed for each figure; the median is said.
 const RUNS: usize = 5;
@@ -35,18 +35,29 @@ struct Case {
     name: &'static str,
     cols: u16,
     rows: u16,
+    cell: (u32, u32),
 }
 
-const CASES: [Case; 2] = [
+const CASES: [Case; 3] = [
     Case {
         name: "80x24",
         cols: 80,
         rows: 24,
+        cell: CELL,
     },
     Case {
         name: "200x60",
         cols: 200,
         rows: 60,
+        cell: CELL,
+    },
+    // A real GPU terminal on a laptop: a text area of 1584x1190 pixels, cells
+    // of 16x34 (99 columns, 35 rows and the status line).
+    Case {
+        name: "99x36 (1584x1190 px)",
+        cols: 99,
+        rows: 36,
+        cell: (16, 34),
     },
 ];
 
@@ -59,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => synthetic((1920, 1080)),
     };
     println!(
-        "encoder\tterminal\tframe px\tencode ms (median of {RUNS}, 2nd frame)\tbytes (2nd frame)"
+        "encoder\tterminal\tframe px\tencode ms (median of {RUNS}, 2nd frame)\tbytes (2nd frame)\tof which zlib ms\tbase64 ms"
     );
     for case in CASES {
         for output in [
@@ -71,14 +82,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ] {
             let size = frame_size(output, &case);
             let frames = two_frames(&source, size);
-            let (time, bytes) = ours(output, &frames, size, &case);
+            let (time, bytes, stages) = ours(output, &frames, size, &case);
             println!(
-                "tuile-terminal {}\t{}\t{}x{}\t{:.2}\t{bytes}",
+                "tuile-terminal {}\t{}\t{}x{}\t{:.2}\t{bytes}\t{:.2}\t{:.2}",
                 output.name(),
                 case.name,
                 size.0,
                 size.1,
-                ms(time)
+                ms(time),
+                ms(stages.compress),
+                ms(stages.base64)
             );
         }
         for protocol in [
@@ -95,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let frames = two_frames(&source, size);
             let (time, bytes) = widget(protocol, &frames, size, &case)?;
             println!(
-                "ratatui-image {protocol:?}\t{}\t{}x{}\t{:.2}\t{bytes}",
+                "ratatui-image {protocol:?}\t{}\t{}x{}\t{:.2}\t{bytes}\t-\t-",
                 case.name,
                 size.0,
                 size.1,
@@ -113,7 +126,7 @@ fn ms(d: Duration) -> f64 {
 fn frame_size(output: Output, case: &Case) -> (u32, u32) {
     let rows = u32::from(case.rows - 1);
     if output.sends_pixels() {
-        (u32::from(case.cols) * CELL.0, rows * CELL.1)
+        (u32::from(case.cols) * case.cell.0, rows * case.cell.1)
     } else {
         (u32::from(case.cols), rows * 2)
     }
@@ -167,13 +180,19 @@ fn median(mut times: Vec<Duration>) -> Duration {
     times[times.len() / 2]
 }
 
-fn ours(output: Output, frames: &[Vec<u8>; 2], size: (u32, u32), case: &Case) -> (Duration, usize) {
+fn ours(
+    output: Output,
+    frames: &[Vec<u8>; 2],
+    size: (u32, u32),
+    case: &Case,
+) -> (Duration, usize, Stages) {
     let span = Span {
         cols: case.cols,
         rows: case.rows - 1,
     };
     let mut times = Vec::new();
     let mut bytes = 0;
+    let mut stages = Vec::new();
     for _ in 0..RUNS {
         let mut encoder = Encoder::new(output);
         let mut out = Vec::new();
@@ -196,9 +215,11 @@ fn ours(output: Output, frames: &[Vec<u8>; 2], size: (u32, u32), case: &Case) ->
             &mut out,
         );
         times.push(began.elapsed());
+        stages.push(encoder.stages());
         bytes = out.len();
     }
-    (median(times), bytes)
+    stages.sort_by_key(|s| s.compress + s.base64);
+    (median(times), bytes, stages[stages.len() / 2])
 }
 
 fn widget(

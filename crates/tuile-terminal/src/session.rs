@@ -19,8 +19,9 @@ use crate::encode::{Encoder, Frame, Span};
 use crate::input::{gesture, Gesture};
 use crate::options::{Options, USAGE};
 use crate::output::{layout, Layout, Output, TerminalSize};
-use crate::pace::{Pace, Sent};
+use crate::pace::Pace;
 use crate::screen::{Guard, ProcessModes};
+use crate::stats::{FrameTimes, Stats};
 
 /// Synchronized output: the terminal shows nothing of a frame until all of
 /// it has arrived. A terminal without it ignores both.
@@ -114,6 +115,8 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
     let mut stream = Stream {
         encoder: Encoder::new(output),
         pace: Pace::new(options.max_fps),
+        stats: Stats::default(),
+        last_end: Instant::now(),
         bytes: Vec::new(),
         frame: Vec::new(),
         adapter,
@@ -139,10 +142,22 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         crossterm::event::poll(viewer.refresh())?;
     };
     tracing::info!(ended, frames = stream.pace.frames, "the session ends");
+    if stream.stats.frames > 0 {
+        tracing::info!(adapter = %stream.adapter, "where the time went\n{}", stream.stats.report());
+    }
     status(guard.out(), &layout, "closing the session")?;
     drop(viewer);
     guard.give_back();
     crate::screen::restore_stderr();
+    // On the main screen, after the picture: where each frame's time went.
+    if stream.stats.frames > 0 {
+        eprintln!(
+            "{} on {}: {}",
+            stream.encoder.output().name(),
+            stream.adapter,
+            stream.stats.report()
+        );
+    }
     Ok(())
 }
 
@@ -267,6 +282,10 @@ fn carry_out(
 struct Stream {
     encoder: Encoder,
     pace: Pace,
+    /// Where each frame's time went, over the last frames.
+    stats: Stats,
+    /// When the last frame's write ended (the session's start before any).
+    last_end: Instant,
     /// The bytes of a frame, reused.
     bytes: Vec<u8>,
     /// The frame, made opaque, reused.
@@ -298,10 +317,9 @@ impl Stream {
         };
         self.encoder.encode(frame, span, &mut self.bytes)?;
         let line = format!(
-            "{} · {} · {} · q quits",
+            "{} · {} · q quits",
             self.encoder.output().name(),
-            self.adapter,
-            self.pace.summary()
+            self.stats.status()
         );
         status_line(&mut self.bytes, layout, &line);
         self.bytes.extend_from_slice(END_FRAME);
@@ -309,21 +327,33 @@ impl Stream {
         out.write_all(&self.bytes)?;
         out.flush()?;
         let written = Instant::now();
-        let sent = Sent {
+        let stages = self.encoder.stages();
+        let times = FrameTimes {
+            // The picture was ready when this call began.
+            engine: began.saturating_duration_since(self.last_end),
             encode: encoded - began,
+            compress: stages.compress,
+            base64: stages.base64,
             write: written - encoded,
             bytes: self.bytes.len(),
+            size: frame.size,
+            interval: (self.pace.frames > 0).then(|| written - self.last_end),
         };
-        self.pace.note(sent, written);
+        self.last_end = written;
+        self.pace.note(written);
+        self.stats.note(times);
         tracing::info!(
             target: "tuile_terminal::frame",
             n = self.pace.frames,
             output = self.encoder.output().name(),
             width = frame.size.0,
             height = frame.size.1,
-            bytes = sent.bytes,
-            encode_ms = sent.encode.as_secs_f64() * 1e3,
-            write_ms = sent.write.as_secs_f64() * 1e3,
+            bytes = times.bytes,
+            engine_ms = times.engine.as_secs_f64() * 1e3,
+            encode_ms = times.encode.as_secs_f64() * 1e3,
+            zlib_ms = times.compress.as_secs_f64() * 1e3,
+            base64_ms = times.base64.as_secs_f64() * 1e3,
+            write_ms = times.write.as_secs_f64() * 1e3,
             "frame sent"
         );
         if let Some(dir) = &self.dump {
