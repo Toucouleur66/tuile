@@ -379,7 +379,19 @@ const FIELD_ELEVATIONS: u32 = 64u;
 // `refraction::dip`.
 fn horizon_dip(height: f32) -> f32 {
     let h = max(height, 0.0);
-    return atan2(sqrt(h * (2.0 * LUT_RADIUS + h)), LUT_RADIUS);
+    return angle_of(sqrt(h * (2.0 * LUT_RADIUS + h)), LUT_RADIUS);
+}
+
+// `atan2(y, x)`, then one Newton step: the angle's own residual
+// `(y cos a − x sin a) / (x cos a + y sin a)` added, which takes an
+// `atan2` good to 10⁻⁴ radians (a software rasterizer's) to 10⁻⁸. Where
+// an angle finds a value in a table that changes fast with it — the lift
+// just under a horizon — its error is the value's.
+fn angle_of(y: f32, x: f32) -> f32 {
+    let a = atan2(y, x);
+    let along = x * cos(a) + y * sin(a);
+    if (along <= 0.0) { return a; }
+    return a + (y * cos(a) - x * sin(a)) / along;
 }
 
 // The height of the field's row `k`: the top times (k / 23)².
@@ -422,10 +434,41 @@ fn refraction_lift(height: f32, e: f32) -> f32 {
 // The zenith cosine a body truly at zenith cosine `mu` is seen at from a
 // point `height` over the ground: where its light comes from there
 // (`RefractionField::lifted_mu`). `mu` itself where nothing is bent.
+//
+// The elevation `asin(mu)` only finds the lift in the field; the cosine
+// seen is the true one turned up by the lift, `sin(e + lift)` written as
+// `mu cos(lift) + cos(e) sin(lift)`: a GPU whose `asin` is good to 10⁻⁴
+// radians (a software rasterizer's) then misplaces the lift by a hair of
+// its slope, not the body by the error itself. Past the zenith, the zenith.
 fn lifted_mu(height: f32, mu: f32) -> f32 {
     if (atmosphere.refraction_field_range.z == 0.0) { return mu; }
-    let e = asin(clamp(mu, -1.0, 1.0));
-    return sin(min(e + refraction_lift(height, e), 1.5707964));
+    let s = clamp(mu, -1.0, 1.0);
+    let lift = refraction_lift(height, elevation_of(s));
+    return turned_by(s, sqrt(max(1.0 - s * s, 0.0)), lift).x;
+}
+
+// The elevation whose sine is `s`: `asin`, then one Newton step on
+// `sin(e) = s`, which takes an `asin` good to 10⁻⁴ radians to 10⁻⁸ — the
+// field's lift changes as fast as the elevation itself just under a high
+// point's horizon, and an error there is the lift's. Within a thousandth
+// of a radian of either pole the step would divide by nought, and the
+// field is flat there: `asin` alone.
+fn elevation_of(s: f32) -> f32 {
+    let e = asin(clamp(s, -1.0, 1.0));
+    let c = cos(e);
+    if (c < 1e-3) { return e; }
+    return e + (s - sin(e)) / c;
+}
+
+// The sine and cosine of an elevation whose sine is `s` and cosine `c`,
+// raised by `lift` radians, without an inverse: held at the zenith when
+// the lift would carry it past.
+fn turned_by(s: f32, c: f32, lift: f32) -> vec2f {
+    let sl = sin(lift);
+    let cl = cos(lift);
+    let c2 = c * cl - s * sl;
+    if (c2 < 0.0) { return vec2f(1.0, 0.0); }
+    return vec2f(s * cl + c * sl, c2);
 }
 
 // The direction a body truly along the unit `t` is seen along from a point
@@ -437,9 +480,9 @@ fn lifted_towards(t: vec3f, up: vec3f, height: f32) -> vec3f {
     let flat = t - up * s;
     let l = length(flat);
     if (l < 1e-6) { return t; }
-    let e = asin(s);
-    let a = min(e + refraction_lift(height, e), 1.5707964);
-    return flat / l * cos(a) + up * sin(a);
+    // Turned up by the lift, as `lifted_mu`: `asin` only finds the lift.
+    let a = turned_by(s, l, refraction_lift(height, elevation_of(s)));
+    return flat / l * a.y + up * a.x;
 }
 
 // The share of light left along a ray to the top of the air; from above
