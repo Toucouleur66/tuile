@@ -619,11 +619,15 @@ mod tests {
         let bare = fly_bare(&gpu, frames);
 
         let takes = Duration::from_secs_f64(PERIOD * 4.0);
+        // What the run's sink finished, apart from the pre-roll's probes,
+        // which are slow too and finish their frames before the first one.
         let taken = Arc::new(AtomicU64::new(0));
+        let probed = Arc::new(AtomicU64::new(0));
         let keep = Keep::default();
         let gate = Gate::default();
         let settings = {
             let taken = Arc::clone(&taken);
+            let probed = Arc::clone(&probed);
             let keep = keep.clone();
             let gate = gate.clone();
             // Room for four slots: a sink four times slower than the render
@@ -636,11 +640,15 @@ mod tests {
                 // Only the run's sink is held: the probes before the first
                 // frame are not.
                 let gate = (role == SinkRole::Run).then(|| gate.clone());
+                let taken = match role {
+                    SinkRole::Probe => Arc::clone(&probed),
+                    SinkRole::Run => Arc::clone(&taken),
+                };
                 Box::new(Slow {
                     inner,
                     takes,
                     first_only: false,
-                    taken: Arc::clone(&taken),
+                    taken,
                     gate,
                 })
             })
