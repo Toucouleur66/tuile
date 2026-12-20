@@ -25,6 +25,8 @@ pub enum ContentError {
     B3dm(#[from] tuile_b3dm::B3dmError),
     #[error("pnts point cloud: {0}")]
     Pnts(#[from] tuile_pnts::PntsError),
+    #[error("compressed glTF primitive: {0}")]
+    Compressed(#[from] tuile_pnts::compressed::CompressedError),
     #[error("unsupported texture format {0:?}")]
     Texture(String),
 }
@@ -781,9 +783,12 @@ fn walk_node(
         let normal_matrix = glam::DMat3::from_mat4(world).inverse().transpose();
         for prim in mesh.primitives() {
             if prim.mode() == gltf::mesh::Mode::Points {
-                let custom = walk.raw.custom(mesh.index(), prim.index());
+                let raw = (
+                    walk.raw.custom(mesh.index(), prim.index()),
+                    walk.raw.compressed(mesh.index(), prim.index()),
+                );
                 if let Some(points) =
-                    crate::points::gltf_points(&prim, world, walk.hints, buffers, custom, walk.doc)?
+                    crate::points::gltf_points(&prim, world, walk.hints, buffers, raw, walk.doc)?
                 {
                     walk.points.push(points);
                 }

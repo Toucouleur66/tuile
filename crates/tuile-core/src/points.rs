@@ -337,11 +337,11 @@ fn gather(values: &Values, components: usize, rows: &[Option<usize>]) -> Values 
 
 /// The glTF extensions a point primitive may use that are not read: its
 /// data would be garbage, so a tile using one is refused by name.
-const UNREAD_POINT_EXTENSIONS: [&str; 3] = [
-    "KHR_draco_mesh_compression",
-    "EXT_meshopt_compression",
-    "KHR_meshopt_compression",
-];
+const UNREAD_POINT_EXTENSIONS: [&str; 2] = ["EXT_meshopt_compression", "KHR_meshopt_compression"];
+
+/// The extension that compresses a primitive's attributes into one stream
+/// of a buffer view: decoded ([`tuile_pnts::compressed`]).
+pub(crate) const COMPRESSION_EXTENSION: &str = "KHR_draco_mesh_compression";
 
 /// What the glTF JSON says of its POINTS primitives that the typed document
 /// does not show: their custom attributes (`_INTENSITY`, `_FEATURE_ID_0`,
@@ -353,6 +353,8 @@ type CustomAttributes = Vec<(Arc<str>, usize)>;
 pub(crate) struct RawPoints {
     /// `(mesh, primitive)` → its custom attributes.
     custom: Vec<((usize, usize), CustomAttributes)>,
+    /// `(mesh, primitive)` → its compressed stream, for those compressed.
+    compressed: Vec<((usize, usize), Compressed)>,
     /// The first unread extension a point primitive uses.
     pub(crate) refused: Option<String>,
 }
@@ -384,9 +386,21 @@ impl RawPoints {
                 }
                 raw.refused = raw.refused.take().or_else(|| refused_in(json, prim));
                 raw.custom.push(((m, p), custom_attributes(prim)));
+                if let Some(c) = Compressed::read(prim) {
+                    raw.compressed.push(((m, p), c));
+                }
             }
         }
         raw
+    }
+
+    /// The compressed stream of primitive `primitive` of mesh `mesh`, if it
+    /// has one.
+    pub(crate) fn compressed(&self, mesh: usize, primitive: usize) -> Option<&Compressed> {
+        self.compressed
+            .iter()
+            .find(|(at, _)| *at == (mesh, primitive))
+            .map(|(_, c)| c)
     }
 
     /// The custom attributes of primitive `primitive` of mesh `mesh`.
@@ -436,6 +450,151 @@ fn custom_attributes(prim: &serde_json::Value) -> Vec<(Arc<str>, usize)> {
         .collect()
 }
 
+/// A primitive's compressed stream: the buffer view holding it, and the
+/// accessor each of its attributes fills, by the stream's attribute id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Compressed {
+    view: usize,
+    /// `(stream attribute id, accessor index)`.
+    attributes: Vec<(u32, usize)>,
+}
+
+impl Compressed {
+    /// Read from a primitive's JSON, if it carries the extension.
+    fn read(prim: &serde_json::Value) -> Option<Self> {
+        let ext = &prim["extensions"][COMPRESSION_EXTENSION];
+        let view = usize::try_from(ext["bufferView"].as_u64()?).ok()?;
+        let attributes = ext["attributes"]
+            .as_object()?
+            .iter()
+            .filter_map(|(name, id)| {
+                let id = u32::try_from(id.as_u64()?).ok()?;
+                let accessor = usize::try_from(prim["attributes"][name].as_u64()?).ok()?;
+                Some((id, accessor))
+            })
+            .collect();
+        Some(Self { view, attributes })
+    }
+
+    /// The stream decoded within what its accessors state, each attribute
+    /// written as its accessor's packed elements.
+    fn decode(
+        &self,
+        doc: &gltf::Document,
+        buffers: &[gltf::buffer::Data],
+        faces: u64,
+    ) -> Result<Vec<(usize, Vec<u8>)>, ContentError> {
+        const MISSING: ContentError =
+            ContentError::Malformed("glTF compressed stream names no accessor or view");
+        let accessors = self
+            .attributes
+            .iter()
+            .map(|(id, index)| Ok((*id, doc.accessors().nth(*index).ok_or(MISSING)?)))
+            .collect::<Result<Vec<_>, ContentError>>()?;
+        let points = accessors.iter().map(|(_, a)| a.count()).max().unwrap_or(0);
+        let components = accessors
+            .iter()
+            .map(|(_, a)| a.dimensions().multiplicity() as u64)
+            .sum();
+        let stream = view_bytes(doc.views().nth(self.view).ok_or(MISSING)?, buffers)?;
+        let limits = tuile_pnts::compressed::Limits::of(points as u64, faces, components);
+        let decoded = tuile_pnts::compressed::decode(stream, limits)?;
+        accessors
+            .iter()
+            .map(|(id, a)| {
+                if a.count() != decoded.points {
+                    return Err(ContentError::Malformed(
+                        "glTF accessor counts other points than its compressed stream",
+                    ));
+                }
+                Ok((a.index(), accessor_bytes(decoded.attribute(*id)?, a)?))
+            })
+            .collect()
+    }
+}
+
+/// A buffer view's bytes.
+pub(crate) fn view_bytes<'a>(
+    view: gltf::buffer::View<'_>,
+    buffers: &'a [gltf::buffer::Data],
+) -> Result<&'a [u8], ContentError> {
+    let data = buffers
+        .get(view.buffer().index())
+        .ok_or(ContentError::Malformed("glTF buffer view"))?;
+    view.offset()
+        .checked_add(view.length())
+        .and_then(|end| data.0.get(view.offset()..end))
+        .ok_or(ContentError::Malformed("glTF buffer view"))
+}
+
+/// A decoded attribute as its accessor's packed elements: each value
+/// written in the accessor's component type.
+fn accessor_bytes(
+    attribute: &tuile_pnts::compressed::Attribute,
+    a: &gltf::Accessor<'_>,
+) -> Result<Vec<u8>, ContentError> {
+    use gltf::accessor::DataType;
+    let components = a.dimensions().multiplicity();
+    if usize::from(attribute.components) != components {
+        return Err(ContentError::Malformed(
+            "glTF accessor of another width than its compressed attribute",
+        ));
+    }
+    let mut out = Vec::with_capacity(a.size() * a.count());
+    for i in 0..a.count() * components {
+        let v = attribute
+            .get(i / components, i % components)
+            .ok_or(ContentError::Malformed(
+                "glTF compressed attribute holds fewer values than its accessor",
+            ))?;
+        match a.data_type() {
+            DataType::I8 => out.extend_from_slice(&(v as i8).to_le_bytes()),
+            DataType::U8 => out.extend_from_slice(&(v as u8).to_le_bytes()),
+            DataType::I16 => out.extend_from_slice(&(v as i16).to_le_bytes()),
+            DataType::U16 => out.extend_from_slice(&(v as u16).to_le_bytes()),
+            DataType::U32 => out.extend_from_slice(&(v as u32).to_le_bytes()),
+            DataType::F32 => out.extend_from_slice(&(v as f32).to_le_bytes()),
+        }
+    }
+    Ok(out)
+}
+
+/// Where a point primitive's attributes are read: the glTF's buffers, and
+/// for a compressed primitive its decoded attributes, by accessor.
+pub(crate) struct Source<'a> {
+    pub(crate) buffers: &'a [gltf::buffer::Data],
+    decoded: Vec<(usize, Vec<u8>)>,
+}
+
+impl<'a> Source<'a> {
+    /// The buffers, and `compressed`'s stream decoded if there is one.
+    pub(crate) fn of(
+        buffers: &'a [gltf::buffer::Data],
+        compressed: Option<&Compressed>,
+        doc: &gltf::Document,
+        faces: u64,
+    ) -> Result<Self, ContentError> {
+        let decoded = match compressed {
+            Some(c) => c.decode(doc, buffers, faces)?,
+            None => Vec::new(),
+        };
+        Ok(Self { buffers, decoded })
+    }
+
+    /// Whether the primitive is compressed.
+    fn is_compressed(&self) -> bool {
+        !self.decoded.is_empty()
+    }
+
+    /// Accessor `index`'s decoded elements, if it is compressed.
+    fn decoded(&self, index: usize) -> Option<&[u8]> {
+        self.decoded
+            .iter()
+            .find(|(at, _)| *at == index)
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+}
+
 /// A glTF POINTS primitive's points, its node's `world` composed above it.
 /// `None` for a primitive without positions.
 pub(crate) fn gltf_points(
@@ -443,20 +602,22 @@ pub(crate) fn gltf_points(
     world: DMat4,
     hints: &ContentHints,
     buffers: &[gltf::buffer::Data],
-    custom: &[(Arc<str>, usize)],
+    raw: (&[(Arc<str>, usize)], Option<&Compressed>),
     doc: &gltf::Document,
 ) -> Result<Option<DecodedPoints>, ContentError> {
+    let (custom, compressed) = raw;
     let Some(position) = prim.get(&gltf::Semantic::Positions) else {
         return Ok(None);
     };
+    let src = Source::of(buffers, compressed, doc, 0)?;
     let place = Placement::new(world, hints.origin_ecef);
-    let positions: Vec<[f32; 3]> = vec3s(&position, buffers)?
+    let positions: Vec<[f32; 3]> = vec3s(&position, &src)?
         .into_iter()
         .map(|p| place.position(p))
         .collect();
     let normals = match prim.get(&gltf::Semantic::Normals) {
         Some(a) => Some(
-            vec3s(&a, buffers)?
+            vec3s(&a, &src)?
                 .into_iter()
                 .map(|n| place.normal(n))
                 .collect(),
@@ -465,7 +626,7 @@ pub(crate) fn gltf_points(
     };
     let (colours, translucent) = match prim.get(&gltf::Semantic::Colors(0)) {
         Some(a) => {
-            let (c, alpha) = gltf_colours(&a, buffers)?;
+            let (c, alpha) = gltf_colours(&a, &src)?;
             (Some(c), alpha)
         }
         None => (None, false),
@@ -477,7 +638,7 @@ pub(crate) fn gltf_points(
                 .accessors()
                 .nth(*index)
                 .ok_or(ContentError::Malformed("glTF attribute names no accessor"))?;
-            gltf_column(name, &accessor, buffers)
+            gltf_column(name, &accessor, &src)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(DecodedPoints {
@@ -490,14 +651,15 @@ pub(crate) fn gltf_points(
     }))
 }
 
-/// An accessor's elements, packed: its view's stride walked, each element's
-/// bytes copied. An accessor without a view is zeros, as the glTF says.
-fn element_bytes(
-    a: &gltf::Accessor<'_>,
-    buffers: &[gltf::buffer::Data],
-) -> Result<Vec<u8>, ContentError> {
+/// An accessor's elements, packed: a compressed attribute's decoded values,
+/// else its view's stride walked, each element's bytes copied. An accessor
+/// without a view (and not compressed) is zeros, as the glTF says.
+fn element_bytes(a: &gltf::Accessor<'_>, src: &Source<'_>) -> Result<Vec<u8>, ContentError> {
     const OVERRUN: ContentError =
         ContentError::Malformed("glTF point accessor runs past its buffer");
+    if let Some(bytes) = src.decoded(a.index()) {
+        return Ok(bytes.to_vec());
+    }
     if a.sparse().is_some() {
         return Err(ContentError::Unsupported(
             "a sparse accessor on a point attribute".into(),
@@ -506,9 +668,15 @@ fn element_bytes(
     let size = a.size();
     let total = size.checked_mul(a.count()).ok_or(OVERRUN)?;
     let Some(view) = a.view() else {
+        if src.is_compressed() {
+            // The extension names it nowhere: no zeros stand in for it.
+            return Err(ContentError::Malformed(
+                "glTF compressed primitive with an attribute neither in its stream nor in a view",
+            ));
+        }
         return Ok(vec![0; total]);
     };
-    let data = buffers.get(view.buffer().index()).ok_or(OVERRUN)?;
+    let data = src.buffers.get(view.buffer().index()).ok_or(OVERRUN)?;
     let stride = view.stride().unwrap_or(size);
     let start = view.offset().checked_add(a.offset()).ok_or(OVERRUN)?;
     let mut out = Vec::with_capacity(total);
@@ -541,12 +709,9 @@ fn typed(data_type: gltf::accessor::DataType, bytes: &[u8]) -> Values {
 /// An accessor's values as numbers: a normalized integer brought to
 /// [0, 1] (or [−1, 1] signed) as the glTF says, any other value as it is —
 /// the integers of `KHR_mesh_quantization` among them.
-fn numbers(
-    a: &gltf::Accessor<'_>,
-    buffers: &[gltf::buffer::Data],
-) -> Result<Vec<f64>, ContentError> {
+fn numbers(a: &gltf::Accessor<'_>, src: &Source<'_>) -> Result<Vec<f64>, ContentError> {
     use gltf::accessor::DataType;
-    let values = typed(a.data_type(), &element_bytes(a, buffers)?);
+    let values = typed(a.data_type(), &element_bytes(a, src)?);
     let scale = match (a.normalized(), a.data_type()) {
         (false, _) | (true, DataType::F32) => None,
         (true, DataType::I8) => Some(f64::from(i8::MAX)),
@@ -561,16 +726,13 @@ fn numbers(
         .collect())
 }
 
-fn vec3s(
-    a: &gltf::Accessor<'_>,
-    buffers: &[gltf::buffer::Data],
-) -> Result<Vec<DVec3>, ContentError> {
+fn vec3s(a: &gltf::Accessor<'_>, src: &Source<'_>) -> Result<Vec<DVec3>, ContentError> {
     if a.dimensions() != gltf::accessor::Dimensions::Vec3 {
         return Err(ContentError::Malformed(
             "a point position or normal that is not VEC3",
         ));
     }
-    Ok(numbers(a, buffers)?
+    Ok(numbers(a, src)?
         .as_chunks::<3>()
         .0
         .iter()
@@ -582,7 +744,7 @@ fn vec3s(
 /// and whether it has an alpha.
 fn gltf_colours(
     a: &gltf::Accessor<'_>,
-    buffers: &[gltf::buffer::Data],
+    src: &Source<'_>,
 ) -> Result<(Vec<[u8; 4]>, bool), ContentError> {
     let components = match a.dimensions() {
         gltf::accessor::Dimensions::Vec3 => 3,
@@ -594,7 +756,7 @@ fn gltf_colours(
         }
     };
     let byte = |v: f64| (v.clamp(0.0, 1.0) * f64::from(u8::MAX)).round() as u8;
-    let colours = numbers(a, buffers)?
+    let colours = numbers(a, src)?
         .chunks_exact(components)
         .map(|c| {
             let alpha = c.get(3).copied().unwrap_or(1.0);
@@ -621,14 +783,14 @@ pub fn linear_to_srgb(v: f64) -> f64 {
 fn gltf_column(
     name: &Arc<str>,
     a: &gltf::Accessor<'_>,
-    buffers: &[gltf::buffer::Data],
+    src: &Source<'_>,
 ) -> Result<PointColumn, ContentError> {
     let components = u8::try_from(a.dimensions().multiplicity())
         .map_err(|_| ContentError::Malformed("a point attribute too wide"))?;
     Ok(PointColumn {
         name: Arc::clone(name),
         components,
-        values: typed(a.data_type(), &element_bytes(a, buffers)?),
+        values: typed(a.data_type(), &element_bytes(a, src)?),
     })
 }
 

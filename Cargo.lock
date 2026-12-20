@@ -9941,6 +9941,7 @@ version = "0.19.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "draco-core",
  "futures-channel",
  "futures-core",
  "futures-executor",
