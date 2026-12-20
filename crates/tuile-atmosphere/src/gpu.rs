@@ -54,7 +54,23 @@ pub const AERIAL_TABLE_RENDER_WGSL: &str = include_str!("aerial_table_render.wgs
 /// for a picture within a code value or two of the fragment's own march
 /// (`tests/aerial_table.rs` holds it to that). Odd layers: one of them at
 /// the sphere itself.
-pub const AERIAL_TABLE_SIZE: [u32; 3] = [64, 96, 25];
+pub const AERIAL_TABLE_SIZE: [u32; 3] = [AERIAL_COLUMNS, 96, 25];
+
+/// The aerial table's columns of azimuth, all round the eye: 2.8° apart.
+///
+/// The veil changes fastest across the terminator, and seen from orbit the
+/// terminator runs across the columns. With 64, read between two of them
+/// 600 to 800 km away from 500 km up, it came out 17 % over the march once
+/// the ground there is lit by the sun the air lifts — no longer hidden by
+/// the bound the ground's light sets on the veil — 2.4 then 2.9 code values
+/// past a thousandth of the picture, over the test's 2.5; with 128, 1.1 and
+/// 1.4. More rows change nothing there.
+///
+/// Twice the nodes, and twice the texture (`AERIAL_FORMAT`, 8 bytes a
+/// texel: 640 × 960, 4.9 MB, for 2.5 MB). Made on a laptop's integrated
+/// GPU in 1.9 ms from 2 km and 2.7 ms from 500 km, for 1.4 and 1.9 ms with
+/// 64; not measured on a phone.
+pub const AERIAL_COLUMNS: u32 = 128;
 
 /// How many of the aerial table's layers stand side by side in its
 /// texture: a texture no wider than WebGL2 promises (2048).
