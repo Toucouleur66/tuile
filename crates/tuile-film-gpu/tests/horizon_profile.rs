@@ -955,14 +955,16 @@ const DRAWN_BEFORE: [(&str, f64, f64); 28] = [
     ("plain-10000m-sun--4", 10.0, 3.392685e-2),
 ];
 
-/// `seen.wgsl`'s VEIL_RELEASE_DEPTH and VEIL_RELEASE_STEEPNESS: the bound
-/// widens by at most e^(k·(τ − depth)), so a picture through air that lets
-/// `T` through may move by at most (e^(−depth) / T)^k of its light.
-const VEIL_RELEASE_DEPTH: f64 = 2.5;
-const VEIL_RELEASE_STEEPNESS: f64 = 4.0;
-
+/// `seen.wgsl`'s release of the veil's bound, for the default bound
+/// (`veil_release`): the bound widens by at most 1 + (T₀/T)^k, so a
+/// picture through air that lets `T` through may move by at most
+/// (T₀/T)^k of its light.
 fn release_allows(t: f64) -> f64 {
-    ((-VEIL_RELEASE_DEPTH).exp() / t.max(1e-30)).powf(VEIL_RELEASE_STEEPNESS)
+    let (kept, change, lost) = (0.25_f64, 0.01_f64, 0.05_f64);
+    let over = f64::from(tuile_atmosphere::tuning::DEFAULT_VEIL_BOUND) - 1.0;
+    let k = (over / change).ln() / (kept / lost).ln();
+    let t0 = lost * over.powf(1.0 / k);
+    (t0 / t.max(1e-30)).powf(k)
 }
 
 /// What one GPU's light may stand from another's for the same frame.
