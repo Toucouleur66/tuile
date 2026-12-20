@@ -245,6 +245,7 @@ Routing, authentication and limits belong to whoever deploys it.
 | | `tuile-budget` | The graphics budget: what is loaded, uploaded, drawn and evicted, pure and deterministic |
 | | `tuile-ground` | The authoritative ground: a deterministic terrain contract (frames, tiles, ordered edits, water, batched queries) for simulations and renderers |
 | | `tuile-b3dm` | The legacy Batched 3D Model container, parsed and encoded |
+| | `tuile-pnts` | The legacy Point Cloud tile, its feature and batch tables parsed into typed values |
 | | `tuile-terrain` | Quantized-mesh decoding and geographic tiling |
 | | `tuile-planetary` | Terrain × imagery, assembled as a tile tree and a loader |
 | | `tuile-camera` | A globe camera and its input controller |

@@ -29,6 +29,7 @@ members = [
     "crates/tuile-hydra",
     "crates/tuile-metrics",
     "crates/tuile-planetary",
+    "crates/tuile-pnts",
     "crates/tuile-radiometry",
     "crates/tuile-record",
     "crates/tuile-star-catalogue",
