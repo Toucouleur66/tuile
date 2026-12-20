@@ -329,15 +329,18 @@ mod tests {
         (light.least.map(|c| c * k), light.added.map(|c| c * k))
     }
 
-    /// Level ground's own light where the sun is `elevation` degrees up,
-    /// unclamped, pre-exposed: its sky, its sun, the night floor.
+    /// Level ground's own light where the sun is truly `elevation` degrees
+    /// up, unclamped, pre-exposed: its sky, its sun's beam where the air
+    /// lifts it (`ground_lights`), the night floor.
     fn ground(light: &SkyLight, k: f32, elevation: f64) -> [f32; 3] {
         let mu = elevation.to_radians().sin();
+        let seen =
+            crate::refraction::RefractionField::of(air().params()).lifted_mu(place().height, mu);
         let sky = air().level_irradiance(place().height, mu);
-        let sun = air().sunlight(LUT_RADIUS + place().height, mu);
+        let sun = air().sunlight(LUT_RADIUS + place().height, seen);
         [0, 1, 2].map(|c| {
             let g = f64::from(light.ground[c]);
-            ((g * (sky[c] + sun[c] * mu.max(0.0)) + f64::from(light.added[c])) * f64::from(k))
+            ((g * (sky[c] + sun[c] * seen.max(0.0)) + f64::from(light.added[c])) * f64::from(k))
                 as f32
         })
     }

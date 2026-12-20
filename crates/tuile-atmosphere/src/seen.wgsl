@@ -451,9 +451,9 @@ fn baked_seen_through(
     let lights = lights_at(ground);
     let up = normalize(ground - atmosphere.centre.xyz);
     let level = ground_light_of(lights, up, ambient, 1.0);
-    var direct = lights.sun * max(dot(up, atmosphere.sun.xyz), 0.0);
+    var direct = lights.sun * max(dot(up, lights.to_sun), 0.0);
     if (atmosphere.moon.w > 0.0) {
-        direct += lights.moon * max(dot(up, atmosphere.moon.xyz), 0.0);
+        direct += lights.moon * max(dot(up, lights.to_moon), 0.0);
     }
     let radiance = baked_light(texel, level, direct);
     return through_the_air(radiance, texel, lights, up, ambient, veil_in, through);

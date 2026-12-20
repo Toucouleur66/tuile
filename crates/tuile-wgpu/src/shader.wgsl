@@ -525,7 +525,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         let air = air_seen(ground);
         // The sea as a reflectance the air then lights, over the imagery:
         // the physical sky's own reflection is a later refinement.
-        let water = sea_here(in.uv, in.world, albedo.rgb, atmosphere.eye.xyz, atmosphere.sun.xyz, fp);
+        // The glint is the sun's where the air shows it from this water
+        // (`lifted_towards`), as the film's.
+        let sun = lifted_towards(atmosphere.sun.xyz, normalize(x), in.height);
+        let water = sea_here(in.uv, in.world, albedo.rgb, atmosphere.eye.xyz, sun, fp);
         // Composed for the display; the air lights linear reflectance.
         let base = mix(albedo.rgb, sea_srgb_to_linear(water.rgb), water.a);
         // A material whose colour carries its light is its photograph moved

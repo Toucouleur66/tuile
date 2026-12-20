@@ -4,8 +4,10 @@
 //! The frame's light made on the GPU is the CPU's: `LutAtmosphere::light`
 //! and the look's exposure and white balance, to what f32 sums and the
 //! calibration's table round apart — by day, at sunset and by moonlight,
-//! from a summit, from low orbit and from geostationary height, made in
-//! compute and drawn as WebGL2 draws it.
+//! from a summit, from low orbit and from geostationary height, and from
+//! sea level with the sun at the horizon itself, where the air lifts it
+//! (truly 0.2° up, 0.3° and 0.6° under), made in compute and drawn as
+//! WebGL2 draws it.
 
 #![cfg(feature = "wgpu")]
 
@@ -52,6 +54,36 @@ fn sunset() -> f64 {
     .expect("the sun sets")
 }
 
+/// When, after [`NOON`], the sun stands truly `elevation` degrees over the
+/// horizon at the Pic's sea level: by bisection between noon and an hour
+/// after sunset.
+fn when_the_sun_is_at(elevation: f64) -> f64 {
+    let at = Geodetic {
+        lon: PIC.0.to_radians(),
+        lat: PIC.1.to_radians(),
+        height: 0.0,
+    };
+    let up = enu_frame(at).z_axis;
+    let true_elevation = |t: f64| {
+        Sun::at_unix_seconds(t)
+            .direction_ecef
+            .normalize()
+            .dot(up)
+            .asin()
+            .to_degrees()
+    };
+    let (mut a, mut b) = (NOON, sunset() + 3_600.0);
+    for _ in 0..60 {
+        let m = 0.5 * (a + b);
+        if true_elevation(m) > elevation {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    0.5 * (a + b)
+}
+
 fn shots() -> Vec<Shot> {
     let s = sunset();
     let shot = |name, height, pitch, instant, moon| Shot {
@@ -70,6 +102,29 @@ fn shots() -> Vec<Shot> {
         shot("summit night", 2_877.0, 10.0, s + 7_200.0, true),
         shot("low orbit golden hour", 300_000.0, -30.0, s - 3_600.0, true),
         shot("geostationary sunset", 36_000_000.0, -80.0, s, true),
+        // From sea level, the sun at the horizon: where the air lifts it,
+        // its beam comes down on the ground under the eye.
+        shot(
+            "sea level, sun 0.2° up",
+            2.0,
+            0.0,
+            when_the_sun_is_at(0.2),
+            true,
+        ),
+        shot(
+            "sea level, sun 0.3° under",
+            2.0,
+            0.0,
+            when_the_sun_is_at(-0.3),
+            true,
+        ),
+        shot(
+            "sea level, sun 0.6° under",
+            2.0,
+            0.0,
+            when_the_sun_is_at(-0.6),
+            true,
+        ),
         Shot {
             name: "far 61.8 Mm",
             lon: 5.0,

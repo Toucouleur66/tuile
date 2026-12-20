@@ -225,7 +225,14 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         let bx = bary(ray(px + vec2f(1.0, 0.0)), a, e1, e2) - b;
         let by = bary(ray(px + vec2f(0.0, 1.0)), a, e1, e2) - b;
         let fp = max(length(bx.x * e1 + bx.y * e2), length(by.x * e1 + by.y * e2));
-        let water = sea_here(uv, hit, base, frame.to_sun.xyz, fp);
+        // Under a physical atmosphere the glint is the sun's where the air
+        // shows it from this water (`lifted_towards`), as the viewer's.
+        var sun = frame.to_sun.xyz;
+        if (atmosphere.shape.w != 0.0) {
+            let x = hit - atmosphere.centre.xyz;
+            sun = lifted_towards(atmosphere.sun.xyz, normalize(x), length(x) - atmosphere.centre.w);
+        }
+        let water = sea_here(uv, hit, base, sun, fp);
         // The surface's colour is composed for the display; the ground's
         // light and the picture's exposure are applied to linear light.
         base = mix(base, sea_srgb_to_linear(water.rgb), water.a);

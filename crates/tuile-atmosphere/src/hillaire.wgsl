@@ -137,6 +137,12 @@ struct Atmosphere {
     // is not nought.
     refraction: array<vec4f, 64>,
     refraction_range: vec4f,
+    // The medium's refraction for every height the light reaches, radians
+    // (`RefractionField`): 24 rows of heights from the ground, 64 true
+    // elevations a row, four a vec4; and x the top row's height, y the
+    // margin under each row's horizon, z 1 when any lift is not nought.
+    refraction_field: array<vec4f, 384>,
+    refraction_field_range: vec4f,
     // x: the sun's distance from the eye, y: the Moon's, metres (0: none):
     // what orders the discs near to far; z: the share of the air's grade
     // the veil over the ground takes (`SkyLook::air_veil`); w: nothing.
@@ -364,6 +370,78 @@ fn seen_at(t: vec3f) -> vec3f {
     return turned_up(t, lift);
 }
 
+// The field's layout: `refraction::FIELD_HEIGHTS` and `FIELD_ELEVATIONS`.
+const FIELD_HEIGHTS: u32 = 24u;
+const FIELD_ELEVATIONS: u32 = 64u;
+
+// The geometric horizon's dip from `height` over the tables' ground,
+// radians, without the cancellation of acos(R / (R + h)):
+// `refraction::dip`.
+fn horizon_dip(height: f32) -> f32 {
+    let h = max(height, 0.0);
+    return atan2(sqrt(h * (2.0 * LUT_RADIUS + h)), LUT_RADIUS);
+}
+
+// The height of the field's row `k`: the top times (k / 23)².
+fn field_row_height(k: u32) -> f32 {
+    let v = f32(k) / f32(FIELD_HEIGHTS - 1u);
+    return atmosphere.refraction_field_range.x * v * v;
+}
+
+// Row `k`'s lift at true elevation `e`, between its entries
+// (`RefractionField::in_row`); `dip` the row's horizon's dip, its caller's.
+fn field_in_row(k: u32, e: f32, dip: f32) -> f32 {
+    let lowest = -dip - atmosphere.refraction_field_range.y;
+    let span = 1.5707964 - lowest;
+    let u = sqrt(clamp((e - lowest) / span, 0.0, 1.0));
+    let x = u * f32(FIELD_ELEVATIONS - 1u);
+    let j = min(u32(floor(x)), FIELD_ELEVATIONS - 2u);
+    let f = x - f32(j);
+    let i0 = k * FIELD_ELEVATIONS + j;
+    let i1 = i0 + 1u;
+    return mix(atmosphere.refraction_field[i0 / 4u][i0 % 4u], atmosphere.refraction_field[i1 / 4u][i1 % 4u], f);
+}
+
+// How much a body truly at elevation `e` (radians, over the horizontal of
+// a point `height` over the ground) is lifted there: the field read at the
+// same elevation over each row's own horizon (`RefractionField::lift`).
+fn refraction_lift(height: f32, e: f32) -> f32 {
+    let top = atmosphere.refraction_field_range.x;
+    let h = clamp(height, 0.0, top);
+    let v = sqrt(h / top) * f32(FIELD_HEIGHTS - 1u);
+    let k = min(u32(floor(v)), FIELD_HEIGHTS - 2u);
+    let f = v - f32(k);
+    let over = e + horizon_dip(h);
+    let dip_below = horizon_dip(field_row_height(k));
+    let dip_above = horizon_dip(field_row_height(k + 1u));
+    let below = field_in_row(k, over - dip_below, dip_below);
+    let above = field_in_row(k + 1u, over - dip_above, dip_above);
+    return mix(below, above, f);
+}
+
+// The zenith cosine a body truly at zenith cosine `mu` is seen at from a
+// point `height` over the ground: where its light comes from there
+// (`RefractionField::lifted_mu`). `mu` itself where nothing is bent.
+fn lifted_mu(height: f32, mu: f32) -> f32 {
+    if (atmosphere.refraction_field_range.z == 0.0) { return mu; }
+    let e = asin(clamp(mu, -1.0, 1.0));
+    return sin(min(e + refraction_lift(height, e), 1.5707964));
+}
+
+// The direction a body truly along the unit `t` is seen along from a point
+// `height` over the ground whose zenith is `up`: lifted in its vertical
+// plane (`RefractionField::lifted_towards`).
+fn lifted_towards(t: vec3f, up: vec3f, height: f32) -> vec3f {
+    if (atmosphere.refraction_field_range.z == 0.0) { return t; }
+    let s = clamp(dot(t, up), -1.0, 1.0);
+    let flat = t - up * s;
+    let l = length(flat);
+    if (l < 1e-6) { return t; }
+    let e = asin(s);
+    let a = min(e + refraction_lift(height, e), 1.5707964);
+    return flat / l * cos(a) + up * sin(a);
+}
+
 // The share of light left along a ray to the top of the air; from above
 // the air, along the line to where it enters it — all of it for a line
 // that misses it. `LutAtmosphere::transmittance`.
@@ -461,10 +539,16 @@ fn moonlight() -> vec3f {
     return atmosphere.moon.w * atmosphere.moon_colour.xyz;
 }
 
-// What one light scatters towards the eye at a point, per unit of path.
+// What one light scatters towards the eye at a point, per unit of path:
+// its beam where the air's refraction shows it from that point
+// (`lifted_mu`), read at the lifted elevation. Its multiple scattering is
+// the light of the air all round the point, lit where the light is lifted
+// by less: read at the true elevation, as the ground's sky is
+// (`ground_lights`). The phase (`l`) stays the true direction's: the angle
+// moves by the lift, under a degree, where the phases are smooth.
 fn source(m: Medium, height: f32, mu: f32, l: Light) -> vec3f {
     if (l.weight == 0.0) { return vec3f(0.0); }
-    let light = body_light(height, mu, l.radius);
+    let light = body_light(height, lifted_mu(height, mu), l.radius);
     let multi = multi_scattering(height, mu);
     return (m.rayleigh * l.rayleigh * light + vec3f(m.mie * l.mie) * light
         + (m.rayleigh + vec3f(m.mie)) * multi) * l.weight * l.colour;
@@ -619,7 +703,7 @@ fn sky_radiance(height: f32, dir: vec3f, light: vec3f, radius: f32) -> vec3f {
     if (ground >= 0.0) {
         let x = origin + d * t_max;
         let up = normalize(x);
-        let mu_s = dot(up, l);
+        let mu_s = lifted_mu(0.0, dot(up, l));
         ray.inscattered += ray.transmittance * body_light(0.0, mu_s, radius) * max(mu_s, 0.0)
             * atmosphere.shape.z / ATMOSPHERE_PI;
     }
@@ -684,25 +768,34 @@ fn sky_view_uv_of(d: vec3f, light: vec3f) -> vec2f {
 // units, whatever its facing: level ground's sky light, under the sun and
 // the Moon, the night floor on it; and the sun's and the Moon's light
 // through the air above it, before the cosine of a facing.
+//
+// Each body's beam comes down where the air's refraction shows the body
+// from the point (`lifted_towards`): along that direction, through the air
+// of a straight line at that elevation — the line the bent one stays close
+// to. The sky's light is read at the body's true elevation: it is scattered
+// by the air above, where the body is lifted by less, and that air's
+// own light is the air's to answer for, not the ground's.
 struct GroundLights {
     level: vec3f,
     sun: vec3f,
     moon: vec3f,
+    to_sun: vec3f,
+    to_moon: vec3f,
 }
 
 fn ground_lights(height: f32, up: vec3f) -> GroundLights {
-    let sun_dir = atmosphere.sun.xyz;
-    let moon_dir = atmosphere.moon.xyz;
-    let mu_s = dot(up, sun_dir);
-    let mu_m = dot(up, moon_dir);
+    let sun_dir = lifted_towards(atmosphere.sun.xyz, up, height);
+    let moon_dir = lifted_towards(atmosphere.moon.xyz, up, height);
     let g = atmosphere.ground.xyz;
     var l: GroundLights;
-    l.level = g * level_irradiance(height, mu_s) + atmosphere.added.xyz;
-    l.sun = g * sunlight(height, mu_s);
+    l.to_sun = sun_dir;
+    l.to_moon = moon_dir;
+    l.level = g * level_irradiance(height, dot(up, atmosphere.sun.xyz)) + atmosphere.added.xyz;
+    l.sun = g * sunlight(height, dot(up, sun_dir));
     l.moon = vec3f(0.0);
     if (atmosphere.moon.w > 0.0) {
-        l.level += g * level_irradiance(height, mu_m) * moonlight();
-        l.moon = g * body_light(height, mu_m, atmosphere.moon_disc.w) * moonlight();
+        l.level += g * level_irradiance(height, dot(up, atmosphere.moon.xyz)) * moonlight();
+        l.moon = g * body_light(height, dot(up, moon_dir), atmosphere.moon_disc.w) * moonlight();
     }
     return l;
 }
@@ -713,9 +806,9 @@ fn ground_lights(height: f32, up: vec3f) -> GroundLights {
 // stands against the frame's — the night floor on all of it. `lit` takes
 // the sun's share a shadow leaves.
 fn ground_own_light(lights: GroundLights, normal: vec3f, frame_sky: vec3f, lit: f32) -> vec3f {
-    var direct = lights.sun * max(dot(normal, atmosphere.sun.xyz), 0.0) * lit;
+    var direct = lights.sun * max(dot(normal, lights.to_sun), 0.0) * lit;
     if (atmosphere.moon.w > 0.0) {
-        direct += lights.moon * max(dot(normal, atmosphere.moon.xyz), 0.0);
+        direct += lights.moon * max(dot(normal, lights.to_moon), 0.0);
     }
     let ratio = lights.level / max(atmosphere.level_ref.xyz, vec3f(1e-30));
     let sky = max(frame_sky, vec3f(0.0)) * ratio;

@@ -54,7 +54,23 @@ pub const AERIAL_TABLE_RENDER_WGSL: &str = include_str!("aerial_table_render.wgs
 /// for a picture within a code value or two of the fragment's own march
 /// (`tests/aerial_table.rs` holds it to that). Odd layers: one of them at
 /// the sphere itself.
-pub const AERIAL_TABLE_SIZE: [u32; 3] = [64, 96, 25];
+pub const AERIAL_TABLE_SIZE: [u32; 3] = [AERIAL_COLUMNS, 96, 25];
+
+/// The aerial table's columns of azimuth, all round the eye: 2.8° apart.
+///
+/// The veil changes fastest across the terminator, and seen from orbit the
+/// terminator runs across the columns. With 64, read between two of them
+/// 600 to 800 km away from 500 km up, it came out 17 % over the march once
+/// the ground there is lit by the sun the air lifts — no longer hidden by
+/// the bound the ground's light sets on the veil — 2.4 then 2.9 code values
+/// past a thousandth of the picture, over the test's 2.5; with 128, 1.1 and
+/// 1.4. More rows change nothing there.
+///
+/// Twice the nodes, and twice the texture (`AERIAL_FORMAT`, 8 bytes a
+/// texel: 640 × 960, 4.9 MB, for 2.5 MB). Made on a laptop's integrated
+/// GPU in 1.9 ms from 2 km and 2.7 ms from 500 km, for 1.4 and 1.9 ms with
+/// 64; not measured on a phone.
+pub const AERIAL_COLUMNS: u32 = 128;
 
 /// How many of the aerial table's layers stand side by side in its
 /// texture: a texture no wider than WebGL2 promises (2048).
@@ -159,6 +175,14 @@ pub struct AtmosphereUniform {
     /// x: the table's lowest apparent elevation, radians; y: its span to
     /// the zenith; z: 1 when any value is not nought; w: nothing.
     pub refraction_range: [f32; 4],
+    /// The medium's refraction for every height the light reaches
+    /// ([`crate::refraction::RefractionField`]): its lifts, radians, four
+    /// a row, [`crate::refraction::FIELD_ELEVATIONS`] true elevations a
+    /// height, from the ground up.
+    pub refraction_field: [[f32; 4]; FIELD_SIZE / 4],
+    /// x: the field's top, metres; y: its margin under each row's horizon,
+    /// radians; z: 1 when any lift is not nought; w: nothing.
+    pub refraction_field_range: [f32; 4],
     /// x: the sun's distance from the eye, y: the Moon's — metres, 0 for
     /// none — what orders the discs near to far; z: the share of the air's
     /// grade the veil over the ground takes ([`SkyLook::air_veil`]); w:
@@ -207,6 +231,10 @@ pub use crate::disc::disc_solid_angle;
 /// How many apparent elevations the uniform's refraction holds:
 /// [`crate::refraction::TABLE_SIZE`].
 pub const REFRACTION_SIZE: usize = crate::refraction::TABLE_SIZE;
+
+/// How many lifts the uniform's refraction field holds.
+pub const FIELD_SIZE: usize =
+    crate::refraction::FIELD_HEIGHTS * crate::refraction::FIELD_ELEVATIONS;
 
 impl AtmosphereUniform {
     /// `params` as the shaders read them, lit by `light`, from the frame's
@@ -319,6 +347,19 @@ impl AtmosphereUniform {
             f32::from(u8::from(table.values.iter().any(|&v| v != 0.0))),
             0.0,
         ];
+        // And for every height the light reaches: built once for the
+        // medium, narrowed here.
+        let field = crate::refraction::RefractionField::of(params);
+        let mut refraction_field = [[0.0f32; 4]; FIELD_SIZE / 4];
+        for (i, v) in field.lifts.iter().enumerate() {
+            refraction_field[i / 4][i % 4] = *v as f32;
+        }
+        let refraction_field_range = [
+            field.top as f32,
+            crate::refraction::FIELD_MARGIN_DEG.to_radians() as f32,
+            f32::from(u8::from(field.lifts.iter().any(|&v| v != 0.0))),
+            0.0,
+        ];
         let sun_limb = crate::LimbDarkening::sun();
         let (u, alpha) = sun_limb.lowered();
         let mean = sun_limb.mean();
@@ -419,6 +460,8 @@ impl AtmosphereUniform {
             sun_limb_mean: limb_mean.map(|v| v as f32),
             refraction,
             refraction_range,
+            refraction_field,
+            refraction_field_range,
             bodies: [
                 crate::moon::ASTRONOMICAL_UNIT as f32,
                 moon_distance as f32,

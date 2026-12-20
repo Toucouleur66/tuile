@@ -189,16 +189,19 @@ fn light_moon(strength: f32) -> vec3f {
 
 // Level ground's light at `height`, up `up` (ECEF), from the tables: the
 // sun's beam and sky, the Moon's by its strength in its colour, in the
-// renderer's units.
+// renderer's units — each body's beam where the air's refraction shows it
+// from there (`lifted_mu`), its sky at its true elevation (`ground_lights`).
 fn light_tabled(height: f32, up: vec3f) -> vec3f {
     let ground = light_in.scale.xyz / ATMOSPHERE_PI;
     let mu_s = dot(light_in.to_sun.xyz, up);
-    var out = sunlight(height, mu_s) * max(mu_s, 0.0) + level_irradiance(height, mu_s);
+    let seen_s = lifted_mu(height, mu_s);
+    var out = sunlight(height, seen_s) * max(seen_s, 0.0) + level_irradiance(height, mu_s);
     let strength = light_in.enu_z.w;
     let moon_rgb = light_moon(strength);
     if (strength > 0.0) {
         let mu_m = dot(light_in.to_moon.xyz, up);
-        out += (body_light(height, mu_m, atmosphere.moon_disc.w) * max(mu_m, 0.0)
+        let seen_m = lifted_mu(height, mu_m);
+        out += (body_light(height, seen_m, atmosphere.moon_disc.w) * max(seen_m, 0.0)
             + level_irradiance(height, mu_m)) * moon_rgb;
     }
     return out * ground;
@@ -207,7 +210,7 @@ fn light_tabled(height: f32, up: vec3f) -> vec3f {
 // The sun's beam alone on level ground at `height`, up `up` (ECEF): what
 // the meter weighs a node by (`hillaire::Seen`).
 fn light_beam_on(height: f32, up: vec3f) -> vec3f {
-    let mu_s = dot(light_in.to_sun.xyz, up);
+    let mu_s = lifted_mu(height, dot(light_in.to_sun.xyz, up));
     return sunlight(height, mu_s) * max(mu_s, 0.0) * light_in.scale.xyz / ATMOSPHERE_PI;
 }
 
@@ -305,11 +308,11 @@ fn light_level() -> vec3f {
     let height = light_in.enu_x.w;
     let strength = light_in.enu_z.w;
     let moon_rgb = light_moon(strength);
-    let sun_l = light_ground_light(light_in.to_sun.xyz);
-    var level = sunlight(height, sun_l.z) * max(sun_l.z, 0.0) + light_facings(0u)[0];
+    let sun_z = lifted_mu(height, light_ground_light(light_in.to_sun.xyz).z);
+    var level = sunlight(height, sun_z) * max(sun_z, 0.0) + light_facings(0u)[0];
     if (strength > 0.0) {
-        let moon_l = light_ground_light(light_in.to_moon.xyz);
-        level += body_light(height, moon_l.z, atmosphere.moon_disc.w) * moon_rgb * max(moon_l.z, 0.0)
+        let moon_z = lifted_mu(height, light_ground_light(light_in.to_moon.xyz).z);
+        level += body_light(height, moon_z, atmosphere.moon_disc.w) * moon_rgb * max(moon_z, 0.0)
             + light_facings(1u)[0] * moon_rgb;
     }
     return level * light_in.scale.xyz / ATMOSPHERE_PI;
@@ -551,24 +554,28 @@ fn light_slot(j: u32) -> vec4f {
     let ground = scale / ATMOSPHERE_PI;
     let sun_l = light_ground_light(light_in.to_sun.xyz);
     let sun_sky = light_harmonic(0u, sun_l);
-    let transmitted = sunlight(height, sun_l.z);
+    // Each body's beam comes down where the air's refraction shows it from
+    // the ground here.
+    let sun_z = lifted_mu(height, sun_l.z);
+    let transmitted = sunlight(height, sun_z);
     var mean = sun_sky.mean;
     var gx = sun_sky.gx;
     var gy = sun_sky.gy;
     var gz = sun_sky.gz;
-    var level = transmitted * max(sun_l.z, 0.0) + sun_sky.level;
+    var level = transmitted * max(sun_z, 0.0) + sun_sky.level;
     // Level ground's light here from the sun's beam alone: what the meter
     // weighs the light here by.
-    let level_sun = transmitted * max(sun_l.z, 0.0) * ground;
+    let level_sun = transmitted * max(sun_z, 0.0) * ground;
     if (strength > 0.0) {
         let moon_l = light_ground_light(light_in.to_moon.xyz);
         let moon_sky = light_harmonic(1u, moon_l);
-        let beam = body_light(height, moon_l.z, atmosphere.moon_disc.w) * moon_rgb;
+        let moon_z = lifted_mu(height, moon_l.z);
+        let beam = body_light(height, moon_z, atmosphere.moon_disc.w) * moon_rgb;
         mean += moon_sky.mean * moon_rgb;
         gx += moon_sky.gx * moon_rgb;
         gy += moon_sky.gy * moon_rgb;
         gz += moon_sky.gz * moon_rgb;
-        level += beam * max(moon_l.z, 0.0) + moon_sky.level * moon_rgb;
+        level += beam * max(moon_z, 0.0) + moon_sky.level * moon_rgb;
     }
     var ambient = mean * ground;
     gx *= ground;
