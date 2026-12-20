@@ -77,3 +77,13 @@ crates/tuile-ui/fonts/Inter-Regular.ttf is Inter 4.1, Regular, unmodified:
 
 It is embedded in the binaries that draw text (the viewers' credits bar);
 the font is not sold by itself, as the licence requires.
+
+The five point-cloud tiles in crates/tuile-pnts/tests/fixtures/reference/
+are test data of the standard's reference web client, redistributed
+unchanged under the Apache License, Version 2.0 (LICENSE-APACHE):
+
+  Copyright the contributors of the project at
+  https://github.com/CesiumGS/cesium, as its LICENSE.md states.
+  Source: https://github.com/CesiumGS/cesium/tree/main/Specs/Data/Cesium3DTiles/PointCloud
+  Fetched 2026-12-20; the files and their SHA-256 are listed in that
+  directory's README.md.

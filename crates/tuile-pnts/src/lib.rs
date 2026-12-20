@@ -5,13 +5,17 @@
 
 use serde_json::{Map, Value};
 
+pub mod compressed;
+
 /// The header's length: magic, version, byte length, and the four table
 /// lengths.
 pub const HEADER_LEN: usize = 28;
 /// The four bytes a pnts payload starts with.
 pub const MAGIC: &[u8; 4] = b"pnts";
-/// The feature-table extension that compresses the points with Draco:
-/// refused by name ([`PntsError::DracoCompressed`]).
+/// The extension that compresses some or all of a tile's attributes into
+/// one stream of its feature table's binary body, named in the feature table
+/// and, for batch-table properties, in the batch table: decoded
+/// ([`compressed`]).
 pub const DRACO_EXTENSION: &str = "3DTILES_draco_point_compression";
 
 #[derive(Debug, thiserror::Error)]
@@ -28,8 +32,8 @@ pub enum PntsError {
     Missing(&'static str),
     #[error("pnts semantic {name}: {reason}")]
     Malformed { name: String, reason: &'static str },
-    #[error("Draco-compressed points (3DTILES_draco_point_compression) are not decoded")]
-    DracoCompressed,
+    #[error("pnts compressed attributes: {0}")]
+    Compressed(#[from] compressed::CompressedError),
 }
 
 fn malformed(name: &str, reason: &'static str) -> PntsError {
@@ -71,6 +75,9 @@ pub enum Positions {
         offset: [f64; 3],
         scale: [f64; 3],
     },
+    /// `POSITION` decoded from a compressed stream, its grid applied in f64
+    /// ([`compressed::Quantized`]), relative to [`Pnts::rtc_center`].
+    Exact(Vec<[f64; 3]>),
 }
 
 impl Positions {
@@ -79,6 +86,7 @@ impl Positions {
         match self {
             Positions::Float(v) => v.len(),
             Positions::Quantized { values, .. } => values.len(),
+            Positions::Exact(v) => v.len(),
         }
     }
 
@@ -103,6 +111,7 @@ impl Positions {
                 let at = |k: usize| offset[k] + f64::from(q[k]) * scale[k] / f64::from(u16::MAX);
                 [at(0), at(1), at(2)]
             }),
+            Positions::Exact(v) => v.get(i).copied(),
         }
     }
 }
@@ -556,35 +565,222 @@ pub fn parse(bytes: &[u8]) -> Result<Pnts, PntsError> {
         json: object(c.feature_json)?,
         binary: c.feature_binary,
     };
-    let feature_extensions = features.extensions();
-    if feature_extensions.iter().any(|e| e == DRACO_EXTENSION) {
-        return Err(PntsError::DracoCompressed);
-    }
     let points_length = features
         .global_u32("POINTS_LENGTH")?
         .ok_or(PntsError::Missing("POINTS_LENGTH"))?;
     let n = points_length as usize;
-    let batch = batch(&features, n)?;
     let batches = Table {
         json: object(c.batch_json)?,
         binary: c.batch_binary,
     };
+    let mut squeezed = Squeezed::of(&features, &batches, n)?;
+    let batch = batch(&features, n, &mut squeezed)?;
     let rows = batch.as_ref().map_or(n, |b| b.length as usize);
-    let mut unread = feature_extensions;
-    unread.extend(batches.extensions());
+    let unread = features
+        .extensions()
+        .into_iter()
+        .chain(batches.extensions())
+        .filter(|e| e != DRACO_EXTENSION)
+        .collect();
     Ok(Pnts {
         points_length,
-        positions: positions(&features, n)?,
+        positions: positions(&features, n, &mut squeezed)?,
         rtc_center: features.global_f64::<3>("RTC_CENTER")?,
-        colours: colours(&features, n)?,
-        normals: normals(&features, n)?,
+        colours: colours(&features, n, &mut squeezed)?,
+        normals: normals(&features, n, &mut squeezed)?,
         batch,
-        properties: properties(&batches, rows)?,
+        properties: properties(&batches, rows, &mut squeezed)?,
         unread,
     })
 }
 
-fn positions(t: &Table<'_>, n: usize) -> Result<Positions, PntsError> {
+/// The semantics a compressed stream may carry, and their components.
+const SQUEEZABLE: [(&str, u64); 5] = [
+    ("POSITION", 3),
+    ("RGBA", 4),
+    ("RGB", 3),
+    ("NORMAL", 3),
+    ("BATCH_ID", 1),
+];
+
+/// A tile's compressed stream, decoded, and the ids the two tables name its
+/// attributes by. Each attribute is taken out once, by the semantic or the
+/// property that names it.
+#[derive(Default)]
+struct Squeezed {
+    decoded: Option<compressed::Decoded>,
+    features: Map<String, Value>,
+    batch: Map<String, Value>,
+}
+
+impl Squeezed {
+    /// The stream the feature table's extension points at, decoded within the
+    /// tile's own counts; nothing when the tile compresses nothing.
+    fn of(features: &Table<'_>, batches: &Table<'_>, n: usize) -> Result<Self, PntsError> {
+        let Some(ext) = extension(&features.json) else {
+            return Ok(Self::default());
+        };
+        let ids = |ext: &Map<String, Value>| {
+            ext.get("properties")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let feature_ids = ids(ext);
+        let batch_ids = extension(&batches.json).map(ids).unwrap_or_default();
+        if let Some(name) = feature_ids
+            .keys()
+            .find(|k| !SQUEEZABLE.iter().any(|(s, _)| s == k))
+        {
+            return Err(malformed(
+                name,
+                "is not a semantic the extension compresses",
+            ));
+        }
+        let field = |name: &'static str| {
+            ext.get(name)
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or_else(|| malformed(DRACO_EXTENSION, name_reason(name)))
+        };
+        let (offset, length) = (field("byteOffset")?, field("byteLength")?);
+        let stream = offset
+            .checked_add(length)
+            .and_then(|end| features.binary.get(offset..end))
+            .ok_or(PntsError::Truncated(
+                "the compressed stream runs past the feature table's binary body",
+            ))?;
+        let components = feature_ids
+            .keys()
+            .filter_map(|k| SQUEEZABLE.iter().find(|(s, _)| s == k).map(|(_, c)| *c))
+            .chain(
+                batch_ids
+                    .keys()
+                    .map(|k| declared_components(&batches.json, k)),
+            )
+            .sum();
+        let decoded = compressed::decode(stream, compressed::Limits::of(n as u64, 0, components))?;
+        if decoded.points != n {
+            return Err(malformed(
+                DRACO_EXTENSION,
+                "holds another number of points than POINTS_LENGTH",
+            ));
+        }
+        Ok(Self {
+            decoded: Some(decoded),
+            features: feature_ids,
+            batch: batch_ids,
+        })
+    }
+
+    /// The attribute the feature table's extension names `semantic`, taken.
+    fn semantic(&mut self, semantic: &str) -> Result<Option<compressed::Attribute>, PntsError> {
+        let id = self.features.get(semantic).cloned();
+        self.take(semantic, id)
+    }
+
+    /// The attribute the batch table's extension names `property`, taken.
+    fn property(&mut self, property: &str) -> Result<Option<compressed::Attribute>, PntsError> {
+        let id = self.batch.get(property).cloned();
+        self.take(property, id)
+    }
+
+    fn take(
+        &mut self,
+        name: &str,
+        id: Option<Value>,
+    ) -> Result<Option<compressed::Attribute>, PntsError> {
+        let (Some(id), Some(decoded)) = (id, self.decoded.as_mut()) else {
+            return Ok(None);
+        };
+        let id = id
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| malformed(name, "has no attribute id the stream could hold"))?;
+        let at = decoded
+            .attributes
+            .iter()
+            .position(|a| a.id == id)
+            .ok_or(compressed::CompressedError::MissingAttribute(id))?;
+        Ok(Some(decoded.attributes.swap_remove(at)))
+    }
+}
+
+fn name_reason(name: &str) -> &'static str {
+    match name {
+        "byteOffset" => "expects a byteOffset into the feature table's binary body",
+        _ => "expects a byteLength",
+    }
+}
+
+/// A table's compression extension, if it states one.
+fn extension(json: &Map<String, Value>) -> Option<&Map<String, Value>> {
+    json.get("extensions")?.get(DRACO_EXTENSION)?.as_object()
+}
+
+/// The components a batch-table property declares (`SCALAR` to `VEC4`).
+fn declared_components(json: &Map<String, Value>, name: &str) -> u64 {
+    match json
+        .get(name)
+        .and_then(|v| v.get("type"))
+        .and_then(Value::as_str)
+    {
+        Some("VEC2") => 2,
+        Some("VEC3") => 3,
+        Some("VEC4") => 4,
+        _ => 1,
+    }
+}
+
+/// `n` rows of `C` components of a compressed attribute, each through `f`.
+fn rows_of<T, const C: usize>(
+    a: &compressed::Attribute,
+    name: &str,
+    n: usize,
+    f: impl Fn(f64) -> T,
+) -> Result<Vec<[T; C]>, PntsError> {
+    if usize::from(a.components) != C {
+        return Err(malformed(
+            name,
+            "is compressed with another number of components",
+        ));
+    }
+    (0..n)
+        .map(|i| {
+            let mut row = Vec::with_capacity(C);
+            for c in 0..C {
+                let v = a
+                    .get(i, c)
+                    .ok_or_else(|| malformed(name, "holds fewer values than its points"))?;
+                row.push(f(v));
+            }
+            row.try_into()
+                .map_err(|_| malformed(name, "holds fewer values than its points"))
+        })
+        .collect()
+}
+
+/// A colour component as the stream holds it: a byte, a 16-bit value, or a
+/// float in [0, 1].
+fn colour_byte(a: &compressed::Attribute) -> impl Fn(f64) -> u8 {
+    let scale = match &a.values {
+        compressed::Stored::Plain(Values::U16(_)) => f64::from(u8::MAX) / f64::from(u16::MAX),
+        compressed::Stored::Plain(Values::F32(_) | Values::F64(_))
+        | compressed::Stored::Quantized(_) => f64::from(u8::MAX),
+        compressed::Stored::Plain(_) => 1.0,
+    };
+    move |v| (v * scale).round().clamp(0.0, f64::from(u8::MAX)) as u8
+}
+
+fn positions(t: &Table<'_>, n: usize, s: &mut Squeezed) -> Result<Positions, PntsError> {
+    if let Some(a) = s.semantic("POSITION")? {
+        return Ok(Positions::Exact(rows_of::<f64, 3>(
+            &a,
+            "POSITION",
+            n,
+            |v| v,
+        )?));
+    }
     if let Some(bytes) = t.per_point("POSITION", n, 12)? {
         let v = bytes.as_chunks::<12>().0.iter().map(vec3).collect();
         return Ok(Positions::Float(v));
@@ -619,7 +815,23 @@ fn positions(t: &Table<'_>, n: usize) -> Result<Positions, PntsError> {
 
 /// The colour semantics, in the specification's order of precedence:
 /// `RGBA`, `RGB`, `RGB565`, then `CONSTANT_RGBA`.
-fn colours(t: &Table<'_>, n: usize) -> Result<Colours, PntsError> {
+fn colours(t: &Table<'_>, n: usize, s: &mut Squeezed) -> Result<Colours, PntsError> {
+    if let Some(a) = s.semantic("RGBA")? {
+        return Ok(Colours::Rgba(rows_of::<u8, 4>(
+            &a,
+            "RGBA",
+            n,
+            colour_byte(&a),
+        )?));
+    }
+    if let Some(a) = s.semantic("RGB")? {
+        return Ok(Colours::Rgb(rows_of::<u8, 3>(
+            &a,
+            "RGB",
+            n,
+            colour_byte(&a),
+        )?));
+    }
     if let Some(bytes) = t.per_point("RGBA", n, 4)? {
         return Ok(Colours::Rgba(bytes.as_chunks::<4>().0.to_vec()));
     }
@@ -635,7 +847,12 @@ fn colours(t: &Table<'_>, n: usize) -> Result<Colours, PntsError> {
 }
 
 /// The normal semantics, the plain one first: it is the more precise.
-fn normals(t: &Table<'_>, n: usize) -> Result<Normals, PntsError> {
+fn normals(t: &Table<'_>, n: usize, s: &mut Squeezed) -> Result<Normals, PntsError> {
+    if let Some(a) = s.semantic("NORMAL")? {
+        return Ok(Normals::Float(rows_of::<f32, 3>(&a, "NORMAL", n, |v| {
+            v as f32
+        })?));
+    }
     if let Some(bytes) = t.per_point("NORMAL", n, 12)? {
         let v = bytes.as_chunks::<12>().0.iter().map(vec3).collect();
         return Ok(Normals::Float(v));
@@ -648,8 +865,25 @@ fn normals(t: &Table<'_>, n: usize) -> Result<Normals, PntsError> {
 
 /// `BATCH_ID`, 16 bits unless it says otherwise, and the `BATCH_LENGTH` it
 /// requires.
-fn batch(t: &Table<'_>, n: usize) -> Result<Option<Batch>, PntsError> {
+fn batch(t: &Table<'_>, n: usize, s: &mut Squeezed) -> Result<Option<Batch>, PntsError> {
     const NAME: &str = "BATCH_ID";
+    if let Some(a) = s.semantic(NAME)? {
+        if matches!(
+            a.values,
+            compressed::Stored::Quantized(_)
+                | compressed::Stored::Plain(Values::F32(_) | Values::F64(_))
+        ) {
+            return Err(malformed(NAME, "is compressed as other than integers"));
+        }
+        let ids = rows_of::<u32, 1>(&a, NAME, n, |v| v as u32)?
+            .into_iter()
+            .map(|[id]| id)
+            .collect();
+        let length = t
+            .global_u32("BATCH_LENGTH")?
+            .ok_or(PntsError::Missing("BATCH_LENGTH (BATCH_ID is defined)"))?;
+        return Ok(Some(Batch { ids, length }));
+    }
     let Some(value) = t.json.get(NAME) else {
         return Ok(None);
     };
@@ -681,17 +915,59 @@ fn batch(t: &Table<'_>, n: usize) -> Result<Option<Batch>, PntsError> {
 }
 
 /// Every property of the batch table, `rows` rows each.
-fn properties(t: &Table<'_>, rows: usize) -> Result<Vec<Property>, PntsError> {
+fn properties(t: &Table<'_>, rows: usize, s: &mut Squeezed) -> Result<Vec<Property>, PntsError> {
     t.json
         .iter()
         .filter(|(name, _)| !matches!(name.as_str(), "extensions" | "extras"))
         .map(|(name, value)| -> Result<Property, PntsError> {
+            let column = match s.property(name)? {
+                Some(a) => squeezed_column(t, name, a, rows)?,
+                None => column(t, name, value, rows)?,
+            };
             Ok(Property {
                 name: name.clone(),
-                column: column(t, name, value, rows)?,
+                column,
             })
         })
         .collect()
+}
+
+/// A batch-table property decoded from the stream: one row a point, so only
+/// where the rows are the points'; its grid, if any, applied in f64.
+fn squeezed_column(
+    t: &Table<'_>,
+    name: &str,
+    a: compressed::Attribute,
+    rows: usize,
+) -> Result<Column, PntsError> {
+    let declared = declared_components(&t.json, name);
+    if u64::from(a.components) != declared {
+        return Err(malformed(
+            name,
+            "is compressed with another number of components",
+        ));
+    }
+    let values = match a.values {
+        compressed::Stored::Plain(values) => values,
+        compressed::Stored::Quantized(ref q) => {
+            let c = usize::from(a.components);
+            Values::F64(
+                (0..q.values.len())
+                    .filter_map(|at| q.get(at, at % c))
+                    .collect(),
+            )
+        }
+    };
+    if values.len() != rows * usize::from(a.components) {
+        return Err(malformed(
+            name,
+            "is compressed with another number of rows than the table's",
+        ));
+    }
+    Ok(Column::Binary {
+        components: a.components,
+        values,
+    })
 }
 
 fn column(t: &Table<'_>, name: &str, value: &Value, rows: usize) -> Result<Column, PntsError> {

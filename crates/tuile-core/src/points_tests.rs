@@ -163,8 +163,10 @@ fn batch_table_properties_become_per_point_columns() {
     assert_eq!(rank.range(), Some([3.0, 4.0]));
 }
 
+/// A tile whose compressed stream is broken is an error naming the
+/// stream, never an empty cloud.
 #[test]
-fn draco_points_are_refused_by_name() {
+fn a_broken_compressed_tile_is_an_error() {
     let tile = tuile_pnts::encode(
         r#"{"POINTS_LENGTH":1,"POSITION":{"byteOffset":0},
             "extensions":{"3DTILES_draco_point_compression":{"properties":{"POSITION":0},"byteOffset":0,"byteLength":4}}}"#,
@@ -173,10 +175,24 @@ fn draco_points_are_refused_by_name() {
         &[],
     );
     let err = decode(&tile, &hints(DMat4::IDENTITY, DVec3::ZERO, 0.0)).expect_err("refused");
-    assert!(
-        err.to_string().contains("3DTILES_draco_point_compression"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("compressed"), "{err}");
+}
+
+/// A compressed tile written by the standard's reference encoder decodes
+/// to a cloud like any other: its points rebased, its colours, normals and
+/// compressed per-point properties carried, its decoded bytes the cloud's.
+#[test]
+fn a_compressed_tile_decodes_to_a_cloud() {
+    let tile = include_bytes!("../../tuile-pnts/tests/fixtures/reference/pointCloudDraco.pnts");
+    let content = decode(tile, &hints(DMat4::IDENTITY, DVec3::ZERO, 0.0)).expect("decode");
+    let p = &content.points[0];
+    assert_eq!(p.len(), 1000);
+    assert_eq!(p.colours.as_ref().map(Vec::len), Some(1000));
+    assert_eq!(p.normals.as_ref().map(Vec::len), Some(1000));
+    for name in ["temperature", "secondaryColor", "id"] {
+        assert!(p.column(name).is_some(), "{name} carried");
+    }
+    assert!(p.byte_size() > 1000 * 12);
 }
 
 /// A glb of `json` with `bin` as its binary chunk.
