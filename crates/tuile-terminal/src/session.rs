@@ -17,7 +17,7 @@ use tuile_viewer::ViewerHost;
 
 use crate::chrome::{self, Placed, StatsMode};
 use crate::encode::{Encoder, Frame, Span};
-use crate::input::{gesture, Gesture};
+use crate::input::{gesture_in, Gesture, PanelAction};
 use crate::options::{usage, Options};
 use crate::output::{Output, TerminalSize};
 use crate::pace::Pace;
@@ -107,6 +107,10 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         help: false,
         placed: Placed::new(output, measure(&answers), options.max_size, options.stats),
         credits: String::new(),
+        panel: None,
+        layers: Vec::new(),
+        layer: 0,
+        cursor: 0,
     };
     status(
         guard.out(),
@@ -152,6 +156,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
             break why;
         }
         refresh_credits(&mut viewer, &mut ui, &mut stream, guard.out(), &measured)?;
+        refresh_panel(&viewer, &mut ui, &mut stream, guard.out())?;
         if stream.pace.due(Instant::now()) {
             match viewer.turn() {
                 Some(picture) => stream.send(guard.out(), picture, &ui)?,
@@ -273,17 +278,35 @@ struct Ui {
     /// Whose pictures these are, as the application says: shown under the
     /// picture in every mode.
     credits: String,
+    /// The panel open under the picture, if any: one at a time.
+    panel: Option<Panel>,
+    /// The imagery layers as the panel lists them, and the one drawn.
+    layers: Vec<(String, String)>,
+    layer: usize,
+    /// The panel's line under the cursor.
+    cursor: usize,
+}
+
+/// The panels: lists and tables in rows under the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Layers,
 }
 
 impl Ui {
     /// The layout for the terminal as it is now.
     fn place(&mut self, measured: &Measured<'_>, size: TerminalSize) {
-        self.placed = Placed::with_credits(
+        let wanted = match self.panel {
+            Some(Panel::Layers) => chrome::picker_rows(self.layers.len()),
+            None => 0,
+        };
+        self.placed = Placed::with_panel(
             measured.output,
             size,
             measured.options.max_size,
             self.asked,
             &self.credits,
+            wanted,
         );
     }
 }
@@ -297,12 +320,17 @@ fn take_gestures(
 ) -> anyhow::Result<Option<&'static str>> {
     while crossterm::event::poll(std::time::Duration::ZERO)? {
         let event = crossterm::event::read()?;
-        let Some(gesture) = gesture(&event) else {
+        let Some(gesture) = gesture_in(&event, ui.panel.is_some()) else {
             continue;
         };
-        // Esc closes the help before it quits.
-        if gesture == Gesture::Quit && ui.help && is_escape(&event) {
-            carry_out(viewer, ui, stream, out, Gesture::Help, measured)?;
+        // Esc closes the help, then a panel, before it quits.
+        if gesture == Gesture::Quit && is_escape(&event) && (ui.help || ui.panel.is_some()) {
+            let close = if ui.help {
+                Gesture::Help
+            } else {
+                Gesture::NextPanel
+            };
+            carry_out(viewer, ui, stream, out, close, measured)?;
             continue;
         }
         if gesture == Gesture::Quit {
@@ -354,6 +382,22 @@ fn carry_out(
             ui.help = !ui.help;
             stream.show(out, ui, !ui.help)?;
         }
+        Gesture::Layers | Gesture::NextPanel => {
+            ui.panel = match ui.panel {
+                None => Some(Panel::Layers),
+                Some(Panel::Layers) => None,
+            };
+            if ui.panel.is_some() {
+                ui.layers = viewer.layers();
+                ui.layer = viewer.layer();
+                ui.cursor = ui.layer;
+            }
+            relayout(viewer, ui, stream, out, measured)?;
+        }
+        Gesture::Panel(action) => {
+            panel_key(viewer, ui, action);
+            relayout(viewer, ui, stream, out, measured)?;
+        }
         Gesture::Stats => {
             ui.asked = ui.asked.next();
             place(viewer, ui, measured);
@@ -372,6 +416,64 @@ fn carry_out(
         Gesture::Quit => {}
     }
     Ok(())
+}
+
+/// What a key does in the layers panel: the cursor moves, or a layer is
+/// chosen through the shared `imagery?name=` action and the panel closes (the
+/// credits rows say whose pictures these now are).
+fn panel_key(viewer: &mut OffscreenViewer, ui: &mut Ui, action: PanelAction) {
+    let last = ui.layers.len().saturating_sub(1);
+    let chosen = match action {
+        PanelAction::Up => {
+            ui.cursor = ui.cursor.saturating_sub(1);
+            None
+        }
+        PanelAction::Down => {
+            ui.cursor = (ui.cursor + 1).min(last);
+            None
+        }
+        PanelAction::Apply => Some(ui.cursor),
+        PanelAction::Pick(n) => (n <= last).then_some(n),
+    };
+    if let Some(index) = chosen {
+        match viewer.use_layer(index) {
+            Ok(()) => ui.panel = None,
+            Err(why) => tracing::warn!("the layer was not changed: {why}"),
+        }
+    }
+}
+
+/// The layout again, for a panel opened or closed: the engine's frame is
+/// resized when the picture's size changed, and the screen is shown at once
+/// (the last frame rescaled until the engine's own arrives).
+fn relayout(
+    viewer: &mut OffscreenViewer,
+    ui: &mut Ui,
+    stream: &mut Stream,
+    out: &mut impl std::io::Write,
+    measured: &Measured<'_>,
+) -> anyhow::Result<()> {
+    let before = ui.placed.layout.frame;
+    ui.place(measured, measure(measured.answers));
+    if ui.placed.layout.frame != before {
+        viewer.resize(ui.placed.layout.frame);
+    }
+    stream.show(out, ui, false)
+}
+
+/// The layer drawn, when the panel shows it: a layer chosen by a link or
+/// the `i` key moves the mark.
+fn refresh_panel(
+    viewer: &OffscreenViewer,
+    ui: &mut Ui,
+    stream: &mut Stream,
+    out: &mut impl std::io::Write,
+) -> anyhow::Result<()> {
+    if ui.panel.is_none() || viewer.layer() == ui.layer {
+        return Ok(());
+    }
+    ui.layer = viewer.layer();
+    stream.show(out, ui, false)
 }
 
 /// The layout for the stats now asked, on the terminal as it is.
@@ -491,6 +593,17 @@ impl Stream {
         }
         let (line, report) = (self.status_text(), self.report(ui));
         chrome::draw_credits(&mut self.bytes, placed, &ui.credits);
+        if let Some(Panel::Layers) = ui.panel {
+            chrome::draw_picker(
+                &mut self.bytes,
+                placed,
+                &chrome::Picker {
+                    layers: &ui.layers,
+                    current: ui.layer,
+                    cursor: ui.cursor,
+                },
+            );
+        }
         chrome::draw_status(&mut self.bytes, placed, &line, &report);
         self.bytes.extend_from_slice(END_FRAME);
         out.write_all(&self.bytes)?;

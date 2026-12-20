@@ -78,6 +78,8 @@ pub struct Placed {
     /// Rows of credits under the picture, the first of them directly under
     /// it; the status follows.
     pub credit_rows: u16,
+    /// Rows of the open panel, between the credits and the status.
+    pub panel_rows: u16,
     pub terminal_rows: u16,
 }
 
@@ -88,7 +90,7 @@ impl Placed {
         largest: Option<(u32, u32)>,
         asked: StatsMode,
     ) -> Self {
-        Self::with_credits(output, terminal, largest, asked, "")
+        Self::with_panel(output, terminal, largest, asked, "", 0)
     }
 
     /// As [`Placed::new`], with `credits` shown in rows of their own under
@@ -102,21 +104,37 @@ impl Placed {
         asked: StatsMode,
         credits: &str,
     ) -> Self {
+        Self::with_panel(output, terminal, largest, asked, credits, 0)
+    }
+
+    /// As [`Placed::with_credits`], with a panel of `panel` rows wanted under
+    /// the credits: after the credits, before the stats, in the rows the
+    /// picture can spare.
+    pub fn with_panel(
+        output: Output,
+        terminal: TerminalSize,
+        largest: Option<(u32, u32)>,
+        asked: StatsMode,
+        credits: &str,
+        panel: u16,
+    ) -> Self {
         let total = terminal.rows.max(1);
         let wanted_credits =
             u16::try_from(wrap(credits, usize::from(terminal.cols.max(2)) - 1).len())
                 .unwrap_or(u16::MAX);
         let credit_rows = wanted_credits.min(max_credit_rows(total));
-        let room = total
+        let after_credits = total
             .saturating_sub(MIN_PICTURE_ROWS)
             .saturating_sub(credit_rows);
+        let panel_rows = panel.min(after_credits);
+        let room = after_credits - panel_rows;
         let wanted = match asked {
             StatsMode::Off => 0,
             StatsMode::Compact => 1,
             StatsMode::Full => 1 + REPORT_LINES,
         };
         let status_taken = wanted.min(room);
-        let taken = status_taken + credit_rows;
+        let taken = status_taken + credit_rows + panel_rows;
         let stats = match status_taken {
             0 => StatsMode::Off,
             1 => StatsMode::Compact,
@@ -143,13 +161,19 @@ impl Placed {
             layout,
             stats,
             credit_rows,
+            panel_rows,
             terminal_rows: total,
         }
     }
 
+    /// The first row of the panel.
+    pub fn panel_row(&self) -> u16 {
+        self.layout.rows + self.credit_rows
+    }
+
     /// The row of the status line.
     pub fn status_row(&self) -> u16 {
-        self.layout.rows + self.credit_rows
+        self.panel_row() + self.panel_rows
     }
 
     /// Rows of the status: its line and its panel.
@@ -303,6 +327,75 @@ pub fn draw_credits(out: &mut Vec<u8>, placed: &Placed, credits: &str) {
     }
 }
 
+/// The imagery layers as the picker lists them.
+#[derive(Debug, Clone, Copy)]
+pub struct Picker<'a> {
+    /// Each layer's name and attribution.
+    pub layers: &'a [(String, String)],
+    /// The layer drawn.
+    pub current: usize,
+    /// The line under the cursor.
+    pub cursor: usize,
+}
+
+/// Rows the picker wants: its title and a line a layer.
+pub fn picker_rows(layers: usize) -> u16 {
+    u16::try_from(layers + 1).unwrap_or(u16::MAX)
+}
+
+/// The picker's lines for `rows` rows of `cols` columns: the title, then the
+/// layers, scrolled so that the cursor is in view; each says whether it is
+/// the one under the cursor.
+pub fn picker_lines(picker: &Picker<'_>, cols: u16, rows: u16) -> Vec<(String, bool)> {
+    let rows = usize::from(rows);
+    if rows == 0 {
+        return Vec::new();
+    }
+    let room = rows - 1;
+    let first = (picker.cursor + 1)
+        .saturating_sub(room)
+        .min(picker.layers.len().saturating_sub(room));
+    let more = if picker.layers.len() > room {
+        format!(" ({} of {})", picker.cursor + 1, picker.layers.len())
+    } else {
+        String::new()
+    };
+    let mut lines = vec![(
+        format!("imagery layer: Up Down, 1-9 or Enter choose, a, Tab or Esc close{more}"),
+        false,
+    )];
+    for (n, (name, attribution)) in picker.layers.iter().enumerate().skip(first).take(room) {
+        let mark = if n == picker.current { '*' } else { ' ' };
+        let text = format!("{mark} {} {name} · {attribution}", n + 1);
+        lines.push((
+            text.chars()
+                .take(usize::from(cols).saturating_sub(1))
+                .collect(),
+            n == picker.cursor,
+        ));
+    }
+    lines
+}
+
+/// The picker in its rows, under the credits: the cursor's line in reversed
+/// video, every row written whole.
+pub fn draw_picker(out: &mut Vec<u8>, placed: &Placed, picker: &Picker<'_>) {
+    let lines = picker_lines(picker, placed.layout.cols, placed.panel_rows);
+    for n in 0..placed.panel_rows {
+        let (text, highlighted) = lines
+            .get(usize::from(n))
+            .map_or(("", false), |(t, h)| (t.as_str(), *h));
+        row_at(out, placed.panel_row() + n);
+        out.extend_from_slice(if highlighted {
+            b"\x1b[0;7m"
+        } else {
+            b"\x1b[0m"
+        });
+        out.extend_from_slice(padded(text, placed.layout.cols).as_bytes());
+        out.extend_from_slice(b"\x1b[0m");
+    }
+}
+
 /// The help, as lines of text: the output in use, the keys and the mouse.
 pub fn help_lines(output_name: &str, stats: StatsMode, credits: &str, cols: u16) -> Vec<String> {
     let keys = key_lines();
@@ -419,6 +512,46 @@ mod tests {
         // A one-row terminal still shows its picture.
         let tiny = Placed::with_credits(CELLS, terminal(3), None, StatsMode::Full, &long);
         assert_eq!(tiny.layout.rows + tiny.credit_rows + tiny.status_rows(), 3);
+    }
+
+    fn layers(n: usize) -> Vec<(String, String)> {
+        (1..=n)
+            .map(|i| (format!("Layer {i}"), format!("Owner {i}")))
+            .collect()
+    }
+
+    #[test]
+    fn the_picker_marks_the_current_layer_and_highlights_the_cursor() {
+        let layers = layers(3);
+        let picker = Picker {
+            layers: &layers,
+            current: 1,
+            cursor: 2,
+        };
+        let lines = picker_lines(&picker, 80, 4);
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].0.starts_with("imagery layer"));
+        assert_eq!(lines[1], ("  1 Layer 1 · Owner 1".to_owned(), false));
+        assert_eq!(lines[2], ("* 2 Layer 2 · Owner 2".to_owned(), false));
+        assert_eq!(lines[3], ("  3 Layer 3 · Owner 3".to_owned(), true));
+        assert_eq!(picker_rows(3), 4);
+    }
+
+    #[test]
+    fn the_picker_scrolls_to_keep_the_cursor_in_view() {
+        let layers = layers(10);
+        for cursor in 0..10 {
+            let picker = Picker {
+                layers: &layers,
+                current: 0,
+                cursor,
+            };
+            let lines = picker_lines(&picker, 80, 4);
+            assert_eq!(lines.len(), 4);
+            let shown = lines.iter().filter(|(_, hot)| *hot).count();
+            assert_eq!(shown, 1, "cursor {cursor} in view: {lines:?}");
+            assert!(lines[0].0.contains(&format!("({} of 10)", cursor + 1)));
+        }
     }
 
     #[test]

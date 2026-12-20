@@ -6,7 +6,8 @@
 //! leave on the screen, and what they take back.
 
 use tuile_terminal::chrome::{
-    draw_credits, draw_help, draw_status, rescaled, Placed, StatsMode, REPORT_LINES,
+    draw_credits, draw_help, draw_picker, draw_status, rescaled, Picker, Placed, StatsMode,
+    REPORT_LINES,
 };
 use tuile_terminal::encode::{Encoder, Frame, Span};
 use tuile_terminal::output::{Colours, Output, TerminalSize};
@@ -341,4 +342,112 @@ fn credits_that_do_not_fit_say_so_and_the_help_has_them_whole() {
         .join(" ");
     let whole = long.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(said.contains(&whole), "{said}");
+}
+
+fn layer_list() -> Vec<(String, String)> {
+    vec![
+        ("Fake aerial".to_owned(), "Aerial by Nobody".to_owned()),
+        ("Fake map".to_owned(), "Map by Somebody".to_owned()),
+        ("Fake relief".to_owned(), "Relief by Another".to_owned()),
+    ]
+}
+
+/// **The layers panel**: opened, it takes rows under the picture, which
+/// shrinks and never goes blank (the old frame rescaled), and lists every
+/// layer with its attribution, the current one marked; closed, the screen
+/// is what it was before, with nothing of the panel.
+#[test]
+fn the_layers_panel_opens_and_closes_leaving_the_screen_as_before() {
+    let layers = layer_list();
+    let (closed, mut encoder, mut screen) = session(80, 30, StatsMode::Compact);
+    let rgba = frame(&closed);
+    screen.feed(&picture(&mut encoder, &closed, &rgba));
+    let before = screen.screen_state();
+
+    let wanted = tuile_terminal::chrome::picker_rows(layers.len());
+    let open = Placed::with_panel(
+        CELLS,
+        terminal(80, 30),
+        None,
+        StatsMode::Compact,
+        "",
+        wanted,
+    );
+    assert_eq!(open.panel_rows, wanted);
+    assert_eq!(open.layout.rows, closed.layout.rows - wanted);
+    let shown = rescaled(&rgba, closed.layout.frame, open.layout.frame);
+    let mut bytes = Vec::new();
+    encoded_frame(&mut encoder, &open, &shown, &mut bytes);
+    draw_picker(
+        &mut bytes,
+        &open,
+        &Picker {
+            layers: &layers,
+            current: 1,
+            cursor: 2,
+        },
+    );
+    draw_status(&mut bytes, &open, "cells · 30 fps", REPORT);
+    screen.feed(&bytes);
+    assert_every_picture_row_has_ground(&screen, &open);
+    let text = screen.text();
+    for (name, owner) in &layers {
+        assert!(text.contains(name) && text.contains(owner), "{text}");
+    }
+    assert!(
+        text.contains("* 2 Fake map"),
+        "the current layer is marked: {text}"
+    );
+
+    // Closed: the last frame rescaled back, then the engine's: as before.
+    let back = rescaled(&shown, open.layout.frame, closed.layout.frame);
+    let mut bytes = Vec::new();
+    encoded_frame(&mut encoder, &closed, &back, &mut bytes);
+    draw_status(&mut bytes, &closed, "cells · 30 fps", REPORT);
+    screen.feed(&bytes);
+    screen.feed(&picture(&mut encoder, &closed, &rgba));
+    assert_eq!(screen.screen_state(), before);
+    assert!(!screen.text().contains("Fake map"));
+}
+
+fn encoded_frame(encoder: &mut Encoder, placed: &Placed, rgba: &[u8], bytes: &mut Vec<u8>) {
+    encoder
+        .encode(
+            Frame {
+                rgba,
+                size: placed.layout.frame,
+            },
+            Span {
+                cols: placed.layout.cols,
+                rows: placed.layout.rows,
+            },
+            bytes,
+        )
+        .unwrap();
+}
+
+/// A short terminal gives the panel what the picture can spare and no more:
+/// the list scrolls, the picture keeps its minimum.
+#[test]
+fn a_short_terminal_scrolls_the_layers_panel() {
+    let layers = layer_list();
+    let placed = Placed::with_panel(CELLS, terminal(80, 8), None, StatsMode::Off, "", 4);
+    assert_eq!(placed.layout.rows, 4);
+    assert_eq!(placed.panel_rows, 4);
+    let tight = Placed::with_panel(CELLS, terminal(80, 6), None, StatsMode::Off, "", 4);
+    assert_eq!(tight.layout.rows, 4);
+    assert_eq!(tight.panel_rows, 2);
+    let mut bytes = Vec::new();
+    draw_picker(
+        &mut bytes,
+        &tight,
+        &Picker {
+            layers: &layers,
+            current: 0,
+            cursor: 2,
+        },
+    );
+    let mut screen = Replay::new(80, 6, (1, 2));
+    screen.feed(&bytes);
+    assert!(screen.text().contains("Fake relief"), "{}", screen.text());
 }
