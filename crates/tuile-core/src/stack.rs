@@ -42,7 +42,8 @@ use image::{imageops, RgbaImage};
 use crate::content::DecodedTexture;
 use crate::fetch::{FetchError, Fetched};
 use crate::raster::{
-    decode_image, GeoRect, ImageryCoord, ImageryProvider, RasterError, TilingScheme,
+    decode_image, GeoRect, ImageryCoord, ImageryProvider, ImageryTerms, RasterError, Storage,
+    TilingScheme,
 };
 
 /// One layer above the base: its tiles, and the box it covers.
@@ -59,6 +60,9 @@ pub enum StackError {
     /// A layer is cut on another projection than the base's.
     #[error("layer {0} is on another grid than the base")]
     Grid(usize),
+    /// A layer's terms forbid it a view with another provider's imagery.
+    #[error("layer {0} may not share a view with the imagery under it")]
+    Mixing(usize),
 }
 
 /// The base and the layers above it, as one imagery: see the module.
@@ -66,23 +70,34 @@ pub struct StackedImagery {
     base: Arc<dyn ImageryProvider>,
     above: Vec<Layer>,
     scheme: TilingScheme,
+    terms: ImageryTerms,
 }
 
 impl StackedImagery {
     /// `above` laid over `base`, bottom first.
     pub fn new(base: Arc<dyn ImageryProvider>, above: Vec<Layer>) -> Result<Self, StackError> {
         let mut scheme = base.tiling_scheme();
+        let mut terms = base.terms();
         for (i, layer) in above.iter().enumerate() {
             let own = layer.imagery.tiling_scheme();
             if own.projection != scheme.projection || own.root_tiles_x != scheme.root_tiles_x {
                 return Err(StackError::Grid(i));
             }
             scheme.maximum_level = scheme.maximum_level.max(own.maximum_level);
+            let layer_terms = layer.imagery.terms();
+            let others = std::iter::once(&base).chain(above[..i].iter().map(|l| &l.imagery));
+            for other in others {
+                if !layer_terms.may_share_a_view_with(&other.terms()) {
+                    return Err(StackError::Mixing(i));
+                }
+            }
+            terms = terms.joined_with(&layer_terms);
         }
         Ok(Self {
             base,
             above,
             scheme,
+            terms,
         })
     }
 
@@ -272,6 +287,11 @@ impl ImageryProvider for StackedImagery {
         self.scheme
     }
 
+    /// The stricter of every layer's, as a ground.
+    fn terms(&self) -> ImageryTerms {
+        self.terms
+    }
+
     /// The layers' generations, folded: any layer's new tiles are a new
     /// stack.
     fn generation(&self) -> u64 {
@@ -300,6 +320,9 @@ impl ImageryProvider for StackedImagery {
             over(&mut ground.value, &top.value);
             ground.ttl = match (ground.ttl, top.ttl) {
                 (Some(a), Some(b)) => Some(a.min(b)),
+                // A lifetime the origin did not state is not the other's:
+                // under header-only terms the stack has none.
+                (_, _) if self.terms.storage == Storage::OriginHeadersOnly => None,
                 (a, b) => a.or(b),
             };
         }
@@ -474,5 +497,93 @@ mod tests {
             }],
         );
         assert_eq!(refused.err(), Some(StackError::Grid(0)));
+    }
+
+    /// A painted layer under stated terms, its tiles with a stated lifetime.
+    struct Bound {
+        inner: Arc<Painted>,
+        terms: ImageryTerms,
+        ttl: Option<std::time::Duration>,
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    impl ImageryProvider for Bound {
+        fn tiling_scheme(&self) -> TilingScheme {
+            self.inner.tiling_scheme()
+        }
+        fn terms(&self) -> ImageryTerms {
+            self.terms
+        }
+        async fn fetch_tile_bytes(&self, c: ImageryCoord) -> Result<Fetched<Bytes>, RasterError> {
+            let tile = self.inner.fetch_tile_bytes(c).await?;
+            Ok(Fetched {
+                ttl: self.ttl,
+                ..tile
+            })
+        }
+    }
+
+    fn held(family: Option<&'static str>, ttl: Option<u64>, colour: [u8; 4]) -> Arc<Bound> {
+        Arc::new(Bound {
+            inner: Painted::new(colour, 0, 18, 256),
+            terms: ImageryTerms {
+                storage: Storage::OriginHeadersOnly,
+                prefetch: crate::raster::Prefetch::Forbidden,
+                mixing: crate::raster::Mixing::Exclusive,
+                layer: crate::raster::Layer::Base,
+                family,
+            },
+            ttl: ttl.map(std::time::Duration::from_secs),
+        })
+    }
+
+    /// Imagery that may be drawn with its own family only is refused beside
+    /// another's, by position; beside its own it is stacked, the terms of
+    /// the stack are the stricter, and a layer with no stated lifetime
+    /// leaves the composite none.
+    #[test]
+    fn exclusive_imagery_is_stacked_with_its_own_family_only() {
+        let alone = StackedImagery::new(
+            held(Some("maps"), Some(60), BLUE),
+            vec![Layer {
+                imagery: Painted::new([200, 0, 0, 128], 0, 18, 256),
+                bounds: None,
+            }],
+        );
+        assert_eq!(alone.err(), Some(StackError::Mixing(0)));
+        let other = StackedImagery::new(
+            held(Some("maps"), Some(60), BLUE),
+            vec![Layer {
+                imagery: held(Some("elsewhere"), Some(60), [200, 0, 0, 128]),
+                bounds: None,
+            }],
+        );
+        assert_eq!(other.err(), Some(StackError::Mixing(0)));
+
+        let stack = |overlay_ttl| {
+            StackedImagery::new(
+                held(Some("maps"), Some(60), BLUE),
+                vec![Layer {
+                    imagery: held(Some("maps"), overlay_ttl, [200, 0, 0, 128]),
+                    bounds: None,
+                }],
+            )
+            .expect("one family")
+        };
+        let terms = stack(Some(30)).terms();
+        assert_eq!(terms.storage, Storage::OriginHeadersOnly);
+        assert_eq!(terms.mixing, crate::raster::Mixing::Exclusive);
+        let at = c(3, 1, 1);
+        let ttl = |stack: StackedImagery| {
+            futures_executor::block_on(stack.fetch_tile_bytes(at))
+                .expect("a tile")
+                .ttl
+        };
+        assert_eq!(
+            ttl(stack(Some(30))),
+            Some(std::time::Duration::from_secs(30))
+        );
+        assert_eq!(ttl(stack(None)), None, "no stated lifetime, none kept");
     }
 }

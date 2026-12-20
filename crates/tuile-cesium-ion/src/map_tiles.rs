@@ -112,13 +112,15 @@ impl MapTheme {
 }
 
 /// The terms of the service's policies, as data. `layer` is what the tiles
-/// are drawn as.
+/// are drawn as. Every theme is one family: the themes may share a view
+/// (satellite under labels), nothing else may.
 pub fn terms(layer: Layer) -> ImageryTerms {
     ImageryTerms {
         storage: Storage::OriginHeadersOnly,
         prefetch: Prefetch::Forbidden,
         mixing: Mixing::Exclusive,
         layer,
+        family: Some(EXTERNAL_TYPE),
     }
 }
 

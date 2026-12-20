@@ -1608,6 +1608,10 @@ pub struct ImageryTerms {
     pub prefetch: Prefetch,
     pub mixing: Mixing,
     pub layer: Layer,
+    /// Who the tiles come from, for [`Mixing::Exclusive`]: imagery of the
+    /// same family may share a view, imagery of another may not. `None` for
+    /// a provider that states none, which is a family of its own.
+    pub family: Option<&'static str>,
 }
 
 impl ImageryTerms {
@@ -1622,6 +1626,34 @@ impl ImageryTerms {
     /// Whether a copy past its lifetime may be served.
     pub fn may_serve_stale(&self) -> bool {
         self.storage == Storage::Unrestricted
+    }
+
+    /// Whether imagery under these terms may share a view with imagery
+    /// under `other`: an exclusive provider only with its own family.
+    pub fn may_share_a_view_with(&self, other: &Self) -> bool {
+        let alone = |t: &Self| t.mixing == Mixing::Exclusive;
+        let same = self.family.is_some() && self.family == other.family;
+        same || !(alone(self) || alone(other))
+    }
+
+    /// The terms of imagery made of imagery under `self` and under `other`:
+    /// the stricter of each, as a ground.
+    #[must_use]
+    pub fn joined_with(&self, other: &Self) -> Self {
+        fn stricter<T: PartialEq + Copy>(a: T, b: T, strict: T) -> T {
+            if a == strict || b == strict {
+                strict
+            } else {
+                a
+            }
+        }
+        Self {
+            storage: stricter(self.storage, other.storage, Storage::OriginHeadersOnly),
+            prefetch: stricter(self.prefetch, other.prefetch, Prefetch::Forbidden),
+            mixing: stricter(self.mixing, other.mixing, Mixing::Exclusive),
+            layer: Layer::Base,
+            family: self.family.filter(|f| other.family == Some(*f)),
+        }
     }
 }
 
