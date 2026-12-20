@@ -18,8 +18,8 @@ use common::*;
 use object_store::ObjectStore;
 use tuile_tile_server::catalog::layers;
 use tuile_tile_server::{
-    DiskCacheConfig, ServiceConfig, Source, StoreConfig, TileService, TileStore, Upstream,
-    UpstreamError,
+    DiskCacheConfig, ServiceConfig, Source, StoreConfig, TileResponse, TileService, TileStore,
+    Upstream, UpstreamError,
 };
 
 /// A source that has every tile except those with `x == 0`, and counts calls.
@@ -175,6 +175,38 @@ async fn if_none_match_is_matched_strongly_and_weakly() {
     assert!(t.matches(&t.etag));
     assert!(t.matches(&format!("\"other\", W/{}", t.etag)));
     assert!(!t.matches("\"other\""));
+}
+
+/// A response whose validator is `etag`, as a host that holds weak ones
+/// (a CDN, a cached copy) builds it.
+fn response_with(etag: &str) -> TileResponse {
+    TileResponse {
+        bytes: Bytes::from_static(b"tile"),
+        content_type: "image/png".into(),
+        etag: etag.into(),
+        hit: true,
+        source: Source::Memory,
+    }
+}
+
+#[test]
+fn a_validator_weakened_on_either_side_still_matches() {
+    let strong = response_with("\"abc\"");
+    let weak = response_with("W/\"abc\"");
+    // RFC 9110 section 13.1.2: the weak comparison ignores the weakness flag.
+    for (held, sent) in [
+        (&strong, "\"abc\""),
+        (&strong, "W/\"abc\""),
+        (&weak, "\"abc\""),
+        (&weak, "W/\"abc\""),
+        (&weak, "\"other\", W/\"abc\""),
+        (&strong, "*"),
+    ] {
+        assert!(held.matches(sent), "{} against {sent}", held.etag);
+    }
+    assert!(!weak.matches("\"other\""));
+    assert!(!weak.matches("W/\"other\""));
+    assert!(!strong.matches("\"abcd\""));
 }
 
 // ── Absences ─────────────────────────────────────────────────────────────
