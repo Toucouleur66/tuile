@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use tuile_bench::corridor::{digest_of, write_archive, Bounds, Layer, Role};
 use tuile_bench::scenario::Scenario;
+use tuile_bench_run::check::{ANOMALIES_TOPIC, SUMMARY as CHECK_SUMMARY};
 use tuile_bench_run::runner::{self, Engine, RunOptions, MANIFEST, REQUESTS_TOPIC};
 use tuile_bench_run::video::VIDEO_TOPIC;
 use tuile_bench_run::{session, Encoder};
@@ -304,14 +305,36 @@ fn a_run_leaves_one_finished_session_in_the_store() {
         .as_u64()
         .expect("a count");
     assert!(drawn > 0, "{manifest}");
+    // Checked before it was stored: the checker read `/budget/dropped`, so
+    // its reason is judged, and it says what it could not evaluate (no aux
+    // planes before L5).
     let unevaluated = manifest["validity"]["unevaluated"]
         .as_array()
         .expect("a list");
     assert!(
-        unevaluated.iter().any(|r| r == "topics_dropped"),
-        "the checker's reason is left to the checker: {manifest}"
+        !unevaluated.iter().any(|r| r == "topics_dropped"),
+        "the checker judges topics_dropped: {manifest}"
     );
-    assert_eq!(manifest["validity"]["valid"], false);
+    let checker = manifest["checker"]["unevaluated"]
+        .as_array()
+        .expect("a list");
+    assert!(checker.iter().any(|d| d == "hole_missing"), "{manifest}");
+    assert_eq!(
+        manifest["checker"]["evaluated"],
+        serde_json::json!(["download_delay"])
+    );
+    assert_eq!(manifest["counts"]["aux_frames"], 0);
+    let summary_record = session::record(&bytes, CHECK_SUMMARY)
+        .expect("reads")
+        .expect("the summary");
+    let run_summary: serde_json::Value =
+        serde_json::from_str(&summary_record["json"]).expect("json");
+    assert_eq!(run_summary["run"], manifest["run"]["id"]);
+    assert_eq!(run_summary["valid"], manifest["validity"]["valid"]);
+    assert!(
+        run_summary["download_delay"]["waits"].as_u64().is_some(),
+        "{run_summary}"
+    );
 
     // The manifest is the data section's last record.
     let summary = mcap::Summary::read(&bytes)
@@ -333,6 +356,25 @@ fn a_run_leaves_one_finished_session_in_the_store() {
         manifest_at >= messages_end,
         "{manifest_at} < {messages_end}"
     );
+    // One manifest, the checker's, after the summary.
+    let names: Vec<&str> = summary
+        .metadata_indexes
+        .iter()
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(
+        names.iter().filter(|n| **n == MANIFEST).count(),
+        1,
+        "{names:?}"
+    );
+    assert_eq!(names.last().copied(), Some(MANIFEST), "{names:?}");
+    let summary_at = summary
+        .metadata_indexes
+        .iter()
+        .find(|i| i.name == CHECK_SUMMARY)
+        .expect("indexed")
+        .offset;
+    assert!(summary_at < manifest_at);
 
     // The server's requests, one message each, and the viewer's own topics.
     let counts = topics(&bytes);
@@ -346,6 +388,12 @@ fn a_run_leaves_one_finished_session_in_the_store() {
     // The pictures: one `/video` message a drawn frame, the first a key
     // frame a decoder starts on with nothing out of band.
     assert_eq!(counts.get(VIDEO_TOPIC).copied(), Some(drawn), "{counts:?}");
+    // One download-delay row a drawn frame, nothing else without aux planes.
+    assert_eq!(
+        counts.get(ANOMALIES_TOPIC).copied(),
+        Some(drawn),
+        "{counts:?}"
+    );
     assert_eq!(manifest["counts"]["video_messages"], drawn);
     let codec = manifest["capture"]["codec_string"]
         .as_str()

@@ -319,6 +319,8 @@ To be written (L9), except where marked.
 | `validity.unevaluated` | array of strings | the reasons that could not be judged, §4; a run with any is not valid |
 | `checker.version` | string | `<engine-version>` of the checker |
 | `checker.options` | object | every detector option as resolved, defaults included (§5) |
+| `checker.evaluated`, `checker.unevaluated` | array | the detectors of `/anomalies` the checker wrote rows for, and those it could not evaluate (a lot still to come, or a session without `/aux/ids`) |
+| `checker.topics_dropped` | object or null | `/budget/dropped` as read; null when the log never closed its topics, and `topics_dropped` stays unevaluated |
 | `session.sha256` | string | SHA-256 (hex) of the session's bytes before the checker added its records: what the run itself recorded |
 
 There is no list of files: the run is one file, and its object's size is in
@@ -639,7 +641,11 @@ targets, not an average, so an id is never a blend of two. All to be written (L5
 There is no lifecycle table and no lifecycle topic. A resource's lifecycle is
 read, by the checker and by the lab alike, from the raw topics already in
 `session.mcap`, joined by **resource** (the string of §3.4) and
-**generation**. To be written in the checker (L8a) and the lab (L13).
+**generation**. The checker reads the waits (below, **The wait**) for the
+download delay (L8a, `crates/tuile-bench-run/src/check/delay.rs`): a wait
+is opened by the need and closed by the first exact draw, the mesh for a
+tile and, for a drape, the deepest level the tile's need asks on its layer.
+The per-attempt columns are still to be written, for the lab (L13).
 
 **The unit is the attempt**, `(resource, generation)`: one try to have a
 resource. A resource wanted and never started is one attempt with no
@@ -739,7 +745,10 @@ A computed topic of `session.mcap`: **one message per drawn frame per
 detector**, messages with zero pixels included. Written by the checker (L8),
 into the run's `session.mcap`, before the run is stored (§3.4: in chunks of
 its own, after every recorded message). The detector is a field: one topic
-for every detector, never a topic per detector. To be written (L8a–e).
+for every detector, never a topic per detector. Written by the checker
+(`crates/tuile-bench-run/src/check/`): `hole_missing`, `holes` and
+`download_delay` since L8a; a detector not yet evaluated has no rows, and
+the manifest's `checker.unevaluated` names it.
 
 - Topic `/anomalies`, schema `tuile.Anomaly`, `json` with a `jsonschema`
   schema, as the session's other topics.
@@ -788,7 +797,9 @@ metadata record** named `tuile.bench.summary`, carried as the manifest is
 (§3.3): keys `schema` (`"1"`) and `json`, the summary as one JSON object.
 Written by the checker with `/anomalies`, before the manifest. Each figure is
 one number plus its parts; all are computed over the frames of the flight,
-holds included. To be written (L8a–e).
+holds included. `holes` (its `missing` part) and `download_delay` are
+written since L8a; a figure not yet evaluated is left out and named in the
+summary's `unevaluated`.
 
 1. **`holes`**
    - Value: `screen_seconds`, Σ over frames of the `holes` row's
@@ -1021,7 +1032,7 @@ the quantum is the default.
 
 | Detector | Reads | Flags an aux pixel when | Options and their defaults |
 |---|---|---|---|
-| `hole_missing` | `/aux/ids`, `/aux/depth`, `/camera`; `/budget/frame` `eyes.lost` as a cross-check | R = 0 and the pixel's ray from the camera meets the ellipsoid | none: one aux pixel is the quantum |
+| `hole_missing` | `/aux/ids`, `/aux/depth`, `/camera`; `/budget/frame` `eyes.lost` as a cross-check | R = 0 and the pixel's ray from the camera meets the ellipsoid (WGS 84); a ray that misses it is sky. Magnitude: the largest flagged region's aux pixels | none: one aux pixel is the quantum |
 | `hole_coarse` | `/aux/ids`, `/aux/draws`, `/budget/need` | the drawn mesh's `tile_level` is below the level the need wants at that place (the deepest wanted tile whose footprint contains the drawn tile) by at least `min_level_deficit` | `min_level_deficit`: 1, the quantum of a level |
 | `hole_texture_late` | `/aux/ids` G, `/aux/draws`, `/budget/need` | the drape level shown is below the drape level wanted for that tile and layer by at least `min_level_deficit`, or is 0 (bare); `/budget/frame` `eyes.bare` as a cross-check | shares `min_level_deficit` |
 | `flicker` (id) | `/aux/ids`, `/aux/draws` | the pixel's (mesh, drape) identity goes A → B → A within `flicker_window_frames` | `flicker_window_frames`: the frames drawn within the draw set's fade (`/budget/draw.fade_us`): a return inside one fade is flicker |
@@ -1097,7 +1108,7 @@ document holds it back.
 | L5 | Aux targets in the real pass: ids, depth, luma; `/aux/draws`; written as topics of `session.mcap` | on a fixture, the centre pixel's id is the draw item drawn there | 14 | L2 | not written |
 | L6 | Corridor bake (GLO-30 → quantized-mesh, orthos → PMTiles) and the shaped loopback server | on loopback, the measured latency and bandwidth fall within the profile's spread | 12 | — | #517 (corridor format, shaped server), #558 (bake) |
 | L7 | `tuile-bench` crate; scenario composer, the flight as composed written into the tape (`/flight/*`) and copied into the session when it is flown | a synthetic ground: the path at `agl=300` stays at 300 m ± the follow tolerance; segments that do not join are refused | 6 | L3 | composer on `main` (#509, #514); flight topics #541 |
-| L8a–e | Checker, writing `/anomalies` and `tuile.bench.summary` into the session: lifecycle and `hole_missing`; `hole_coarse` and `hole_texture_late`; `flicker`; `texture_change`; `vertex_change` | each one: a synthetic session with one known hole, flicker or pop is found where it is, and a still one finds nothing | 5 × 5 | L0, L5 | not written |
+| L8a–e | Checker, writing `/anomalies` and `tuile.bench.summary` into the session: lifecycle and `hole_missing`; `hole_coarse` and `hole_texture_late`; `flicker`; `texture_change`; `vertex_change` | each one: a synthetic session with one known hole, flicker or pop is found where it is, and a still one finds nothing | 5 × 5 | L0, L5 | L8a written: `tuile-bench-run check`, run by the runner before a run is stored (`crates/tuile-bench-run/src/check/`): `hole_missing` and `holes` from `/aux/ids` and `/camera`, `download_delay` from the waits, the summary, the completed manifest, `topics_dropped` judged; until L5 writes `/aux/ids`, a real run's hole rows are left unevaluated. L8b–e not written |
 | L9 | Runner beside the headless runner; `/server/requests` into the session; manifest; validity | a local directory store receives the layout of §3.2: one `session.mcap`, complete, carrying `tuile.bench.manifest` as its data section's last record; a session without it is listed as unfinished | 8 | L1b, L2, L4, L6 | written: `tuile-bench-run run` (`crates/tuile-bench-run/src/runner.rs`) stores one finished `session.mcap` with `/server/requests` and the manifest; `topics_dropped` is left in `validity.unevaluated` for the checker (L8); the pictures are `/video` (L4) |
 | L10 | Launch from CI: image built per commit, job run by federated identity | the launcher's assembled request for a commit; the batch API's dry run | 8 | L9 | not written |
 | L11 | `integrations/bench/`: bucket, job, access policy, image build | an apply previews with no change on a second run | 6 | L9 | not written; §8 says what it needs |

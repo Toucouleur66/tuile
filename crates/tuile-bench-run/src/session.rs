@@ -44,6 +44,9 @@ pub struct Additions {
     pub topics: Vec<Topic>,
     /// Written last, in this order.
     pub records: Vec<Record>,
+    /// Names of the session's own metadata records not copied: what the
+    /// additions write again (the checker's manifest replaces the runner's).
+    pub replaced: Vec<String>,
 }
 
 /// What a copy wrote.
@@ -105,6 +108,9 @@ pub fn copy_with<W: Write + Seek>(
     }
     if let Some(summary) = mcap::Summary::read(recorded).map_err(|e| e.to_string())? {
         for index in &summary.metadata_indexes {
+            if additions.replaced.contains(&index.name) {
+                continue;
+            }
             let record = mcap::read::metadata(recorded, index).map_err(|e| e.to_string())?;
             writer.write_metadata(&record).map_err(|e| e.to_string())?;
             copied.records += 1;
@@ -252,7 +258,56 @@ mod tests {
                     ("json".to_owned(), "{}".to_owned()),
                 ]),
             }],
+            replaced: Vec::new(),
         }
+    }
+
+    /// A record the additions write again is not copied: one manifest, the
+    /// new one, last; the session's other records stay.
+    #[test]
+    fn a_replaced_record_is_written_once_the_new_one() {
+        let first = recorded(
+            &[("/camera", 0, "c0")],
+            Some(("tuile.pace", "period", "1/60")),
+        );
+        let mut once = std::io::Cursor::new(Vec::new());
+        copy_with(&first, &mut once, &additions()).expect("copies");
+        let once = once.into_inner();
+        let mut again = Additions {
+            topics: Vec::new(),
+            records: vec![Record {
+                name: crate::runner::MANIFEST.to_owned(),
+                map: BTreeMap::from([("json".to_owned(), "{\"checked\":1}".to_owned())]),
+            }],
+            replaced: vec![crate::runner::MANIFEST.to_owned()],
+        };
+        let mut twice = std::io::Cursor::new(Vec::new());
+        let copied = copy_with(&once, &mut twice, &again).expect("copies");
+        assert_eq!(
+            copied.records, 1,
+            "the pace record is kept, the manifest is not"
+        );
+        let twice = twice.into_inner();
+        let summary = mcap::Summary::read(&twice)
+            .expect("reads")
+            .expect("a summary");
+        let names: Vec<&str> = summary
+            .metadata_indexes
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect();
+        assert_eq!(names, ["tuile.pace", crate::runner::MANIFEST]);
+        let manifest = record(&twice, crate::runner::MANIFEST)
+            .expect("reads")
+            .expect("one");
+        assert_eq!(manifest["json"], "{\"checked\":1}");
+        assert_eq!(messages(&twice).len(), messages(&once).len());
+        again.replaced.clear();
+        let mut kept = std::io::Cursor::new(Vec::new());
+        assert_eq!(
+            copy_with(&once, &mut kept, &again).expect("copies").records,
+            2
+        );
     }
 
     #[test]
