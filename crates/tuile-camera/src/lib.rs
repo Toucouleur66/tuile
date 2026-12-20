@@ -131,8 +131,12 @@ impl GlobeCamera {
         let enu = enu_frame(g);
         let (east, north, up) = (enu.col(0), enu.col(1), enu.col(2));
         let position = geodetic_to_ecef(g) + up * alt;
-        let horizontal = north * heading.cos() + east * heading.sin();
-        let direction = horizontal * pitch.cos() - up * pitch.sin();
+        // libm's sines and cosines, not the platform's: the same camera, to
+        // the bit, on every target. The system libraries differ in the last
+        // place for some angles, and a recorded camera path is compared byte
+        // for byte.
+        let horizontal = north * libm::cos(heading) + east * libm::sin(heading);
+        let direction = horizontal * libm::cos(pitch) - up * libm::sin(pitch);
         Self::from_dir(position, direction, up, fovy)
     }
 

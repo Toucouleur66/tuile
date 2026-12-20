@@ -17,6 +17,8 @@ rust-version.workspace = true
 # ground it was meant to be 5 km above.
 tuile-core = { version = "0.19.0", path = "../tuile-core" }
 glam = { workspace = true }
+# The same camera path, to the bit, on every target: no system sine.
+libm = { workspace = true }
 # A time-lapse's camera is built as every globe camera is.
 tuile-camera = { version = "0.19.0", path = "../tuile-camera" }
 # A time-lapse's start, as a calendar says it.
