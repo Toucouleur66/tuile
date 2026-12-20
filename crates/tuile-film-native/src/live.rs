@@ -364,7 +364,7 @@ impl LiveEncoder {
     }
 
     fn hand(&mut self, n: u64, i420: &[u8]) -> bool {
-        let key = n % u64::from(self.spec.gop.max(1)) == 0;
+        let key = n.is_multiple_of(u64::from(self.spec.gop.max(1)));
         self.handed.push_back((n, Instant::now()));
         self.next_in = n + 1;
         if let Err(why) = self.backend.picture(n, i420, key) {
@@ -666,7 +666,7 @@ mod tests {
                 digest(&rgba_to_i420(&picture(n, size), size, 1))
             };
             assert_eq!(d, want, "picture {n}");
-            assert_eq!(key, n % 4 == 0, "picture {n}");
+            assert_eq!(key, n.is_multiple_of(4), "picture {n}");
         }
     }
 
@@ -735,7 +735,9 @@ mod tests {
         let mut shown = Vec::new();
         for n in 0..9u64 {
             let i420 = rgba_to_i420(&picture(n, size), size, 1);
-            backend.picture(n, &i420, n % 4 == 0).expect("takes");
+            backend
+                .picture(n, &i420, n.is_multiple_of(4))
+                .expect("takes");
             shown.extend(backend.ready().expect("ready").iter().map(|p| p.shown));
         }
         shown.extend(backend.finish().expect("ends").iter().map(|p| p.shown));

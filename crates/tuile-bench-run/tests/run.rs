@@ -220,7 +220,7 @@ fn the_software_film_holds_one_sample_per_drawn_frame() {
     let gop = u64::from(ran.report.gop);
     assert_eq!(gop, u64::from(PER_SECOND));
     for (n, sample) in track.samples.iter().enumerate() {
-        assert_eq!(sample.key, n as u64 % gop == 0, "sample {n}");
+        assert_eq!(sample.key, (n as u64).is_multiple_of(gop), "sample {n}");
     }
 }
 
