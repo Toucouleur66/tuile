@@ -305,6 +305,7 @@ jobs:
           -p tuile-terrain
           -p tuile-camera
           -p tuile-atmosphere
+          -p tuile-scene
           -p tuile-film-gpu
           -p tuile-ui
           -p tuile-film

@@ -21,6 +21,7 @@ members = [
     "crates/tuile-mp4",
     "crates/tuile-pack-api",
     "crates/tuile-repository",
+    "crates/tuile-scene",
     "crates/tuile-sea",
     "crates/tuile-camera",
     "crates/tuile-native-fetchers",

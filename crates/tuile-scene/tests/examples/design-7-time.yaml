@@ -1,0 +1,4 @@
+time:
+  at:    "2026-06-21T13:05:00Z"          # the scene's date at the first picture; or `now`
+  pace:  { keys: [[0, 0], [30, 1200], [50, 1400], [90, 5400]] }
+  chapters: { launch: 0, climb: 30, summit: 75 }      # shown seconds, or scene dates

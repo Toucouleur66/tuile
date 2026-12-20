@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+#
+# A globe for a diagram: no air, a Sun set by hand that goes once round the
+# sky in a minute of scene time, flat ground.
+scene: 0
+sky:
+  sun:
+    azimuth_deg: { keys: [[0, 0], [20, 120], [40, 240], [60, 359]] }
+    elevation_deg: 30
+atmosphere: off
+look:
+  ground: flat

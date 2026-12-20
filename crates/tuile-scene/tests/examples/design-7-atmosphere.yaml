@@ -1,0 +1,7 @@
+atmosphere:
+  use: looks.alpine-evening          # a named atmosphere, then overrides
+  clarity: 0.8                       # 1: after rain; 0: a hazy summer afternoon
+  haze:  { density: 0.3, top_m: 1800 }     # a layer of haze and where it ends
+  refraction: on                     # the air lifts what is near the horizon
+  aerial_perspective: on             # distance fades and tints the ground
+  towns: { glow: 1.0 }               # the lights of towns at night

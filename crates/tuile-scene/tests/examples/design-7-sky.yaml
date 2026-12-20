@@ -1,0 +1,4 @@
+sky:
+  sun:   real                        # or { azimuth_deg: 250, elevation_deg: 8 }
+  moon:  real                        # or off; its phase follows the date
+  stars: on

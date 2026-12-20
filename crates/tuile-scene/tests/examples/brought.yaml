@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+#
+# An author's own air and sky, declared: a medium and a second moon given
+# by modules, a key light that never sets, a panorama in place of the stars.
+# The digests are placeholders of the right form; nothing here is fetched.
+scene: 0
+sky:
+  sun: real
+  bodies:
+    - name: second-moon
+      module:
+        from: { url: "https://modules.example/second-moon.wasm" }
+        digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        implements: body
+        params: { period_days: number, tint: colour }
+      with: { period_days: 9.2, tint: "#d8d0c0" }
+    - name: key-light
+      direction: { azimuth_deg: 220, elevation_deg: 35 }
+      radiance: 4.0
+      colour: "#fff1dc"
+      size_deg: 3
+  backdrop:
+    module:
+      from: { url: "https://modules.example/nebula.wasm" }
+      digest: "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      implements: backdrop
+atmosphere:
+  medium:
+    module:
+      from: { url: "https://modules.example/volcanic-veil.wasm" }
+      digest: "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      implements: medium
+      params: { ash: number, sulphate: bool }
+    with: { ash: 0.3, sulphate: true }
+  physical:
+    schema: tuile-air-defaults/1
+    planet: { thickness_m: 80000 }
