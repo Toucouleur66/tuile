@@ -7,7 +7,12 @@
 //!
 //! - [`capture`]: every frame the run draws, encoded into `frames.mp4`
 //!   while it is drawn, sample `n` being drawn frame `n`.
+//! - [`runner`]: one run of a scenario over a corridor, left in a store as
+//!   one `session.mcap` (`tuile-bench-run run`).
+//! - [`session`]: a recorded session written again with records added.
 
 pub mod capture;
+pub mod runner;
+pub mod session;
 
 pub use capture::{agree, EncodeSettings, Encoder, EncoderSink, Reports};
