@@ -722,8 +722,8 @@ fn compressed_grid(method: i32) -> Vec<u8> {
         a.buffer_mut().write(0, &bytes);
         mesh.add_attribute(a);
     }
-    for t in indices.chunks_exact(3) {
-        mesh.add_face([PointIndex(t[0]), PointIndex(t[1]), PointIndex(t[2])]);
+    for [a, b, c] in indices.as_chunks::<3>().0 {
+        mesh.add_face([PointIndex(*a), PointIndex(*b), PointIndex(*c)]);
     }
     let mut options = EncoderOptions::new();
     options.set_encoding_method(method);
@@ -807,7 +807,9 @@ fn mesh_of(glb: &[u8]) -> crate::content::DecodedMesh {
 /// smallest comes first (orientation kept), sorted.
 fn triangle_set(indices: &[u32], twin_of: &[usize]) -> Vec<[usize; 3]> {
     let mut set: Vec<[usize; 3]> = indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|t| {
             let c = [
                 twin_of[t[0] as usize],
