@@ -26,6 +26,7 @@ const HTTP_NOT_FOUND: u16 = 404;
 pub struct TemplateUpstream<F> {
     template: String,
     fetcher: F,
+    max_bytes: Option<u64>,
 }
 
 impl<F: TileFetcher> TemplateUpstream<F> {
@@ -33,7 +34,14 @@ impl<F: TileFetcher> TemplateUpstream<F> {
         Self {
             template: template.into(),
             fetcher,
+            max_bytes: None,
         }
+    }
+
+    /// Bounds an answer to `max_bytes`; a longer one is an error.
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = Some(max_bytes);
+        self
     }
 
     pub fn url(&self, level: u8, x: u32, y: u32) -> Result<Url, UpstreamError> {
