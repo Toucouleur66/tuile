@@ -1114,19 +1114,19 @@ impl App {
         // *broken*, as opposed to merely soft. Shouted, and only on a change,
         // because a per-frame warning during a hole would bury its own onset.
         self.stats.holes = self.stats.holes.max(resolution.lost as u64);
-        if resolution.has_holes() != self.watch.had_holes {
-            self.watch.had_holes = resolution.has_holes();
-            if resolution.has_holes() {
-                tracing::warn!(
-                    lost = resolution.lost,
-                    deepest = resolution.deepest_lost,
-                    coarser = resolution.coarser,
-                    exact = resolution.exact,
-                    frame = self.stats.frames,
-                    "BLACK GROUND: selected tiles with no ancestor to draw"
-                );
-            } else {
-                tracing::info!(frame = self.stats.frames, "black ground cleared");
+        let shell = crate::backdrop::shell_enabled();
+        match self.watch.ground.see(&resolution, shell) {
+            super::pacing::GroundNote::Same => {}
+            super::pacing::GroundNote::Holes => tracing::warn!(
+                lost = resolution.lost,
+                deepest = resolution.deepest_lost,
+                coarser = resolution.coarser,
+                exact = resolution.exact,
+                frame = self.stats.frames,
+                "BLACK GROUND: selected tiles with no ancestor to draw"
+            ),
+            super::pacing::GroundNote::Cleared => {
+                tracing::info!(frame = self.stats.frames, "black ground cleared")
             }
         }
     }

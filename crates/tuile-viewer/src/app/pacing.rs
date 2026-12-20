@@ -61,9 +61,8 @@ pub(super) fn eye_moving(
 
 /// The watchdogs: things that are wrong rather than things that are slow.
 pub(super) struct Watch {
-    /// Whether the previous frame had black ground, so the warning fires on the
-    /// transition rather than sixty times a second.
-    pub(super) had_holes: bool,
+    /// Ground the traversal asked for and nothing drew: see [`GroundWatch`].
+    pub(super) ground: GroundWatch,
     /// The server's traversal count at the previous line, and how many
     /// consecutive lines it has failed to move while the camera did — which is
     /// how a server that has stopped is told from one with nothing to do.
@@ -140,6 +139,64 @@ impl App {
     }
 }
 
+/// What one frame's resolution says about the ground, on a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GroundNote {
+    /// Nothing new to say.
+    Same,
+    /// Selected ground is drawn by nothing: the clear colour where it should
+    /// be — or the shell's flat colour where tiles stood a frame before.
+    Holes,
+    /// The holes are gone.
+    Cleared,
+}
+
+/// Watches the ground the traversal asked for and nothing could draw.
+///
+/// Only on a change, because a per-frame warning during a hole buries its
+/// own onset.
+#[derive(Debug, Default)]
+pub(super) struct GroundWatch {
+    /// Whether the previous frame had holes.
+    had_holes: bool,
+    /// Whether any selected ground has been drawn yet: until then the
+    /// picture is the launch's.
+    drawn_once: bool,
+}
+
+impl GroundWatch {
+    /// Reads one drawn frame's resolution. `shell` says whether the
+    /// whole-planet shell was drawn behind it.
+    pub(super) fn see(&mut self, resolution: &tuile_wgpu::Resolution, shell: bool) -> GroundNote {
+        // The launch: nothing of the ground has been drawn yet, and the
+        // shell covers the whole planet — the picture a page opens on,
+        // under its loading indicator, and the one a desktop holds its
+        // window shut over. Ground drawn by nothing then is no patch among
+        // imagery: there is no imagery yet. It ends at the first frame that
+        // draws any selected ground; without the shell it is the clear
+        // colour, and black.
+        if !self.drawn_once {
+            if resolution.exact + resolution.coarser == 0 {
+                if shell {
+                    return GroundNote::Same;
+                }
+            } else {
+                self.drawn_once = true;
+            }
+        }
+        let holes = resolution.has_holes();
+        if holes == self.had_holes {
+            return GroundNote::Same;
+        }
+        self.had_holes = holes;
+        if holes {
+            GroundNote::Holes
+        } else {
+            GroundNote::Cleared
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +233,71 @@ mod tests {
         assert!(!apart(&a, &b));
         b.position.x += 1e-2;
         assert!(apart(&a, &b));
+    }
+
+    use tuile_wgpu::Resolution;
+
+    fn frame(exact: usize, coarser: usize, lost: usize) -> Resolution {
+        Resolution {
+            exact,
+            coarser,
+            lost,
+            ..Resolution::default()
+        }
+    }
+
+    /// The launch, as a page opens on it: the first draw sets select the
+    /// roots before any tile has arrived — nothing of the ground has been
+    /// drawn yet, the shell covers the whole planet and the loading
+    /// indicator turns over it — then the roots arrive and cover the view.
+    /// No frame of it has ground drawn by nothing where tiles could be:
+    /// the picture is the shell, whole. A camera simulator on tuile
+    /// e4585ee7 reported 22 frames of it as `BLACK GROUND`.
+    #[test]
+    fn the_launch_under_the_shell_is_not_a_hole() {
+        let mut w = GroundWatch::default();
+        let mut notes = Vec::new();
+        for _ in 0..9 {
+            notes.push(w.see(&frame(0, 0, 0), true));
+        }
+        for _ in 0..22 {
+            notes.push(w.see(&frame(0, 0, 2), true));
+        }
+        for _ in 0..30 {
+            notes.push(w.see(&frame(2, 0, 0), true));
+        }
+        assert!(
+            notes.iter().all(|n| *n == GroundNote::Same),
+            "the launch was reported as holes: {notes:?}"
+        );
+    }
+
+    /// Without the shell the same launch is the clear colour: black.
+    #[test]
+    fn the_launch_without_the_shell_is_black() {
+        let mut w = GroundWatch::default();
+        assert_eq!(w.see(&frame(0, 0, 2), false), GroundNote::Holes);
+        assert_eq!(w.see(&frame(2, 0, 0), false), GroundNote::Cleared);
+    }
+
+    /// Once ground has been drawn, selected ground drawn by nothing is a
+    /// hole, shell or not: a flat patch among imagery.
+    #[test]
+    fn after_the_first_ground_a_lost_tile_is_a_hole() {
+        let mut w = GroundWatch::default();
+        assert_eq!(w.see(&frame(4, 0, 0), true), GroundNote::Same);
+        assert_eq!(w.see(&frame(3, 0, 1), true), GroundNote::Holes);
+        assert_eq!(w.see(&frame(3, 0, 1), true), GroundNote::Same);
+        assert_eq!(w.see(&frame(4, 0, 0), true), GroundNote::Cleared);
+    }
+
+    /// The first ground arriving beside ground still lost — one root in,
+    /// the other not — is a patch of shell among imagery: a hole.
+    #[test]
+    fn a_partial_first_picture_is_a_hole() {
+        let mut w = GroundWatch::default();
+        assert_eq!(w.see(&frame(0, 0, 2), true), GroundNote::Same);
+        assert_eq!(w.see(&frame(1, 0, 1), true), GroundNote::Holes);
+        assert_eq!(w.see(&frame(2, 0, 0), true), GroundNote::Cleared);
     }
 }
