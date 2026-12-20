@@ -253,7 +253,7 @@ impl TileTemplate {
                     out.push_str(&rows.saturating_sub(1).saturating_sub(c.y).to_string());
                 }
                 Piece::Quadkey => out.push_str(&quadkey(c)),
-                Piece::Subdomain => out.push_str(&spread(&self.subdomains, c).unwrap_or("{s}")),
+                Piece::Subdomain => out.push_str(spread(&self.subdomains, c).unwrap_or("{s}")),
                 Piece::Switch(list) => out.push_str(spread(list, c).unwrap_or_default()),
                 Piece::Param(name) => match self.params.get(name) {
                     Some(value) => out.push_str(value),
@@ -277,7 +277,7 @@ fn pieces(text: &str) -> Vec<Piece> {
     while let Some(open) = rest.find('{') {
         let after = &rest[open + 1..];
         let close = after
-            .find(|ch: char| matches!(ch, '{' | '}' | '/'))
+            .find(['{', '}', '/'])
             .filter(|&i| after.as_bytes()[i] == b'}' && i > 0);
         let Some(close) = close else {
             push_text(&mut out, &rest[..=open]);
