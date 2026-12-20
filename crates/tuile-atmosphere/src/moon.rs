@@ -291,6 +291,30 @@ pub fn moon_irradiance(phase_angle: f64, distance: f64) -> f64 {
     mean * (MOON_MEAN_DISTANCE / distance.max(1.0)).powi(2)
 }
 
+/// The Moon's colour indices, B − V and V − R, and the Sun's (Allen's
+/// *Astrophysical Quantities*): what the Moon's colour is worked out from.
+const MOON_B_V: f64 = 0.92;
+const MOON_V_R: f64 = 0.48;
+const SUN_B_V: f64 = 0.65;
+const SUN_V_R: f64 = 0.36;
+
+/// The Moon's colour against the Sun's, red, green, blue, at the luminance
+/// of the Sun's light: its reflectance rises towards the red. From the two
+/// bodies' colour indices — B − V 0.92 against the Sun's 0.65, V − R 0.48
+/// against 0.36 — blue 10^(−0.4·0.27) = 0.78 of the green, red
+/// 10^(0.4·0.12) = 1.12 of it, scaled so that its luminance is one:
+/// moonlight a little warmer than sunlight, as bright. What its light is
+/// wherever it lights — its disc, the air, the ground, the lens's glare —
+/// on top of its strength ([`moon_irradiance`]), which stays its
+/// luminance's.
+pub fn moon_colour() -> [f64; 3] {
+    let blue = 10f64.powf(-0.4 * (MOON_B_V - SUN_B_V));
+    let red = 10f64.powf(0.4 * (MOON_V_R - SUN_V_R));
+    let rgb = [red, 1.0, blue];
+    let luminance: f64 = (0..3).map(|c| crate::REC709_LUMA[c] * rgb[c]).sum();
+    rgb.map(|c| c / luminance)
+}
+
 /// The rotation from the celestial frame of date (true equator, equinox)
 /// to the Earth's at a UTC instant: what turns the stars once a sidereal
 /// day.
@@ -626,5 +650,18 @@ mod tests {
         // And turn west to east: the vernal point moves to lower longitude.
         let c = celestial_to_ecef(t + 3_600.0) * DVec3::X;
         assert!(a.y.atan2(a.x) - c.y.atan2(c.x) > 0.0 || (a.y.atan2(a.x) - c.y.atan2(c.x)) < -6.0);
+    }
+
+    /// Moonlight is warmer than sunlight and as bright: its luminance one,
+    /// red over green over blue, its blue against its green the colour
+    /// indices' 0.78 and its red against its green their 1.12.
+    #[test]
+    fn moonlight_is_warmer_and_as_bright() {
+        let c = moon_colour();
+        let luminance: f64 = (0..3).map(|k| crate::REC709_LUMA[k] * c[k]).sum();
+        assert!((luminance - 1.0).abs() < 1e-12, "{luminance}");
+        assert!(c[0] > c[1] && c[1] > c[2], "{c:?}");
+        assert!((c[2] / c[1] - 0.780).abs() < 0.002, "{c:?}");
+        assert!((c[0] / c[1] - 1.117).abs() < 0.002, "{c:?}");
     }
 }

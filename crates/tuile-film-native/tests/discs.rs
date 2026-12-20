@@ -427,3 +427,32 @@ fn a_sun_on_the_horizon_is_lifted_and_flattened() {
         "seen {seen}° up, not {lifted}°"
     );
 }
+
+/// Moonlight is warmer than sunlight: the Moon's reflectance rises towards
+/// the red (its B − V 0.92 against the Sun's 0.65, V − R 0.48 against
+/// 0.36). Through the same air at the same height, the Moon's light's red
+/// over its blue is the Sun's times 1.43, within 2 %. Before, the Moon was
+/// lit grey: the Sun's colour.
+#[test]
+fn moonlight_is_warmer_than_sunlight() {
+    let up = south_at(30.0);
+    let Some(day) = shoot(up, None, up, fovy_for(50.0), 2) else {
+        return;
+    };
+    let sun = of(&day, Body::Sun);
+    let moon = Moonlight {
+        to_moon_ecef: up,
+        phase_angle: 0.05,
+        angular_radius: 0.0045,
+        moon_rgb: [0.0; 3],
+        ecef_to_moon: None,
+    };
+    let Some(night) = shoot(south_at(-30.0), Some(moon), up, fovy_for(50.0), 2) else {
+        return;
+    };
+    let moon = of(&night, Body::Moon);
+    let red_over_blue = |m: [f64; 3]| m[0] / m[2];
+    let warmer = red_over_blue(moon.measured) / red_over_blue(sun.measured);
+    println!("the Moon's red over blue against the Sun's: {warmer:.4}");
+    assert!((warmer / 1.432 - 1.0).abs() < 0.02, "{warmer}");
+}

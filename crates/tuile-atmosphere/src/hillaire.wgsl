@@ -167,6 +167,9 @@ struct Atmosphere {
     // laid on the disc, of the second one over the near side's mean albedo,
     // of the third the table's last mip level.
     moon_body: array<vec4f, 3>,
+    // xyz: the Moon's colour against the sun's, at its luminance
+    // (`moon::moon_colour`); w: nothing.
+    moon_colour: vec4f,
 }
 
 const ATMOSPHERE_PI: f32 = 3.14159265358979;
@@ -432,13 +435,14 @@ struct AirRay {
 }
 
 // The phases of one light along one ray, its weight — 1 for the sun, the
-// Moon's share of it for the Moon, 0 for none — and its disc's angular
-// radius, which its horizon is cut by.
+// Moon's share of it for the Moon, 0 for none — its colour against the
+// sun's, and its disc's angular radius, which its horizon is cut by.
 struct Light {
     rayleigh: f32,
     mie: f32,
     weight: f32,
     radius: f32,
+    colour: vec3f,
 }
 
 fn light_along(c: f32, weight: f32, radius: f32) -> Light {
@@ -447,7 +451,14 @@ fn light_along(c: f32, weight: f32, radius: f32) -> Light {
     l.mie = mie_phase(c);
     l.weight = weight;
     l.radius = radius;
+    l.colour = vec3f(1.0);
     return l;
+}
+
+// The Moon's light against the sun's, in its own colour: its strength
+// times its colour at the sun's luminance.
+fn moonlight() -> vec3f {
+    return atmosphere.moon.w * atmosphere.moon_colour.xyz;
 }
 
 // What one light scatters towards the eye at a point, per unit of path.
@@ -456,7 +467,7 @@ fn source(m: Medium, height: f32, mu: f32, l: Light) -> vec3f {
     let light = body_light(height, mu, l.radius);
     let multi = multi_scattering(height, mu);
     return (m.rayleigh * l.rayleigh * light + vec3f(m.mie * l.mie) * light
-        + (m.rayleigh + vec3f(m.mie)) * multi) * l.weight;
+        + (m.rayleigh + vec3f(m.mie)) * multi) * l.weight * l.colour;
 }
 
 // One step of a march, integrated as Hillaire does: the sources over the
@@ -486,7 +497,8 @@ fn air_between(p: vec3f) -> AirRay {
     let sun_dir = atmosphere.sun.xyz;
     let moon_dir = atmosphere.moon.xyz;
     let sun = light_along(dot(d, sun_dir), 1.0, SUN_ANGULAR_RADIUS);
-    let moon = light_along(dot(d, moon_dir), atmosphere.moon.w, atmosphere.moon_disc.w);
+    var moon = light_along(dot(d, moon_dir), atmosphere.moon.w, atmosphere.moon_disc.w);
+    moon.colour = atmosphere.moon_colour.xyz;
     let o = -atmosphere.centre.xyz;
     let eye_height = length(o) - atmosphere.centre.w;
     let t0 = max(air_entry(eye_height, dot(normalize(o), d)), 0.0);
@@ -689,8 +701,8 @@ fn ground_lights(height: f32, up: vec3f) -> GroundLights {
     l.sun = g * sunlight(height, mu_s);
     l.moon = vec3f(0.0);
     if (atmosphere.moon.w > 0.0) {
-        l.level += g * level_irradiance(height, mu_m) * atmosphere.moon.w;
-        l.moon = g * body_light(height, mu_m, atmosphere.moon_disc.w) * atmosphere.moon.w;
+        l.level += g * level_irradiance(height, mu_m) * moonlight();
+        l.moon = g * body_light(height, mu_m, atmosphere.moon_disc.w) * moonlight();
     }
     return l;
 }

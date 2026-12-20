@@ -130,6 +130,7 @@ fn shoot_exposed(
             .map(|c| {
                 [0.2126, 0.7152, 0.0722][c]
                     * lit
+                    * f64::from(u.moon_colour[c])
                     * through[c]
                     * f64::from(u.illuminance[c])
                     * f64::from(g[c])

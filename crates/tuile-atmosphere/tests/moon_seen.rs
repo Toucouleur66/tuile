@@ -997,7 +997,9 @@ fn expected(sky: &Sky, q: DVec3, pixel: f64) -> Option<Expected> {
     let alpha = f64::from(u.moon_shade[3]);
     let to_sun = -to_moon * alpha.cos() + sunward * alpha.sin();
     let law = lit / f64::from(u.moon_shade[0]) + f64::from(u.moon_shade[1]) * ratio;
-    let radiance = f64::from(u.moon[3]) * law
+    // The green channel, the one the probe reads: the Moon's light in its
+    // own colour.
+    let radiance = f64::from(u.moon[3]) * f64::from(u.moon_colour[1]) * law
         / f64::from(u.moon_shade[2])
         / (1.0 + pixel * pixel / (12.0 * rho * rho));
     Some(Expected {

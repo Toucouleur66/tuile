@@ -101,6 +101,13 @@ the Moon from the frame's own eye.
   centre of its light, as long and as wide as that light — a crescent's
   on its sunward limb — cut at two and a half deviations, so that a disc
   thousands of times white does not spread into a plate.
+- **The Moon's colour.** Its reflectance rises towards the red: from the
+  colour indices, B−V 0.92 against the sun's 0.65 and V−R 0.48 against
+  0.36, its light is the sun's times red 1.107, green 0.991, blue 0.773
+  at the sun's luminance (`moon::moon_colour`, the uniform's
+  `moon_colour`). Its strength stays its luminance; its colour rides on
+  it wherever it lights — its disc, the air, the ground, the frame's
+  light and meter, the lens's glare.
 - **The Moon's surface.** Its albedo and relief at four cells a degree
   (`moon_surface.rs`, the table `moon.surface`): the albedo from the
   LROC Wide Angle Camera's Hapke-normalised 566 nm mosaic (Sato et al.
@@ -251,7 +258,5 @@ the limb want a camera held to the Earth.
   them from its true direction).
 - The Moon's surface finer than four cells a degree, and the shadows its
   relief casts along the terminator.
-- The Moon's colour: its light is the sun's colour, a little too blue
-  (the Moon's B−V is 0.92, the sun's 0.65).
 - A real star catalogue; planets.
 - The aerial perspective's shadowing by terrain (no crepuscular rays).

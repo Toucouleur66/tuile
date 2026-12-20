@@ -193,6 +193,11 @@ pub struct AtmosphereUniform {
     /// surface is laid on the disc (0: a uniform, smooth Moon), w of the
     /// second one over the near side's mean albedo; w of the third: nothing.
     pub moon_body: [[f32; 4]; 3],
+    /// xyz: the Moon's colour against the sun's, at its luminance
+    /// ([`crate::moon::moon_colour`]): its light, wherever it lights — its
+    /// disc, the air, the ground, the lens — is `moon.w` times this; w:
+    /// nothing.
+    pub moon_colour: [f32; 4],
 }
 
 // Where the disc is drawn on the CPU too (`crate::disc`), and read from
@@ -441,6 +446,10 @@ impl AtmosphereUniform {
             baked_stated: [1.0, 0.0, 1.0, 0.0],
             moon_light,
             moon_body,
+            moon_colour: {
+                let c = crate::moon::moon_colour();
+                [c[0] as f32, c[1] as f32, c[2] as f32, 0.0]
+            },
         }
     }
 

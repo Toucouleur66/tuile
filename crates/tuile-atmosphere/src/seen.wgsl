@@ -47,7 +47,7 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
         if (atmosphere.moon.w > 0.0) {
             let m = atmosphere.moon.xyz;
             air += sky_radiance(h, local, vec3f(dot(m, east), dot(m, north), dot(m, up)),
-                atmosphere.moon_disc.w) * atmosphere.moon.w;
+                atmosphere.moon_disc.w) * moonlight();
         }
         air *= marched;
     }
@@ -55,7 +55,7 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
         var tabled = sky_view_bilinear(sky_view_uv_of(nl, atmosphere.sun.xyz)).rgb;
         if (atmosphere.moon.w > 0.0) {
             tabled += moon_view_bilinear(sky_view_uv_of(nl, atmosphere.moon.xyz)).rgb
-                * atmosphere.moon.w;
+                * moonlight();
         }
         air += tabled * (1.0 - marched);
     }
@@ -103,8 +103,9 @@ fn air_share(height: f32, mu: f32, marched: f32) -> f32 {
 
 // A body of the sky as its disc is drawn: towards its centre, its drawn
 // angular radius (its own times its scale) and its own, its solid angle,
-// its light outside the air against the sun's, and its kind — an emitter,
-// darkened towards its limb, or a reflector, lit in its phase. And where
+// its light outside the air against the sun's and its colour, and its
+// kind — an emitter, darkened towards its limb, or a reflector, lit in its
+// phase. And where
 // its light is on its disc, in units of its radius: an axis across the
 // sky, the light's centre along it and its variance along it and across.
 struct Body {
@@ -113,6 +114,7 @@ struct Body {
     true_rho: f32,
     solid: f32,
     weight: f32,
+    colour: vec3f,
     reflector: bool,
     axis: vec3f,
     centre: f32,
@@ -128,6 +130,7 @@ fn body_of(i: u32) -> Body {
         b.rho = b.true_rho * max(atmosphere.discs.x, 0.0);
         b.solid = atmosphere.sun_disc.y;
         b.weight = 1.0;
+        b.colour = vec3f(1.0);
         b.reflector = false;
         b.axis = across_of(b.towards);
         b.centre = 0.0;
@@ -141,6 +144,7 @@ fn body_of(i: u32) -> Body {
         b.rho = b.true_rho * max(atmosphere.discs.y, 0.0);
         b.solid = atmosphere.moon_shade.z;
         b.weight = atmosphere.moon.w;
+        b.colour = atmosphere.moon_colour.xyz;
         b.reflector = true;
         b.axis = atmosphere.moon_disc.xyz;
         b.centre = atmosphere.moon_light.x;
@@ -346,7 +350,7 @@ fn disc_seen(n: vec3f, sight: vec3f, pixel: f32, b: Body) -> DiscSeen {
     let spread = 2.0 * sqrt(max(b.variance.x, b.variance.y)) * b.rho;
     let k = clamp((spread / pixel - 2.5) / 2.5, 0.0, 1.0);
     let through = transmittance(atmosphere.sun.w, dot(atmosphere.up.xyz, sight));
-    out.radiance = through * mix(soft, sharp, k);
+    out.radiance = through * mix(soft, sharp, k) * b.colour;
     out.cover = cover;
     return out;
 }
