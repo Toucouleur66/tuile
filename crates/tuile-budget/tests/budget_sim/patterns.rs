@@ -877,6 +877,7 @@ fn decide_work_grows_with_changes_not_with_the_view_on_the_flight() {
 )]
 fn a_change_of_pressure_reads_again_only_the_wants_that_read_it() {
     use tuile_budget::Pressure;
+    let _log = crate::traced();
     let mut sim = Sim::new(Profile::desktop(), 7);
     settle(&mut sim, 10.0);
     let mut p64 = P64::new(&sim);
@@ -898,6 +899,21 @@ fn a_change_of_pressure_reads_again_only_the_wants_that_read_it() {
         while sim.now < end {
             let (need, d) = sim.step(home());
             steps += u32::from(d.stats.reread_pressure > 0);
+            tracing::debug!(
+                target: "tuile_budget::sim::pressure",
+                step = p64.steps,
+                pressure = ?p,
+                reread_pressure = d.stats.reread_pressure,
+                reread_price = d.stats.reread_price,
+                reread_shed = d.stats.reread_shed,
+                imagery_over_tiles = d.stats.deficit.imagery_over_tiles,
+                imagery_under_tiles = d.stats.deficit.imagery_under_tiles,
+                in_flight = ?d.stats.in_flight,
+                decoded = ?d.stats.decoded,
+                work_by_pass = ?d.stats.work_by_pass,
+                sse_scale_milli = d.stats.sse_scale_milli,
+                "a step under the schedule of pressures"
+            );
             p64.step(&sim, "still", &need, &d);
         }
         rereads.push((was, p, steps));
@@ -1290,6 +1306,15 @@ impl P64 {
     }
 
     fn assert_held(&self) {
+        tracing::debug!(
+            target: "tuile_budget::sim::work_bound",
+            steps = self.steps,
+            over = self.over.len(),
+            worst_ratio = self.worst.0,
+            worst_work = self.worst.1,
+            worst_bound = self.worst.2,
+            "P6.4's worst step against its bound"
+        );
         let still = self.over.iter().filter(|o| o.0 == "still").count();
         let first: Vec<String> = self
             .over

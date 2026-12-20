@@ -30,6 +30,11 @@ smallvec = { workspace = true }
 proptest = { workspace = true }
 # What one budget `decide` costs, mean and percentiles (`benches/budget_decide.rs`).
 criterion = { workspace = true }
+# The simulation's DEBUG events (`tuile_budget::sim::*`) and the subscriber a
+# test installs to show them under `TUILE_LOG`. Tests only: the crate itself
+# depends on no logging (docs/01-architecture.md).
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [[bench]]
 name = "budget_decide"
