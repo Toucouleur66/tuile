@@ -102,10 +102,13 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     // same line of sight less what `sky_seen` adds of them, the stars where
     // the light seen along it comes from.
     let seen = sky_seen(n, p.w / 0.8);
-    results[3u * id.x] = vec4f(seen, 0.0);
+    let up = atmosphere.up.xyz;
+    // And the line's elevation, sines: where the probe looked, and where
+    // the light it saw comes from.
+    results[3u * id.x] = vec4f(seen, dot(up, n));
     results[3u * id.x + 1u] =
-        vec4f(seen - stars_seen(refracted(n), n, p.w) * atmosphere.illuminance.xyz, 0.0);
-    results[3u * id.x + 2u] = vec4f(transmittance(atmosphere.sun.w, dot(atmosphere.up.xyz, n)), 0.0);
+        vec4f(seen - stars_seen(refracted(n), n, p.w) * atmosphere.illuminance.xyz, dot(up, refracted(n)));
+    results[3u * id.x + 2u] = vec4f(transmittance(atmosphere.sun.w, dot(up, n)), 0.0);
 }
 ";
 
@@ -169,12 +172,16 @@ fn gpu() -> Option<Gpu> {
 
 /// One line of sight, read back: the sky with its stars and without, and
 /// the air's transmittance along it — linear, pre-exposed, in the
-/// renderer's units.
+/// renderer's units; and the sines of the elevation the probe looked at
+/// (`seen_at` of its line) and of the one the light it saw comes from
+/// (`refracted` of that).
 #[derive(Debug, Clone, Copy)]
 struct Seen {
     with: [f32; 3],
     without: [f32; 3],
     transmittance: [f32; 3],
+    looked: f32,
+    from: f32,
 }
 
 impl Seen {
@@ -293,6 +300,8 @@ fn probe(gpu: &mut Gpu, sky: &Sky, lines: &[(DVec3, f32)]) -> Vec<Seen> {
                 with: v(0),
                 without: v(1),
                 transmittance: v(2),
+                looked: f[12 * i + 3],
+                from: f[12 * i + 7],
             }
         })
         .collect()
@@ -530,6 +539,99 @@ fn the_air_dims_and_reddens_a_star_near_the_horizon_by_its_transmittance() {
     }
     // Redder: blue loses more than red.
     assert!(low.0[2] / high.0[2] < low.0[0] / high.0[0]);
+}
+
+/// The shader's refraction is the medium's table (`RefractionTable`, in
+/// f64 on the CPU): from the Pic, a body truly at each elevation — under
+/// the horizon down to the far horizon, at it, and up to 45° — is seen
+/// where the table puts it (`seen_at`), and the light seen there comes
+/// from where it is (`refracted`), within a hundredth of an arcminute.
+#[test]
+fn the_shaders_refraction_is_the_mediums_table() {
+    let Some(mut gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    let night = NOON + 11.0 * 3_600.0;
+    let sky = sky(night, DMat3::IDENTITY);
+    let table = RefractionTable::new(&AtmosphereParams::default(), pic().height);
+    let elevations = [-2.0, -1.5, -1.0, -0.5, 0.0, 0.4, 1.0, 3.0, 10.0, 45.0];
+    let lines: Vec<(DVec3, f32)> = elevations
+        .iter()
+        .map(|&el| (towards(110.0, el), sigma()))
+        .collect();
+    let seen = probe(&mut gpu, &sky, &lines);
+    let arcmin = |rad: f64| rad.to_degrees() * 60.0;
+    for (el, s) in elevations.iter().zip(&seen) {
+        let truly = f64::to_radians(*el);
+        let apparent = table.apparent_of(truly);
+        let looked = f64::from(s.looked).asin();
+        let from = f64::from(s.from).asin();
+        eprintln!(
+            "{el:+5.1}°: seen {:+.3}′ higher, the table's {:+.3}′",
+            arcmin(looked - truly),
+            arcmin(apparent - truly)
+        );
+        assert!(
+            arcmin((looked - apparent).abs()) < 0.01,
+            "{el}° up: seen at {looked}, the table's {apparent}"
+        );
+        assert!(
+            arcmin((from - truly).abs()) < 0.01,
+            "{el}° up: its light from {from}, not {truly}"
+        );
+    }
+}
+
+/// The air lifts a star near the horizon as it lifts the discs: Sirius
+/// truly 3° up from the Pic is seen some ten arcminutes higher, two of its
+/// image's deviations. Where the air puts it, the sky shows all of its
+/// light, through the air along that line; at its true place, under a
+/// fifth of it. Read as the sky with Sirius on the line less the same sky
+/// with Sirius 2° higher — no star brighter than the sixth magnitude
+/// stands within 2° of it — so what is read is what `sky_seen` draws of
+/// it, not what the probe takes off.
+#[test]
+fn the_air_lifts_a_star_near_the_horizon() {
+    let Some(mut gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    let night = NOON + 11.0 * 3_600.0;
+    let line = towards(110.0, 3.0);
+    let on = sky(night, sirius_along(line));
+    let off = sky(night, sirius_along(towards(110.0, 5.0)));
+    let table = RefractionTable::new(&AtmosphereParams::default(), pic().height);
+    // The probe looks where a body truly along its line is seen: along the
+    // line itself, for a line given at the true place of what is seen
+    // there.
+    let at_true = towards(110.0, table.true_of(3f64.to_radians()).to_degrees());
+    let lines = [(line, sigma()), (at_true, sigma())];
+    let with = probe(&mut gpu, &on, &lines);
+    let without = probe(&mut gpu, &off, &lines);
+    let (_, e, colour) = sirius();
+    let s = f64::from(sigma());
+    let peak = e / (2.0 * std::f64::consts::PI * s * s);
+    eprintln!(
+        "Sirius 3° up seen {:.2}′ higher",
+        (table.apparent_of(3f64.to_radians()) - 3f64.to_radians()).to_degrees() * 60.0
+    );
+    for (c, &colour) in colour.iter().enumerate() {
+        let want = peak
+            * f64::from(colour)
+            * f64::from(with[0].transmittance[c])
+            * f64::from(on.uniform.illuminance[c]);
+        let lifted = f64::from(with[0].with[c] - without[0].with[c]);
+        let unlifted = f64::from(with[1].with[c] - without[1].with[c]);
+        assert!(
+            (lifted / want - 1.0).abs() < 0.02,
+            "channel {c}: where the air lifts it, {lifted} against {want}"
+        );
+        assert!(
+            unlifted < 0.2 * want,
+            "channel {c}: at its true place, {unlifted} of {want}"
+        );
+    }
 }
 
 #[test]
