@@ -186,7 +186,7 @@ impl<H: IonHttp> TmsImagery<H> {
     /// single tile can be addressed — the descriptor is what says how.
     pub async fn open(client: IonClient<H>, asset_id: u64) -> Result<Self, IonError> {
         let endpoint = match client.asset_endpoint(asset_id).await? {
-            crate::AssetEndpoint::Imagery(e) => e,
+            crate::AssetEndpoint::Imagery(e) => *e,
             other => {
                 return Err(IonError::UnsupportedAssetType {
                     asset_id,
@@ -282,7 +282,7 @@ impl<H: IonHttp> TmsImagery<H> {
     /// A fresh asset token. Asset tokens expire; the endpoint mints a new one.
     async fn refresh(&self) -> Result<String, IonError> {
         let endpoint = match self.client.asset_endpoint(self.asset_id).await? {
-            crate::AssetEndpoint::Imagery(e) => e,
+            crate::AssetEndpoint::Imagery(e) => *e,
             other => {
                 return Err(IonError::UnsupportedAssetType {
                     asset_id: self.asset_id,

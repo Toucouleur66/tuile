@@ -91,7 +91,7 @@ where
         let id = asset_number(asset)?;
         let ion = self.client();
         let endpoint = match ion.asset_endpoint(id).await.map_err(|e| e.to_string())? {
-            AssetEndpoint::Imagery(endpoint) => endpoint,
+            AssetEndpoint::Imagery(endpoint) => *endpoint,
             _ => return Err(format!("asset {asset} is not imagery")),
         };
         match endpoint.external_type.as_deref() {

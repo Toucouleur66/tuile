@@ -300,7 +300,8 @@ impl ImageryEndpoint {
 pub enum AssetEndpoint {
     Tiles3d(Tiles3dEndpoint),
     Terrain(TerrainEndpoint),
-    Imagery(ImageryEndpoint),
+    /// Boxed: it is the largest by far, and the others are not to pay for it.
+    Imagery(Box<ImageryEndpoint>),
 }
 
 /// Talks to the ion REST API with an account token.
@@ -373,7 +374,7 @@ impl<H: IonHttp> IonClient<H> {
                 access_token: json.access_token.unwrap_or_default(),
                 attributions: json.attributions,
             })),
-            "IMAGERY" => Ok(AssetEndpoint::Imagery(ImageryEndpoint {
+            "IMAGERY" => Ok(AssetEndpoint::Imagery(Box::new(ImageryEndpoint {
                 url: match json.url.as_deref() {
                     Some(u) if !u.is_empty() => Some(Url::parse(u)?),
                     _ => None,
@@ -382,7 +383,7 @@ impl<H: IonHttp> IonClient<H> {
                 external_type: json.external_type,
                 options: json.options.unwrap_or_default(),
                 attributions: json.attributions,
-            })),
+            }))),
             other => Err(IonError::UnsupportedAssetType {
                 asset_id,
                 kind: other.to_owned(),

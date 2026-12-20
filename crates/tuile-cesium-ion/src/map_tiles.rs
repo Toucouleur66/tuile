@@ -348,7 +348,7 @@ impl<H: IonHttp> MapTilesImagery<H> {
             return Ok(());
         }
         let endpoint = match self.client.asset_endpoint_fresh(self.asset_id).await? {
-            crate::AssetEndpoint::Imagery(endpoint) => endpoint,
+            crate::AssetEndpoint::Imagery(endpoint) => *endpoint,
             _ => {
                 return Err(IonError::Transport(
                     "the asset is no longer imagery".to_owned(),
@@ -520,7 +520,7 @@ mod tests {
             unreachable!("imagery")
         };
         let provider =
-            MapTilesImagery::from_endpoint(client, 9, endpoint, clock.clone()).expect("a session");
+            MapTilesImagery::from_endpoint(client, 9, *endpoint, clock.clone()).expect("a session");
         (provider, clock)
     }
 
