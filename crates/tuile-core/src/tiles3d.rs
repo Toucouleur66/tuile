@@ -57,6 +57,19 @@ impl TileTree for TilesetTree {
         self.arena.read().expect("tileset lock").level(id)
     }
 
+    /// A tile whose content is a point-cloud tile (pnts), known from its
+    /// content's address before it is fetched. A glTF of points is only
+    /// known once decoded: it is not seen here.
+    fn holds_points(&self, id: TileId) -> bool {
+        self.arena
+            .read()
+            .expect("tileset lock")
+            .tile(id)
+            .content
+            .as_ref()
+            .is_some_and(|c| c.url.path().to_ascii_lowercase().ends_with(".pnts"))
+    }
+
     /// A tileset's content is 3D Tiles content, charged to its own class.
     fn mesh_class(&self, _id: TileId) -> crate::budget::Class {
         crate::budget::Class::Tiles3dMesh
@@ -196,5 +209,26 @@ mod tests {
         // Nothing left: a second apply is a no-op.
         assert!(tree.apply_deferred_edits().is_empty());
         assert_eq!(tree.children(host).len(), 1);
+    }
+
+    /// A pnts tile is a point cloud before it is fetched; a glb is not.
+    #[test]
+    fn the_tree_knows_a_point_tile_by_its_content() {
+        let base = Url::parse("file:///data/t/tileset.json").expect("url");
+        let tileset = Tileset::from_json_bytes(
+            br#"{ "asset": { "version": "1.0" }, "geometricError": 8,
+                  "root": { "boundingVolume": { "sphere": [0,0,0,1] }, "geometricError": 4,
+                            "content": { "uri": "cloud.PNTS?v=2" },
+                            "children": [ { "boundingVolume": { "sphere": [0,0,0,1] },
+                                            "geometricError": 0,
+                                            "content": { "uri": "mesh.glb" } } ] } }"#,
+            &base,
+        )
+        .expect("tileset");
+        let root = tileset.root();
+        let tree = TilesetTree::new(Arc::new(RwLock::new(tileset)));
+        assert!(tree.holds_points(root));
+        let child = tree.children(root)[0];
+        assert!(!tree.holds_points(child));
     }
 }
