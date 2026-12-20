@@ -125,6 +125,20 @@ impl App {
         Some((pixels, offscreen.size()))
     }
 
+    /// What the last frame's readback waited for: the GPU, then the worker.
+    pub(crate) fn eye_waits(&self) -> (std::time::Duration, std::time::Duration) {
+        let waits = self
+            .active
+            .as_ref()
+            .and_then(|active| match &active.screen {
+                super::screen::Screen::Offscreen(offscreen) => Some(offscreen.waits()),
+                super::screen::Screen::Window(_) => None,
+            });
+        waits.map_or((Default::default(), Default::default()), |w| {
+            (w.gpu, w.worker)
+        })
+    }
+
     /// Frames that reached the screen since the session began.
     pub(crate) fn frames_presented(&self) -> u64 {
         self.presented

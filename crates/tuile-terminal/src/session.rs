@@ -21,7 +21,7 @@ use crate::options::{Options, USAGE};
 use crate::output::{layout, Layout, Output, TerminalSize};
 use crate::pace::Pace;
 use crate::screen::{Guard, ProcessModes};
-use crate::stats::{FrameTimes, Stats};
+use crate::stats::{EngineSplit, FrameTimes, Stats};
 
 /// Synchronized output: the terminal shows nothing of a frame until all of
 /// it has arrived. A terminal without it ignores both.
@@ -117,6 +117,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         pace: Pace::new(options.max_fps),
         stats: Stats::default(),
         last_end: Instant::now(),
+        gap: EngineSplit::default(),
         bytes: Vec::new(),
         frame: Vec::new(),
         adapter,
@@ -128,18 +129,24 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
             answers: &answers,
             options,
         };
-        if let Some(why) = take_gestures(&mut viewer, &mut layout, &measured)? {
+        let taking = Instant::now();
+        let ended = take_gestures(&mut viewer, &mut layout, &measured)?;
+        stream.gap.gestures += taking.elapsed();
+        if let Some(why) = ended {
             break why;
         }
         if stream.pace.due(Instant::now()) {
-            if let Some(picture) = viewer.turn() {
-                stream.send(guard.out(), picture, &layout)?;
+            match viewer.turn() {
+                Some(picture) => stream.send(guard.out(), picture, &layout)?,
+                None => stream.gap.add_turn(viewer.split()),
             }
         }
         if let Some(why) = viewer.ended() {
             break why;
         }
-        crossterm::event::poll(viewer.refresh())?;
+        let waiting = Instant::now();
+        crossterm::event::poll(viewer.wake())?;
+        stream.gap.poll += waiting.elapsed();
     };
     tracing::info!(ended, frames = stream.pace.frames, "the session ends");
     if stream.stats.frames > 0 {
@@ -149,16 +156,26 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
     drop(viewer);
     guard.give_back();
     crate::screen::restore_stderr();
-    // On the main screen, after the picture: where each frame's time went.
-    if stream.stats.frames > 0 {
-        eprintln!(
+    // On the main screen, after the picture and after stderr is back (the
+    // order of a failed start): where each frame's time went. On stderr,
+    // never stdout, which stays free for what a script reads.
+    if let Some(report) = exit_report(&stream) {
+        let _ = writeln!(std::io::stderr(), "{report}");
+    }
+    Ok(())
+}
+
+/// What is written on stderr when the session ends: the output and adapter,
+/// then the stages. Nothing when no frame was sent.
+fn exit_report(stream: &Stream) -> Option<String> {
+    (stream.stats.frames > 0).then(|| {
+        format!(
             "{} on {}: {}",
             stream.encoder.output().name(),
             stream.adapter,
             stream.stats.report()
-        );
-    }
-    Ok(())
+        )
+    })
 }
 
 /// The log file, or nowhere.
@@ -286,6 +303,8 @@ struct Stream {
     stats: Stats,
     /// When the last frame's write ended (the session's start before any).
     last_end: Instant,
+    /// What the engine has spent since the last frame, turn by turn.
+    gap: EngineSplit,
     /// The bytes of a frame, reused.
     bytes: Vec<u8>,
     /// The frame, made opaque, reused.
@@ -304,6 +323,7 @@ impl Stream {
         layout: &Layout,
     ) -> anyhow::Result<()> {
         let began = Instant::now();
+        self.gap.add_turn(picture.split);
         opaque(picture.pixels, &mut self.frame);
         let frame = Frame {
             rgba: &self.frame,
@@ -338,6 +358,7 @@ impl Stream {
             bytes: self.bytes.len(),
             size: frame.size,
             interval: (self.pace.frames > 0).then(|| written - self.last_end),
+            split: std::mem::take(&mut self.gap),
         };
         self.last_end = written;
         self.pace.note(written);
@@ -396,4 +417,44 @@ fn status_line(out: &mut Vec<u8>, layout: &Layout, text: &str) {
     out.extend_from_slice(format!("\x1b[{};1H\x1b[0;7m", layout.status_row + 1).as_bytes());
     out.extend_from_slice(line.as_bytes());
     out.extend_from_slice(b"\x1b[0m");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::Output;
+    use crate::stats::FrameTimes;
+
+    fn stream() -> Stream {
+        Stream {
+            encoder: Encoder::new(Output::ApcGraphics),
+            pace: Pace::new(None),
+            stats: Stats::default(),
+            last_end: Instant::now(),
+            gap: EngineSplit::default(),
+            bytes: Vec::new(),
+            frame: Vec::new(),
+            adapter: "a test adapter".to_owned(),
+            dump: None,
+        }
+    }
+
+    /// No frame, no report; with frames, the output, the adapter and a line
+    /// for every stage: what `run` writes to stderr once the terminal is
+    /// back.
+    #[test]
+    fn the_exit_report_names_the_output_and_the_stages() {
+        let mut stream = stream();
+        assert_eq!(exit_report(&stream), None);
+        stream.stats.note(FrameTimes {
+            size: (640, 480),
+            ..FrameTimes::default()
+        });
+        let report = exit_report(&stream).expect("a report");
+        assert!(
+            report.starts_with("APC graphics on a test adapter: "),
+            "{report}"
+        );
+        assert!(report.contains("write blocked") && report.contains("640x480"));
+    }
 }

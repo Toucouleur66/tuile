@@ -20,6 +20,41 @@ use std::time::Duration;
 /// How many frames the running figures cover.
 pub const WINDOW: usize = 120;
 
+/// Where the engine's wait for a frame went, summed over the turns since the
+/// last frame was sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EngineSplit {
+    /// Waiting for input in the event poll.
+    pub poll: Duration,
+    /// Carrying out the person's gestures.
+    pub gestures: Duration,
+    /// The application's step.
+    pub step: Duration,
+    /// Drawing: building and submitting the frame, and the CPU side of the
+    /// readback.
+    pub draw: Duration,
+    /// Waiting for the GPU: its frame, the copy, the mapping.
+    pub gpu_wait: Duration,
+    /// Waiting for the worker that reads and scans the frame.
+    pub worker_wait: Duration,
+    /// What follows the frame.
+    pub land: Duration,
+    /// Turns taken, those that drew nothing included.
+    pub turns: u32,
+}
+
+impl EngineSplit {
+    /// Adds one turn's account.
+    pub fn add_turn(&mut self, turn: tuile_viewer::offscreen::TurnSplit) {
+        self.turns += 1;
+        self.step += turn.step;
+        self.gpu_wait += turn.gpu_wait;
+        self.worker_wait += turn.worker_wait;
+        self.draw += turn.render.saturating_sub(turn.gpu_wait + turn.worker_wait);
+        self.land += turn.land;
+    }
+}
+
 /// The stages of one frame sent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameTimes {
@@ -39,6 +74,8 @@ pub struct FrameTimes {
     pub size: (u32, u32),
     /// From the end of the previous frame's write to the end of this one.
     pub interval: Option<Duration>,
+    /// What the engine wait was made of.
+    pub split: EngineSplit,
 }
 
 /// The last `capacity` values of one figure.
@@ -89,7 +126,26 @@ pub struct Stats {
     interval: Window,
     /// Bytes a second through the write, per frame.
     throughput: Window,
+    split: [Window; 8],
+    /// Every frame's write and interval, milliseconds, for the drift between
+    /// the first third of a session and the last.
+    history: Vec<(f32, f32, f32)>,
 }
+
+/// The names of [`EngineSplit`]'s figures, in the order they are kept.
+const SPLIT: [&str; 8] = [
+    "poll (input)",
+    "gestures",
+    "app step",
+    "draw (cpu)",
+    "gpu wait",
+    "worker wait",
+    "land",
+    "turns / frame",
+];
+
+/// Frames kept for the drift; a longer session keeps its first ones.
+const HISTORY: usize = 200_000;
 
 impl Default for Stats {
     fn default() -> Self {
@@ -115,6 +171,8 @@ impl Stats {
             bytes: w(),
             interval: w(),
             throughput: w(),
+            split: std::array::from_fn(|_| w()),
+            history: Vec::new(),
         }
     }
 
@@ -129,6 +187,27 @@ impl Stats {
         self.bytes.push(frame.bytes as f64);
         if let Some(interval) = frame.interval {
             self.interval.push(ms(interval));
+        }
+        let s = frame.split;
+        let figures = [
+            ms(s.poll),
+            ms(s.gestures),
+            ms(s.step),
+            ms(s.draw),
+            ms(s.gpu_wait),
+            ms(s.worker_wait),
+            ms(s.land),
+            f64::from(s.turns),
+        ];
+        for (window, figure) in self.split.iter_mut().zip(figures) {
+            window.push(figure);
+        }
+        if self.history.len() < HISTORY {
+            self.history.push((
+                ms(frame.write) as f32,
+                frame.interval.map_or(0.0, ms) as f32,
+                frame.bytes as f32,
+            ));
         }
         let seconds = frame.write.as_secs_f64();
         if seconds > 0.0 {
@@ -186,7 +265,44 @@ impl Stats {
         text += &line("frame interval", "ms", &self.interval, 1.0);
         text += &line("bytes a frame", "MB", &self.bytes, 1e6);
         text += &line("write rate", "MB/s", &self.throughput, 1e6);
+        text += "engine ready, made of (ms a frame):\n";
+        for (name, window) in SPLIT.iter().zip(&self.split) {
+            text += &line(name, "", window, 1.0);
+        }
+        text += &self.drift();
         text
+    }
+}
+
+/// The median of `values`, 0 with none.
+fn median(mut values: Vec<f32>) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(f32::total_cmp);
+    values[values.len() / 2]
+}
+
+impl Stats {
+    /// The first third of the session against the last third, medians: a
+    /// stream that slows down shows here.
+    pub fn drift(&self) -> String {
+        let n = self.history.len();
+        if n < 6 {
+            return String::new();
+        }
+        let third = n / 3;
+        let of = |frames: &[(f32, f32, f32)]| {
+            let column = |pick: fn(&(f32, f32, f32)) -> f32| {
+                median(frames.iter().map(pick).filter(|v| *v > 0.0).collect())
+            };
+            (column(|f| f.0), column(|f| f.1), column(|f| f.2 / 1e6))
+        };
+        let (first, last) = (of(&self.history[..third]), of(&self.history[n - third..]));
+        format!(
+            "drift, first third -> last third of {n} frames (p50):\n  write blocked {:.1} -> {:.1} ms\n  frame interval {:.1} -> {:.1} ms\n  bytes a frame {:.2} -> {:.2} MB\n",
+            first.0, last.0, first.1, last.1, first.2, last.2
+        )
     }
 }
 
@@ -204,6 +320,7 @@ mod tests {
             bytes,
             size: (1584, 1190),
             interval: Some(Duration::from_millis(interval_ms)),
+            split: EngineSplit::default(),
         }
     }
 
@@ -270,6 +387,42 @@ mod tests {
         assert!(Stats::default().status().starts_with("0.0 fps"));
     }
 
+    /// A stream that slows shows it: the last third against the first.
+    #[test]
+    fn the_drift_compares_the_first_third_with_the_last() {
+        let mut stats = Stats::default();
+        assert_eq!(stats.drift(), "");
+        for n in 0..30u64 {
+            stats.note(frame(100 + n * 10, 1_000_000, 200 + n * 10));
+        }
+        let said = stats.drift();
+        assert!(said.contains("write blocked 150.0 -> 350.0 ms"), "{said}");
+        assert!(said.contains("frame interval 250.0 -> 450.0 ms"), "{said}");
+    }
+
+    /// The engine's turns add up.
+    #[test]
+    fn turns_are_summed_between_two_frames() {
+        use tuile_viewer::offscreen::TurnSplit;
+        let mut split = EngineSplit::default();
+        let turn = |ms: u64| TurnSplit {
+            step: Duration::from_millis(ms),
+            render: Duration::from_millis(10 * ms),
+            gpu_wait: Duration::from_millis(4 * ms),
+            worker_wait: Duration::from_millis(2 * ms),
+            land: Duration::from_millis(ms),
+            drew: true,
+        };
+        split.add_turn(turn(1));
+        split.add_turn(turn(2));
+        assert_eq!(split.turns, 2);
+        assert_eq!(split.step, Duration::from_millis(3));
+        assert_eq!(split.gpu_wait, Duration::from_millis(12));
+        assert_eq!(split.worker_wait, Duration::from_millis(6));
+        assert_eq!(split.draw, Duration::from_millis(12));
+        assert_eq!(split.land, Duration::from_millis(3));
+    }
+
     #[test]
     fn the_report_has_a_line_for_every_stage() {
         let mut stats = Stats::default();
@@ -284,6 +437,10 @@ mod tests {
             "frame interval",
             "bytes a frame",
             "write rate",
+            "gpu wait",
+            "worker wait",
+            "app step",
+            "poll (input)",
         ] {
             assert!(report.contains(stage), "{stage} in\n{report}");
         }
