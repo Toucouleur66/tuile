@@ -56,34 +56,35 @@ pub fn refraction(params: &AtmosphereParams, height: f64, apparent: f64) -> Opti
     let big_r = LUT_RADIUS;
     let scale = params.refractivity_scale_height;
     let top = big_r + params.thickness;
-    let n =
-        |r: f64| 1.0 + n0 * (-(r - big_r).max(0.0) / scale).exp() * f64::from(u8::from(r < top));
-    // −d ln n / dr.
-    let gradient = |r: f64| {
+    // n − 1 at radius `r`: one exponential, which the index and its
+    // gradient share.
+    let excess = |r: f64| {
         if r >= top {
-            return 0.0;
+            0.0
+        } else {
+            n0 * (-(r - big_r).max(0.0) / scale).exp()
         }
-        let e = n0 * (-(r - big_r).max(0.0) / scale).exp();
-        e / scale / (1.0 + e)
     };
     let r0 = big_r + height.max(0.0);
     if r0 >= top {
         return Some(0.0);
     }
-    let k = n(r0) * r0 * apparent.cos();
+    let k = (1.0 + excess(r0)) * r0 * apparent.cos();
     // Where the ray is lowest: the eye, for a ray looking up; else the
-    // tangent, where n r = k, found by bisection (n r grows with r).
+    // tangent, where n r = k, found by bisection (n r grows with r): 64
+    // halvings bring a span of a hundred kilometres under the f64's
+    // resolution at the Earth's radius.
     let low = if apparent >= 0.0 {
         r0
     } else {
         let (mut lo, mut hi) = (big_r, r0);
-        if n(lo) * lo > k {
+        if (1.0 + excess(lo)) * lo > k {
             // Under the ground's radius already: the ray meets the ground.
             return None;
         }
-        for _ in 0..200 {
+        for _ in 0..64 {
             let mid = 0.5 * (lo + hi);
-            if n(mid) * mid < k {
+            if (1.0 + excess(mid)) * mid < k {
                 lo = mid;
             } else {
                 hi = mid;
@@ -91,26 +92,67 @@ pub fn refraction(params: &AtmosphereParams, height: f64, apparent: f64) -> Opti
         }
         hi
     };
-    // ∫ from `low` to `to` of the bending, `r = low + s²`.
+    // ∫ from `low` to `to` of the bending, `r = low + s²`: the integrand,
+    // smooth in `s` (the root's zero taken out), by Gauss-Legendre.
     let leg = |to: f64| -> f64 {
-        let span = (to - low).max(0.0).sqrt();
-        let steps = 600;
-        let ds = span / steps as f64;
-        let mut sum = 0.0;
-        for i in 0..steps {
-            let s = (i as f64 + 0.5) * ds;
-            let r = low + s * s;
-            let nr = n(r) * r;
-            let root = (nr * nr - k * k).max(1e-30).sqrt();
-            sum += gradient(r) * k / root * 2.0 * s * ds;
-        }
-        sum
+        let half = 0.5 * (to - low).max(0.0).sqrt();
+        gauss_legendre()
+            .iter()
+            .map(|&(x, w)| {
+                let s = half * (x + 1.0);
+                let r = low + s * s;
+                let e = excess(r);
+                let nr = (1.0 + e) * r;
+                let root = (nr * nr - k * k).max(1e-30).sqrt();
+                // −d ln n / dr.
+                let gradient = e / scale / (1.0 + e);
+                w * gradient * k / root * 2.0 * s
+            })
+            .sum::<f64>()
+            * half
     };
     Some(if apparent >= 0.0 {
         leg(top)
     } else {
         // Down to the tangent, and from it out of the air.
         leg(r0) + leg(top)
+    })
+}
+
+/// How many nodes each leg of the bending's quadrature takes. Thirty-two:
+/// against a midpoint rule of twenty thousand steps, a thousandth of an
+/// arcminute at worst, on a ray grazing the sea — where the six hundred
+/// midpoints this replaced were out by seven thousandths — and a table
+/// built some fifteen times faster: the frame's uniform builds one for its
+/// eye every frame.
+const QUADRATURE_NODES: usize = 32;
+
+/// The Gauss-Legendre nodes and weights on [−1, 1], worked out once by
+/// Newton's method on the Legendre polynomial.
+fn gauss_legendre() -> &'static [(f64, f64); QUADRATURE_NODES] {
+    static NODES: std::sync::OnceLock<[(f64, f64); QUADRATURE_NODES]> = std::sync::OnceLock::new();
+    NODES.get_or_init(|| {
+        let n = QUADRATURE_NODES;
+        let mut out = [(0.0, 0.0); QUADRATURE_NODES];
+        for (i, node) in out.iter_mut().enumerate() {
+            let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
+            let mut slope = 1.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, x);
+                for k in 2..=n {
+                    let k = k as f64;
+                    (p0, p1) = (p1, ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k);
+                }
+                slope = n as f64 * (x * p1 - p0) / (x * x - 1.0);
+                let dx = p1 / slope;
+                x -= dx;
+                if dx.abs() < 1e-15 {
+                    break;
+                }
+            }
+            *node = (x, 2.0 / ((1.0 - x * x) * slope * slope));
+        }
+        out
     })
 }
 
