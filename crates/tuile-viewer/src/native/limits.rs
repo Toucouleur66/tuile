@@ -35,11 +35,13 @@ pub(crate) fn lift_the_open_file_limit() -> Option<u64> {
 }
 
 /// The soft limit now in force, if the system says.
+#[cfg(any(feature = "offscreen", test))]
 #[cfg(unix)]
 fn current() -> Option<u64> {
     rlimit::Resource::NOFILE.get_soft().ok()
 }
 
+#[cfg(any(feature = "offscreen", test))]
 #[cfg(not(unix))]
 fn current() -> Option<u64> {
     None
@@ -48,10 +50,12 @@ fn current() -> Option<u64> {
 /// A start's failure in words a person can act on: an "I/O error" that is
 /// really too many open files says how many this shell allows, and what to
 /// type.
+#[cfg(any(feature = "offscreen", test))]
 pub(crate) fn explain(why: &str) -> String {
     explained(why, current())
 }
 
+#[cfg(any(feature = "offscreen", test))]
 fn explained(why: &str, limit: Option<u64>) -> String {
     let lower = why.to_ascii_lowercase();
     if !(lower.contains("too many open files") || lower.contains("os error 24")) {
