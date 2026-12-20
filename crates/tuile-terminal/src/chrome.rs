@@ -75,6 +75,9 @@ pub struct Placed {
     /// What is really shown: the mode asked for, cut down to what the
     /// terminal has rows for.
     pub stats: StatsMode,
+    /// Rows of credits under the picture, the first of them directly under
+    /// it; the status follows.
+    pub credit_rows: u16,
     pub terminal_rows: u16,
 }
 
@@ -85,15 +88,36 @@ impl Placed {
         largest: Option<(u32, u32)>,
         asked: StatsMode,
     ) -> Self {
+        Self::with_credits(output, terminal, largest, asked, "")
+    }
+
+    /// As [`Placed::new`], with `credits` shown in rows of their own under
+    /// the picture, in every mode and whatever the stats: whose pictures
+    /// these are is a licence matter, the figures are not. The credits come
+    /// first in the rows there are.
+    pub fn with_credits(
+        output: Output,
+        terminal: TerminalSize,
+        largest: Option<(u32, u32)>,
+        asked: StatsMode,
+        credits: &str,
+    ) -> Self {
         let total = terminal.rows.max(1);
-        let room = total.saturating_sub(MIN_PICTURE_ROWS);
+        let wanted_credits =
+            u16::try_from(wrap(credits, usize::from(terminal.cols.max(2)) - 1).len())
+                .unwrap_or(u16::MAX);
+        let credit_rows = wanted_credits.min(max_credit_rows(total));
+        let room = total
+            .saturating_sub(MIN_PICTURE_ROWS)
+            .saturating_sub(credit_rows);
         let wanted = match asked {
             StatsMode::Off => 0,
             StatsMode::Compact => 1,
             StatsMode::Full => 1 + REPORT_LINES,
         };
-        let taken = wanted.min(room);
-        let stats = match taken {
+        let status_taken = wanted.min(room);
+        let taken = status_taken + credit_rows;
+        let stats = match status_taken {
             0 => StatsMode::Off,
             1 => StatsMode::Compact,
             _ => StatsMode::Full,
@@ -118,14 +142,80 @@ impl Placed {
         Self {
             layout,
             stats,
+            credit_rows,
             terminal_rows: total,
         }
     }
 
-    /// Rows under the picture.
-    pub fn status_rows(&self) -> u16 {
-        self.terminal_rows.saturating_sub(self.layout.rows)
+    /// The row of the status line.
+    pub fn status_row(&self) -> u16 {
+        self.layout.rows + self.credit_rows
     }
+
+    /// Rows of the status: its line and its panel.
+    pub fn status_rows(&self) -> u16 {
+        self.terminal_rows.saturating_sub(self.status_row())
+    }
+}
+
+/// The most rows the credits take of a terminal of `rows`: a quarter, one at
+/// least; what does not fit is said by the help page, which has the whole
+/// text.
+fn max_credit_rows(rows: u16) -> u16 {
+    (rows / 4).max(1).min(rows.saturating_sub(2))
+}
+
+/// `text` wrapped at spaces to lines of at most `width` characters; a word
+/// longer than a line is cut at the width. No line is empty.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let mut word = word;
+        while word.chars().count() > width {
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            let cut = word
+                .char_indices()
+                .nth(width)
+                .map_or(word.len(), |(i, _)| i);
+            lines.push(word[..cut].to_owned());
+            word = &word[cut..];
+        }
+        if word.is_empty() {
+            continue;
+        }
+        let joined = line.chars().count() + usize::from(!line.is_empty()) + word.chars().count();
+        if !line.is_empty() && joined > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The credits as drawn in `rows` rows of `cols` columns: wrapped, and when
+/// they do not fit the last row ends with an ellipsis (the help has them
+/// whole).
+pub fn credit_lines(credits: &str, cols: u16, rows: u16) -> Vec<String> {
+    let mut lines = wrap(credits, usize::from(cols.max(2)) - 1);
+    let rows = usize::from(rows);
+    if lines.len() > rows {
+        lines.truncate(rows);
+        if let Some(last) = lines.last_mut() {
+            let keep = usize::from(cols.max(3)) - 3;
+            *last = format!("{}…", last.chars().take(keep).collect::<String>());
+        }
+    }
+    lines
 }
 
 fn row_at(out: &mut Vec<u8>, row: u16) {
@@ -160,14 +250,14 @@ pub fn draw_status(out: &mut Vec<u8>, placed: &Placed, line: &str, report: &str)
         return;
     }
     let cols = placed.layout.cols;
-    reversed_line(out, placed.layout.status_row, cols, line);
+    reversed_line(out, placed.status_row(), cols, line);
     if placed.stats == StatsMode::Full {
         for (n, text) in report
             .lines()
             .take(usize::from(placed.status_rows().saturating_sub(1)))
             .enumerate()
         {
-            reversed_line(out, placed.layout.status_row + 1 + n as u16, cols, text);
+            reversed_line(out, placed.status_row() + 1 + n as u16, cols, text);
         }
     }
 }
@@ -201,8 +291,20 @@ pub fn blank_picture(out: &mut Vec<u8>, placed: &Placed) {
     }
 }
 
+/// The credits under the picture: whose pictures these are, wrapped in their
+/// rows (plain video, to tell them from the status), each row written whole.
+pub fn draw_credits(out: &mut Vec<u8>, placed: &Placed, credits: &str) {
+    let lines = credit_lines(credits, placed.layout.cols, placed.credit_rows);
+    for n in 0..placed.credit_rows {
+        let text = lines.get(usize::from(n)).map_or("", String::as_str);
+        row_at(out, placed.layout.rows + n);
+        out.extend_from_slice(b"\x1b[0m");
+        out.extend_from_slice(padded(text, placed.layout.cols).as_bytes());
+    }
+}
+
 /// The help, as lines of text: the output in use, the keys and the mouse.
-pub fn help_lines(output_name: &str, stats: StatsMode) -> Vec<String> {
+pub fn help_lines(output_name: &str, stats: StatsMode, credits: &str, cols: u16) -> Vec<String> {
     let keys = key_lines();
     let width = keys.iter().map(|(label, _)| label.chars().count()).max();
     let mut lines = vec![
@@ -212,6 +314,17 @@ pub fn help_lines(output_name: &str, stats: StatsMode) -> Vec<String> {
         format!("status line: {}", stats.name()),
         String::new(),
     ];
+    // Before the keys: a short terminal cuts the end of the page, and the
+    // credits, whole here, are not what is cut.
+    if !credits.is_empty() {
+        lines.push("credits:".to_owned());
+        lines.extend(
+            wrap(credits, usize::from(cols.max(4)) - 3)
+                .into_iter()
+                .map(|l| format!("  {l}")),
+        );
+        lines.push(String::new());
+    }
     for (label, what) in keys {
         lines.push(format!("{label:<w$}  {what}", w = width.unwrap_or(0)));
     }
@@ -223,11 +336,11 @@ pub fn help_lines(output_name: &str, stats: StatsMode) -> Vec<String> {
 /// The help page over the picture's cells: the APC images deleted, every
 /// cell of the picture written (a line of text, padded with spaces), the
 /// status line left alone.
-pub fn draw_help(out: &mut Vec<u8>, placed: &Placed, output: Output) {
+pub fn draw_help(out: &mut Vec<u8>, placed: &Placed, output: Output, credits: &str) {
     crate::encode::delete_all_images(out);
     let cols = placed.layout.cols;
     let rows = usize::from(placed.layout.rows);
-    let mut lines = help_lines(output.name(), placed.stats);
+    let mut lines = help_lines(output.name(), placed.stats, credits, cols);
     if lines.len() > rows {
         // Too short a terminal: the end is cut, and the page says so.
         lines.truncate(rows.max(1));
@@ -271,6 +384,41 @@ mod tests {
         assert_eq!(pixel(3, 1), &[0, 255, 0, 255]);
         let small = rescaled(&rgba, (2, 1), (1, 1));
         assert_eq!(small, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn text_wraps_at_spaces_and_long_words_are_cut() {
+        assert_eq!(wrap("aa bb cc", 5), ["aa bb", "cc"]);
+        assert_eq!(wrap("aa bb cc", 8), ["aa bb cc"]);
+        assert_eq!(wrap("abcdefgh ij", 3), ["abc", "def", "gh", "ij"]);
+        assert!(wrap("   ", 5).is_empty());
+        assert_eq!(wrap("é é é", 3), ["é é", "é"]);
+    }
+
+    #[test]
+    fn credits_that_do_not_fit_end_with_an_ellipsis() {
+        let text = "one two three four five six";
+        assert_eq!(
+            credit_lines(text, 11, 10),
+            ["one two", "three four", "five six"]
+        );
+        let cut = credit_lines(text, 11, 2);
+        assert_eq!(cut.len(), 2);
+        assert!(cut[1].ends_with('\u{2026}'), "{cut:?}");
+        assert!(cut[1].chars().count() <= 10);
+    }
+
+    #[test]
+    fn the_credits_come_first_in_the_rows_there_are() {
+        let long = "word ".repeat(100);
+        let placed = Placed::with_credits(CELLS, terminal(12), None, StatsMode::Full, &long);
+        assert_eq!(placed.credit_rows, 3);
+        assert_eq!(placed.layout.rows, 4, "the picture keeps its minimum");
+        assert_eq!(placed.stats, StatsMode::Full);
+        assert_eq!(placed.status_row(), 7);
+        // A one-row terminal still shows its picture.
+        let tiny = Placed::with_credits(CELLS, terminal(3), None, StatsMode::Full, &long);
+        assert_eq!(tiny.layout.rows + tiny.credit_rows + tiny.status_rows(), 3);
     }
 
     #[test]

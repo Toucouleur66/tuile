@@ -640,6 +640,13 @@ impl OffscreenViewer {
         self.app.link_to_this_view()
     }
 
+    /// Whose pictures these are, as text: the imagery layer's name and
+    /// attribution and the credits of the 3D Tiles drawn. Never empty once
+    /// a layer is drawn; a front end shows it whole.
+    pub fn credits(&self) -> String {
+        self.app.credits_text()
+    }
+
     /// Carries out a steering link (`tuile://goto?…`, any action a link can
     /// carry) as the window does, on the next turn: it is the same request
     /// the window's URL handler sends. A link the session cannot do — an

@@ -106,6 +106,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         asked: options.stats,
         help: false,
         placed: Placed::new(output, measure(&answers), options.max_size, options.stats),
+        credits: String::new(),
     };
     status(
         guard.out(),
@@ -150,6 +151,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         if let Some(why) = ended {
             break why;
         }
+        refresh_credits(&mut viewer, &mut ui, &mut stream, guard.out(), &measured)?;
         if stream.pace.due(Instant::now()) {
             match viewer.turn() {
                 Some(picture) => stream.send(guard.out(), picture, &ui)?,
@@ -268,6 +270,22 @@ struct Ui {
     asked: StatsMode,
     help: bool,
     placed: Placed,
+    /// Whose pictures these are, as the application says: shown under the
+    /// picture in every mode.
+    credits: String,
+}
+
+impl Ui {
+    /// The layout for the terminal as it is now.
+    fn place(&mut self, measured: &Measured<'_>, size: TerminalSize) {
+        self.placed = Placed::with_credits(
+            measured.output,
+            size,
+            measured.options.max_size,
+            self.asked,
+            &self.credits,
+        );
+    }
 }
 
 fn take_gestures(
@@ -347,7 +365,7 @@ fn carry_out(
                 rows,
                 ..measure(measured.answers)
             };
-            ui.placed = Placed::new(measured.output, size, measured.options.max_size, ui.asked);
+            ui.place(measured, size);
             viewer.resize(ui.placed.layout.frame);
             stream.show(out, ui, false)?;
         }
@@ -359,8 +377,30 @@ fn carry_out(
 /// The layout for the stats now asked, on the terminal as it is.
 fn place(viewer: &mut OffscreenViewer, ui: &mut Ui, measured: &Measured<'_>) {
     let size = measure(measured.answers);
-    ui.placed = Placed::new(measured.output, size, measured.options.max_size, ui.asked);
+    ui.place(measured, size);
     viewer.resize(ui.placed.layout.frame);
+}
+
+/// The credits as the application says them now; when they changed, they
+/// are laid out again (the picture gives or takes a row) and drawn at once.
+fn refresh_credits(
+    viewer: &mut OffscreenViewer,
+    ui: &mut Ui,
+    stream: &mut Stream,
+    out: &mut impl std::io::Write,
+    measured: &Measured<'_>,
+) -> anyhow::Result<()> {
+    let credits = viewer.credits();
+    if credits == ui.credits {
+        return Ok(());
+    }
+    ui.credits = credits;
+    let before = ui.placed.layout.frame;
+    ui.place(measured, measure(measured.answers));
+    if ui.placed.layout.frame != before {
+        viewer.resize(ui.placed.layout.frame);
+    }
+    stream.show(out, ui, false)
 }
 
 /// The action a link names, for a message or the log: never its query.
@@ -422,7 +462,7 @@ impl Stream {
         self.bytes.clear();
         self.bytes.extend_from_slice(BEGIN_FRAME);
         if ui.help {
-            chrome::draw_help(&mut self.bytes, placed, self.encoder.output());
+            chrome::draw_help(&mut self.bytes, placed, self.encoder.output(), &ui.credits);
         } else if self.last_size != (0, 0) {
             // The last frame, at the size the picture is now: the engine's
             // own when it has that size, else that frame rescaled, shown
@@ -450,6 +490,7 @@ impl Stream {
             chrome::blank_picture(&mut self.bytes, placed);
         }
         let (line, report) = (self.status_text(), self.report(ui));
+        chrome::draw_credits(&mut self.bytes, placed, &ui.credits);
         chrome::draw_status(&mut self.bytes, placed, &line, &report);
         self.bytes.extend_from_slice(END_FRAME);
         out.write_all(&self.bytes)?;
@@ -488,6 +529,7 @@ impl Stream {
         };
         self.encoder.encode(frame, span, &mut self.bytes)?;
         let (line, report) = (self.status_text(), self.report(ui));
+        chrome::draw_credits(&mut self.bytes, &ui.placed, &ui.credits);
         chrome::draw_status(&mut self.bytes, &ui.placed, &line, &report);
         self.bytes.extend_from_slice(END_FRAME);
         let encoded = Instant::now();
