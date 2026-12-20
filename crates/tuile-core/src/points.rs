@@ -360,12 +360,14 @@ pub(crate) struct RawPoints {
 }
 
 impl RawPoints {
-    /// Read from `glb`'s JSON chunk, only if `doc` has a POINTS primitive.
+    /// Read from `glb`'s JSON chunk, only if `doc` has a POINTS primitive
+    /// or uses the compression extension.
     pub(crate) fn of(glb: &[u8], doc: &gltf::Document) -> Result<Self, ContentError> {
         let has_points = doc
             .meshes()
             .any(|m| m.primitives().any(|p| p.mode() == gltf::mesh::Mode::Points));
-        if !has_points {
+        let compresses = doc.extensions_used().any(|e| e == COMPRESSION_EXTENSION);
+        if !has_points && !compresses {
             return Ok(Self::default());
         }
         let chunk = gltf::Glb::from_slice(glb)?;
@@ -380,15 +382,15 @@ impl RawPoints {
         for (m, mesh) in meshes.iter().enumerate() {
             let primitives = mesh["primitives"].as_array().map_or(&[][..], Vec::as_slice);
             for (p, prim) in primitives.iter().enumerate() {
+                if let Some(c) = Compressed::read(prim) {
+                    raw.compressed.push(((m, p), c));
+                }
                 // POINTS is mode 0; a primitive without one is triangles.
                 if prim["mode"].as_u64() != Some(0) {
                     continue;
                 }
                 raw.refused = raw.refused.take().or_else(|| refused_in(json, prim));
                 raw.custom.push(((m, p), custom_attributes(prim)));
-                if let Some(c) = Compressed::read(prim) {
-                    raw.compressed.push(((m, p), c));
-                }
             }
         }
         raw
@@ -476,14 +478,15 @@ impl Compressed {
         Some(Self { view, attributes })
     }
 
-    /// The stream decoded within what its accessors state, each attribute
-    /// written as its accessor's packed elements.
+    /// The stream decoded within what its accessors state (`faces`
+    /// triangles at most), each attribute written as its accessor's packed
+    /// elements; and its triangles.
     fn decode(
         &self,
         doc: &gltf::Document,
         buffers: &[gltf::buffer::Data],
         faces: u64,
-    ) -> Result<Vec<(usize, Vec<u8>)>, ContentError> {
+    ) -> Result<(Vec<(usize, Vec<u8>)>, Vec<[u32; 3]>), ContentError> {
         const MISSING: ContentError =
             ContentError::Malformed("glTF compressed stream names no accessor or view");
         let accessors = self
@@ -499,7 +502,7 @@ impl Compressed {
         let stream = view_bytes(doc.views().nth(self.view).ok_or(MISSING)?, buffers)?;
         let limits = tuile_pnts::compressed::Limits::of(points as u64, faces, components);
         let decoded = tuile_pnts::compressed::decode(stream, limits)?;
-        accessors
+        let attributes = accessors
             .iter()
             .map(|(id, a)| {
                 if a.count() != decoded.points {
@@ -509,7 +512,8 @@ impl Compressed {
                 }
                 Ok((a.index(), accessor_bytes(decoded.attribute(*id)?, a)?))
             })
-            .collect()
+            .collect::<Result<_, ContentError>>()?;
+        Ok((attributes, decoded.faces))
     }
 }
 
@@ -564,6 +568,8 @@ fn accessor_bytes(
 pub(crate) struct Source<'a> {
     pub(crate) buffers: &'a [gltf::buffer::Data],
     decoded: Vec<(usize, Vec<u8>)>,
+    /// A compressed mesh's triangles, from its stream.
+    faces: Vec<[u32; 3]>,
 }
 
 impl<'a> Source<'a> {
@@ -574,11 +580,15 @@ impl<'a> Source<'a> {
         doc: &gltf::Document,
         faces: u64,
     ) -> Result<Self, ContentError> {
-        let decoded = match compressed {
+        let (decoded, faces) = match compressed {
             Some(c) => c.decode(doc, buffers, faces)?,
-            None => Vec::new(),
+            None => (Vec::new(), Vec::new()),
         };
-        Ok(Self { buffers, decoded })
+        Ok(Self {
+            buffers,
+            decoded,
+            faces,
+        })
     }
 
     /// Whether the primitive is compressed.
@@ -593,6 +603,59 @@ impl<'a> Source<'a> {
             .find(|(at, _)| *at == index)
             .map(|(_, bytes)| bytes.as_slice())
     }
+}
+
+/// A compressed triangle primitive's geometry, in its own frame: what the
+/// glTF reader gives for an uncompressed one.
+pub(crate) struct CompressedTriangles {
+    pub(crate) positions: Vec<DVec3>,
+    pub(crate) normals: Option<Vec<DVec3>>,
+    pub(crate) uvs: Option<Vec<[f32; 2]>>,
+    pub(crate) indices: Vec<u32>,
+}
+
+/// A triangle primitive compressed into `compressed`'s stream, decoded
+/// within its accessors' counts: the index accessor's count bounds the
+/// triangles. `None` for a primitive without positions.
+pub(crate) fn compressed_triangles(
+    prim: &gltf::Primitive<'_>,
+    compressed: &Compressed,
+    doc: &gltf::Document,
+    buffers: &[gltf::buffer::Data],
+) -> Result<Option<CompressedTriangles>, ContentError> {
+    let faces = prim.indices().map_or(0, |a| a.count() / 3) as u64;
+    let src = Source::of(buffers, Some(compressed), doc, faces)?;
+    let Some(position) = prim.get(&gltf::Semantic::Positions) else {
+        return Ok(None);
+    };
+    let positions = vec3s(&position, &src)?;
+    let normals = match prim.get(&gltf::Semantic::Normals) {
+        Some(a) => Some(vec3s(&a, &src)?),
+        None => None,
+    };
+    let uvs = match prim.get(&gltf::Semantic::TexCoords(0)) {
+        Some(a) => Some(
+            numbers(&a, &src)?
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|uv| uv.map(|v| v as f32))
+                .collect(),
+        ),
+        None => None,
+    };
+    let indices: Vec<u32> = src.faces.iter().flatten().copied().collect();
+    if indices.iter().any(|i| *i as usize >= positions.len()) {
+        return Err(ContentError::Malformed(
+            "glTF compressed triangle names a vertex past its positions",
+        ));
+    }
+    Ok(Some(CompressedTriangles {
+        positions,
+        normals,
+        uvs,
+        indices,
+    }))
 }
 
 /// A glTF POINTS primitive's points, its node's `world` composed above it.

@@ -798,40 +798,33 @@ fn walk_node(
                 // Lines are not drawn; skip rather than fail the whole tile.
                 continue;
             }
-            let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
-            let Some(positions) = reader.read_positions() else {
+            let compressed = walk.raw.compressed(mesh.index(), prim.index());
+            let Some(geometry) = triangles(&prim, compressed, walk.doc, buffers)? else {
                 continue;
             };
-            let positions: Vec<[f32; 3]> = positions
+            let positions: Vec<[f32; 3]> = geometry
+                .positions
+                .iter()
                 .map(|p| {
-                    let wp = world.transform_point3(DVec3::new(
-                        f64::from(p[0]),
-                        f64::from(p[1]),
-                        f64::from(p[2]),
-                    ));
-                    let local = wp - origin;
+                    let local = world.transform_point3(*p) - origin;
                     [local.x as f32, local.y as f32, local.z as f32]
                 })
                 .collect();
 
-            let normals = reader.read_normals().map(|ns| {
-                ns.map(|n| {
-                    let wn = (normal_matrix
-                        * glam::DVec3::new(f64::from(n[0]), f64::from(n[1]), f64::from(n[2])))
-                    .normalize_or_zero();
-                    [wn.x as f32, wn.y as f32, wn.z as f32]
-                })
-                .collect::<Vec<_>>()
+            let normals = geometry.normals.map(|ns| {
+                ns.iter()
+                    .map(|n| {
+                        let wn = (normal_matrix * *n).normalize_or_zero();
+                        [wn.x as f32, wn.y as f32, wn.z as f32]
+                    })
+                    .collect::<Vec<_>>()
             });
 
-            let uvs = reader
-                .read_tex_coords(0)
-                .map(|tc| tc.into_f32().collect::<Vec<_>>());
+            let uvs = geometry.uvs;
 
-            let indices = match reader.read_indices() {
-                Some(idx) => idx.into_u32().collect(),
-                None => (0..positions.len() as u32).collect(),
-            };
+            let indices = geometry
+                .indices
+                .unwrap_or_else(|| (0..positions.len() as u32).collect());
 
             let pbr = prim.material().pbr_metallic_roughness();
             let material = MaterialDesc {
@@ -856,6 +849,46 @@ fn walk_node(
         walk_node(&child, world, walk)?;
     }
     Ok(())
+}
+
+/// A triangle primitive's geometry in its own frame, read by the glTF
+/// reader, or decoded from its stream when it is compressed. Indices `None`
+/// when the primitive has none (its vertices taken in order).
+struct Triangles {
+    positions: Vec<DVec3>,
+    normals: Option<Vec<DVec3>>,
+    uvs: Option<Vec<[f32; 2]>>,
+    indices: Option<Vec<u32>>,
+}
+
+/// `prim`'s geometry; `None` for a primitive without positions.
+fn triangles(
+    prim: &gltf::Primitive<'_>,
+    compressed: Option<&crate::points::Compressed>,
+    doc: &gltf::Document,
+    buffers: &[gltf::buffer::Data],
+) -> Result<Option<Triangles>, ContentError> {
+    if let Some(c) = compressed {
+        return Ok(
+            crate::points::compressed_triangles(prim, c, doc, buffers)?.map(|t| Triangles {
+                positions: t.positions,
+                normals: t.normals,
+                uvs: t.uvs,
+                indices: Some(t.indices),
+            }),
+        );
+    }
+    let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+    let Some(positions) = reader.read_positions() else {
+        return Ok(None);
+    };
+    let vec3 = |v: [f32; 3]| DVec3::from_array(v.map(f64::from));
+    Ok(Some(Triangles {
+        positions: positions.map(vec3).collect(),
+        normals: reader.read_normals().map(|ns| ns.map(vec3).collect()),
+        uvs: reader.read_tex_coords(0).map(|tc| tc.into_f32().collect()),
+        indices: reader.read_indices().map(|idx| idx.into_u32().collect()),
+    }))
 }
 
 /// Converts a gltf-imported image to tightly packed RGBA8.
