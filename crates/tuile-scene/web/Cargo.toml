@@ -1,0 +1,24 @@
+[package]
+name = "tuile-scene-web"
+version.workspace = true
+description = "The scene document's model for JavaScript and TypeScript: tuile-scene's validator, canonical form and digest, compiled to WebAssembly"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tuile-scene = { version = "0.19.0", path = ".." }
+
+# The bindings exist for the browser and Node only. Gated rather than optional,
+# like tuile-web: a native build compiles the crate empty.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2.99"
+js-sys = "0.3.76"
