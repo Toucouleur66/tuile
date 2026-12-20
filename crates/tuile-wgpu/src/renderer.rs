@@ -115,6 +115,9 @@ pub struct TileRenderer {
     sea_buf: wgpu::Buffer,
     view_bg: wgpu::BindGroup,
     line_buf: Option<(wgpu::Buffer, u32)>,
+    /// Point clouds: their pipeline and the frame's size law
+    /// ([`Self::set_points`]).
+    points: crate::points::PointsPipeline,
 }
 
 /// The sea a frame draws, seen from its render origin: what
@@ -144,6 +147,7 @@ impl TileRenderer {
         let depth_format = layout.drawn_depth(&gpu.device);
         let direction = layout.direction;
         let samples = layout.samples;
+        let points = crate::points::PointsPipeline::new(gpu, layout);
         // Assembled, not one file: the two halves that are not about wgpu live
         // with the code they mirror — the air in `tuile-atmosphere`, the mosaic
         // rule beside the table it consumes in `tuile-core::raster`. What is
@@ -587,7 +591,23 @@ impl TileRenderer {
             sea_buf,
             view_bg,
             line_buf: None,
+            points,
         }
+    }
+
+    /// How big this frame's points are drawn, from the picture's size and
+    /// field of view: [`PointSize::attenuated`](crate::PointSize::attenuated)
+    /// with the traversal's screen-space error is what the reference clients
+    /// draw. Call it whenever the picture or the law changes; until it is
+    /// called no point is drawn ([`Self::points_sized`]).
+    pub fn set_points(&self, queue: &wgpu::Queue, frame: &crate::PointsFrame) {
+        self.points.set_frame(queue, frame);
+    }
+
+    /// Whether points are drawn: a size was set ([`Self::set_points`]) for a
+    /// picture of some pixels.
+    pub fn points_sized(&self) -> bool {
+        self.points.sized()
     }
 
     /// The sea this frame draws where a tile's mask says water — or none,
@@ -874,6 +894,10 @@ impl TileRenderer {
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
         }
+        // The clouds of these tiles, after the ground's layers: tested
+        // against the depth they left, the ground's marks untouched.
+        self.points
+            .render(pass, &self.view_bg, tiles.iter().copied());
         // A wireframe is not a surface and has no layers to add; drawing them
         // would fill the lines back in.
         if !wireframing && tiles.iter().any(|t| t.needs_more_passes()) {
@@ -910,15 +934,14 @@ impl TileRenderer {
         pass.set_stencil_reference(OWNED | REPLACED);
         pass.set_bind_group(0, &self.view_bg, &[]);
         pass.set_bind_group(3, &self.ground_air_bg, &[]);
+        let tiles: Vec<&PreparedTile> = tiles.collect();
+        let fallback: Vec<&PreparedTile> = fallback.collect();
         for (pipeline, tiles) in [
-            (&self.ground().replacing, tiles.collect::<Vec<_>>()),
-            (
-                &self.ground().replacing_fallback,
-                fallback.collect::<Vec<_>>(),
-            ),
+            (&self.ground().replacing, &tiles),
+            (&self.ground().replacing_fallback, &fallback),
         ] {
             pass.set_pipeline(pipeline);
-            for tile in tiles {
+            for tile in tiles.iter().copied() {
                 pass.set_bind_group(1, &tile.tile_bg, &[]);
                 for mesh in &tile.meshes {
                     // A mesh of its own carries its own pictures: one pass.
@@ -932,6 +955,11 @@ impl TileRenderer {
                 }
             }
         }
+        // Their clouds: a cloud stamps no mark, so the ground is drawn
+        // around and under its points, which win or lose against it by
+        // depth alone — a cloud never makes the ground vanish.
+        self.points
+            .render(pass, &self.view_bg, tiles.iter().chain(&fallback).copied());
     }
 
     /// [`TileRenderer::paint`], with a surface that replaces the ground

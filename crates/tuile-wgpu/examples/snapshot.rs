@@ -141,6 +141,18 @@ fn main() {
         atmosphere: Default::default(),
     };
     renderer.set_view(&gpu.queue, &view);
+    // Point clouds at their spacing in metres, never wider than the error
+    // the traversal holds tiles to.
+    renderer.set_points(
+        &gpu.queue,
+        &tuile_wgpu::PointsFrame {
+            picture_px: [size, size],
+            fovy_rad: 45f32.to_radians(),
+            size: tuile_wgpu::PointSize::attenuated(
+                Config::default().maximum_screen_space_error as f32,
+            ),
+        },
+    );
 
     let (drawn, _) = pump.resolve(&gpu);
     let pixels = render_to_png(&gpu, &renderer, &drawn.exact, size);

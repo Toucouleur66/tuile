@@ -350,6 +350,10 @@ fn key(w: &Worn<'_>) -> Option<(Micros, bool, bool)> {
 /// GPU-resident tile, ready to draw.
 pub struct PreparedTile {
     pub meshes: Vec<PreparedMesh>,
+    /// The tile's point clouds, drawn beside its meshes with the same
+    /// uniform ([`crate::TileRenderer::render`]). Their bytes are in
+    /// [`Self::gpu_bytes`].
+    pub points: Vec<crate::points::PreparedPoints>,
     pub tile_bg: wgpu::BindGroup,
     tile_buf: wgpu::Buffer,
     /// The tile's own rebasing origin (ECEF) and intrinsic transform, kept so
@@ -1235,12 +1239,19 @@ pub(crate) fn prepare_in(
         .map(|m| prepare_mesh(gpu, m, &textures, &passes, bound, &mut gpu_bytes))
         .collect::<Vec<_>>();
     gpu_bytes += charged;
+    let points: Vec<crate::points::PreparedPoints> = content
+        .points
+        .iter()
+        .map(|p| crate::points::prepare_points(gpu, p))
+        .collect();
+    gpu_bytes += points.iter().map(|p| p.bytes).sum::<usize>();
 
     PreparedTile {
         sharpest_imagery_level,
         imagery_source,
         copyright: content.copyright.clone(),
         meshes,
+        points,
         tile_bg,
         tile_buf,
         edges,
