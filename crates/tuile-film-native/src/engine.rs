@@ -472,7 +472,7 @@ pub fn film_prefix(packs: &str, rendering: &Rendering) -> String {
 #[cfg(test)]
 const FROZEN_DEFAULT_LOOK: &str = "ff9e7af3dbfa95e5";
 
-const LATER_FIELDS: [&str; 12] = [
+const LATER_FIELDS: [&str; 13] = [
     ", clock: None",
     ", sun_scale: 1.0",
     ", moon_scale: 1.0",
@@ -481,6 +481,9 @@ const LATER_FIELDS: [&str; 12] = [
     // The air's settings as tuning values (`tuile_atmosphere::tuning`):
     // at today's constants, the name a film had before they were.
     ", mie_albedo: 0.8999999999999999",
+    // The air's refractivity at the Earth's (`tuile_atmosphere::refraction`):
+    // the name a film had before the medium carried it.
+    ", refractivity: 0.000287, refractivity_scale_height: 9600.0",
     ", camera: CameraResponse { follows: 0.75, night_depth_ev: 3.0, white_adaptation: 0.35, meter_reflectance: 0.18, meter_floor: 1.0 }",
     ", veil_bound: 6.0",
     ", march_steps: [12, 24]",

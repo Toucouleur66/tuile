@@ -122,9 +122,21 @@ struct Atmosphere {
     planets: array<vec4f, 6>,
     planet_colours: array<vec4f, 6>,
     // The sun's disc: x its true angular radius, y its solid angle, z its
-    // linear limb darkening's coefficient, w that law's mean over the disc
-    // — all from the CPU, in f64.
+    // limb darkening's variance along any axis in units of its radius
+    // squared (`disc::image_variance`, the green channel's) — all from the
+    // CPU, in f64; w: nothing.
     sun_disc: vec4f,
+    // The sun's limb darkening, `(1 − u (1 − μ)) μ^α` a channel: xyz `u`;
+    // xyz `α`; xyz the law's mean over the disc (`LimbDarkening`).
+    sun_limb: vec4f,
+    sun_limb_power: vec4f,
+    sun_limb_mean: vec4f,
+    // The medium's refraction for the frame's eye, radians, by apparent
+    // elevation (`RefractionTable`): 256 values, four a row; and x the
+    // table's lowest elevation, y its span to the zenith, z 1 when any value
+    // is not nought.
+    refraction: array<vec4f, 64>,
+    refraction_range: vec4f,
     // x: the sun's distance from the eye, y: the Moon's, metres (0: none):
     // what orders the discs near to far; z: the share of the air's grade
     // the veil over the ground takes (`SkyLook::air_veil`); w: nothing.
@@ -290,6 +302,63 @@ fn air_entry(height: f32, mu: f32) -> f32 {
     let disc = (top - r) * (top + r) + r * r * mu * mu;
     if (mu >= 0.0 || disc < 0.0) { return -1.0; }
     return -r * mu - sqrt(disc);
+}
+
+// How much higher than it is a body is seen at apparent elevation `a`
+// (radians) from the frame's eye: the medium's refraction, between the
+// table's entries (`RefractionTable::at`).
+fn refraction_at(a: f32) -> f32 {
+    let lowest = atmosphere.refraction_range.x;
+    let u = sqrt(clamp((a - lowest) / atmosphere.refraction_range.y, 0.0, 1.0));
+    let x = u * 255.0;
+    let i = min(u32(floor(x)), 254u);
+    let f = x - f32(i);
+    let a0 = atmosphere.refraction[i / 4u][i % 4u];
+    let j = i + 1u;
+    let a1 = atmosphere.refraction[j / 4u][j % 4u];
+    return mix(a0, a1, f);
+}
+
+// `n` (unit) turned up in its vertical plane by `lift` radians — down for
+// a negative one: a rotation about the horizontal axis square to it, by
+// `n`'s own cosine and the unit square to it towards the zenith. Never
+// through `n`'s elevation and back: an arcsine read near 45° by a GPU
+// whose `asin` is good to 10⁻⁴ radians (a software rasterizer's) put the
+// body a quarter of an arcminute off, where the lift itself is under one.
+// `n` itself on the vertical, where no plane is defined.
+fn turned_up(n: vec3f, lift: f32) -> vec3f {
+    let up = atmosphere.up.xyz;
+    let s = clamp(dot(n, up), -1.0, 1.0);
+    let l = length(n - up * s);
+    if (l < 1e-6) { return n; }
+    let towards_zenith = (up - n * s) / l;
+    return n * cos(lift) + towards_zenith * sin(lift);
+}
+
+// Where the light seen along the unit `n` from the frame's eye comes from:
+// `n` turned down in its vertical plane by the refraction at its
+// elevation. `n` itself where nothing is bent.
+fn refracted(n: vec3f) -> vec3f {
+    if (atmosphere.refraction_range.z == 0.0) { return n; }
+    let s = clamp(dot(n, atmosphere.up.xyz), -1.0, 1.0);
+    return turned_up(n, -refraction_at(asin(s)));
+}
+
+// Where a body truly along the unit `t` is seen from the frame's eye: `t`
+// lifted by the refraction at the elevation it is seen at — the inverse of
+// `refracted`, by fixed-point steps on the lift, each closing the gap by
+// the table's slope. Twelve: under the horizon from a summit that slope
+// reaches −0.4, and six steps left the point a tenth of an arcminute
+// short; twelve leave it some 10⁻⁴ of one. The elevation is read only to
+// look the lift up, where an error of 10⁻⁴ radians moves it by the
+// table's slope times that; the body is turned by the lift itself.
+fn seen_at(t: vec3f) -> vec3f {
+    if (atmosphere.refraction_range.z == 0.0) { return t; }
+    let s = clamp(dot(t, atmosphere.up.xyz), -1.0, 1.0);
+    let e = asin(s);
+    var lift = 0.0;
+    for (var k = 0; k < 12; k++) { lift = refraction_at(e + lift); }
+    return turned_up(t, lift);
 }
 
 // The share of light left along a ray to the top of the air; from above
@@ -726,18 +795,20 @@ fn behind_a_disc(n: vec3f) -> bool {
     return false;
 }
 
-// The stars and the planets along the unit `n`, in the model's units (per unit of the sun's
-// irradiance outside the air), `sigma` the radius of a star's image in
-// radians (about a pixel). The Bright Star Catalogue (`stars.rs`): each
-// star's irradiance from its magnitude, 10^(−0.4 (V − V☉)), its colour a
-// black body's of its B−V in units of the sun's, its image a Gaussian of
-// unit integral — energy-conserving wherever it falls on the pixels — and
-// all of it through the air before it, the same transmittance the sun's
-// light comes through. Never switched off: by day a star is a few
-// millionths of the sky's light in its pixel and the camera's response
-// alone decides whether it shows. Hidden by the sun's and the Moon's discs;
-// the planet hides it in `sky_seen`, the terrain by being drawn over it.
-fn stars_seen(n: vec3f, sigma: f32) -> vec3f {
+// The stars and the planets along the unit `n` — the direction the light
+// comes from — in the model's units (per unit of the sun's irradiance
+// outside the air), `sigma` the radius of a star's image in radians (about
+// a pixel). The Bright Star Catalogue (`stars.rs`): each star's irradiance
+// from its magnitude, 10^(−0.4 (V − V☉)), its colour a black body's of its
+// B−V in units of the sun's, its image a Gaussian of unit integral —
+// energy-conserving wherever it falls on the pixels — and all of it
+// through the air before it along the pixel's own line of sight `sight`,
+// the same transmittance the sun's light comes through. Never switched
+// off: by day a star is a few millionths of the sky's light in its pixel
+// and the camera's response alone decides whether it shows. Hidden by the
+// sun's and the Moon's discs; the planet hides it in `sky_seen`, the
+// terrain by being drawn over it.
+fn stars_seen(n: vec3f, sight: vec3f, sigma: f32) -> vec3f {
     if (sigma <= 0.0 || behind_a_disc(n)) { return vec3f(0.0); }
     let c = vec3f(dot(atmosphere.stars_x.xyz, n), dot(atmosphere.stars_y.xyz, n), dot(atmosphere.stars_z.xyz, n));
     let cell = star_texel(star_cell(c));
@@ -765,7 +836,7 @@ fn stars_seen(n: vec3f, sigma: f32) -> vec3f {
             sum += atmosphere.planet_colours[p].rgb * (planet.w * exp(-d2 * k));
         }
     }
-    let mu = dot(atmosphere.up.xyz, n);
+    let mu = dot(atmosphere.up.xyz, sight);
     return sum * (k / ATMOSPHERE_PI) * transmittance(atmosphere.sun.w, mu);
 }
 

@@ -140,10 +140,25 @@ pub struct AtmosphereUniform {
     pub planets: [[f32; 4]; 6],
     /// Their colours, in units of the sun's (rgb).
     pub planet_colours: [[f32; 4]; 6],
-    /// The sun's disc: x its true angular radius, y its solid angle — both
-    /// worked out in f64 here, never folded by a shader — z its linear limb
-    /// darkening's coefficient, w that law's mean over the disc.
+    /// The sun's disc: x its true angular radius, y its solid angle, z its
+    /// limb darkening's variance along any axis, in units of its radius
+    /// squared ([`crate::disc::image_variance`], the green channel's) —
+    /// all worked out in f64 here, never folded by a shader; w: nothing.
     pub sun_disc: [f32; 4],
+    /// The sun's limb darkening ([`crate::LimbDarkening`]), lowered to
+    /// `(1 − u (1 − μ)) μ^α` a channel: xyz `u`, w nothing; xyz `α`, w
+    /// nothing; xyz the law's mean over the disc, w nothing.
+    pub sun_limb: [f32; 4],
+    pub sun_limb_power: [f32; 4],
+    pub sun_limb_mean: [f32; 4],
+    /// The medium's refraction for the frame's eye
+    /// ([`crate::refraction::RefractionTable`]): its [`REFRACTION_SIZE`]
+    /// values, radians, four a row, by apparent elevation from `lowest`,
+    /// packed towards the horizon.
+    pub refraction: [[f32; 4]; REFRACTION_SIZE / 4],
+    /// x: the table's lowest apparent elevation, radians; y: its span to
+    /// the zenith; z: 1 when any value is not nought; w: nothing.
+    pub refraction_range: [f32; 4],
     /// x: the sun's distance from the eye, y: the Moon's — metres, 0 for
     /// none — what orders the discs near to far; z: the share of the air's
     /// grade the veil over the ground takes ([`SkyLook::air_veil`]); w:
@@ -182,7 +197,11 @@ pub struct AtmosphereUniform {
 
 // Where the disc is drawn on the CPU too (`crate::disc`), and read from
 // here as before.
-pub use crate::disc::{disc_solid_angle, SUN_LIMB_DARKENING};
+pub use crate::disc::disc_solid_angle;
+
+/// How many apparent elevations the uniform's refraction holds:
+/// [`crate::refraction::TABLE_SIZE`].
+pub const REFRACTION_SIZE: usize = crate::refraction::TABLE_SIZE;
 
 impl AtmosphereUniform {
     /// `params` as the shaders read them, lit by `light`, from the frame's
@@ -282,6 +301,24 @@ impl AtmosphereUniform {
                 [[0.0; 4]; 3],
             ),
         };
+        // The medium's refraction for the frame's eye, in f64, narrowed.
+        let table =
+            crate::refraction::RefractionTable::new(params, light.frame.height(frame_eye).max(0.0));
+        let mut refraction = [[0.0f32; 4]; REFRACTION_SIZE / 4];
+        for (i, v) in table.values.iter().enumerate() {
+            refraction[i / 4][i % 4] = *v as f32;
+        }
+        let refraction_range = [
+            table.lowest as f32,
+            (std::f64::consts::FRAC_PI_2 - table.lowest) as f32,
+            f32::from(u8::from(table.values.iter().any(|&v| v != 0.0))),
+            0.0,
+        ];
+        let sun_limb = crate::LimbDarkening::sun();
+        let (u, alpha) = sun_limb.lowered();
+        let mean = sun_limb.mean();
+        let four = |v: [f64; 3]| [v[0], v[1], v[2], 0.0];
+        let (limb_u, limb_alpha, limb_mean) = (four(u), four(alpha), four(mean));
         let moon_distance = i.moon.map_or(0.0, |m| {
             crate::moon::MOON_RADIUS / f64::from(m.angular_radius).sin().max(1e-9)
         });
@@ -369,9 +406,14 @@ impl AtmosphereUniform {
             sun_disc: [
                 crate::hillaire::SUN_ANGULAR_RADIUS as f32,
                 disc_solid_angle(crate::hillaire::SUN_ANGULAR_RADIUS) as f32,
-                SUN_LIMB_DARKENING as f32,
-                (1.0 - SUN_LIMB_DARKENING / 3.0) as f32,
+                crate::disc::image_variance(&sun_limb) as f32,
+                0.0,
             ],
+            sun_limb: limb_u.map(|v| v as f32),
+            sun_limb_power: limb_alpha.map(|v| v as f32),
+            sun_limb_mean: limb_mean.map(|v| v as f32),
+            refraction,
+            refraction_range,
             bodies: [
                 crate::moon::ASTRONOMICAL_UNIT as f32,
                 moon_distance as f32,

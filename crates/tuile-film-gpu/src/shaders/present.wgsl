@@ -82,12 +82,14 @@ fn glare(d: vec3f) -> vec3f {
     let up = normalize(frame.up.xyz);
     let h = atmosphere.sun.w;
     var light = vec3f(0.0);
-    let s = atmosphere.sun.xyz;
+    // About each disc where it is seen, as bright as the air along that
+    // line of sight leaves it: lifted by the air's refraction.
+    let s = seen_at(atmosphere.sun.xyz);
     let sun_framed = framed(s, atmosphere.sun_disc.x * max(atmosphere.discs.x, 0.0));
     if (sun_framed > 0.0 && !hidden(s)) {
         light += glare_of(n, s, sunlight(h, dot(atmosphere.up.xyz, s)), right, up) * sun_framed;
     }
-    let m = atmosphere.moon.xyz;
+    let m = seen_at(atmosphere.moon.xyz);
     let moon_framed = framed(m, atmosphere.moon_disc.w * max(atmosphere.discs.y, 0.0));
     if (atmosphere.moon.w > 0.0 && moon_framed > 0.0 && !hidden(m)) {
         // A fifth of the sun's: the Moon's disc, exposed for the night it

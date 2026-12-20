@@ -71,9 +71,12 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
     // Behind the air, unless the planet stands before it.
     if (grounded) { return sky; }
     var beyond = vec3f(0.0);
-    // The discs, the nearer in front of the farther.
-    let sun = disc_seen(n, pixel, body_of(0u));
-    let moon = disc_seen(n, pixel, body_of(1u));
+    // The discs, the nearer in front of the farther, and the stars, where
+    // the light seen along `n` comes from — the medium's refraction lifts
+    // and flattens them — through the air along `n`.
+    let seen = refracted(n);
+    let sun = disc_seen(seen, n, pixel, body_of(0u));
+    let moon = disc_seen(seen, n, pixel, body_of(1u));
     var near = moon;
     var far = sun;
     if (atmosphere.bodies.x < atmosphere.bodies.y) {
@@ -81,7 +84,7 @@ fn sky_seen(d: vec3f, pixel: f32) -> vec3f {
         far = moon;
     }
     beyond += near.radiance + far.radiance * (1.0 - near.cover);
-    beyond += stars_seen(n, 0.8 * pixel);
+    beyond += stars_seen(seen, n, 0.8 * pixel);
     return sky + beyond * atmosphere.illuminance.xyz;
 }
 
@@ -128,9 +131,9 @@ fn body_of(i: u32) -> Body {
         b.reflector = false;
         b.axis = across_of(b.towards);
         b.centre = 0.0;
-        // A disc darkened as 1 − u(1 − μ): ∫x²I dA / ∫I dA, along any axis.
-        let u = atmosphere.sun_disc.z;
-        let v = ((1.0 - u) / 4.0 + 2.0 * u / 15.0) / (1.0 - u / 3.0);
+        // Its law's ∫x²I dA / ∫I dA, along any axis, from the CPU
+        // (`LimbDarkening::variance`).
+        let v = atmosphere.sun_disc.z;
         b.variance = vec2f(v, v);
     } else {
         b.towards = atmosphere.moon.xyz;
@@ -229,16 +232,26 @@ fn moon_surface_at(lat: f32, lon: f32, level: f32) -> vec4f {
 // The body's law at the point `p` of its disc (a unit vector's share of
 // the disc's radius, from its centre, `mu` the cosine of its surface's
 // slope to the eye there), divided by its mean over the disc, so that the
-// disc carries its light: an emitter's limb darkening; a reflector's
-// Akimov law in its phase at its ground's own facing, times the ground's
-// albedo, and its night side's earthshine, the albedo's too — the Moon's
-// ground read at `level` of its table. And the law's sum over the disc, per
-// unit of its light: 1, and for a reflector with its earthshine a little
-// more.
-fn disc_law(b: Body, p: vec3f, mu: f32, level: f32) -> vec2f {
+// disc carries its light — per channel — and the law's sum over the disc,
+// per unit of its light. An emitter's limb darkening, `(1 − u (1 − μ)) μ^α`
+// a channel (`LimbDarkening`: the Sun's limb redder than its centre), its
+// sum 1; a reflector's Akimov law in its phase at its ground's own facing,
+// times the ground's albedo, and its night side's earthshine, the albedo's
+// too — the Moon's ground read at `level` of its table — its sum a little
+// more than 1.
+struct DiscLaw {
+    law: vec3f,
+    sum: f32,
+}
+
+fn disc_law(b: Body, p: vec3f, mu: f32, level: f32) -> DiscLaw {
+    var out: DiscLaw;
     if (!b.reflector) {
-        let u = atmosphere.sun_disc.z;
-        return vec2f((1.0 - u * (1.0 - mu)) / atmosphere.sun_disc.w, 1.0);
+        let u = atmosphere.sun_limb.xyz;
+        let dark = (vec3f(1.0) - u * (1.0 - mu)) * pow(vec3f(max(mu, 1e-6)), atmosphere.sun_limb_power.xyz);
+        out.law = dark / atmosphere.sun_limb_mean.xyz;
+        out.sum = 1.0;
+        return out;
     }
     let ground = moon_ground(p - b.towards * mu, level);
     let n = ground.normal;
@@ -247,7 +260,9 @@ fn disc_law(b: Body, p: vec3f, mu: f32, level: f32) -> vec2f {
     let lit = ground.ratio * akimov(atmosphere.moon_shade.w, x1, x2, -dot(n, b.towards))
         / atmosphere.moon_shade.x;
     let earth = atmosphere.moon_shade.y;
-    return vec2f(lit + earth * ground.ratio, 1.0 + earth);
+    out.law = vec3f(lit + earth * ground.ratio);
+    out.sum = 1.0 + earth;
+    return out;
 }
 
 // How far, in its own standard deviations, the image of a disc too small
@@ -272,19 +287,19 @@ fn soft_image(a: f32, c: f32, va: f32, vc: f32) -> f32 {
     return (exp(-0.5 * m2) - edge) / whole;
 }
 
-// The disc of `b` along the unit `n` from the frame's eye, in the model's
-// units, drawn for a pixel `pixel` radians wide. Each of its points is
-// seen through the air along its own line of sight — the lower limb of a
-// setting sun redder and dimmer than its upper — and cut by the planet
-// where the sky is (`sky_seen` draws nothing behind it). Its edge is the
-// share of the pixel it covers, to first order a ramp a pixel wide,
-// scaled so the disc keeps its light whatever its size. A disc a few
-// pixels across is drawn as its light is laid on it: an image centred
-// where its light is — a crescent's on its sunward limb — as long and as
-// wide as that light, and as a star's image besides, carrying the disc's
-// light (`soft_image`). The two laws meet in a blend on the disc's size
-// against the pixel's — never a switch.
-fn disc_seen(n: vec3f, pixel: f32, b: Body) -> DiscSeen {
+// The disc of `b` along the unit `n` from the frame's eye — the direction
+// the light comes from — in the model's units, drawn for a pixel `pixel`
+// radians wide, through the air along the pixel's own line of sight
+// `sight`: the lower limb of a setting sun redder and dimmer than its
+// upper. Cut by the planet where the sky is (`sky_seen` draws nothing
+// behind it). Its edge is the share of the pixel it covers, to first
+// order a ramp a pixel wide, scaled so the disc keeps its light whatever
+// its size. A disc a few pixels across is drawn as its light is laid on
+// it: an image centred where its light is — a crescent's on its sunward
+// limb — as long and as wide as that light, and as a star's image
+// besides, carrying the disc's light (`soft_image`). The two laws meet in
+// a blend on the disc's size against the pixel's — never a switch.
+fn disc_seen(n: vec3f, sight: vec3f, pixel: f32, b: Body) -> DiscSeen {
     var out: DiscSeen;
     out.radiance = vec3f(0.0);
     out.cover = 0.0;
@@ -309,17 +324,16 @@ fn disc_seen(n: vec3f, pixel: f32, b: Body) -> DiscSeen {
     let texels = pixel / b.rho * f32(textureDimensions(moon_surface).y) / ATMOSPHERE_PI;
     let level = round(clamp(log2(max(texels, 1e-6)), 0.0, atmosphere.moon_body[2].w));
     let law = disc_law(b, p, mu, level);
-    let through = transmittance(atmosphere.sun.w, dot(atmosphere.up.xyz, n));
     let cover = clamp((b.rho - apart) / pixel + 0.5, 0.0, 1.0);
     // ∫ cover = π ρ² + π p²/12 for a disc wider than half a pixel.
-    let sharp = b.weight * law.x / b.solid * cover
+    let sharp = b.weight * law.law / b.solid * cover
         / (1.0 + pixel * pixel / (12.0 * b.rho * b.rho));
     // Its light — its law's sum, its drawn size against its own — as its
     // image: about the centre of its light, as spread as it.
     let scale = b.rho / b.true_rho;
-    let flux = b.weight * law.y * scale * scale;
+    let flux = b.weight * law.sum * scale * scale;
     let across = cross(b.towards, b.axis);
-    let soft = flux * soft_image(dot(off, b.axis) - b.centre * b.rho, dot(off, across), va, vc);
+    let soft = vec3f(flux) * soft_image(dot(off, b.axis) - b.centre * b.rho, dot(off, across), va, vc);
     // A disc sampled once a pixel keeps its light, to a few thousandths,
     // as its image up to five pixels across and as the ramp from ten:
     // a ramp a pixel wide, sampled at the pixels, is out by a percent or two
@@ -331,6 +345,7 @@ fn disc_seen(n: vec3f, pixel: f32, b: Body) -> DiscSeen {
     // law, per pixel, once it is longer, however thin.
     let spread = 2.0 * sqrt(max(b.variance.x, b.variance.y)) * b.rho;
     let k = clamp((spread / pixel - 2.5) / 2.5, 0.0, 1.0);
+    let through = transmittance(atmosphere.sun.w, dot(atmosphere.up.xyz, sight));
     out.radiance = through * mix(soft, sharp, k);
     out.cover = cover;
     return out;

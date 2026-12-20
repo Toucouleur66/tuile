@@ -8,23 +8,22 @@
 //! twinned here.
 //!
 //! What a line of sight sends the eye of the disc is its law at the point
-//! of the disc the line meets — the limb darkened, the law divided by its
-//! mean so that the disc carries its light — over the disc's solid angle,
-//! and the share of the pixel it covers; a disc a few pixels across is
-//! drawn as a star is, an image as spread as its light and the pixel's,
-//! carrying the same light. In units of the sun's irradiance outside the
+//! of the disc the line meets — the limb darkened channel by channel
+//! ([`LimbDarkening`]), the law divided by its mean so that the disc
+//! carries its light — over the disc's solid angle, and the share of the
+//! pixel it covers; a disc a few pixels across is drawn as a star is, an
+//! image as spread as its light and the pixel's, carrying the same light. In units of the sun's irradiance outside the
 //! air, as everything of [`crate::LutAtmosphere`]: the air before the disc
 //! is not taken here, a caller multiplies by the transmittance along the
 //! line, as the shader does. What this gives is what an instrument holds
-//! the sky's aureole against: at the disc's centre the sun is some fifteen
-//! thousand times its irradiance per steradian.
+//! the sky's aureole against: at the disc's centre the sun is some
+//! eighteen thousand times its irradiance per steradian, more in the blue
+//! than in the red.
 
 use glam::DVec3;
 
 use crate::hillaire::SUN_ANGULAR_RADIUS;
-
-/// The sun's linear limb darkening, `1 − u (1 − μ)`: grey, `u = 0.6`.
-pub const SUN_LIMB_DARKENING: f64 = 0.6;
+use crate::limb::LimbDarkening;
 
 /// How far, in its own standard deviations, the image of a disc too small
 /// for its law to be drawn point by point reaches: a Gaussian cut there and
@@ -40,17 +39,13 @@ pub fn disc_solid_angle(rho: f64) -> f64 {
     4.0 * std::f64::consts::PI * s * s
 }
 
-/// The mean over its disc of the linear limb darkening `1 − u (1 − μ)`:
-/// `1 − u/3`.
-pub fn limb_darkening_mean(u: f64) -> f64 {
-    1.0 - u / 3.0
-}
-
-/// Where the light of a disc darkened as `1 − u (1 − μ)` is spread, along
-/// any axis, in units of its radius squared: `∫x²I dA / ∫I dA` — what
-/// `body_of` in `seen.wgsl` works out for the sun.
-pub fn limb_darkening_variance(u: f64) -> f64 {
-    ((1.0 - u) / 4.0 + 2.0 * u / 15.0) / limb_darkening_mean(u)
+/// Where the light of a disc darkened by `law` is spread, along any axis,
+/// in units of its radius squared, as the image of a disc too small to be
+/// drawn point by point is drawn: the green channel's
+/// [`LimbDarkening::variance`], the one the uniform hands the shader for
+/// every channel (`sun_disc.z`, read by `body_of` in `seen.wgsl`).
+pub fn image_variance(law: &LimbDarkening) -> f64 {
+    law.variance()[1]
 }
 
 /// A disc that sends its own light, darkened towards its limb: the sun, as
@@ -67,8 +62,8 @@ pub struct Emitter {
     pub solid: f64,
     /// Its light outside the air, against the sun's.
     pub weight: f64,
-    /// Its linear limb darkening's coefficient.
-    pub limb: f64,
+    /// Its limb darkening, per channel.
+    pub limb: LimbDarkening,
     /// An axis across the sky, unit and square to `towards`, along which
     /// its light's centre and spread are read.
     pub axis: DVec3,
@@ -84,14 +79,15 @@ impl Emitter {
     /// (`SkyLook::sun_scale`): what `AtmosphereUniform::new` hands the
     /// shader and `body_of(0u)` makes of it.
     pub fn sun(towards: DVec3, scale: f64) -> Self {
-        let v = limb_darkening_variance(SUN_LIMB_DARKENING);
+        let limb = LimbDarkening::sun();
+        let v = image_variance(&limb);
         Self {
             towards,
             rho: SUN_ANGULAR_RADIUS * scale.max(0.0),
             true_rho: SUN_ANGULAR_RADIUS,
             solid: disc_solid_angle(SUN_ANGULAR_RADIUS),
             weight: 1.0,
-            limb: SUN_LIMB_DARKENING,
+            limb,
             axis: across_of(towards),
             centre: 0.0,
             variance: [v, v],
@@ -106,28 +102,29 @@ fn across_of(t: DVec3) -> DVec3 {
 }
 
 /// A disc along a line of sight: the radiance it sends the eye, before the
-/// air, and how much of the pixel it covers.
+/// air, per channel (red, green, blue), and how much of the pixel it
+/// covers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DiscSeen {
-    pub radiance: f64,
+    pub radiance: [f64; 3],
     pub cover: f64,
 }
 
 /// An emitter's law at a point of its disc and its sum over the disc:
 /// `disc_law` in `seen.wgsl` for an emitter.
 struct DiscLaw {
-    /// The limb darkening at the point, over its mean.
-    law: f64,
+    /// The limb darkening at the point, over its mean, per channel.
+    law: [f64; 3],
     /// The law's sum over the disc, per unit of its light: 1.
     sum: f64,
 }
 
 /// `disc_law` for an emitter, at the point of its disc whose surface's
-/// slope to the eye has the cosine `mu`.
+/// slope to the eye has the cosine `mu`: its law lowered to `(1 − u (1 −
+/// μ)) μ^α` over its mean, a channel ([`LimbDarkening::normalised`]).
 fn emitter_law(body: &Emitter, mu: f64) -> DiscLaw {
-    let u = body.limb;
     DiscLaw {
-        law: (1.0 - u * (1.0 - mu)) / limb_darkening_mean(u),
+        law: body.limb.normalised(mu),
         sum: 1.0,
     }
 }
@@ -152,7 +149,7 @@ pub fn soft_image(a: f64, c: f64, va: f64, vc: f64) -> f64 {
 /// multiplies it by.
 pub fn disc_seen(n: DVec3, pixel: f64, body: &Emitter) -> DiscSeen {
     let none = DiscSeen {
-        radiance: 0.0,
+        radiance: [0.0; 3],
         cover: 0.0,
     };
     if body.weight <= 0.0 || body.rho <= 0.0 {
@@ -177,8 +174,9 @@ pub fn disc_seen(n: DVec3, pixel: f64, body: &Emitter) -> DiscSeen {
     let mu = (1.0 - x * x).max(0.0).sqrt();
     let law = emitter_law(body, mu);
     let cover = ((rho - apart) / pixel + 0.5).clamp(0.0, 1.0);
-    let sharp =
-        body.weight * law.law / body.solid * cover / (1.0 + pixel * pixel / (12.0 * rho * rho));
+    let sharp = law
+        .law
+        .map(|l| body.weight * l / body.solid * cover / (1.0 + pixel * pixel / (12.0 * rho * rho)));
     // Its light as its image, about the centre of its light and as spread
     // as it.
     let scale = rho / body.true_rho;
@@ -191,7 +189,7 @@ pub fn disc_seen(n: DVec3, pixel: f64, body: &Emitter) -> DiscSeen {
     let spread = 2.0 * body.variance[0].max(body.variance[1]).sqrt() * rho;
     let k = ((spread / pixel - 2.5) / 2.5).clamp(0.0, 1.0);
     DiscSeen {
-        radiance: soft + (sharp - soft) * k,
+        radiance: sharp.map(|s| soft + (s - soft) * k),
         cover,
     }
 }
@@ -201,20 +199,25 @@ mod tests {
     use super::*;
 
     /// A disc many pixels across carries its light: summed over a grid of
-    /// pixels, its radiance is its irradiance, one.
+    /// pixels, its radiance is its irradiance, one, in every channel.
     #[test]
     fn a_wide_disc_sends_its_light() {
         let sun = Emitter::sun(DVec3::Z, 1.0);
         for pixel in [SUN_ANGULAR_RADIUS / 20.0, SUN_ANGULAR_RADIUS / 2.0] {
             let n = (4.0 * SUN_ANGULAR_RADIUS / pixel) as i32;
-            let mut sum = 0.0;
+            let mut sum = [0.0; 3];
             for j in -n..=n {
                 for i in -n..=n {
                     let d = DVec3::new(i as f64 * pixel, j as f64 * pixel, 1.0).normalize();
-                    sum += disc_seen(d, pixel, &sun).radiance * pixel * pixel;
+                    let r = disc_seen(d, pixel, &sun).radiance;
+                    for (s, r) in sum.iter_mut().zip(r) {
+                        *s += r * pixel * pixel;
+                    }
                 }
             }
-            assert!((sum - 1.0).abs() < 0.03, "pixel {pixel}: {sum}");
+            for (c, s) in sum.iter().enumerate() {
+                assert!((s - 1.0).abs() < 0.03, "pixel {pixel} channel {c}: {s}");
+            }
         }
     }
 
@@ -225,34 +228,44 @@ mod tests {
     fn a_small_discs_image_carries_its_light_and_stops_at_its_cut() {
         let sun = Emitter::sun(DVec3::Z, 1.0);
         let pixel = 2.0 * SUN_ANGULAR_RADIUS;
-        let mut sum = 0.0;
+        let mut sum = [0.0; 3];
         for j in -2..=2 {
             for i in -2..=2 {
                 let d = DVec3::new(i as f64 * pixel, j as f64 * pixel, 1.0).normalize();
-                sum += disc_seen(d, pixel, &sun).radiance * pixel * pixel;
+                let r = disc_seen(d, pixel, &sun).radiance;
+                for (s, r) in sum.iter_mut().zip(r) {
+                    *s += r * pixel * pixel;
+                }
             }
         }
-        assert!((sum - 1.0).abs() < 0.01, "{sum}");
-        // A pixel a quarter of the radius: the image reaches 2.5 × √0.265
-        // radii, some 1.29, and the ramp ends at 1.125.
+        for (c, s) in sum.iter().enumerate() {
+            assert!((s - 1.0).abs() < 0.01, "channel {c}: {s}");
+        }
+        // A pixel a quarter of the radius: the image reaches 2.5 × √0.262
+        // radii, some 1.28, and the ramp ends at 1.125.
         let pixel = SUN_ANGULAR_RADIUS / 4.0;
         let d = DVec3::new((1.5 * SUN_ANGULAR_RADIUS).tan(), 0.0, 1.0).normalize();
-        assert_eq!(disc_seen(d, pixel, &sun).radiance, 0.0);
+        assert_eq!(disc_seen(d, pixel, &sun).radiance, [0.0; 3]);
     }
 
     /// At its centre, the disc is its light over its solid angle, raised by
-    /// the limb darkening's mean: some eighteen thousand times the sun's
-    /// irradiance per steradian.
+    /// the limb darkening's mean, channel by channel: some eighteen thousand
+    /// times the sun's irradiance per steradian, the blue's more than the
+    /// red's.
     #[test]
     fn the_centre_is_the_light_over_the_solid_angle() {
         let sun = Emitter::sun(DVec3::Z, 1.0);
         let centre = disc_seen(DVec3::Z, SUN_ANGULAR_RADIUS / 50.0, &sun).radiance;
-        let expected =
-            1.0 / disc_solid_angle(SUN_ANGULAR_RADIUS) / (1.0 - SUN_LIMB_DARKENING / 3.0);
-        assert!(
-            (centre / expected - 1.0).abs() < 1e-3,
-            "{centre} {expected}"
-        );
-        assert!(centre > 1.5e4, "{centre}");
+        let mean = sun.limb.mean();
+        for c in 0..3 {
+            let expected = 1.0 / disc_solid_angle(SUN_ANGULAR_RADIUS) / mean[c];
+            assert!(
+                (centre[c] / expected - 1.0).abs() < 1e-3,
+                "channel {c}: {} {expected}",
+                centre[c]
+            );
+            assert!(centre[c] > 1.5e4, "channel {c}: {}", centre[c]);
+        }
+        assert!(centre[2] > centre[0], "{centre:?}");
     }
 }

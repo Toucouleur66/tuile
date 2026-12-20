@@ -6,6 +6,7 @@
 //! ([`tuile_film_native::discs`]). Skipped when the machine has no adapter.
 
 use glam::DVec3;
+use tuile_atmosphere::refraction::RefractionTable;
 use tuile_atmosphere::{AtmosphereParams, Moonlight};
 use tuile_film::{BakedView, FrameCamera, FrameLight, Look};
 use tuile_film_gpu::{FilmGpu, Settings};
@@ -40,16 +41,43 @@ fn south_at(elevation: f64) -> DVec3 {
     DVec3::new(e.sin(), 0.0, -e.cos())
 }
 
+/// The air's refraction from an eye `height` metres over null island
+/// (`tuile_atmosphere::refraction`): the film's own medium, the default.
+fn refraction_from(height: f64) -> RefractionTable {
+    RefractionTable::new(&AtmosphereParams::default(), height)
+}
+
+/// Where a body truly along `t` is seen from 1 000 m over null island:
+/// lifted in its vertical plane by the air's refraction — where a picture
+/// of it is aimed.
+fn aim_at(t: DVec3) -> DVec3 {
+    let a = refraction_from(1000.0).apparent_of(t.x.clamp(-1.0, 1.0).asin());
+    let flat = DVec3::new(0.0, t.y, t.z).normalize();
+    flat * a.cos() + DVec3::X * a.sin()
+}
+
 /// What a film draws of the sky about `at`, `across` disc diameters high,
 /// under the sun along `sun` and the Moon, if any: its light, and the
 /// discs measured in it.
-fn shoot(
+fn shoot_light(
     sun: DVec3,
     moon: Option<Moonlight>,
     at: DVec3,
     fovy: f64,
     supersample: u32,
-) -> Option<Vec<DiscLight>> {
+) -> Option<(Vec<f32>, Vec<DiscLight>)> {
+    shoot_light_from(1000.0, sun, moon, at, fovy, supersample)
+}
+
+/// [`shoot_light`] from an eye `height` metres over null island.
+fn shoot_light_from(
+    height: f64,
+    sun: DVec3,
+    moon: Option<Moonlight>,
+    at: DVec3,
+    fovy: f64,
+    supersample: u32,
+) -> Option<(Vec<f32>, Vec<DiscLight>)> {
     let (device, queue) = device()?;
     let look = Look {
         to_sun: sun.as_vec3(),
@@ -71,7 +99,7 @@ fn shoot(
         light.illumination.moon = moon;
         film.set_light(light);
     }
-    let position = DVec3::new(A + 1000.0, 0.0, 0.0);
+    let position = DVec3::new(A + height, 0.0, 0.0);
     let up = (DVec3::X - at * at.x).normalize();
     let view = BakedView {
         position: position.to_array(),
@@ -86,7 +114,7 @@ fn shoot(
     film.queue().submit([encoder.finish()]);
     let linear = read_floats(&film, &texture);
     let (uniform, model) = film.sky_seen().expect("an atmosphere");
-    Some(measure(
+    let rows = measure(
         0,
         &linear,
         W,
@@ -96,7 +124,19 @@ fn shoot(
             uniform: &uniform,
             model,
         },
-    ))
+    );
+    Some((linear, rows))
+}
+
+/// What a film draws of the sky about `at`: the discs measured in it.
+fn shoot(
+    sun: DVec3,
+    moon: Option<Moonlight>,
+    at: DVec3,
+    fovy: f64,
+    supersample: u32,
+) -> Option<Vec<DiscLight>> {
+    shoot_light(sun, moon, at, fovy, supersample).map(|(_, rows)| rows)
 }
 
 fn read_floats(film: &FilmGpu, texture: &wgpu::Texture) -> Vec<f32> {
@@ -167,7 +207,7 @@ fn of(rows: &[DiscLight], body: Body) -> DiscLight {
 fn a_sun_carries_the_light_that_lights_the_ground_at_any_size() {
     let sun = south_at(30.0);
     for across in [3.0, 8.0, 50.0] {
-        let Some(rows) = shoot(sun, None, sun, fovy_for(across), 2) else {
+        let Some(rows) = shoot(sun, None, aim_at(sun), fovy_for(across), 2) else {
             return;
         };
         let disc = of(&rows, Body::Sun);
@@ -184,15 +224,19 @@ fn a_sun_carries_the_light_that_lights_the_ground_at_any_size() {
 
 /// A sun half set on the planet's horizon shows its upper half, each of
 /// its pixels as bright as the air along it lets it be: the half of its
-/// light the upper half sends. Today the half left by the horizon was
-/// dimmed again by the share of the disc over it (defect 1 of the study):
-/// a quarter of the light, not a half.
+/// light the upper half sends, the image as squeezed as the refraction
+/// flattens it. Today the half left by the horizon was dimmed again by the
+/// share of the disc over it (defect 1 of the study): a quarter of the
+/// light, not a half.
 #[test]
 fn a_half_set_sun_shows_its_upper_half_at_its_own_brightness() {
     // From 1 000 m the horizon of the air's sphere lies 1.016° under the
-    // eye's horizontal.
-    let sun = south_at(-1.016);
-    let Some(rows) = shoot(sun, None, sun, fovy_for(50.0), 2) else {
+    // eye's horizontal; a sun seen there, its centre on the horizon, is
+    // truly lower by the air's refraction along that line.
+    let horizon = (-1.016f64).to_radians();
+    let truly = refraction_from(1000.0).true_of(horizon).to_degrees();
+    let sun = south_at(truly);
+    let Some(rows) = shoot(sun, None, south_at(-1.016), fovy_for(50.0), 2) else {
         return;
     };
     let disc = of(&rows, Body::Sun);
@@ -221,7 +265,7 @@ fn a_full_moon_carries_its_light_at_any_size() {
         ecef_to_moon: None,
     };
     for across in [3.0, 8.0, 50.0] {
-        let Some(rows) = shoot(sun, Some(moon), to_moon, fovy_for(across), 2) else {
+        let Some(rows) = shoot(sun, Some(moon), aim_at(to_moon), fovy_for(across), 2) else {
             return;
         };
         let disc = of(&rows, Body::Moon);
@@ -257,5 +301,129 @@ fn the_moon_hides_the_sun_behind_it() {
         disc.ratio().abs() < 0.01,
         "the sun behind the Moon shows {} of its light",
         disc.ratio()
+    );
+}
+
+/// The sun's limb darkens by colour: towards the limb the blue falls
+/// faster than the red, as Hestroffer & Magnan's power law has it —
+/// `I(μ)/I(1) = μ^α`, `α = −0.023 + 0.292/λ[µm]`, at the engine's 680, 550
+/// and 440 nm (A&A 333, 338, 1998; fitted on Neckel & Labs 1994). Drawn
+/// fifty pixels across, high, the disc's profile at a tenth and at nine
+/// tenths of its radius from the centre against its centre, channel by
+/// channel, within 2 %. Today's law is grey, `1 − 0.6 (1 − μ)`: red and blue
+/// fall alike.
+#[test]
+fn the_suns_limb_darkens_by_colour() {
+    let sun = south_at(30.0);
+    let Some((linear, _)) = shoot_light(sun, None, aim_at(sun), fovy_for(50.0), 2) else {
+        return;
+    };
+    let alpha = [0.680, 0.550, 0.440].map(|l: f64| -0.023 + 0.292 / l);
+    // Aimed where the air lifts it, some three pixels over where it is, the
+    // disc's centre falls on the picture's middle, a pixel corner; its
+    // radius is 25 pixels. The mean of the two pixels astride the row
+    // through the centre, `dx` pixels from it.
+    let at = |dx: f64| -> [f64; 3] {
+        let x = (f64::from(W) / 2.0 + dx - 0.5).round() as u32;
+        let mut c = [0.0; 3];
+        for y in [H / 2 - 1, H / 2] {
+            let i = ((y * W + x) * 4) as usize;
+            for k in 0..3 {
+                c[k] += 0.5 * f64::from(linear[i + k]);
+            }
+        }
+        c
+    };
+    let centre = {
+        let (a, b) = (at(-0.5), at(0.5));
+        [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]))
+    };
+    for x in [0.5, 0.9] {
+        let px = at(x * 25.0);
+        let mu: f64 = (1.0 - x * x).sqrt();
+        for k in 0..3 {
+            let drawn = px[k] / centre[k];
+            let law = mu.powf(alpha[k]);
+            println!("x {x} channel {k}: drawn {drawn:.4}, law {law:.4}");
+            assert!(
+                (drawn / law - 1.0).abs() < 0.02,
+                "at {x} of the radius, channel {k}: {drawn} of the centre, not {law}"
+            );
+        }
+    }
+}
+
+/// The air lifts and flattens a sun on the horizon. From 10 m over the
+/// sea, a sun truly 0.4° up is seen some 26′ higher (Sæmundsson 1986,
+/// `R = 1.02 cot(h + 10.3/(h + 5.11))′`, at 10 °C and 101 kPa), and its
+/// lower limb lifted more than its upper: its height on the picture about
+/// 0.88 of its width. Today's rays are straight — the disc stands where it
+/// is, round.
+#[test]
+fn a_sun_on_the_horizon_is_lifted_and_flattened() {
+    let saemundsson = |h: f64| 1.02 / (h + 10.3 / (h + 5.11)).to_radians().tan() / 60.0;
+    let rho = tuile_atmosphere::hillaire::SUN_ANGULAR_RADIUS.to_degrees();
+    let e = 0.4;
+    let lifted = e + saemundsson(e);
+    let flattened =
+        ((e + rho + saemundsson(e + rho)) - (e - rho + saemundsson(e - rho))) / (2.0 * rho);
+    let sun = south_at(e);
+    // Aimed where Sæmundsson says it is seen.
+    let aim = south_at(lifted);
+    let fovy = fovy_for(40.0);
+    let Some((linear, _)) = shoot_light_from(10.0, sun, None, aim, fovy, 2) else {
+        return;
+    };
+    // The disc's pixels, in red — the channel the air dims least across
+    // it: brighter than a tenth of the brightest.
+    let red = |i: usize| f64::from(linear[i]);
+    let peak = (0..(W * H) as usize)
+        .map(|p| red(4 * p))
+        .fold(0.0, f64::max);
+    let lit = |x: u32, y: u32| red(((y * W + x) * 4) as usize) > 0.1 * peak;
+    let (mut rows, mut cols) = (Vec::new(), Vec::new());
+    for y in 0..H {
+        for x in 0..W {
+            if lit(x, y) {
+                rows.push(y);
+                cols.push(x);
+            }
+        }
+    }
+    assert!(!rows.is_empty(), "no disc on the picture");
+    let (top, bottom) = (
+        *rows.iter().min().expect("a row"),
+        *rows.iter().max().expect("a row"),
+    );
+    let (left, right) = (
+        *cols.iter().min().expect("a column"),
+        *cols.iter().max().expect("a column"),
+    );
+    assert!(
+        top > 0 && bottom < H - 1 && left > 0 && right < W - 1,
+        "the disc is cut by the picture"
+    );
+    let height = f64::from(bottom - top + 1);
+    let width = f64::from(right - left + 1);
+    // Where its middle row is seen, against the aim, in degrees.
+    let middle = 0.5 * f64::from(top + bottom) + 0.5;
+    let per_px = ((fovy / 2.0).tan() * (f64::from(H) / 2.0 - middle) / (f64::from(H) / 2.0))
+        .atan()
+        .to_degrees();
+    let seen = lifted + per_px;
+    println!(
+        "disc {width}×{height} px, oblateness {:.3} (Sæmundsson's {flattened:.3}); its middle seen {:.3}° up, {:.3}° by Sæmundsson",
+        height / width,
+        seen,
+        lifted
+    );
+    assert!(
+        (height / width - flattened).abs() < 0.05,
+        "oblateness {} against {flattened}",
+        height / width
+    );
+    assert!(
+        (seen - lifted).abs() < 0.05,
+        "seen {seen}° up, not {lifted}°"
     );
 }

@@ -64,7 +64,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let p = probes[i];
     let n = normalize(p.xyz);
     let t = transmittance(atmosphere.sun.w, dot(atmosphere.up.xyz, n));
-    let moon = disc_seen(n, p.w, body_of(1u));
+    let moon = disc_seen(n, n, p.w, body_of(1u));
     // The disc's own radiance before the air: what the Moon sends, in the
     // model's units; the whole sky; the air's transmittance.
     results[3u * i] = vec4f(moon.radiance / max(t, vec3f(1e-30)), moon.cover);

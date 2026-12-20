@@ -176,17 +176,56 @@ fn below_horizon(n: DVec3, up: DVec3, height: f64) -> bool {
     mu < 0.0 && r * r * mu * mu - h * (2.0 * LUT_RADIUS + h) >= 0.0
 }
 
+/// The medium's refraction from the frame's eye, worked out afresh in f64
+/// from the model's own medium ([`tuile_atmosphere::refraction`]) — not
+/// read back from the uniform: what the instrument holds the picture to.
+struct Lift {
+    table: tuile_atmosphere::refraction::RefractionTable,
+    up: DVec3,
+}
+
+impl Lift {
+    fn of(u: &AtmosphereUniform, model: &LutAtmosphere) -> Self {
+        let v = |a: [f32; 4]| DVec3::new(f64::from(a[0]), f64::from(a[1]), f64::from(a[2]));
+        Self {
+            table: tuile_atmosphere::refraction::RefractionTable::new(
+                model.params(),
+                f64::from(u.sun[3]),
+            ),
+            up: v(u.up).normalize(),
+        }
+    }
+
+    /// Where a body truly along the unit `t` is seen, and how much the air
+    /// squeezes its image there in elevation: `da/de`, under one near the
+    /// horizon.
+    fn seen(&self, t: DVec3) -> (DVec3, f64) {
+        let s = t.dot(self.up).clamp(-1.0, 1.0);
+        let flat = t - self.up * s;
+        let Some(h) = flat.try_normalize() else {
+            return (t, 1.0);
+        };
+        let a = self.table.apparent_of(s.asin());
+        let d = 1e-5;
+        let slope = (self.table.at(a + d) - self.table.at(a - d)) / (2.0 * d);
+        (h * a.cos() + self.up * a.sin(), 1.0 / (1.0 - slope))
+    }
+}
+
 /// What the disc of `body` should send the eye, in the model's units: its
 /// radiance — its irradiance outside the air over its true solid angle,
 /// times its law, normalised over the disc — through the air along each
 /// direction of the drawn disc, where the planet does not stand before it,
-/// summed over the disc. A quadrature of `n`×`n` points over the disc's
-/// square, in f64 over the model's tables.
+/// summed over the disc. Each direction is seen where the medium's
+/// refraction lifts it, through the air along that line of sight, the
+/// image squeezed in elevation as the refraction's slope says (a setting
+/// sun flattened is dimmer by as much). A quadrature of `n`×`n` points over
+/// the disc's square, in f64 over the model's tables.
 ///
-/// The sun's law is the linear limb darkening `1 − 0.6 (1 − μ)` over its
-/// mean `0.8`; the Moon's, Akimov's in its phase with its earthshine, over
-/// the mean the uniform carries ([`MoonDisc::law`]) — the laws the shader
-/// draws them by.
+/// The sun's law is its limb darkening by channel
+/// ([`tuile_atmosphere::LimbDarkening::sun`]) over its mean; the Moon's,
+/// Akimov's in its phase with its earthshine, over the mean the uniform
+/// carries ([`MoonDisc::law`]) — the laws the shader draws them by.
 pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usize) -> [f64; 3] {
     let Some((c, rho, true_rho)) = disc_of(u, body) else {
         return [0.0; 3];
@@ -208,6 +247,8 @@ pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usi
         variance: [f64::from(u.moon_light[1]), f64::from(u.moon_light[2])],
     };
     let step = 2.0 / n as f64;
+    let sun_limb = tuile_atmosphere::LimbDarkening::sun();
+    let lift = Lift::of(u, model);
     let mut sum = [0.0; 3];
     for j in 0..n {
         for i in 0..n {
@@ -217,22 +258,22 @@ pub fn expected(u: &AtmosphereUniform, model: &LutAtmosphere, body: Body, n: usi
             if x2 >= 1.0 {
                 continue;
             }
-            let dir = (c + (a * x + b * y) * rho).normalize();
+            let (dir, squeeze) = lift.seen((c + (a * x + b * y) * rho).normalize());
             if below_horizon(dir, up, height) {
                 continue;
             }
             let mu = (1.0 - x2).sqrt();
             let law = match body {
-                Body::Sun => (1.0 - 0.6 * (1.0 - mu)) / 0.8,
+                Body::Sun => sun_limb.normalised(mu),
                 Body::Moon => {
                     let p = a * x + b * y;
-                    moon.law(p.dot(side), p.dot(across)) * f64::from(u.moon[3])
+                    [moon.law(p.dot(side), p.dot(across)) * f64::from(u.moon[3]); 3]
                 }
             };
             let t = model.transmittance(r, dir.dot(up));
-            let d_omega = rho * rho * step * step;
+            let d_omega = rho * rho * step * step * squeeze;
             for k in 0..3 {
-                sum[k] += law / solid * t[k] * d_omega;
+                sum[k] += law[k] / solid * t[k] * d_omega;
             }
         }
     }
@@ -252,11 +293,14 @@ pub fn measure(
     let pinhole = Pinhole::of(camera, width, height);
     let u = sky.uniform;
     let unit = [0, 1, 2].map(|k| f64::from(u.illuminance[k]).max(1e-300));
+    let lift = Lift::of(u, sky.model);
     let mut out = Vec::new();
     for body in [Body::Sun, Body::Moon] {
         let Some((c, rho, _)) = disc_of(u, body) else {
             continue;
         };
+        // Where the disc is seen: lifted by the refraction.
+        let c = lift.seen(c).0;
         let Some((cx, cy)) = pinhole.pixel_of(c) else {
             continue;
         };

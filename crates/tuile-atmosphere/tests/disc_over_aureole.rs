@@ -81,7 +81,7 @@ fn model(air: &LutAtmosphere, sun: DVec3, dir: DVec3) -> [f64; 3] {
     let sky = air.sky_radiance(EYE_HEIGHT, dir, sun);
     let disc = disc_seen(dir, PIXEL, &Emitter::sun(sun, 1.0)).radiance;
     let t = air.transmittance(LUT_RADIUS + EYE_HEIGHT, dir.z);
-    [0, 1, 2].map(|c| sky[c] + disc * t[c])
+    [0, 1, 2].map(|c| sky[c] + disc[c] * t[c])
 }
 
 /// The frame's light: the look's, metered on level ground at the eye.
