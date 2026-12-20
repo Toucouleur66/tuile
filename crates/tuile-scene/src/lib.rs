@@ -16,6 +16,7 @@ pub mod path;
 pub mod read;
 pub mod schema;
 pub mod sky;
+pub mod surface;
 pub mod write;
 
 pub use atmosphere::{Air, Atmosphere, Physical, Preset, AIR_SCHEMA};
