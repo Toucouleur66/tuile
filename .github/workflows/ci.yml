@@ -295,6 +295,7 @@ jobs:
         run: >-
           cargo check --target wasm32-unknown-unknown
           -p tuile-budget
+          -p tuile-pnts
           -p tuile-ground
           -p tuile-core
           -p tuile-sea
@@ -321,10 +322,18 @@ jobs:
         run: |
           version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
           cargo install wasm-bindgen-cli --version "$version" --locked
-      - run: packages/tuile-viewer/build.sh --dev
+      # node runs the wasm tests below and the page's bundler after them.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # Compressed point clouds decoded in WebAssembly, not only compiled for
+      # it: the same tests as the native job, on the same fixtures, asserting
+      # the same decoded points, run by wasm-bindgen's runner under node.
+      - name: compressed point clouds decode in wasm
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: cargo test --target wasm32-unknown-unknown -p tuile-pnts --test compressed
+      - run: packages/tuile-viewer/build.sh --dev
       - working-directory: examples/web-viewer-vite
         run: |
           npm install --no-audit --no-fund

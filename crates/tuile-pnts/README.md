@@ -22,10 +22,18 @@ losing precision:
 - every batch-table property as a typed column (binary, any component type
   and VEC2 to VEC4) or as the JSON array it was written as.
 
-What it refuses, by name: a feature table compressed with the point-cloud
-Draco extension ([`PntsError::DracoCompressed`]). Extensions it does not
-read (a batch-table hierarchy, for one) are named in [`Pnts::unread`],
-never dropped without a word.
+Compressed attributes (`3DTILES_draco_point_compression`) are decoded:
+positions, colours, normals, batch ids and per-point batch-table
+properties, any of them compressed and the others plain beside the stream.
+A compressed position is placed on its quantization grid in f64
+([`Positions::Exact`]), never through f32. The stream is decoded within the
+tile's own counts (`POINTS_LENGTH`, the components the tables name): one
+that claims more is refused before anything is allocated for it, and a cut
+or corrupt stream is a named error ([`compressed::CompressedError`]). The
+[`compressed`] module also decodes glTF's compressed primitives.
+
+Extensions it does not read (a batch-table hierarchy, for one) are named in
+[`Pnts::unread`], never dropped without a word.
 
 [`encode`] builds a valid container around tables a caller wrote: what
 tests and tilers need.
