@@ -3,6 +3,7 @@
 
 #![doc = include_str!("../README.md")]
 
+pub mod chrome;
 pub mod encode;
 mod input;
 pub mod options;

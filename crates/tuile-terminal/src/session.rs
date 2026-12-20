@@ -15,10 +15,11 @@ use anyhow::Context as _;
 use tuile_viewer::offscreen::{self, Asked, OffscreenStart, OffscreenViewer};
 use tuile_viewer::ViewerHost;
 
+use crate::chrome::{self, Placed, StatsMode};
 use crate::encode::{Encoder, Frame, Span};
 use crate::input::{gesture, Gesture};
-use crate::options::{Options, USAGE};
-use crate::output::{layout, Layout, Output, TerminalSize};
+use crate::options::{usage, Options};
+use crate::output::{Output, TerminalSize};
 use crate::pace::Pace;
 use crate::screen::{Guard, ProcessModes};
 use crate::stats::{EngineSplit, FrameTimes, Stats};
@@ -54,7 +55,7 @@ pub fn main(host: impl ViewerHost + 'static) -> ! {
         Ok(Asked::Start(start)) => *start,
         Ok(Asked::Help(viewer)) => help(viewer.as_bytes()),
         Ok(Asked::Refused(why)) => {
-            eprintln!("tuile-terminal: {why}");
+            eprintln!("tuile: {why}");
             std::process::exit(EXIT_USAGE)
         }
         Err(why) => usage_error(&why),
@@ -76,13 +77,13 @@ pub fn main(host: impl ViewerHost + 'static) -> ! {
 }
 
 fn help(viewer: &[u8]) -> ! {
-    print!("{USAGE}");
+    print!("{}", usage());
     let _ = std::io::stdout().write_all(viewer);
     std::process::exit(0)
 }
 
 fn usage_error(why: &str) -> ! {
-    eprintln!("{why}\n\n{USAGE}");
+    eprintln!("{why}\n\n{}", usage());
     std::process::exit(EXIT_USAGE)
 }
 
@@ -101,17 +102,21 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         options.colours,
     );
     tracing::info!(?answers, output = output.name(), "the terminal");
-    let mut layout = layout(output, measure(&answers), options.max_size);
+    let mut ui = Ui {
+        asked: options.stats,
+        help: false,
+        placed: Placed::new(output, measure(&answers), options.max_size, options.stats),
+    };
     status(
         guard.out(),
-        &layout,
+        &ui.placed,
         &format!("starting the globe · {}", output.name()),
     )?;
-    start.size = layout.frame;
+    start.size = ui.placed.layout.frame;
     start.adapter = options.adapter;
     let mut viewer = OffscreenViewer::start(start).context("the viewer")?;
     let adapter = viewer.adapter().unwrap_or_else(|| "an adapter".to_owned());
-    tracing::info!(%adapter, frame = ?layout.frame, "drawing");
+    tracing::info!(%adapter, frame = ?ui.placed.layout.frame, "drawing");
     let mut stream = Stream {
         encoder: Encoder::new(output),
         pace: Pace::new(options.max_fps),
@@ -122,7 +127,17 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         frame: Vec::new(),
         adapter,
         dump: options.dump_frames.clone(),
+        last_size: (0, 0),
     };
+    // The links of the command line, in order, as the window carries out a
+    // link it opens; one it cannot do ends the session before it shows
+    // anything more, by name. Only the action is logged, never the query.
+    for link in &options.links {
+        tracing::info!(action = %link_action(link), "a link of the command line");
+        viewer
+            .apply_link(link)
+            .map_err(|why| anyhow::anyhow!("the link {} is refused: {why}", link_action(link)))?;
+    }
     let ended = loop {
         let measured = Measured {
             output,
@@ -130,14 +145,14 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
             options,
         };
         let taking = Instant::now();
-        let ended = take_gestures(&mut viewer, &mut layout, &measured)?;
+        let ended = take_gestures(&mut viewer, &mut ui, &mut stream, guard.out(), &measured)?;
         stream.gap.gestures += taking.elapsed();
         if let Some(why) = ended {
             break why;
         }
         if stream.pace.due(Instant::now()) {
             match viewer.turn() {
-                Some(picture) => stream.send(guard.out(), picture, &layout)?,
+                Some(picture) => stream.send(guard.out(), picture, &ui)?,
                 None => stream.gap.add_turn(viewer.split()),
             }
         }
@@ -152,10 +167,13 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
     if stream.stats.frames > 0 {
         tracing::info!(adapter = %stream.adapter, "where the time went\n{}", stream.stats.report());
     }
-    status(guard.out(), &layout, "closing the session")?;
+    status(guard.out(), &ui.placed, "closing the session")?;
+    // The last view, as a link that starts the next session from it.
+    let link = viewer.link();
     drop(viewer);
     guard.give_back();
     crate::screen::restore_stderr();
+    println!("{link}");
     // On the main screen, after the picture and after stderr is back (the
     // order of a failed start): where each frame's time went. On stderr,
     // never stdout, which stays free for what a script reads.
@@ -244,9 +262,19 @@ struct Measured<'a> {
     options: &'a Options,
 }
 
+/// What is on the screen besides the picture: the status the person asked
+/// for, the help page, and where all of it sits.
+struct Ui {
+    asked: StatsMode,
+    help: bool,
+    placed: Placed,
+}
+
 fn take_gestures(
     viewer: &mut OffscreenViewer,
-    layout: &mut Layout,
+    ui: &mut Ui,
+    stream: &mut Stream,
+    out: &mut impl std::io::Write,
     measured: &Measured<'_>,
 ) -> anyhow::Result<Option<&'static str>> {
     while crossterm::event::poll(std::time::Duration::ZERO)? {
@@ -254,20 +282,42 @@ fn take_gestures(
         let Some(gesture) = gesture(&event) else {
             continue;
         };
+        // Esc closes the help before it quits.
+        if gesture == Gesture::Quit && ui.help && is_escape(&event) {
+            carry_out(viewer, ui, stream, out, Gesture::Help, measured)?;
+            continue;
+        }
         if gesture == Gesture::Quit {
             return Ok(Some("the person quit"));
         }
-        carry_out(viewer, layout, gesture, measured);
+        carry_out(viewer, ui, stream, out, gesture, measured)?;
     }
     Ok(None)
 }
 
+fn is_escape(event: &crossterm::event::Event) -> bool {
+    matches!(event, crossterm::event::Event::Key(k) if k.code == crossterm::event::KeyCode::Esc)
+}
+
 fn carry_out(
     viewer: &mut OffscreenViewer,
-    layout: &mut Layout,
+    ui: &mut Ui,
+    stream: &mut Stream,
+    out: &mut impl std::io::Write,
     gesture: Gesture,
     measured: &Measured<'_>,
-) {
+) -> anyhow::Result<()> {
+    // Under the help page the globe is not touched, but a button let go is
+    // always let go.
+    if ui.help
+        && !matches!(
+            gesture,
+            Gesture::Help | Gesture::Stats | Gesture::Resize(..) | Gesture::Release(_)
+        )
+    {
+        return Ok(());
+    }
+    let layout = ui.placed.layout;
     let at = |cell: (u16, u16)| layout.pixel_of(cell.0, cell.1);
     let centre = (
         f64::from(layout.frame.0) * 0.5,
@@ -282,17 +332,42 @@ fn carry_out(
         Gesture::Tilt(radians) => viewer.tilt(radians),
         Gesture::Turn(radians) => viewer.turn_heading(radians),
         Gesture::Key(key) => viewer.key(key),
+        Gesture::Help => {
+            ui.help = !ui.help;
+            stream.show(out, ui, !ui.help)?;
+        }
+        Gesture::Stats => {
+            ui.asked = ui.asked.next();
+            place(viewer, ui, measured);
+            stream.show(out, ui, false)?;
+        }
         Gesture::Resize(cols, rows) => {
             let size = TerminalSize {
                 cols,
                 rows,
                 ..measure(measured.answers)
             };
-            *layout = crate::output::layout(measured.output, size, measured.options.max_size);
-            viewer.resize(layout.frame);
+            ui.placed = Placed::new(measured.output, size, measured.options.max_size, ui.asked);
+            viewer.resize(ui.placed.layout.frame);
+            stream.show(out, ui, false)?;
         }
         Gesture::Quit => {}
     }
+    Ok(())
+}
+
+/// The layout for the stats now asked, on the terminal as it is.
+fn place(viewer: &mut OffscreenViewer, ui: &mut Ui, measured: &Measured<'_>) {
+    let size = measure(measured.answers);
+    ui.placed = Placed::new(measured.output, size, measured.options.max_size, ui.asked);
+    viewer.resize(ui.placed.layout.frame);
+}
+
+/// The action a link names, for a message or the log: never its query.
+fn link_action(link: &str) -> String {
+    let rest = link.split_once(':').map_or(link, |(_, rest)| rest);
+    let rest = rest.trim_start_matches('/');
+    rest.split(['?', '/']).next().unwrap_or("").to_owned()
 }
 
 /// Frames on their way to the terminal.
@@ -311,20 +386,96 @@ struct Stream {
     frame: Vec<u8>,
     adapter: String,
     dump: Option<PathBuf>,
+    /// The size of `frame`.
+    last_size: (u32, u32),
 }
 
 impl Stream {
+    /// The status line's text.
+    fn status_text(&self) -> String {
+        format!(
+            "{} · {} · ? help · q quits",
+            self.encoder.output().name(),
+            self.stats.status()
+        )
+    }
+
+    /// The report the full status shows; nothing otherwise.
+    fn report(&self, ui: &Ui) -> String {
+        match ui.placed.stats {
+            StatsMode::Full => self.stats.report(),
+            _ => String::new(),
+        }
+    }
+
+    /// The screen as `ui` says it, at once: the rows under the picture
+    /// erased and drawn again, the help page if it is up, else the last
+    /// frame written again (rescaled when the picture's size changed, until
+    /// the engine's next one arrives). One synchronized update.
+    fn show(
+        &mut self,
+        out: &mut impl std::io::Write,
+        ui: &Ui,
+        help_was_up: bool,
+    ) -> anyhow::Result<()> {
+        let placed = &ui.placed;
+        self.bytes.clear();
+        self.bytes.extend_from_slice(BEGIN_FRAME);
+        if ui.help {
+            chrome::draw_help(&mut self.bytes, placed, self.encoder.output());
+        } else if self.last_size != (0, 0) {
+            // The last frame, at the size the picture is now: the engine's
+            // own when it has that size, else that frame rescaled, shown
+            // until the engine's arrives — a picture is never replaced by a
+            // blank.
+            let pixels = if self.last_size == placed.layout.frame {
+                None
+            } else {
+                Some(chrome::rescaled(
+                    &self.frame,
+                    self.last_size,
+                    placed.layout.frame,
+                ))
+            };
+            let frame = Frame {
+                rgba: pixels.as_deref().unwrap_or(&self.frame),
+                size: placed.layout.frame,
+            };
+            let span = Span {
+                cols: placed.layout.cols,
+                rows: placed.layout.rows,
+            };
+            self.encoder.encode(frame, span, &mut self.bytes)?;
+        } else if help_was_up {
+            chrome::blank_picture(&mut self.bytes, placed);
+        }
+        let (line, report) = (self.status_text(), self.report(ui));
+        chrome::draw_status(&mut self.bytes, placed, &line, &report);
+        self.bytes.extend_from_slice(END_FRAME);
+        out.write_all(&self.bytes)?;
+        out.flush()?;
+        Ok(())
+    }
+
     /// Sends a finished frame over the last one, with the status line, as
-    /// one synchronized update.
+    /// one synchronized update. Under the help page the frame is only kept,
+    /// to be drawn when the page goes.
     fn send(
         &mut self,
         out: &mut impl std::io::Write,
         picture: offscreen::Picture<'_>,
-        layout: &Layout,
+        ui: &Ui,
     ) -> anyhow::Result<()> {
+        let layout = &ui.placed.layout;
+        if ui.help {
+            opaque(picture.pixels, &mut self.frame);
+            self.last_size = picture.size;
+            return Ok(());
+        }
         let began = Instant::now();
         self.gap.add_turn(picture.split);
         opaque(picture.pixels, &mut self.frame);
+        self.last_size = picture.size;
         let frame = Frame {
             rgba: &self.frame,
             size: picture.size,
@@ -336,12 +487,8 @@ impl Stream {
             rows: layout.rows,
         };
         self.encoder.encode(frame, span, &mut self.bytes)?;
-        let line = format!(
-            "{} · {} · q quits",
-            self.encoder.output().name(),
-            self.stats.status()
-        );
-        status_line(&mut self.bytes, layout, &line);
+        let (line, report) = (self.status_text(), self.report(ui));
+        chrome::draw_status(&mut self.bytes, &ui.placed, &line, &report);
         self.bytes.extend_from_slice(END_FRAME);
         let encoded = Instant::now();
         out.write_all(&self.bytes)?;
@@ -401,22 +548,11 @@ fn dump(dir: &Path, n: u64, frame: Frame<'_>) -> anyhow::Result<()> {
 }
 
 /// Writes a status line on its own, outside a frame.
-fn status(out: &mut impl std::io::Write, layout: &Layout, text: &str) -> std::io::Result<()> {
+fn status(out: &mut impl std::io::Write, placed: &Placed, text: &str) -> std::io::Result<()> {
     let mut bytes = Vec::new();
-    status_line(&mut bytes, layout, text);
+    chrome::draw_status(&mut bytes, placed, text, "");
     out.write_all(&bytes)?;
     out.flush()
-}
-
-/// The status line's bytes: reversed video, the width of the picture.
-fn status_line(out: &mut Vec<u8>, layout: &Layout, text: &str) {
-    let width = usize::from(layout.cols);
-    let mut line: String = format!(" {text}").chars().take(width).collect();
-    let pad = width.saturating_sub(line.chars().count());
-    line.extend(std::iter::repeat_n(' ', pad));
-    out.extend_from_slice(format!("\x1b[{};1H\x1b[0;7m", layout.status_row + 1).as_bytes());
-    out.extend_from_slice(line.as_bytes());
-    out.extend_from_slice(b"\x1b[0m");
 }
 
 #[cfg(test)]
@@ -436,6 +572,7 @@ mod tests {
             frame: Vec::new(),
             adapter: "a test adapter".to_owned(),
             dump: None,
+            last_size: (0, 0),
         }
     }
 

@@ -29,7 +29,7 @@ tuile-viewer = { version = "0.19.0", path = "../../crates/tuile-viewer" }
 # headless run's.
 url = { workspace = true }
 
-# The viewer in a terminal (`src/bin/tuile-terminal.rs`): this host's
+# The viewer in a terminal (`src/bin/tuile.rs`): this host's
 # application, off screen, sent to the terminal as pixels or half-block cells.
 # A desktop's program: a phone's build has no terminal to draw in, and keeps to
 # the window's.

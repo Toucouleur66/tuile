@@ -112,6 +112,22 @@ impl Replay {
         self.terminal.process(rest);
     }
 
+    /// Every cell as the terminal holds it, text and colours: two screens
+    /// are the same when these bytes are.
+    pub fn screen_state(&self) -> String {
+        self.terminal.screen().contents_formatted()
+    }
+
+    /// The text of the screen, a line to a row.
+    pub fn text(&self) -> String {
+        self.terminal.screen().contents()
+    }
+
+    /// Whether any image is on screen.
+    pub fn has_images(&self) -> bool {
+        !self.images.is_empty()
+    }
+
     /// Whether the terminal was given back: the main screen, the cursor
     /// shown, no mouse reports, no image left.
     pub fn given_back(&self) -> bool {

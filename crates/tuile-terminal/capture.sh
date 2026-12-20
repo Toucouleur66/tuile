@@ -28,11 +28,11 @@ executable() {
     grep -E "/$1\$" "$EXECUTABLES" | tail -n 1
 }
 : > "$EXECUTABLES"
-built -p tuile-wgpu-viewer --bin tuile-terminal
+built -p tuile-wgpu-viewer --bin tuile
 built -p tuile-heightfield-serve --bin tuile-heightfield-serve
 built -p tuile-terminal --example pty_session --example encode_bench
 SERVE=$(executable tuile-heightfield-serve)
-TERMINAL=$(executable tuile-terminal)
+TERMINAL=$(executable tuile)
 PTY_SESSION=$(executable pty_session)
 ENCODE_BENCH=$(executable encode_bench)
 echo "executables: $SERVE $TERMINAL $PTY_SESSION $ENCODE_BENCH"

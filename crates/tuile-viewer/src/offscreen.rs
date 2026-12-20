@@ -456,9 +456,8 @@ pub struct OffscreenViewer {
     app: App,
     /// The session's: its loads, its store, its server's thread.
     runtime: Option<tokio::runtime::Runtime>,
-    /// Steering requests: none are sent, but the application's queue lives
-    /// as long as its sender.
-    _requests: Sender<Request>,
+    /// Steering requests: the links of [`OffscreenViewer::apply_link`].
+    requests: Sender<Request>,
     split: TurnSplit,
     /// How long the loop may sleep before the next turn: what the engine's
     /// own pacing asked for.
@@ -513,7 +512,7 @@ impl OffscreenViewer {
         Ok(Self {
             app: brought.app,
             runtime: Some(brought.runtime),
-            _requests: brought.requests,
+            requests: brought.requests,
             split: TurnSplit::default(),
             wake: Duration::ZERO,
         })
@@ -633,6 +632,24 @@ impl OffscreenViewer {
     pub fn key(&mut self, typed: char) {
         self.app.typed(typed);
         self.app.acted();
+    }
+
+    /// The link that brings a viewer back to this view and this moment: the
+    /// one the window's `view url` gives.
+    pub fn link(&self) -> String {
+        self.app.link_to_this_view()
+    }
+
+    /// Carries out a steering link (`tuile://goto?…`, any action a link can
+    /// carry) as the window does, on the next turn: it is the same request
+    /// the window's URL handler sends. A link the session cannot do — an
+    /// unknown action, a bad value, an action that needs a window — is
+    /// refused here, by name, with the reason.
+    pub fn apply_link(&mut self, url: &str) -> Result<(), String> {
+        self.app.check_link(url)?;
+        self.requests
+            .send(Request::Url(url.to_owned()))
+            .map_err(|_| "the session has ended".to_owned())
     }
 
     /// The frame is now `size` device pixels.
