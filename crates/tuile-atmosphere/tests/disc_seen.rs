@@ -318,12 +318,10 @@ fn the_roll_offs_twin_is_the_shaders() {
     let read = probe(&mut gpu, &u, &probes);
     for (c, r) in colours.iter().zip(&read) {
         let cpu = roll_off([c[0], c[1], c[2]].map(f64::from), f64::from(c[3]));
-        for k in 0..3 {
+        for (k, (ours, theirs)) in cpu.iter().zip(r.rolled).enumerate() {
             assert!(
-                close(cpu[k], f64::from(r.rolled[k]), 1e-5, 1e-7),
-                "{c:?} channel {k}: {} against the shader's {}",
-                cpu[k],
-                r.rolled[k]
+                close(*ours, f64::from(theirs), 1e-5, 1e-7),
+                "{c:?} channel {k}: {ours} against the shader's {theirs}"
             );
         }
     }
