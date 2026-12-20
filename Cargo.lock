@@ -10303,6 +10303,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuile-pnts"
+version = "0.19.0"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "tuile-radiometry"
 version = "0.19.0"
 dependencies = [
