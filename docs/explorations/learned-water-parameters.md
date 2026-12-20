@@ -30,6 +30,30 @@ What this costs, measured in December:
 - a lagoon reads at 0.3 m;
 - nothing tells a lake, a turbid river, a polar sea or a lagoon apart.
 
+### Measured: the water mask only knows the sea
+
+The terrain's `watermask` extension was read over the reference sites, and
+again at Lake Geneva, Lake Tahoe and Lake Baikal from level 6 to level 12, on
+2026-12-20. JRC Global Surface Water occurrence (≥ 50 %) was read over the
+same footprints for comparison.
+
+- **Lakes, rivers and fjords read as land at every level.**
+
+  | Footprint | Terrain mask | JRC |
+  |---|---|---|
+  | Lake Geneva | 0 % | 88 % |
+  | Lake Baikal | 0 % | 43 % |
+  | Lake Michigan | 0 % | 40 % |
+  | Geirangerfjord | 0 % | 29 % |
+
+  The sea is drawn only where that mask says water, so **today no lake and no
+  river has a sea at all**.
+- **Towards the poles the terrain stops at about level 8.** Deeper tiles
+  answer 404, and the mask is read at about 300 m a texel.
+- On sea coasts the two agree within a few percent.
+
+Water presence is therefore an output of the model (§3), not an input.
+
 ## 2. What a model can learn, and what it cannot
 
 - **Depth, up to the optical limit.** Depth from imagery is an established
@@ -64,6 +88,7 @@ texel, after refinement (§4):
 
 | Channel | Replaces | Encoding |
 |---|---|---|
+| probability of water | the terrain's `watermask` (sea only, §1) | u8 |
 | depth, 0–30 m | `sea_depth_of_colour` | u8, the existing log ladder (`sea_depth_texel`) |
 | probability of optically deep | `smoothstep(25, 110)` and `far` | u8 |
 | attenuation k (m⁻¹) | 0.45 | u8, log |
@@ -186,6 +211,7 @@ Each claim above has a measure, run before the claim is made:
 
 | Claim | Measure | Threshold |
 |---|---|---|
+| water presence | IoU against JRC occurrence ≥ 50 %, inland waters included | ≥ 0.90 |
 | depth | mean absolute error on held-out blocks | ≤ 1.5 m on 0–10 m and ≤ 3 m on 10–20 m, in every biome; ≥ 40 % below the green-channel rule |
 | optically deep | F1 score | ≥ 0.90 |
 | kind | accuracy | ≥ 90 % overall, no class below 80 % |
