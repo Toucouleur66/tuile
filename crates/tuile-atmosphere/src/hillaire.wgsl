@@ -578,6 +578,20 @@ fn light_along(c: f32, weight: f32, radius: f32) -> Light {
 
 // The Moon's light against the sun's, in its own colour: its strength
 // times its colour at the sun's luminance.
+// The veil `veil` drawn over ground the air lets `through` of (the
+// luminance of its transmittance), ground of a tenth's reflectance there
+// shining `ground`: under a bound `bound` (0: none) held softly under that
+// many times `ground` where the ground is seen, and let go by 1 − T^p, `p`
+// the release's power. The CPU's twin is `tuile_atmosphere::veil`.
+fn veil_over_ground(veil: vec3f, through: f32, ground: f32, bound: f32, release: f32) -> vec3f {
+    var strength = 0.0;
+    if (bound > 0.0) { strength = 1.0 / bound; }
+    let x = strength * dot(veil, REC709_LUMA) / max(ground, 1e-30);
+    let held = 1.0 / sqrt(1.0 + x * x);
+    let let_go = 1.0 - pow(clamp(through, 0.0, 1.0), max(release, 0.0));
+    return veil * (held + (1.0 - held) * let_go);
+}
+
 fn moonlight() -> vec3f {
     return atmosphere.moon.w * atmosphere.moon_colour.xyz;
 }

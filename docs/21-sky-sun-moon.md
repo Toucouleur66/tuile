@@ -134,12 +134,23 @@ the Moon from the frame's own eye.
   convolution of a point source, computed analytically per pixel. It is
   hidden where ground stands before the disc. The meter reads the air,
   never the discs: the exposure does not crash when the sun is in frame.
-- **Veil.** The air's light between eye and ground is bounded softly at six
-  times the ground's own light (on ground of a tenth's reflectance). By
-  day the bound is seldom reached. At twilight, air still lit by the sky
-  high above would otherwise lay one grey over ground lit by little, and
-  the relief would go. This is a photographer's choice over physics, and
-  it is stated as one.
+- **Veil.** The air's light between eye and ground is drawn whole: the
+  physics, by default. A bound stays specifiable (`TUILE_AIR_VEIL_BOUND`,
+  `TUILE_AIR_VEIL_RELEASE`, `tuile_atmosphere::veil`): the veil held softly
+  under `B` times the light of ground of a tenth's reflectance where the
+  ground is seen, and let go by `1 - T^p` as the air hides it. The bound
+  was a photographer's choice: at twilight it kept the relief under air
+  still lit high above. It compensated no missing term of the model.
+  Fitted against Koschmieder's contrast transmittance (a dark object's
+  contrast against the horizon sky falls as `C0 T`) and against the edges
+  a bound draws at depth steps (a ridge before a plain or another ridge,
+  at the same angle), the bound goes to none and the release is not
+  identified: every bound in the family cuts ridges out against the haze
+  behind them, by 1.6 (a bound of 100 let go fast) to 8 (a bound of six
+  never let go) in log of contrast the air does not make. Successive
+  ridges fade into the sky's colour, each farther one paler, and the far
+  ground merges with the horizon. How twilight relief reads is the
+  exposure's matter, not the air's.
 - **Towns.** With night lights, NASA's Black Marble lights towns as the
   ground's own light falls. It is a layer of the tile store like any
   source's (`asset-1000000201`, geographic grid, tiles of 320), declared

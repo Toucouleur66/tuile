@@ -485,7 +485,7 @@ const LATER_FIELDS: [&str; 13] = [
     // the name a film had before the medium carried it.
     ", refractivity: 0.000287, refractivity_scale_height: 9600.0",
     ", camera: CameraResponse { follows: 0.75, night_depth_ev: 3.0, white_adaptation: 0.35, meter_reflectance: 0.18, meter_floor: 1.0 }",
-    ", veil_bound: 6.0",
+    ", veil_release: 1.0",
     ", march_steps: [12, 24]",
     ", highlight_knee: 0.5",
     // A tileset over the globe: none, the films there were.

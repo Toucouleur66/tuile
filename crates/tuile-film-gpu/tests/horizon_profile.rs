@@ -918,8 +918,8 @@ fn check_cases() -> Vec<Case> {
 /// degrees.
 const UNDER: [f64; 2] = [5.0, 10.0];
 
-/// The ground under the horizon as it was drawn before the veil's bound
-/// let go where the air hides the ground (`the_ground_under_the_horizon`,
+/// The ground under the horizon as it was drawn under the veil's bound of
+/// six, before it let go where the air hides the ground (`the_ground_under_the_horizon`,
 /// on the commit before it): case, degrees under the horizon, mean linear
 /// luminance. Recorded once, never re-recorded: it is what the fix is held
 /// against.
@@ -953,18 +953,6 @@ const DRAWN_BEFORE: [(&str, f64, f64); 28] = [
     ("plain-10000m-sun--4", 5.0, 2.998029e-2),
     ("plain-10000m-sun--4", 10.0, 3.392685e-2),
 ];
-
-/// `seen.wgsl`'s release of the veil's bound, for the default bound
-/// (`veil_release`): the bound widens by at most 1 + (T₀/T)^k, so a
-/// picture through air that lets `T` through may move by at most
-/// (T₀/T)^k of its light.
-fn release_allows(t: f64) -> f64 {
-    let (kept, change, lost) = (0.25_f64, 0.01_f64, 0.05_f64);
-    let over = f64::from(tuile_atmosphere::tuning::DEFAULT_VEIL_BOUND) - 1.0;
-    let k = (over / change).ln() / (kept / lost).ln();
-    let t0 = lost * over.powf(1.0 / k);
-    (t0 / t.max(1e-30)).powf(k)
-}
 
 /// What one GPU's light may stand from another's for the same frame.
 const DEVICES: f64 = 0.01;
@@ -1016,13 +1004,15 @@ fn the_horizon_is_as_hard_as_the_air_leaves_it() {
             ));
         }
     }
-    // Under the horizon, the ground is the ground it was: where the air
-    // lets `T` through, the picture moves by no more than the bound's
-    // widening allows there (`release_allows`).
+    // Under the horizon, the ground is the ground it was with the air's
+    // whole veil given back: never darker than the bound left it, and no
+    // brighter than the veil can make it — over ground drawn `before` with
+    // a bounded veil, the air's whole veil `v` (a share `s` of the light
+    // the model sends along the line) brings it to at most before/(1 − s).
     for case in &cases {
         let m = meshes(case);
         for below in UNDER {
-            let Some((drawn, t, _)) = under_the_horizon(case, below, &m) else {
+            let Some((drawn, t, share)) = under_the_horizon(case, below, &m) else {
                 return;
             };
             let before = DRAWN_BEFORE
@@ -1030,15 +1020,15 @@ fn the_horizon_is_as_hard_as_the_air_leaves_it() {
                 .find(|(n, b, _)| *n == case.name && *b == below)
                 .expect("a recorded value for every case")
                 .2;
-            let moved = (drawn / before - 1.0).abs();
-            let allowed = release_allows(t) + DEVICES;
+            let low = before * (1.0 - DEVICES);
+            let high = before / (1.0 - share).max(1e-6) * (1.0 + DEVICES);
             println!(
-                "{:<28} {below:>4}° under: moved {moved:.4} (allowed {allowed:.4}, T {t:.3})",
+                "{:<28} {below:>4}° under: drawn {drawn:.4e} (before {before:.4e}, at most {high:.4e}; T {t:.3}, air's share {share:.3})",
                 case.name
             );
-            if moved > allowed {
+            if drawn < low || drawn > high {
                 failures.push(format!(
-                    "{} {below}° under the horizon: moved {moved:.4}, allowed {allowed:.4}",
+                    "{} {below}° under the horizon: drawn {drawn:.4e}, between {low:.4e} and {high:.4e}",
                     case.name
                 ));
             }

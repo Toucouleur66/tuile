@@ -484,37 +484,6 @@ fn baked_light(texel: vec3f, level: vec3f, direct: vec3f) -> vec3f {
     return shaped * gain * (level / lit);
 }
 
-// How the veil's bound lets go as the air hides the ground
-// (`through_the_air`): it widens by 1 + (T₀/T)^k, T what the air lets
-// through. The two numbers are not set: they follow from the bound's own
-// value B (`tuning.x`) and two stated shares.
-//
-// - Ground the air lets VEIL_KEPT_SHARE through (a quarter: from 10 km,
-//   the ground 5° under the horizon) is drawn as it was: the bound
-//   widens there by VEIL_KEPT_CHANGE, a hundredth — under the eye's
-//   discrimination of luminance.
-// - Ground the air lets VEIL_LOST_SHARE through (a twentieth: the 5 %
-//   contrast at which the meteorological optical range calls a dark
-//   object lost, by Koschmieder's C = C₀·T) has no relief left to keep:
-//   the bound has widened by its own value there, (T₀/T)^k = B − 1, so a
-//   veil B times the bound is let through.
-//
-// Hence k = ln((B − 1)/VEIL_KEPT_CHANGE) / ln(VEIL_KEPT_SHARE/VEIL_LOST_SHARE)
-// and T₀ = VEIL_LOST_SHARE · (B − 1)^(1/k): for B = 6, k = 3.86 and
-// T₀ = 0.076 (an optical depth of 2.58).
-const VEIL_KEPT_SHARE: f32 = 0.25;
-const VEIL_KEPT_CHANGE: f32 = 0.01;
-const VEIL_LOST_SHARE: f32 = 0.05;
-
-// The law's power k and T₀^k, from the bound `bound` (`tuning.x`). A bound
-// of one or less — the veil held to the ground's own light — keeps the
-// power of a bound just over it.
-fn veil_release(bound: f32) -> vec2f {
-    let over = max(bound - 1.0, 2.0 * VEIL_KEPT_CHANGE);
-    let k = log(over / VEIL_KEPT_CHANGE) / log(VEIL_KEPT_SHARE / VEIL_LOST_SHARE);
-    return vec2f(k, pow(VEIL_LOST_SHARE, k) * over);
-}
-
 // A surface's own light, `radiance`, as the eye sees it through the air:
 // what the air lets through of it, the light it scatters towards the eye —
 // bounded — and the night's least. `base` the surface's colour, `lights`
@@ -526,32 +495,15 @@ fn through_the_air(
     var radiance = radiance_in;
     var veil = veil_in;
     {
-        // The veil bounded: never more than a few times the light of the
-        // ground under it, on ground of a tenth's reflectance. By day the
-        // air seldom reaches it; at twilight the air, still lit by the sky
-        // high above, would otherwise lay a uniform grey over ground lit by
-        // little — and the relief would go. A soft bound: the veil it
-        // leaves keeps its colour and its gradient with distance.
-        //
-        // The bound is there for the relief, and lets go where there is
-        // none left to keep: as the air hides the ground it widens, by a
-        // smooth law of what the air lets through (`veil_release`).
-        // Where the air lets a quarter through or more it is the bound it
-        // was; towards the horizon seen from a height, where a grazing
-        // line crosses an optical depth of ten, the ground is all air and
-        // its veil is the sky's beside it, unbounded — the horizon fades
-        // into the air instead of ending on an edge. Written as T^k over
-        // T^k + T₀^k, which neither overflows nor divides by nought where
-        // nothing is let through.
-        let luma = REC709_LUMA;
+        // The veil over the ground: the air's whole veil by default, or
+        // bounded where the ground is seen and let go as the air hides it
+        // (`veil_over_ground`, the CPU's `tuile_atmosphere::veil`).
         let lit = ground_light_of(lights, up, ambient, 1.0);
         let texel = 0.1 * atmosphere.illuminance.y / (ATMOSPHERE_PI * max(atmosphere.ground.y, 1e-30));
-        let cap = atmosphere.tuning.x * texel * dot(lit, luma);
-        let release = veil_release(atmosphere.tuning.x);
-        let shown = pow(max(dot(through, luma), 0.0), release.x);
-        let held = shown / (shown + release.y);
-        let x = dot(veil, luma) * held / max(cap, 1e-30);
-        veil /= sqrt(1.0 + x * x);
+        veil = veil_over_ground(
+            veil, dot(through, REC709_LUMA), texel * dot(lit, REC709_LUMA),
+            atmosphere.tuning.x, atmosphere.bodies.w,
+        );
     }
     radiance = radiance * through
         + veil

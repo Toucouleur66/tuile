@@ -53,6 +53,7 @@ pub fn sky_look(look: &tuile_film::Look) -> tuile_atmosphere::SkyLook {
         moon_scale: look.moon_scale,
         glare: look.glare,
         veil_bound: look.veil_bound,
+        veil_release: look.veil_release,
         march_steps: look.march_steps,
         towns: look.towns,
     }

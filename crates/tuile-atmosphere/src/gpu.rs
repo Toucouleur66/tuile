@@ -186,7 +186,7 @@ pub struct AtmosphereUniform {
     /// x: the sun's distance from the eye, y: the Moon's — metres, 0 for
     /// none — what orders the discs near to far; z: the share of the air's
     /// grade the veil over the ground takes ([`SkyLook::air_veil`]); w:
-    /// nothing.
+    /// the power of the veil's bound's release ([`SkyLook::veil_release`]).
     pub bodies: [f32; 4],
     /// The night lights' fine window, in radians: x its west edge's
     /// longitude, y its north edge's latitude, z and w the longitudes and
@@ -466,7 +466,7 @@ impl AtmosphereUniform {
                 crate::moon::ASTRONOMICAL_UNIT as f32,
                 moon_distance as f32,
                 look.air_veil.clamp(0.0, 1.0),
-                0.0,
+                look.veil_release.max(0.0),
             ],
             night_window: [0.0; 4],
             night_atlas: [1.0, 1.0, 0.0, 0.0],
