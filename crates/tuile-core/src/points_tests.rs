@@ -40,7 +40,6 @@ fn a_pnts_tile_lands_where_its_rtc_centre_and_transform_put_it() {
         4_376_484.187_169_384,
     );
     let shift = dvec3(0.25, -0.5, 1.0);
-    let origin = dvec3(4_624_580.0, 116_500.0, 4_376_480.0);
     let mut body = Vec::new();
     let pos = f32s(&mut body, &[1.0, 2.0, 3.0, -1.0, 0.0, 0.5]);
     let normal = f32s(&mut body, &[0.0, 0.0, 1.0, 1.0, 0.0, 0.0]);
@@ -59,6 +58,11 @@ fn a_pnts_tile_lands_where_its_rtc_centre_and_transform_put_it() {
     // A quarter turn about Z, then a shift: the tile's transform.
     let world =
         DMat4::from_translation(shift) * DMat4::from_rotation_z(std::f64::consts::FRAC_PI_2);
+    // The tile's local origin is near the tile, as a loader places it (its
+    // bounding volume's centre in ECEF): the quarter turn carries the tile
+    // across the globe, so an origin taken before the turn would leave the
+    // points millions of metres from it, beyond what an f32 offset holds.
+    let origin = world.transform_point3(rtc).round();
     let content = decode(&tile, &hints(world, origin, 2.0)).expect("decode");
     assert!(content.meshes.is_empty());
     assert_eq!(content.local_origin_ecef, origin);
@@ -73,6 +77,15 @@ fn a_pnts_tile_lands_where_its_rtc_centre_and_transform_put_it() {
         assert!(
             (got - expected).length() < 1e-3,
             "point {i}: {got:?} for {expected:?}"
+        );
+        // Back in ECEF, in f64: the point lands within a millimetre of where
+        // the RTC centre and the transform put it, at planetary magnitude.
+        let landed = origin + got;
+        let stated_world = world.transform_point3(rtc + stated);
+        assert!(stated_world.length() > 6.0e6, "a point at ECEF magnitude");
+        assert!(
+            (landed - stated_world).length() < 1e-3,
+            "point {i} landed at {landed:?} for {stated_world:?}"
         );
     }
     let normals = points.normals.as_ref().expect("normals");
