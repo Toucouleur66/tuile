@@ -666,7 +666,7 @@ fn first_hit(pump: &ContentPump, tile: TileId, from: DVec3, dir: DVec3) -> Optio
     let mut best: Option<f64> = None;
     for mesh in prepared.uploaded_meshes() {
         let at = |i: u32| origin + Vec3::from(mesh.positions[i as usize]).as_dvec3();
-        for t in mesh.indices.chunks_exact(3) {
+        for t in mesh.indices.as_chunks::<3>().0 {
             let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
             let (e1, e2) = (b - a, c - a);
             let p = dir.cross(e2);

@@ -3040,7 +3040,7 @@ mod tests {
 
         /// True one time in `n`.
         fn one_in(&mut self, n: u64) -> bool {
-            self.next() % n == 0
+            self.next().is_multiple_of(n)
         }
 
         fn below(&mut self, n: u64) -> u64 {
