@@ -397,9 +397,11 @@ impl App {
         atmosphere.enabled &= self.nav.atmosphere_enabled();
         let views = self.view_uniforms();
         let eye = self.controller.camera.position;
+        let points = self.points_frame();
         let Some(active) = self.active.as_mut() else {
             return;
         };
+        active.renderer.set_points(&active.gpu.queue, &points);
         if let Some(view) = views.first() {
             active.renderer.set_view(&active.gpu.queue, view);
             // The sea a host stated, from this frame's render origin, the
@@ -434,6 +436,18 @@ impl App {
             tuile_wgpu::SceneLight::of(&self.atmosphere, wall, self.controller.camera.position);
         self.instant = light.instant;
         self.sun = light.sun;
+    }
+
+    /// How big a point cloud's points are drawn: the cloud's spacing in
+    /// metres, never wider on screen than the error a tileset is traversed
+    /// at — what the reference clients draw.
+    fn points_frame(&self) -> tuile_wgpu::PointsFrame {
+        let (w, h) = self.viewport();
+        tuile_wgpu::PointsFrame {
+            picture_px: [w as u32, h as u32],
+            fovy_rad: self.controller.camera.fovy as f32,
+            size: tuile_wgpu::PointSize::attenuated(crate::surface::TILESET_ERROR_PX as f32),
+        }
     }
 
     /// What the camera sees, for the sky: the first eye.

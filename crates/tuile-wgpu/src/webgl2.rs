@@ -90,6 +90,9 @@ fn every_viewer_shader_runs_on_webgl2() {
     // sample a pixel there, `frag_depth` written from a depth texture.
     webgl2("depth crossing", &crate::host::crossing_wgsl(false));
     webgl2("lines", include_str!("lines.wgsl"));
+    // Point clouds: instanced squares, sized in the vertex stage — WebGL2
+    // draws them as WebGPU does, a point primitive being one pixel.
+    webgl2("points", crate::points::points_wgsl());
     // The physical atmosphere: the sky past the ground, in either depth
     // convention, and its sky-view tables drawn by a render pass — WebGL2
     // has no compute to make them in.

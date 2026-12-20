@@ -172,6 +172,14 @@ pub trait TileTree: Send + Sync {
         false
     }
 
+    /// Whether the tile's content is a point cloud, as far as the tree can
+    /// tell before loading it. A point cloud never stands for the ground under
+    /// it, whatever its source says ([`SourceOptions::covers_ground`]): the
+    /// ground shows between its points. False unless the tree says otherwise.
+    fn holds_points(&self, _id: TileId) -> bool {
+        false
+    }
+
     /// From now on, hold every change a load makes to this tree's shape until
     /// [`apply_deferred_edits`](TileTree::apply_deferred_edits) is called.
     ///
@@ -853,7 +861,11 @@ impl TileTree for CompositeTileTree {
     fn covers_ground(&self, id: TileId) -> bool {
         let sources = self.shared.read();
         sources.entry(id.tag()).is_some_and(|e| {
-            e.options.covers_ground
+            let points = e
+                .tree
+                .as_ref()
+                .is_some_and(|t| t.holds_points(id.payload()));
+            (e.options.covers_ground && !points)
                 || e.tree
                     .as_ref()
                     .is_some_and(|t| t.covers_ground(id.payload()))
@@ -1183,6 +1195,22 @@ mod tests {
     struct StubTree {
         ge: f64,
     }
+    /// A tree whose every tile is a point cloud.
+    struct PointsTree;
+    impl TileTree for PointsTree {
+        fn roots(&self) -> Vec<TileId> {
+            StubTree { ge: 1.0 }.roots()
+        }
+        fn children(&self, id: TileId) -> Vec<TileId> {
+            StubTree { ge: 1.0 }.children(id)
+        }
+        fn properties(&self, id: TileId) -> TileProperties {
+            StubTree { ge: 1.0 }.properties(id)
+        }
+        fn holds_points(&self, _id: TileId) -> bool {
+            true
+        }
+    }
     impl TileTree for StubTree {
         fn roots(&self) -> Vec<TileId> {
             vec![TileId(0)]
@@ -1503,6 +1531,26 @@ mod tests {
         assert!(!tree.covers_ground(TileId(1).with_tag(globe)));
         assert!(tree.covers_ground(TileId(1).with_tag(mesh)));
         assert_eq!(scene.options(mesh).map(|o| o.sse_factor), Some(8.0));
+    }
+
+    /// **A point cloud never stands for the ground**, even in a source that
+    /// says its tiles do: between its points the ground has to show, so the
+    /// cover relax must not refine the globe coarser under it. Red with the
+    /// source's option answered alone.
+    #[test]
+    fn a_point_cloud_does_not_cover_the_ground() {
+        let scene = Composite::new();
+        let cloud = scene
+            .add(
+                Box::new(PointsTree),
+                std::sync::Arc::new(StubLoader { marker: 0.0 }),
+                SourceOptions {
+                    sse_factor: 1.0,
+                    covers_ground: true,
+                },
+            )
+            .expect("cloud");
+        assert!(!scene.tree().covers_ground(TileId(1).with_tag(cloud)));
     }
 
     /// A sub-loader's store events: the resource (as it names it) each one

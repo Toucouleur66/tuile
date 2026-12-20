@@ -11,6 +11,7 @@ mod host;
 mod in_place;
 mod ops;
 mod overlay;
+mod points;
 mod prepare;
 mod pump;
 mod readback;
@@ -37,6 +38,7 @@ pub use context::{
 pub use host::{view_proj_from_world, DepthDirection, HostFrame, HostPass, TargetLayout};
 pub use ops::UploadOps;
 pub use overlay::{OverlayMask, OverlayRenderer, OverlayVertex};
+pub use points::{points_wgsl, PointSize, PointVertex, PointsFrame, PreparedPoints};
 pub use prepare::{
     prepare, prepare_drape, sea_lacking_of, sea_neighbours, Levels, PreparedDrape, PreparedMesh,
     PreparedTile, Vertex, STITCH_ROWS,

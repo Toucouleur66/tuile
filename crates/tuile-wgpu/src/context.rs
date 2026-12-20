@@ -239,6 +239,11 @@ pub struct GpuContext {
     pub(crate) view_bgl: wgpu::BindGroupLayout,
     pub(crate) tile_bgl: wgpu::BindGroupLayout,
     pub(crate) material_bgl: wgpu::BindGroupLayout,
+    /// A point cloud's own uniform: its spacing (`crate::points`).
+    pub(crate) points_bgl: wgpu::BindGroupLayout,
+    /// How point clouds are coloured when they are uploaded: see
+    /// [`Self::with_point_colour`].
+    point_colour: tuile_core::points::PointColour,
     pub(crate) sampler: wgpu::Sampler,
     /// 1×1 white texture for untextured materials and unused imagery slots.
     pub(crate) white_view: wgpu::TextureView,
@@ -478,12 +483,15 @@ impl GpuContext {
         );
         let unmasked_view = unmasked.create_view(&wgpu::TextureViewDescriptor::default());
         let sea_derive = crate::sea_derive::SeaDerive::new(&device, imagery_slots);
+        let points_bgl = crate::points::cloud_layout(&device);
         Self {
             device,
             queue,
             view_bgl,
             tile_bgl,
             material_bgl,
+            points_bgl,
+            point_colour: tuile_core::points::PointColour::default(),
             sampler,
             white_view,
             land_view,
@@ -518,6 +526,20 @@ impl GpuContext {
     pub fn with_staged_writes_on_gl(mut self) -> Self {
         self.uploads = Mutex::new(crate::upload::Uploads::staged_on_gl(&self.device));
         self
+    }
+
+    /// Colours point clouds as `colour` says when they are uploaded: their
+    /// stated colours (the default), or a property's value as a grey
+    /// ([`tuile_core::points::PointColour`]). A cloud already on the GPU
+    /// keeps the colours it was uploaded with.
+    pub fn with_point_colour(mut self, colour: tuile_core::points::PointColour) -> Self {
+        self.point_colour = colour;
+        self
+    }
+
+    /// How point clouds are coloured: what [`Self::with_point_colour`] set.
+    pub fn point_colour(&self) -> &tuile_core::points::PointColour {
+        &self.point_colour
     }
 
     /// Has the renderers made on this context hold a second set of ground
