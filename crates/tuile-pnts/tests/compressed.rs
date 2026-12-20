@@ -188,7 +188,7 @@ fn tile(cloud: &Cloud, which: &[Squeeze], stream: &[u8]) -> Vec<u8> {
     let id_of = |s: Squeeze| which.iter().position(|w| *w == s);
     let mut binary = stream.to_vec();
     let mut plain = |bytes: Vec<u8>| -> usize {
-        while binary.len() % 4 != 0 {
+        while !binary.len().is_multiple_of(4) {
             binary.push(0);
         }
         let at = binary.len();
@@ -349,8 +349,8 @@ fn a_sequential_stream_decodes_to_its_twin() {
     let bound = quantization_bound(POSITION_BITS, 40.0, largest(&cloud));
     for i in 0..POINTS {
         let (p, q) = (
-            decoded.positions.get(i).unwrap(),
-            twin.positions.get(i).unwrap(),
+            decoded.positions.get(i).expect("present"),
+            twin.positions.get(i).expect("present"),
         );
         for k in 0..3 {
             assert!(
@@ -360,8 +360,8 @@ fn a_sequential_stream_decodes_to_its_twin() {
         }
         assert_eq!(decoded.colours.rgba8(i), twin.colours.rgba8(i), "point {i}");
         let (n, m) = (
-            decoded.normals.get(i).unwrap(),
-            twin.normals.get(i).unwrap(),
+            decoded.normals.get(i).expect("present"),
+            twin.normals.get(i).expect("present"),
         );
         let gap = distance(n.map(f64::from), m.map(f64::from));
         assert!(gap <= octahedral_bound(NORMAL_BITS), "normal {i}: {gap}");
@@ -530,12 +530,12 @@ struct Grids {
 
 fn grids(pnts: &[u8]) -> Grids {
     use draco_core::attribute_transform::AttributeTransformType;
-    let len = |o: usize| u32::from_le_bytes(pnts[o..o + 4].try_into().unwrap()) as usize;
+    let len = |o: usize| u32::from_le_bytes(pnts[o..o + 4].try_into().expect("present")) as usize;
     let (fj, fb) = (len(12), len(16));
     let ft: serde_json::Value = serde_json::from_slice(&pnts[28..28 + fj]).expect("ft");
     let ext = &ft["extensions"]["3DTILES_draco_point_compression"];
-    let off = 28 + fj + ext["byteOffset"].as_u64().unwrap() as usize;
-    let stream = &pnts[off..off + ext["byteLength"].as_u64().unwrap() as usize];
+    let off = 28 + fj + ext["byteOffset"].as_u64().expect("present") as usize;
+    let stream = &pnts[off..off + ext["byteLength"].as_u64().expect("present") as usize];
     assert!(off + stream.len() <= 28 + fj + fb);
     let mut mesh = draco_core::Mesh::new();
     let mut decoder = draco_core::MeshDecoder::new();
@@ -557,9 +557,9 @@ fn grids(pnts: &[u8]) -> Grids {
         match (a.attribute_type(), t.transform_type()) {
             (GeometryAttributeType::Position, AttributeTransformType::QuantizationTransform) => {
                 let min: Vec<f64> = (0..3)
-                    .map(|c| f64::from(t.get_parameter_value::<f32>(4 + 4 * c).unwrap()))
+                    .map(|c| f64::from(t.get_parameter_value::<f32>(4 + 4 * c).expect("present")))
                     .collect();
-                let range = f64::from(t.get_parameter_value::<f32>(16).unwrap());
+                let range = f64::from(t.get_parameter_value::<f32>(16).expect("present"));
                 let magnitude = min.iter().fold(0.0f64, |m, v| m.max(v.abs())) + range;
                 out.position = (bits, range, magnitude);
             }
@@ -581,12 +581,12 @@ fn reference_pairs(decoded: &Pnts, twin: &Pnts, g: &Grids) -> Vec<(usize, usize)
     let mut taken = vec![false; n];
     (0..n)
         .map(|i| {
-            let p = decoded.positions.get(i).unwrap();
+            let p = decoded.positions.get(i).expect("present");
             let (j, d) = (0..n)
                 .filter(|j| !taken[*j])
-                .map(|j| (j, distance(p, twin.positions.get(j).unwrap())))
+                .map(|j| (j, distance(p, twin.positions.get(j).expect("present"))))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
-                .unwrap();
+                .expect("present");
             assert!(d <= bound * 3f64.sqrt(), "point {i}: {d} m from its twin");
             taken[j] = true;
             (i, j)
@@ -605,8 +605,8 @@ fn the_reference_compressed_tile_decodes_to_its_twin() {
     for (i, j) in reference_pairs(&decoded, &twin, &g) {
         assert_eq!(decoded.colours.rgba8(i), twin.colours.rgba8(j), "point {i}");
         let gap = distance(
-            decoded.normals.get(i).unwrap().map(f64::from),
-            twin.normals.get(j).unwrap().map(f64::from),
+            decoded.normals.get(i).expect("present").map(f64::from),
+            twin.normals.get(j).expect("present").map(f64::from),
         );
         assert!(gap <= bound, "normal {i}: {gap}");
     }
@@ -639,8 +639,8 @@ fn the_reference_partial_tile_keeps_the_points_order() {
     let bound = quantization_bound(bits, range, magnitude);
     for i in 0..decoded.positions.len() {
         let (p, q) = (
-            decoded.positions.get(i).unwrap(),
-            twin.positions.get(i).unwrap(),
+            decoded.positions.get(i).expect("present"),
+            twin.positions.get(i).expect("present"),
         );
         for k in 0..3 {
             assert!(
