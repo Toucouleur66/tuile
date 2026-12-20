@@ -267,7 +267,7 @@ fn eye(gpu: &GpuContext, size: (u32, u32)) -> Eye {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     use glam::DVec3;
@@ -368,16 +368,63 @@ mod tests {
         ReadbackRing::slot_bytes(SIZE) * slots
     }
 
-    /// A sink that takes its time: on every frame, or on the first only.
+    /// A gate a test holds shut while it draws: a sink waits on it, and the
+    /// test opens it when it is done. The wait has a deadline so that a
+    /// render that waits for the sink ends the test with a failure, not a
+    /// hang: the deadline is not what the test measures, only what keeps it
+    /// from blocking forever.
+    #[derive(Clone, Default)]
+    struct Gate(Arc<(Mutex<GateState>, Condvar)>);
+
+    #[derive(Default)]
+    struct GateState {
+        open: bool,
+        timed_out: bool,
+    }
+
+    /// How long a held sink waits before it gives up: far beyond any run of
+    /// these tests, a frame of which takes milliseconds.
+    const GATE_DEADLINE: Duration = Duration::from_secs(60);
+
+    impl Gate {
+        fn wait(&self) {
+            let (state, opened) = &*self.0;
+            let held = state.lock().expect("gate");
+            let (mut held, waited) = opened
+                .wait_timeout_while(held, GATE_DEADLINE, |s| !s.open)
+                .expect("gate");
+            if waited.timed_out() {
+                held.timed_out = true;
+            }
+        }
+
+        fn open(&self) {
+            let (state, opened) = &*self.0;
+            state.lock().expect("gate").open = true;
+            opened.notify_all();
+        }
+
+        fn timed_out(&self) -> bool {
+            self.0 .0.lock().expect("gate").timed_out
+        }
+    }
+
+    /// A sink that takes its time: on every frame, or on the first only;
+    /// and, given a gate, held on the first frame it is handed until the
+    /// gate opens.
     struct Slow {
         inner: Box<dyn FrameSink>,
         takes: Duration,
         first_only: bool,
         taken: Arc<AtomicU64>,
+        gate: Option<Gate>,
     }
 
     impl FrameSink for Slow {
         fn accept(&mut self, frame: u64, rgba: &[u8], size: (u32, u32)) {
+            if let Some(gate) = self.gate.take() {
+                gate.wait();
+            }
             if !self.first_only || frame == 0 {
                 std::thread::sleep(self.takes);
             }
@@ -556,32 +603,29 @@ mod tests {
     }
 
     /// **A sink made slow makes the run invalid with `readback_full`, and no
-    /// frame waits.** Two controls keep it from passing by accident: the
-    /// sink is shown to have been slow (the pipeline's own latency says so,
-    /// and frames were refused), and the bound on a frame's time is the
-    /// sink's own latency: a frame that waited for the sink took at least
-    /// that.
+    /// frame waits.** No frame waiting is shown by a count, not a time: the
+    /// sink is held on the first frame it is handed until every frame has
+    /// been drawn and read, so a render that waited for the sink could not
+    /// finish its frames while the sink had taken none. A bound on a frame's
+    /// wall time would say the same on an idle machine and fail on a busy
+    /// one, where a frame can be late for reasons that are not the sink.
+    /// The sink is also shown to have been slow (the pipeline's own latency
+    /// says so, and frames were refused).
     #[test]
     fn a_slow_sink_fills_the_buffer_and_no_frame_waits() {
         let _alone = crate::app::capture::TIMED.lock();
         let Some(gpu) = gpu() else { return };
         let frames = 90;
-        // The baseline: the same loop, a sink that is not slow.
-        let fast = fly(
-            &gpu,
-            streaming(&gpu, &CaptureSettings::discarding(bound(32))),
-            frames,
-        );
         let bare = fly_bare(&gpu, frames);
-        let base = sorted(&fast.frame_us);
-        let (base_p50, base_p99) = (quantile(&base, 0.5), quantile(&base, 0.99));
 
         let takes = Duration::from_secs_f64(PERIOD * 4.0);
         let taken = Arc::new(AtomicU64::new(0));
         let keep = Keep::default();
+        let gate = Gate::default();
         let settings = {
             let taken = Arc::clone(&taken);
             let keep = keep.clone();
+            let gate = gate.clone();
             // Room for four slots: a sink four times slower than the render
             // reaches it, and the buffer cannot follow it further.
             CaptureSettings::new(bound(4), move |role| {
@@ -589,16 +633,36 @@ mod tests {
                     SinkRole::Probe => Box::new(crate::app::capture::Discard),
                     SinkRole::Run => Box::new(keep.clone()),
                 };
+                // Only the run's sink is held: the probes before the first
+                // frame are not.
+                let gate = (role == SinkRole::Run).then(|| gate.clone());
                 Box::new(Slow {
                     inner,
                     takes,
                     first_only: false,
                     taken: Arc::clone(&taken),
+                    gate,
                 })
             })
         };
         let (offscreen, basis) = streaming_at(&gpu, &settings, None);
         let mut slow = fly(&gpu, offscreen, frames);
+
+        // No frame waited: every frame was drawn and read while the sink,
+        // held on its first frame, had finished none.
+        let finished_while_held = taken.load(Ordering::SeqCst);
+        gate.open();
+        assert_eq!(slow.frame_us.len() as u64, frames);
+        assert_eq!(
+            finished_while_held, 0,
+            "a frame waited for the sink: it had finished {finished_while_held} \
+             frames when the last frame was drawn"
+        );
+        assert!(
+            !gate.timed_out(),
+            "a frame waited for the sink: it was held until the gate's deadline"
+        );
+
         let capture = slow.offscreen.capture().expect("streaming");
         let slots = capture.slots();
         capture.finish(&gpu);
@@ -663,24 +727,6 @@ mod tests {
             verdict.reasons
         );
 
-        // No frame waited: the slowest frame is inside half the sink's
-        // latency (a frame that waited for a slot waits up to one sink latency,
-        // half of it on average), and the run's median is a tenth of it.
-        let times = sorted(&slow.frame_us);
-        let worst = *times.last().expect("frames");
-        assert!(
-            worst < takes_us / 2,
-            "a frame took {worst} µs; the sink takes {takes_us} µs"
-        );
-        // The median of a frame that never waits is microseconds, the
-        // baseline's own scatter; one that waited is the sink's latency. A
-        // tenth of it is far above the one and far below the other.
-        assert!(
-            quantile(&times, 0.5) < takes_us / 10,
-            "median {} µs; the unslowed run's p50 {base_p50} µs, p99 {base_p99} µs; \
-             the sink takes {takes_us} µs",
-            quantile(&times, 0.5)
-        );
         print_figures(&gpu, "slow sink", &basis, &mut slow, &bare);
     }
 
@@ -708,6 +754,7 @@ mod tests {
                     takes: Duration::from_secs_f64(PERIOD * 5.0),
                     first_only: true,
                     taken: Arc::default(),
+                    gate: None,
                 })
             })
         };
