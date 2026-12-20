@@ -205,6 +205,7 @@ fn tile_at(level: u32, lon: f64, lat: f64) -> (u64, u64) {
     (x, y)
 }
 
+#[allow(clippy::panic, reason = "a test helper failing its test by panicking")]
 async fn imagery(dir: &Path, level: u32, x: u64, y: u64) -> Vec<u8> {
     let c = Corridor::open(dir, StageOptions::default())
         .await
@@ -481,7 +482,7 @@ fn a_pixel_no_input_covers_refuses_the_bake_naming_the_tile() {
         !out.path()
             .join("corridors/synthetic")
             .read_dir()
-            .map_or(false, |mut d| d.next().is_some()),
+            .is_ok_and(|mut d| d.next().is_some()),
         "nothing is left behind"
     );
 }
