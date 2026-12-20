@@ -427,13 +427,21 @@ fn device_name(device: Device) -> String {
 fn main() {
     // The engine's own lines on stderr, errors only unless `RUST_LOG` says
     // more: the runner's lines are the obligations.
-    let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "error,foyer_storage=off".into()),
-        )
-        .try_init();
+    // The log's own filter is the log's alone; the telemetry's bridge
+    // (`TUILE_TELEMETRY_LOG_TARGETS`) takes the events it is asked for.
+    {
+        use tracing_subscriber::prelude::*;
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "error,foyer_storage=off".into());
+        let _ = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_filter(filter),
+            )
+            .with(tuile_telemetry::tracing_layer())
+            .try_init();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let asked = match read(&args) {
         Ok(Some(asked)) => asked,

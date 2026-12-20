@@ -15,25 +15,30 @@
 /// log, where a line per tile is a flood nobody asked for and nobody reads.
 /// Errors only, then — unless `RUST_LOG` says otherwise, as always.
 pub(crate) fn init_tracing(quiet: bool) {
+    use tracing_subscriber::prelude::*;
     use tracing_subscriber::EnvFilter;
-    let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            if quiet {
-                "error".into()
-            } else {
-                "info,tuile_planetary=debug".into()
-            }
-        }))
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        if quiet {
+            "error".into()
+        } else {
+            "info,tuile_planetary=debug".into()
+        }
+    });
+    let log = tracing_subscriber::fmt::layer()
         .without_time()
         .with_target(false);
     // Android: no stderr anyone reads — logcat, a line at a time.
     #[cfg(target_os = "android")]
-    subscriber
+    let log = log
         .with_ansi(false)
-        .with_writer(super::android::Logcat::new)
+        .with_writer(super::android::Logcat::new);
+    // `RUST_LOG` filters the log alone; the events the telemetry's
+    // configuration names reach the collector whatever it says
+    // (`tuile_telemetry::bridge`), once the telemetry is started.
+    tracing_subscriber::registry()
+        .with(log.with_filter(filter))
+        .with(tuile_telemetry::tracing_layer())
         .init();
-    #[cfg(not(target_os = "android"))]
-    subscriber.init();
 }
 
 /// The key the phone's settings page keeps the imagery compression under:
