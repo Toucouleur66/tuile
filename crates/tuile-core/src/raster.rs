@@ -1673,15 +1673,15 @@ pub fn template_tiling(geographic: bool, max_level: Option<u32>) -> TilingScheme
 }
 
 /// URL-template imagery provider: expands a [`TileTemplate`] against any
-/// [`TileFetcher`] and decodes JPEG/PNG/WebP. `tuile-cesium-ion`'s
+/// [`TileFetcher`], a concrete one or a `dyn TileFetcher` chosen at run time, and decodes JPEG/PNG/WebP. `tuile-cesium-ion`'s
 /// `ImageryEndpoint::tile_url` produces exactly such URLs.
-pub struct TemplateProvider<F> {
+pub struct TemplateProvider<F: ?Sized> {
     template: TileTemplate,
     fetcher: Arc<F>,
     scheme: TilingScheme,
 }
 
-impl<F: TileFetcher> TemplateProvider<F> {
+impl<F: TileFetcher + ?Sized> TemplateProvider<F> {
     /// The template `template`, read as [`TileTemplate::parse`] reads it.
     pub fn new(template: impl Into<String>, fetcher: Arc<F>, scheme: TilingScheme) -> Self {
         Self::from_template(TileTemplate::parse(&template.into()), fetcher, scheme)
@@ -1707,7 +1707,7 @@ impl<F: TileFetcher> TemplateProvider<F> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<F: TileFetcher> ImageryProvider for TemplateProvider<F> {
+impl<F: TileFetcher + ?Sized> ImageryProvider for TemplateProvider<F> {
     fn tiling_scheme(&self) -> TilingScheme {
         self.scheme
     }
