@@ -22,7 +22,13 @@ const PROBE: &str = r"
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
     let p = probes[id.x];
-    if (p.z == 0.0) {
+    if (p.z == 3.0) {
+        // The sky seen from `p.x` metres up, `p.w` radians over the
+        // horizon towards a sun truly `p.y` radians up.
+        let sun = vec3f(cos(p.y), 0.0, sin(p.y));
+        let dir = vec3f(cos(p.w), 0.0, sin(p.w));
+        results[id.x] = vec4f(sky_radiance(p.x, dir, sun, SUN_ANGULAR_RADIUS), 0.0);
+    } else if (p.z == 0.0) {
         results[id.x] = vec4f(refraction_lift(p.x, p.y), lifted_mu(p.x, sin(p.y)), 0.0, 0.0);
     } else {
         // The lights over level ground `p.x` metres up under the frame's
@@ -320,6 +326,54 @@ fn the_ground_is_lit_by_the_sun_the_air_lifts() {
             assert!(
                 along_true.iter().all(|&v| v == 0.0),
                 "the true sun is set: {along_true:?}"
+            );
+        }
+    }
+}
+
+/// The air's own light is lit as the CPU lights it, sample by sample where
+/// the air lifts the sun (`source`, `LutAtmosphere::march_under`): the sky
+/// near the horizon towards a sun at the horizon, truly 0.5° under it and
+/// 0.2° over, from sea level and from 3 km, the GPU's within 2 % of the
+/// CPU's — where lifting on one side alone parts them by more than a tenth
+/// (`hillaire::tests::the_air_is_lit_by_the_sun_its_refraction_lifts`).
+#[test]
+fn the_air_is_lit_as_the_cpu_lights_it() {
+    let Some(mut gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    let air = LutAtmosphere::today();
+    let u = uniform();
+    let mut probes = Vec::new();
+    for height in [0.0f64, 3_000.0] {
+        for sun in [-0.5f64, 0.2] {
+            for view in [0.0f64, 1.0, 3.0] {
+                probes.push([
+                    height as f32,
+                    sun.to_radians() as f32,
+                    3.0,
+                    view.to_radians() as f32,
+                ]);
+            }
+        }
+    }
+    let read = run(&mut gpu, &u, &probes);
+    for (p, g) in probes.iter().zip(read) {
+        let (h, s, v) = (f64::from(p[0]), f64::from(p[1]), f64::from(p[3]));
+        let want = air.sky_radiance(
+            h,
+            glam::DVec3::new(v.cos(), 0.0, v.sin()),
+            glam::DVec3::new(s.cos(), 0.0, s.sin()),
+        );
+        for c in 0..3 {
+            let got = f64::from(g[c]);
+            assert!(
+                (got / want[c] - 1.0).abs() < 0.02,
+                "{h} m, sun {:.1}°, view {:.1}°, channel {c}: GPU {got:.4e}, CPU {:.4e}",
+                s.to_degrees(),
+                v.to_degrees(),
+                want[c]
             );
         }
     }

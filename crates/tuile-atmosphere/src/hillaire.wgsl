@@ -389,9 +389,9 @@ fn field_row_height(k: u32) -> f32 {
 }
 
 // Row `k`'s lift at true elevation `e`, between its entries
-// (`RefractionField::in_row`).
-fn field_in_row(k: u32, e: f32) -> f32 {
-    let lowest = -horizon_dip(field_row_height(k)) - atmosphere.refraction_field_range.y;
+// (`RefractionField::in_row`); `dip` the row's horizon's dip, its caller's.
+fn field_in_row(k: u32, e: f32, dip: f32) -> f32 {
+    let lowest = -dip - atmosphere.refraction_field_range.y;
     let span = 1.5707964 - lowest;
     let u = sqrt(clamp((e - lowest) / span, 0.0, 1.0));
     let x = u * f32(FIELD_ELEVATIONS - 1u);
@@ -412,8 +412,10 @@ fn refraction_lift(height: f32, e: f32) -> f32 {
     let k = min(u32(floor(v)), FIELD_HEIGHTS - 2u);
     let f = v - f32(k);
     let over = e + horizon_dip(h);
-    let below = field_in_row(k, over - horizon_dip(field_row_height(k)));
-    let above = field_in_row(k + 1u, over - horizon_dip(field_row_height(k + 1u)));
+    let dip_below = horizon_dip(field_row_height(k));
+    let dip_above = horizon_dip(field_row_height(k + 1u));
+    let below = field_in_row(k, over - dip_below, dip_below);
+    let above = field_in_row(k + 1u, over - dip_above, dip_above);
     return mix(below, above, f);
 }
 
@@ -537,10 +539,16 @@ fn moonlight() -> vec3f {
     return atmosphere.moon.w * atmosphere.moon_colour.xyz;
 }
 
-// What one light scatters towards the eye at a point, per unit of path.
+// What one light scatters towards the eye at a point, per unit of path:
+// its beam where the air's refraction shows it from that point
+// (`lifted_mu`), read at the lifted elevation. Its multiple scattering is
+// the light of the air all round the point, lit where the light is lifted
+// by less: read at the true elevation, as the ground's sky is
+// (`ground_lights`). The phase (`l`) stays the true direction's: the angle
+// moves by the lift, under a degree, where the phases are smooth.
 fn source(m: Medium, height: f32, mu: f32, l: Light) -> vec3f {
     if (l.weight == 0.0) { return vec3f(0.0); }
-    let light = body_light(height, mu, l.radius);
+    let light = body_light(height, lifted_mu(height, mu), l.radius);
     let multi = multi_scattering(height, mu);
     return (m.rayleigh * l.rayleigh * light + vec3f(m.mie * l.mie) * light
         + (m.rayleigh + vec3f(m.mie)) * multi) * l.weight * l.colour;
@@ -695,7 +703,7 @@ fn sky_radiance(height: f32, dir: vec3f, light: vec3f, radius: f32) -> vec3f {
     if (ground >= 0.0) {
         let x = origin + d * t_max;
         let up = normalize(x);
-        let mu_s = dot(up, l);
+        let mu_s = lifted_mu(0.0, dot(up, l));
         ray.inscattered += ray.transmittance * body_light(0.0, mu_s, radius) * max(mu_s, 0.0)
             * atmosphere.shape.z / ATMOSPHERE_PI;
     }
