@@ -10,7 +10,8 @@
 // Its nodes are not laid along lines of sight but over the ground: points
 // at a height over the air's sphere (AERIAL_SLICES layers, from a sea's
 // depth to over the highest summits, closest about the sea), at an azimuth
-// about the eye's up (AERIAL_WIDTH columns, all the way round), and at a
+// about the eye's up (AERIAL_WIDTH columns, all the way round, spread by
+// the sun's azimuth), and at a
 // distance from the eye (AERIAL_HEIGHT rows, from straight under or over
 // the eye to the farthest a point at that height can be seen: the eye's
 // horizon and the point's own, bunched towards it as the sky-view's rows
@@ -64,17 +65,66 @@ fn aerial_frame() -> AerialFrame {
     return f;
 }
 
+// The layer at the sphere itself, counted from the deepest: fewer layers
+// under it, where only the ellipsoid's departure from the sphere reaches,
+// than over it, where the ground stands and the air is lit.
+const AERIAL_SPHERE_LAYER: f32 = 7.0;
+
 // The height of the layer coordinate `v` (0 the deepest layer, 1 the
 // highest), and its inverse: the layers closest about the sphere, where
-// the air is densest and changes fastest with height.
+// the air is densest and changes fastest with height — a square on each
+// side of it, whose slope is nought at the sphere on both: one smooth law.
 fn aerial_layer_height(v: f32) -> f32 {
-    let w = 2.0 * v - 1.0;
-    return AERIAL_REACH * w * abs(w);
+    let v0 = AERIAL_SPHERE_LAYER / f32(AERIAL_SLICES - 1u);
+    if (v < v0) {
+        let w = (v0 - v) / v0;
+        return -AERIAL_REACH * w * w;
+    }
+    let w = (v - v0) / (1.0 - v0);
+    return AERIAL_REACH * w * w;
 }
 
 fn aerial_layer_of(height: f32) -> f32 {
-    let w = clamp(height / AERIAL_REACH, -1.0, 1.0);
-    return 0.5 + 0.5 * sign(w) * sqrt(abs(w));
+    let v0 = AERIAL_SPHERE_LAYER / f32(AERIAL_SLICES - 1u);
+    let w = sqrt(clamp(abs(height) / AERIAL_REACH, 0.0, 1.0));
+    if (height < 0.0) { return v0 * (1.0 - w); }
+    return v0 + (1.0 - v0) * w;
+}
+
+// The columns' azimuths, counted from the sun's (`aerial_sun_azimuth`):
+// more of them where the veil turns fastest with the azimuth. The share of
+// the columns about an azimuth `δ` from the sun's goes as
+// 1 + a₁ cos δ + a₂ cos 2δ: `a₁` more towards the sun than away from it,
+// `a₂` (negative) more across the sun's direction than along it — where,
+// seen from orbit, the terminator crosses the columns. Nought and −0.4:
+// across the sun 1.4 times the even spread, along it 0.6; −0.3 to −0.5 hold
+// `tests/aerial_table.rs` alike. A smooth law all the way round, the same
+// for the table's maker and its reader.
+const AERIAL_SUN_WARP: vec2f = vec2f(0.0, -0.4);
+
+// The sun's azimuth in the eye's frame (`AerialFrame`).
+fn aerial_sun_azimuth(f: AerialFrame) -> f32 {
+    return atan2(dot(atmosphere.sun.xyz, f.north), dot(atmosphere.sun.xyz, f.east));
+}
+
+// The column coordinate (0 to 1) of an azimuth `delta` from the sun's
+// (−π to π): the integral of the columns' share.
+fn aerial_column_of(delta: f32) -> f32 {
+    let a = AERIAL_SUN_WARP;
+    return (delta + a.x * sin(delta) + 0.5 * a.y * sin(2.0 * delta)) / (2.0 * ATMOSPHERE_PI) + 0.5;
+}
+
+// Its inverse: the azimuth from the sun's of the column coordinate `x`,
+// by Newton's steps from the even spread — the share is never under
+// 1 − |a₁| − |a₂|, so each step closes on it.
+fn aerial_column_azimuth(x: f32) -> f32 {
+    let a = AERIAL_SUN_WARP;
+    var delta = ATMOSPHERE_PI * (2.0 * x - 1.0);
+    for (var i = 0; i < 8; i++) {
+        let share = 1.0 + a.x * cos(delta) + a.y * cos(2.0 * delta);
+        delta = clamp(delta - (aerial_column_of(delta) - x) * 2.0 * ATMOSPHERE_PI / share, -ATMOSPHERE_PI, ATMOSPHERE_PI);
+    }
+    return delta;
 }
 
 // Where a layer's rows reach, for a layer `height` metres over the sphere,
@@ -186,7 +236,7 @@ fn aerial_point(i: u32, j: u32, k: u32, f: AerialFrame) -> vec3f {
     let l = aerial_layer(aerial_layer_height(f32(k) / f32(AERIAL_SLICES - 1u)));
     let p = aerial_row_point(l, f32(j) / f32(AERIAL_HEIGHT - 1u));
     let c = sqrt(max(1.0 - p.y * p.y, 0.0));
-    let phi = ATMOSPHERE_PI * (2.0 * f32(i) / f32(AERIAL_WIDTH - 1u) - 1.0);
+    let phi = aerial_sun_azimuth(f) + aerial_column_azimuth(f32(i) / f32(AERIAL_WIDTH - 1u));
     return (f.east * (c * cos(phi)) + f.north * (c * sin(phi)) + f.up * p.y) * p.x;
 }
 
@@ -294,8 +344,11 @@ fn air_depth_seen(ground: vec3f) -> AirDepth {
     let rho = radius + eye;
     let far = sqrt(max(rho * rho + t * t + 2.0 * t * rho * mu, 0.0));
     let height = (t * (t + 2.0 * rho * mu) + eye * (2.0 * radius + eye)) / (far + radius);
-    // The first column and the last are one azimuth, all the way round.
-    let x = atan2(dot(d, f.north), dot(d, f.east)) / ATMOSPHERE_PI * 0.5 + 0.5;
+    // The first column and the last are one azimuth, all the way round:
+    // the one away from the sun.
+    var delta = atan2(dot(d, f.north), dot(d, f.east)) - aerial_sun_azimuth(f);
+    delta = delta - 2.0 * ATMOSPHERE_PI * round(delta / (2.0 * ATMOSPHERE_PI));
+    let x = aerial_column_of(delta);
     let n = f32(AERIAL_SLICES);
     let s = aerial_layer_of(height) * (n - 1.0);
     let k0 = min(floor(s), n - 2.0);

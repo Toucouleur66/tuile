@@ -56,21 +56,28 @@ pub const AERIAL_TABLE_RENDER_WGSL: &str = include_str!("aerial_table_render.wgs
 /// the sphere itself.
 pub const AERIAL_TABLE_SIZE: [u32; 3] = [AERIAL_COLUMNS, 96, 25];
 
-/// The aerial table's columns of azimuth, all round the eye: 2.8° apart.
+/// The aerial table's columns of azimuth, all round the eye: 2.25° apart
+/// on average, spread by the sun's azimuth (`aerial_column_of` in
+/// `aerial_table.wgsl`) — more of them across the sun's direction, where
+/// the terminator crosses them seen from orbit.
 ///
 /// The veil changes fastest across the terminator, and seen from orbit the
 /// terminator runs across the columns. With 64, read between two of them
-/// 600 to 800 km away from 500 km up, it came out 17 % over the march once
-/// the ground there is lit by the sun the air lifts — no longer hidden by
-/// the bound the ground's light sets on the veil — 2.4 then 2.9 code values
-/// past a thousandth of the picture, over the test's 2.5; with 128, 1.1 and
-/// 1.4. More rows change nothing there.
+/// 600 to 800 km away from 500 km up, it came out 17 % over the march; with
+/// 128 evenly spread, 1.1 and 1.4 code values past a thousandth of the
+/// picture — while the veil's bound of six hid the rest. With no bound
+/// (the default since the veil's law), 128 evenly spread came out 4.3 past
+/// a thousandth and 7.8 at most over the terminator, 3.5 and 3.7 into a low
+/// sun (the layers: `aerial_layer_height`). 256 columns and 35 layers held
+/// both, at 2.6 times the cost; 160 spread by the sun's azimuth and 25
+/// layers, seven of them under the sphere, hold them at 2.2 and 4.0
+/// (terminator), 2.0 and 2.3 (low sun).
 ///
-/// Twice the nodes, and twice the texture (`AERIAL_FORMAT`, 8 bytes a
-/// texel: 640 × 960, 4.9 MB, for 2.5 MB). Made on a laptop's integrated
-/// GPU in 1.9 ms from 2 km and 2.7 ms from 500 km, for 1.4 and 1.9 ms with
-/// 64; not measured on a phone.
-pub const AERIAL_COLUMNS: u32 = 128;
+/// Made on an Apple M2 in 2.54 ms (compute) and 2.90 ms (drawn), for 1.97
+/// and 2.30 ms with 128 evenly spread (`examples/frame_light_cost.rs`); the
+/// texture (`AERIAL_FORMAT`, 8 bytes a texel) 800 × 960, 6.1 MB, for
+/// 640 × 960, 4.9 MB. Not measured on a phone.
+pub const AERIAL_COLUMNS: u32 = 160;
 
 /// How many of the aerial table's layers stand side by side in its
 /// texture: a texture no wider than WebGL2 promises (2048).
