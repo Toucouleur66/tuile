@@ -15,6 +15,7 @@
 //! | `url` | the document a `tilejson`, `quantized-mesh` (`layer.json`) or `3d-tiles` (`tileset.json`) reader starts from; a `tilejson` entry may give `tile_size` for a document that does not |
 //! | `asset` | the asset service's number for the asset |
 //! | `connector`, `options` | a connector's name and its options, text |
+//! | `elevation_encoding` | a terrain read from image tiles (`tile-template`, `tilejson`): `terrarium` or `terrain-rgb`, how a pixel's colour is a height |
 //! | `vertical_datum` | a terrain's: `ellipsoid` (WGS 84 ellipsoidal heights) or `EPSG:<code>` of a vertical reference; required, never guessed |
 //! | `zoom`, `bbox` | the levels served, `[min, max]`; the area covered, `[west, south, east, north]` in degrees (west past east crosses the antimeridian) |
 //! | `licence`, `attribution` | SPDX identifier where one exists; the credit kept on screen |
@@ -148,6 +149,16 @@ impl TemplateReader {
     }
 }
 
+/// How a terrain read from image tiles encodes a height in a pixel's
+/// colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElevationEncoding {
+    /// `R·256 + G + B/256 − 32768` metres.
+    Terrarium,
+    /// `−10000 + (R·65536 + G·256 + B) · 0.1` metres.
+    TerrainRgb,
+}
+
 /// What a terrain's heights are measured from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerticalDatum {
@@ -270,6 +281,8 @@ pub struct Source {
     pub body: Body,
     pub reader: Reader,
     pub vertical_datum: Option<VerticalDatum>,
+    /// A terrain read from image tiles: how their colours are heights.
+    pub elevation_encoding: Option<ElevationEncoding>,
     pub coverage: Coverage,
     pub licence: String,
     pub attribution: String,
@@ -325,7 +338,8 @@ impl Source {
         let kind = Kind::read(&raw.kind).map_err(|e| Fault::at("kind", e))?;
         let body = read_body(raw.body.as_deref())?;
         let reader = read_reader(&raw)?;
-        check_kind_and_reader(kind, &reader)?;
+        let elevation_encoding = read_encoding(kind, &reader, raw.elevation_encoding.as_deref())?;
+        check_kind_and_reader(kind, &reader, elevation_encoding.is_some())?;
         let vertical_datum = read_datum(kind, raw.vertical_datum.as_deref())?;
         if raw.attribution.trim().is_empty() {
             return Err(Fault::at("attribution", "a source credits its owner"));
@@ -340,6 +354,7 @@ impl Source {
             body,
             reader,
             vertical_datum,
+            elevation_encoding,
             coverage: read_coverage(raw.zoom, raw.bbox)?,
             licence: raw.licence,
             attribution: raw.attribution,
@@ -361,6 +376,23 @@ impl Source {
     /// The level of its reader.
     pub fn level(&self) -> Level {
         self.reader.level()
+    }
+
+    /// Whether its heights can be placed by an engine that measures them
+    /// from the WGS 84 ellipsoid and holds no model of any other vertical
+    /// reference: yes for a terrain whose entry says `ellipsoid`, and the
+    /// sentence that says why not otherwise. Never guessed: a terrain
+    /// states its datum ([`Self::vertical_datum`]).
+    pub fn ellipsoidal_heights(&self) -> Result<(), String> {
+        match self.vertical_datum {
+            Some(VerticalDatum::Ellipsoid) => Ok(()),
+            Some(VerticalDatum::Epsg(code)) => Err(format!(
+                "{}: its heights are above EPSG:{code}, and heights are placed above the WGS 84 \
+                 ellipsoid with no model of that reference",
+                self.id
+            )),
+            None => Err(format!("{}: not a terrain", self.id)),
+        }
     }
 }
 
@@ -642,10 +674,33 @@ fn secret_free<S: AsRef<str>>(field: &str, names: impl Iterator<Item = S>) -> Re
     Ok(())
 }
 
-fn check_kind_and_reader(kind: Kind, reader: &Reader) -> Result<(), Fault> {
+fn read_encoding(
+    kind: Kind,
+    reader: &Reader,
+    text: Option<&str>,
+) -> Result<Option<ElevationEncoding>, Fault> {
+    let from_images = matches!(reader, Reader::TileTemplate(_) | Reader::TileJson { .. });
+    match text {
+        None if kind == Kind::Terrain && from_images => Err(Fault::at(
+            "elevation_encoding",
+            "a terrain read from image tiles says how a colour is a height: terrarium or terrain-rgb",
+        )),
+        None => Ok(None),
+        Some(_) if !(kind == Kind::Terrain && from_images) => Err(Fault::at(
+            "elevation_encoding",
+            "only a terrain read from image tiles has an elevation encoding",
+        )),
+        Some("terrarium") => Ok(Some(ElevationEncoding::Terrarium)),
+        Some("terrain-rgb") => Ok(Some(ElevationEncoding::TerrainRgb)),
+        Some(other) => Err(Fault::at("elevation_encoding", format!("{other:?} is not terrarium or terrain-rgb"))),
+    }
+}
+
+fn check_kind_and_reader(kind: Kind, reader: &Reader, encoded: bool) -> Result<(), Fault> {
     let fits = match reader {
-        Reader::TileTemplate(_) => kind.is_raster(),
-        Reader::TileJson { .. } => kind.is_raster() || kind == Kind::Terrain,
+        Reader::TileTemplate(_) | Reader::TileJson { .. } => {
+            kind.is_raster() || (kind == Kind::Terrain && encoded)
+        }
         Reader::QuantizedMesh { .. } => kind == Kind::Terrain,
         Reader::Tiles3d { .. } => kind == Kind::Tileset,
         Reader::AssetService { .. } | Reader::Connector { .. } => true,

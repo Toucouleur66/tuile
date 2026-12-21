@@ -111,6 +111,31 @@ licence = "CC-BY-4.0"
 attribution = "© Example elevation model"
 
 [[source]]
+id = "example.relief"
+name = "Example relief in elevation tiles"
+kind = "terrain"
+reader = "tile-template"
+template = "https://relief.example.org/{z}/{x}/{y}.webp"
+crs = 3857
+tile_size = 512
+zoom = [0, 12]
+elevation_encoding = "terrarium"
+vertical_datum = "ellipsoid"
+licence = "CC-BY-4.0"
+attribution = "© Example relief"
+
+[[source]]
+id = "example.geoid-relief"
+name = "Example relief above a geoid"
+kind = "terrain"
+reader = "tilejson"
+url = "https://geoid-relief.example.org/tilejson.json"
+elevation_encoding = "terrain-rgb"
+vertical_datum = "EPSG:5773"
+licence = "CC-BY-4.0"
+attribution = "© Example relief"
+
+[[source]]
 id = "example.buildings"
 name = "Example buildings"
 kind = "tileset"
