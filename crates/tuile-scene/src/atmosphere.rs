@@ -21,18 +21,19 @@
 //! `atmosphere: off` is a globe in space light: no sky colour, no fading.
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::de::VariantAccess;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::brought::{Brought, Interface};
-use crate::decode::{self, refuse, Result};
+use crate::decode::{self, refuse, Result, Shape, Shaped};
 use crate::error::ErrorKind;
 use crate::expr::Expr;
 use crate::path::Path;
 use crate::sky::Switch;
 
 /// The word `off`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Off {
     Off,
@@ -49,7 +50,7 @@ pub enum Atmosphere {
 
 /// A shipped atmosphere, by name: a partial overlay of the defaults, as
 /// the calibration file's `[[preset]]` entries are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
     /// After rain, all but free of aerosols: the engine's
@@ -62,12 +63,10 @@ pub enum Preset {
 impl Preset {
     /// Every shipped preset's name.
     pub const NAMES: &'static [&'static str] = &["clear", "hazy"];
-    const WORDS: &'static [(&'static str, Preset)] =
-        &[("clear", Preset::Clear), ("hazy", Preset::Hazy)];
 }
 
 /// A layer of haze and where it ends.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Haze {
     /// How thick, at least zero. The design gives it no unit yet.
@@ -77,7 +76,7 @@ pub struct Haze {
 }
 
 /// The lights of towns at night.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Towns {
     /// How bright, at least zero.
@@ -85,7 +84,7 @@ pub struct Towns {
 }
 
 /// An air.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Air {
     /// A shipped atmosphere the rest overrides.
@@ -114,19 +113,9 @@ pub struct Air {
     pub air: Option<Brought>,
 }
 
-const AIR_FIELDS: &[&str] = &[
-    "use",
-    "clarity",
-    "haze",
-    "refraction",
-    "aerial_perspective",
-    "towns",
-    "medium",
-    "air",
-];
 /// What the design names in the air that is not built (section 7: "a
 /// document that names one today is refused by capability, not misread").
-const AIR_LATER: &[(&str, &str)] = &[
+pub(crate) const AIR_LATER: &[(&str, &str)] = &[
     ("clouds", "`clouds`"),
     ("rain", "`rain`"),
     ("fog", "`fog`"),
@@ -140,105 +129,94 @@ const AIR_LATER: &[(&str, &str)] = &[
         "`physical`, the calibrated defaults' own numbers,",
     ),
 ];
-const HAZE_FIELDS: &[&str] = &["density", "top_m"];
-const TOWNS_FIELDS: &[&str] = &["glow"];
-
 /// The bound of an amount that only has a floor.
 const NOT_NEGATIVE: &str = "never negative";
 
-/// An expression of scene time, each of its numbers in `[min, max]`.
-fn bounded(min: f64, max: f64, bound: &'static str) -> impl Fn(&Value, &Path) -> Result<Expr<f64>> {
-    move |value, path| {
-        let expr = Expr::<f64>::decode(value, path)?;
-        expr.within(path, min, max, bound)?;
-        Ok(expr)
+impl<'de> Shaped<'de> for Atmosphere {
+    const NAME: &'static str = "Atmosphere";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::Map | Shape::MapWithKey => node.newtype_variant().map(Atmosphere::Air),
+            _ => node.newtype_variant().map(Atmosphere::Off),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Atmosphere {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+/// `use`: a shipped preset. Any other name is one from `define` or an
+/// import, which this version does not read.
+pub(crate) fn check_preset(value: &Value, path: &Path) -> Result<()> {
+    let name = decode::string(value, path)?;
+    if Preset::NAMES.contains(&name) {
+        Ok(())
+    } else if is_name(name) {
+        refuse(
+            path,
+            ErrorKind::NotInThisVersion {
+                what: format!(
+                    "`{name}`, an atmosphere named in `define` or an import (the shipped ones are {}),",
+                    Preset::NAMES.join(", ")
+                ),
+            },
+        )
+    } else {
+        refuse(
+            path,
+            ErrorKind::UnknownPreset {
+                name: name.to_owned(),
+                known: Preset::NAMES,
+            },
+        )
     }
 }
 
 impl Atmosphere {
-    pub(crate) fn decode(value: &Value, path: &Path) -> Result<Self> {
-        match value {
-            Value::Object(_) => Air::decode(value, path).map(|air| Atmosphere::Air(Box::new(air))),
-            _ => decode::word(value, path, &[("off", Off::Off)], &["off", "a map"])
-                .map(Atmosphere::Off),
+    pub(crate) fn check(&mut self, path: &Path) -> Result<()> {
+        match self {
+            Atmosphere::Off(_) => Ok(()),
+            Atmosphere::Air(air) => air.check(path),
         }
     }
 }
 
 impl Air {
-    fn decode(value: &Value, path: &Path) -> Result<Self> {
-        let entries = decode::map(value, path, AIR_FIELDS, AIR_LATER)?;
-        let preset = decode::field(entries, path, "use", |v, p| {
-            let name = decode::string(v, p)?;
-            match Preset::WORDS.iter().find(|(w, _)| *w == name) {
-                Some((_, preset)) => Ok(*preset),
-                // A dotted name or any other: an atmosphere from `define` or
-                // an import, which this version does not read.
-                None if is_name(name) => {
-                    refuse(
-                        p,
-                        ErrorKind::NotInThisVersion {
-                            what: format!(
-                                "`{name}`, an atmosphere named in `define` or an import (the shipped ones are {}),",
-                                Preset::NAMES.join(", ")
-                            ),
-                        },
-                    )
-                }
-                None => refuse(
-                    p,
-                    ErrorKind::UnknownPreset {
-                        name: name.to_owned(),
-                        known: Preset::NAMES,
-                    },
-                ),
-            }
-        })?;
-        let clarity = decode::field(
-            entries,
-            path,
-            "clarity",
-            bounded(0.0, 1.0, "clarity, from a hazy afternoon to after rain"),
-        )?;
-        let haze = decode::field(entries, path, "haze", |v, p| {
-            let haze = decode::map(v, p, HAZE_FIELDS, &[])?;
-            Ok(Haze {
-                density: decode::required(
-                    haze,
-                    p,
-                    "density",
-                    bounded(0.0, f64::MAX, NOT_NEGATIVE),
-                )?,
-                top_m: decode::required(haze, p, "top_m", Expr::decode)?,
-            })
-        })?;
-        let refraction = decode::field(entries, path, "refraction", Switch::decode)?;
-        let aerial_perspective =
-            decode::field(entries, path, "aerial_perspective", Switch::decode)?;
-        let towns = decode::field(entries, path, "towns", |v, p| {
-            let towns = decode::map(v, p, TOWNS_FIELDS, &[])?;
-            Ok(Towns {
-                glow: decode::required(towns, p, "glow", bounded(0.0, f64::MAX, NOT_NEGATIVE))?,
-            })
-        })?;
-        let medium = decode::field(entries, path, "medium", |v, p| {
-            Brought::decode(v, p, Interface::Medium)
-        })?;
-        let air = decode::field(entries, path, "air", |v, p| {
-            Brought::decode(v, p, Interface::Air)
-        })?;
-        let air = Air {
-            preset,
-            clarity,
-            haze,
-            refraction,
-            aerial_perspective,
-            towns,
-            medium,
-            air,
-        };
-        air.check_conflicts(path)?;
-        Ok(air)
+    /// The numbers in their ranges, the brought parts at their places, and
+    /// no two keys that say the same thing.
+    fn check(&mut self, path: &Path) -> Result<()> {
+        if let Some(clarity) = &self.clarity {
+            clarity.within(
+                &path.key("clarity"),
+                0.0,
+                1.0,
+                "clarity, from a hazy afternoon to after rain",
+            )?;
+        }
+        if let Some(haze) = &self.haze {
+            haze.density.within(
+                &path.key("haze").key("density"),
+                0.0,
+                f64::MAX,
+                NOT_NEGATIVE,
+            )?;
+        }
+        if let Some(towns) = &self.towns {
+            towns
+                .glow
+                .within(&path.key("towns").key("glow"), 0.0, f64::MAX, NOT_NEGATIVE)?;
+        }
+        if let Some(medium) = &mut self.medium {
+            medium.check(&path.key("medium"), Interface::Medium)?;
+        }
+        if let Some(air) = &mut self.air {
+            air.check(&path.key("air"), Interface::Air)?;
+        }
+        self.check_conflicts(path)
     }
 
     /// Two keys that say the same thing are refused, naming both.

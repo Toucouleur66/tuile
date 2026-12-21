@@ -192,6 +192,11 @@ pub enum ErrorKind {
     /// Two bodies of one sky under one name.
     #[error("the name `{name}` is taken")]
     DuplicateName { name: String },
+    /// A node the reader could not read for a reason the model's refusals
+    /// do not name: a model type driven by a deserializer other than this
+    /// crate's reader.
+    #[error("not readable: {message}")]
+    Unreadable { message: String },
     /// `atmosphere.use` names no shipped preset.
     #[error("`{name}` is not a shipped atmosphere; the shipped ones are: {}", .known.join(", "))]
     UnknownPreset {
@@ -237,6 +242,7 @@ impl ErrorKind {
             Self::ParameterType { .. } => "parameter-type",
             Self::DuplicateName { .. } => "duplicate-name",
             Self::UnknownPreset { .. } => "unknown-preset",
+            Self::Unreadable { .. } => "unreadable",
         }
     }
 }

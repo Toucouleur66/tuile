@@ -15,16 +15,16 @@
 //! ```
 
 use schemars::JsonSchema;
-use serde::Serialize;
-use serde_json::Value;
+use serde::de::VariantAccess;
+use serde::{Deserialize, Deserializer, Serialize};
 use tuile_atmosphere::tuning::{self, Knob};
 
-use crate::decode::{self, Result};
+use crate::decode::{self, Result, Shape, Shaped};
 use crate::expr::Expr;
 use crate::path::Path;
 
 /// The word `auto`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Auto {
     Auto,
@@ -44,7 +44,7 @@ pub enum Exposure {
 }
 
 /// The word `daylight`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Daylight {
     Daylight,
@@ -61,7 +61,7 @@ pub enum WhiteBalance {
 }
 
 /// How the ground is lit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum GroundLight {
     /// Lit by the sun and the sky.
@@ -71,7 +71,7 @@ pub enum GroundLight {
 }
 
 /// `look`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Look {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,72 +88,69 @@ pub struct Look {
     pub ground: Option<GroundLight>,
 }
 
-const LOOK_FIELDS: &[&str] = &[
-    "exposure_ev",
-    "contrast",
-    "saturation",
-    "white_balance",
-    "ground",
-];
+impl<'de> Shaped<'de> for Exposure {
+    const NAME: &'static str = "Exposure";
 
-fn tuned(value: &Value, path: &Path, knob: Knob) -> Result<Expr<f64>> {
-    let expr = Expr::<f64>::decode(value, path)?;
-    expr.within(path, knob.range.0, knob.range.1, knob.name)?;
-    Ok(expr)
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::String => node.newtype_variant().map(Exposure::Auto),
+            _ => node.newtype_variant().map(Exposure::Stops),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Exposure {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+impl<'de> Shaped<'de> for WhiteBalance {
+    const NAME: &'static str = "WhiteBalance";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::List => node.newtype_variant().map(WhiteBalance::Gains),
+            _ => node.newtype_variant().map(WhiteBalance::Daylight),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WhiteBalance {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+fn tuned(expr: &Expr<f64>, path: &Path, knob: Knob) -> Result<()> {
+    expr.within(path, knob.range.0, knob.range.1, knob.name)
 }
 
 impl Look {
-    pub(crate) fn decode(value: &Value, path: &Path) -> Result<Self> {
-        let entries = decode::map(value, path, LOOK_FIELDS, &[])?;
-        let exposure_ev = decode::field(entries, path, "exposure_ev", |v, p| match v {
-            Value::String(_) => {
-                decode::word(v, p, &[("auto", Auto::Auto)], &["auto", "a number", "keys"])
-                    .map(Exposure::Auto)
+    /// Every number in the range the engine's tuning takes; each gain more
+    /// than zero.
+    pub(crate) fn check(&self, path: &Path) -> Result<()> {
+        if let Some(Exposure::Stops(stops)) = &self.exposure_ev {
+            tuned(stops, &path.key("exposure_ev"), tuning::LOOK_EXPOSURE_EV)?;
+        }
+        if let Some(contrast) = &self.contrast {
+            tuned(contrast, &path.key("contrast"), tuning::LOOK_CONTRAST)?;
+        }
+        if let Some(saturation) = &self.saturation {
+            tuned(saturation, &path.key("saturation"), tuning::LOOK_SATURATION)?;
+        }
+        if let Some(WhiteBalance::Gains(gains)) = &self.white_balance {
+            let at = path.key("white_balance");
+            for (i, gain) in gains.iter().enumerate() {
+                decode::within(
+                    *gain,
+                    &at.index(i),
+                    f64::MIN_POSITIVE,
+                    f64::MAX,
+                    "a gain, more than zero",
+                )?;
             }
-            _ => tuned(v, p, tuning::LOOK_EXPOSURE_EV).map(Exposure::Stops),
-        })?;
-        let contrast = decode::field(entries, path, "contrast", |v, p| {
-            tuned(v, p, tuning::LOOK_CONTRAST)
-        })?;
-        let saturation = decode::field(entries, path, "saturation", |v, p| {
-            tuned(v, p, tuning::LOOK_SATURATION)
-        })?;
-        let white_balance = decode::field(entries, path, "white_balance", |v, p| match v {
-            Value::Array(_) => {
-                let gains = decode::numbers::<3>(v, p)?;
-                for (i, gain) in gains.iter().enumerate() {
-                    decode::within(
-                        *gain,
-                        &p.index(i),
-                        f64::MIN_POSITIVE,
-                        f64::MAX,
-                        "a gain, more than zero",
-                    )?;
-                }
-                Ok(WhiteBalance::Gains(gains))
-            }
-            _ => decode::word(
-                v,
-                p,
-                &[("daylight", Daylight::Daylight)],
-                &["daylight", "three gains"],
-            )
-            .map(WhiteBalance::Daylight),
-        })?;
-        let ground = decode::field(entries, path, "ground", |v, p| {
-            decode::word(
-                v,
-                p,
-                &[("lit", GroundLight::Lit), ("flat", GroundLight::Flat)],
-                &["lit", "flat"],
-            )
-        })?;
-        Ok(Self {
-            exposure_ev,
-            contrast,
-            saturation,
-            white_balance,
-            ground,
-        })
+        }
+        Ok(())
     }
 }

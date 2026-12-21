@@ -27,10 +27,11 @@
 use std::fmt;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::de::{DeserializeOwned, VariantAccess};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::decode::{self, refuse, Result};
+use crate::decode::{self, refuse, Result, Shape, Shaped};
 use crate::error::ErrorKind;
 use crate::path::Path;
 
@@ -80,9 +81,9 @@ pub const LATER_OPERATORS: &[&str] = &[
 
 /// A value an expression may take in this version: a number, an angle in
 /// degrees, or a triple (red, green, blue).
-pub trait ExprValue: Clone + fmt::Debug + PartialEq + Serialize + JsonSchema {
-    /// Read a literal of this type.
-    fn decode(value: &Value, path: &Path) -> Result<Self>;
+pub trait ExprValue:
+    Clone + fmt::Debug + PartialEq + Serialize + DeserializeOwned + JsonSchema
+{
     /// The value a share `s` (in `[0, 1)`) of the way from `a` to `b`.
     fn lerp(a: &Self, b: &Self, s: f64) -> Self;
     /// The numbers it holds, each with its index when it is a list.
@@ -92,10 +93,6 @@ pub trait ExprValue: Clone + fmt::Debug + PartialEq + Serialize + JsonSchema {
 }
 
 impl ExprValue for f64 {
-    fn decode(value: &Value, path: &Path) -> Result<Self> {
-        decode::number(value, path)
-    }
-
     fn lerp(a: &Self, b: &Self, s: f64) -> Self {
         a + (b - a) * s
     }
@@ -111,15 +108,11 @@ impl ExprValue for f64 {
 
 /// An angle in degrees: any finite number, read modulo a turn, interpolated
 /// the short way round.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct Degrees(pub f64);
 
 impl ExprValue for Degrees {
-    fn decode(value: &Value, path: &Path) -> Result<Self> {
-        decode::number(value, path).map(Degrees)
-    }
-
     fn lerp(a: &Self, b: &Self, s: f64) -> Self {
         let turn = (b.0 - a.0 + 180.0).rem_euclid(360.0) - 180.0;
         Degrees(a.0 + turn * s)
@@ -135,10 +128,6 @@ impl ExprValue for Degrees {
 }
 
 impl ExprValue for [f64; 3] {
-    fn decode(value: &Value, path: &Path) -> Result<Self> {
-        decode::numbers::<3>(value, path)
-    }
-
     fn lerp(a: &Self, b: &Self, s: f64) -> Self {
         [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * s)
     }
@@ -168,7 +157,7 @@ pub enum Expr<V> {
 
 /// The `keys` operator: `[time, value]` pairs, times strictly increasing,
 /// at least one.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Keys<V> {
     /// `[time, value]` pairs: seconds on the part's clock, then the value.
@@ -273,38 +262,6 @@ impl<V: ExprValue> Expr<V> {
         }
     }
 
-    /// Read an expression: a literal, or an object with one key, `keys`.
-    pub(crate) fn decode(value: &Value, path: &Path) -> Result<Self> {
-        let Value::Object(entries) = value else {
-            return V::decode(value, path).map(Expr::Constant);
-        };
-        let mut only = entries.iter();
-        let (Some((operator, arguments)), None) = (only.next(), only.next()) else {
-            return refuse(
-                path,
-                ErrorKind::NotAnExpression {
-                    count: entries.len(),
-                },
-            );
-        };
-        let at = path.key(operator);
-        match operator.as_str() {
-            "keys" => decode_keys(arguments, &at).map(Expr::Keys),
-            name if LATER_OPERATORS.contains(&name) => refuse(
-                &at,
-                ErrorKind::OperatorNotInThisVersion {
-                    name: name.to_owned(),
-                },
-            ),
-            name => refuse(
-                &at,
-                ErrorKind::UnknownOperator {
-                    name: name.to_owned(),
-                },
-            ),
-        }
-    }
-
     /// Each number the expression can take — its constant, or the value of
     /// each key — within `[min, max]`, the refusal naming the number.
     pub(crate) fn within(
@@ -337,35 +294,79 @@ impl<V: ExprValue> Expr<V> {
     }
 }
 
-fn decode_keys<V: ExprValue>(value: &Value, path: &Path) -> Result<Keys<V>> {
+impl<'de, V: ExprValue> Shaped<'de> for Expr<V> {
+    const NAME: &'static str = "Expr";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::Map | Shape::MapWithKey => node.newtype_variant().map(Expr::Keys),
+            _ => node.newtype_variant().map(Expr::Constant),
+        }
+    }
+}
+
+impl<'de, V: ExprValue> Deserialize<'de> for Expr<V> {
+    /// A literal is read as the value; an object is an operator, which
+    /// the reader has found, by its form check, to be `keys`, well formed.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+/// An expression's form, before its values are read: a literal, or an
+/// object with exactly one key, its operator, which is `keys` — a list of
+/// `[time, value]` pairs whose times are numbers that strictly increase.
+pub(crate) fn check_form(value: &Value, path: &Path) -> Result<()> {
+    let Value::Object(entries) = value else {
+        return Ok(());
+    };
+    let mut only = entries.iter();
+    let (Some((operator, arguments)), None) = (only.next(), only.next()) else {
+        return refuse(
+            path,
+            ErrorKind::NotAnExpression {
+                count: entries.len(),
+            },
+        );
+    };
+    let at = path.key(operator);
+    match operator.as_str() {
+        "keys" => check_keys(arguments, &at),
+        name if LATER_OPERATORS.contains(&name) => refuse(
+            &at,
+            ErrorKind::OperatorNotInThisVersion {
+                name: name.to_owned(),
+            },
+        ),
+        name => refuse(
+            &at,
+            ErrorKind::UnknownOperator {
+                name: name.to_owned(),
+            },
+        ),
+    }
+}
+
+fn check_keys(value: &Value, path: &Path) -> Result<()> {
     let Value::Array(items) = value else {
         return decode::wrong(path, "a list of [time, value] pairs", value);
     };
-    let mut pairs = Vec::with_capacity(items.len());
+    if items.is_empty() {
+        return refuse(path, ErrorKind::EmptyKeys);
+    }
+    let mut previous: Option<f64> = None;
     for (i, item) in items.iter().enumerate() {
         let at = path.index(i);
-        let Value::Array(pair) = item else {
-            return refuse(&at, ErrorKind::NotAPair);
-        };
-        let [time, v] = pair.as_slice() else {
+        let Some([time, _]) = item.as_array().map(Vec::as_slice) else {
             return refuse(&at, ErrorKind::NotAPair);
         };
         let time = decode::number(time, &at.index(0))?;
-        let v = V::decode(v, &at.index(1))?;
-        if let Some((previous, _)) = pairs.last() {
-            if time <= *previous {
-                return refuse(
-                    &at.index(0),
-                    ErrorKind::KeysOutOfOrder {
-                        previous: *previous,
-                        time,
-                    },
-                );
-            }
+        if let Some(previous) = previous.filter(|previous| time <= *previous) {
+            return refuse(&at.index(0), ErrorKind::KeysOutOfOrder { previous, time });
         }
-        pairs.push((time, v));
+        previous = Some(time);
     }
-    Keys::new(pairs).map_err(|kind| crate::error::SceneError::new(path.clone(), kind))
+    Ok(())
 }
 
 #[cfg(test)]

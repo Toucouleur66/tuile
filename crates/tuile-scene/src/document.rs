@@ -6,11 +6,12 @@
 use std::borrow::Cow;
 
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
+use serde::de::{Error as _, VariantAccess};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::atmosphere::Atmosphere;
-use crate::decode::{self, refuse, Result};
+use crate::decode::{self, refuse, Result, Shape, Shaped};
 use crate::error::{ErrorKind, SceneError};
 use crate::look::Look;
 use crate::path::Path;
@@ -60,6 +61,29 @@ impl Serialize for At {
     }
 }
 
+impl<'de> Shaped<'de> for At {
+    const NAME: &'static str = "At";
+
+    /// The text, which the reader has found to be an instant .
+    fn read<A: VariantAccess<'de>>(_: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        let text: String = node.newtype_variant()?;
+        At::parse(&text).map_err(A::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for At {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+/// `now` or an RFC 3339 instant.
+pub(crate) fn check_at(value: &Value, path: &Path) -> Result<()> {
+    At::parse(decode::string(value, path)?)
+        .map(|_| ())
+        .map_err(|kind| SceneError::new(path.clone(), kind))
+}
+
 impl JsonSchema for At {
     fn schema_name() -> Cow<'static, str> {
         "At".into()
@@ -74,7 +98,7 @@ impl JsonSchema for At {
 }
 
 /// `time`: the scene's clock. This version reads its date, `at`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Time {
     /// The scene's date at the first picture; `now` by default.
@@ -82,31 +106,21 @@ pub struct Time {
     pub at: Option<At>,
 }
 
-const TIME_FIELDS: &[&str] = &["at"];
-const TIME_LATER: &[(&str, &str)] = &[
+pub(crate) const TIME_LATER: &[(&str, &str)] = &[
     ("pace", "`time.pace`, scene seconds for each shown second,"),
     ("chapters", "`time.chapters`"),
 ];
-
-impl Time {
-    fn decode(value: &Value, path: &Path) -> Result<Self> {
-        let entries = decode::map(value, path, TIME_FIELDS, TIME_LATER)?;
-        let at = decode::field(entries, path, "at", |v, p| {
-            At::parse(decode::string(v, p)?).map_err(|kind| SceneError::new(p.clone(), kind))
-        })?;
-        Ok(Self { at })
-    }
-}
 
 /// A scene document: the root, with the parts this version reads.
 ///
 /// Read it from either notation ([`crate::from_json`], [`crate::from_yaml`])
 /// or from a tree ([`Document::from_value`]); every refusal is a
 /// [`SceneError`] naming its node.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
     /// The language's version: 0.
+    #[serde(deserialize_with = "version")]
     pub scene: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<Time>,
@@ -118,8 +132,7 @@ pub struct Document {
     pub look: Option<Look>,
 }
 
-const ROOT_FIELDS: &[&str] = &["scene", "time", "sky", "atmosphere", "look"];
-const ROOT_LATER: &[(&str, &str)] = &[
+pub(crate) const ROOT_LATER: &[(&str, &str)] = &[
     ("needs", "`needs`"),
     ("define", "`define`"),
     ("import", "`import`"),
@@ -127,6 +140,42 @@ const ROOT_LATER: &[(&str, &str)] = &[
     ("layers", "`layers`"),
     ("camera", "`camera`"),
 ];
+
+/// `scene`: the version this model reads.
+fn check_version(value: &Value, path: &Path) -> Result<()> {
+    if !value.is_number() {
+        return decode::wrong(path, "the language's version, a number", value);
+    }
+    if decode::number(value, path)? == f64::from(LANGUAGE_VERSION) {
+        Ok(())
+    } else {
+        refuse(
+            path,
+            ErrorKind::UnsupportedVersion {
+                found: value.to_string(),
+                supported: LANGUAGE_VERSION,
+            },
+        )
+    }
+}
+
+/// The version, read by this crate's reader only, once
+/// [`Document::from_value`] has checked it. A document handed to another deserializer is refused
+/// here, at its root, rather than read without its checks.
+fn version<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<u32, D::Error> {
+    struct Version(u32);
+
+    impl<'de> Shaped<'de> for Version {
+        const NAME: &'static str = "Version";
+
+        fn read<A: VariantAccess<'de>>(_: Shape, node: A) -> std::result::Result<Self, A::Error> {
+            let _: f64 = node.newtype_variant()?;
+            Ok(Version(LANGUAGE_VERSION))
+        }
+    }
+
+    decode::shaped::<D, Version>(deserializer).map(|Version(version)| version)
+}
 
 impl Default for Document {
     /// The empty document: `scene: 0`, a globe under today's sky.
@@ -150,31 +199,28 @@ impl Document {
         };
         // The version first: a document of another version may hold keys
         // this one does not know, and the version is what to say.
-        let scene = decode::required(entries, &root, "scene", |v, p| match v {
-            Value::Number(_) => {
-                let x = decode::number(v, p)?;
-                if x == f64::from(LANGUAGE_VERSION) {
-                    Ok(LANGUAGE_VERSION)
-                } else {
-                    refuse(
-                        p,
-                        ErrorKind::UnsupportedVersion {
-                            found: v.to_string(),
-                            supported: LANGUAGE_VERSION,
-                        },
-                    )
-                }
-            }
-            _ => decode::wrong(p, "the language's version, a number", v),
-        })?;
-        decode::map(value, &root, ROOT_FIELDS, ROOT_LATER)?;
-        Ok(Self {
-            scene,
-            time: decode::field(entries, &root, "time", Time::decode)?,
-            sky: decode::field(entries, &root, "sky", Sky::decode)?,
-            atmosphere: decode::field(entries, &root, "atmosphere", Atmosphere::decode)?,
-            look: decode::field(entries, &root, "look", Look::decode)?,
-        })
+        let Some(scene) = entries.get("scene") else {
+            return refuse(&root, ErrorKind::Missing { field: "scene" });
+        };
+        check_version(scene, &root.key("scene"))?;
+        let mut document: Document = decode::read(value, &root)?;
+        document.check(&root)?;
+        Ok(document)
+    }
+
+    /// The checks once the document is read: numbers in their ranges,
+    /// brought parts at their places, no two keys that say the same thing.
+    fn check(&mut self, path: &Path) -> std::result::Result<(), SceneError> {
+        if let Some(sky) = &mut self.sky {
+            sky.check(&path.key("sky"))?;
+        }
+        if let Some(atmosphere) = &mut self.atmosphere {
+            atmosphere.check(&path.key("atmosphere"))?;
+        }
+        if let Some(look) = &self.look {
+            look.check(&path.key("look"))?;
+        }
+        Ok(())
     }
 
     /// The document as a tree.
@@ -210,15 +256,5 @@ impl Document {
     /// notation it was written in.
     pub fn digest(&self) -> Digest {
         Digest::of_canonical(&self.to_canonical_json())
-    }
-}
-
-impl<'de> Deserialize<'de> for Document {
-    /// Through [`Document::from_value`]. A reader that gives serde a tree
-    /// has already settled a duplicate key (serde_json keeps the last one):
-    /// use [`crate::from_json`] or [`crate::from_yaml`] to have it refused.
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        Document::from_value(&value).map_err(serde::de::Error::custom)
     }
 }
