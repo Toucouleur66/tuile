@@ -472,7 +472,7 @@ pub fn film_prefix(packs: &str, rendering: &Rendering) -> String {
 #[cfg(test)]
 const FROZEN_DEFAULT_LOOK: &str = "ff9e7af3dbfa95e5";
 
-const LATER_FIELDS: [&str; 13] = [
+const LATER_FIELDS: [&str; 14] = [
     ", clock: None",
     ", sun_scale: 1.0",
     ", moon_scale: 1.0",
@@ -485,6 +485,9 @@ const LATER_FIELDS: [&str; 13] = [
     // the name a film had before the medium carried it.
     ", refractivity: 0.000287, refractivity_scale_height: 9600.0",
     ", camera: CameraResponse { follows: 0.75, night_depth_ev: 3.0, white_adaptation: 0.35, meter_reflectance: 0.18, meter_floor: 1.0 }",
+    // The veil's bound at its default, no bound (`tuile_atmosphere::veil`),
+    // and its release, which a film without a bound never reads.
+    ", veil_bound: 0.0",
     ", veil_release: 1.0",
     ", march_steps: [12, 24]",
     ", highlight_knee: 0.5",
