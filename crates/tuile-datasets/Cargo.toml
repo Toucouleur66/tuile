@@ -1,0 +1,25 @@
+[package]
+name = "tuile-datasets"
+description = "A dataset server's logic with no I/O: the catalogue read whole and conditionally, its validators, written to build for wasm32"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+# The entry types and their validation: the one schema, never a second.
+tuile-catalogue = { version = "0.19.0", path = "../tuile-catalogue" }
+
+[dev-dependencies]
+futures-executor = { workspace = true }

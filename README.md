@@ -255,6 +255,8 @@ Routing, authentication and limits belong to whoever deploys it.
 | | `tuile-scene-web` | The scene model for browsers and Node, by WebAssembly (`crates/tuile-scene/web`, with the npm package) |
 | | `tuile-scene-python` | The scene model for Python, as a PyO3 extension (`crates/tuile-scene/python`, with the Python package) |
 | Sources | `tuile-catalogue` | A catalogue of map sources as data: schema, validation, a revalidating loader |
+| Sources | `tuile-datasets` | A dataset server's logic with no I/O: the catalogue read whole and conditionally |
+| Sources | `tuile-server` | The dataset server: a catalogue listed, described, served and administered |
 | | `tuile-cesium-ion` | Connector: asset endpoints, tokens, 3D Tiles, terrain and imagery |
 | | `tuile-bing` | Connector: imagery metadata, quadkeys, tiles |
 | | `tuile-native-fetchers` | Pooled HTTP client with a browser-style cache |

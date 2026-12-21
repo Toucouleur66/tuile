@@ -30,6 +30,8 @@ tuile/
 │   │   └── python/            # tuile-scene-python: the model for Python (PyO3), and the Python package
 │   │   — sources and transports
 │   ├── tuile-catalogue/       # map sources as data: the schema, its validation, a revalidating loader (no I/O)
+│   ├── tuile-datasets/        # the dataset server's logic, no I/O: the catalogue read whole and conditionally
+│   ├── tuile-server/          # the dataset server: files and buckets under the catalogue, the interface over HTTP
 │   ├── tuile-cesium-ion/      # connector: asset endpoints, tokens, 3D Tiles, terrain, imagery
 │   ├── tuile-bing/            # connector: imagery metadata, quadkeys, tiles
 │   ├── tuile-native-fetchers/ # pooled HTTP client + browser-style disk/memory cache (native)
