@@ -656,6 +656,16 @@ mod tests {
         assert_eq!(content.field.as_deref(), Some("content"));
         let account = refusal_of("kind = \"imagery\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\ncrs = 3857\nin_account = false\n");
         assert_eq!(account.field.as_deref(), Some("in_account"));
+        let connector = read(
+            "schema_version = 1\n[[source]]\nid = \"t.connected\"\nname = \"t\"\nkind = \"imagery\"\n\
+             reader = \"connector\"\nconnector = \"some-service\"\nasset = 7\nin_account = false\n\
+             licence = \"x\"\nattribution = \"t\"\n",
+        );
+        assert!(connector.refusals.is_empty(), "{:?}", connector.refusals);
+        assert_eq!(
+            connector.catalogue.get("t.connected").unwrap().needs(),
+            vec![crate::entry::Need::AddedToAccount]
+        );
     }
 
     #[test]
