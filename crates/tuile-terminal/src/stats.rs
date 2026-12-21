@@ -16,6 +16,7 @@
 
 use std::collections::VecDeque;
 use std::time::Duration;
+use tuile_viewer::offscreen::RenderSplit;
 
 /// How many frames the running figures cover.
 pub const WINDOW: usize = 120;
@@ -41,6 +42,8 @@ pub struct EngineSplit {
     pub land: Duration,
     /// Turns taken, those that drew nothing included.
     pub turns: u32,
+    /// Of `draw`, where the frame's CPU time went, summed over the turns.
+    pub parts: RenderSplit,
 }
 
 impl EngineSplit {
@@ -52,6 +55,15 @@ impl EngineSplit {
         self.worker_wait += turn.worker_wait;
         self.draw += turn.render.saturating_sub(turn.gpu_wait + turn.worker_wait);
         self.land += turn.land;
+        let (sum, add) = (&mut self.parts, turn.parts);
+        sum.ease += add.ease;
+        sum.stream += add.stream;
+        sum.scene += add.scene;
+        sum.view += add.view;
+        sum.resolve += add.resolve;
+        sum.encode += add.encode;
+        sum.read += add.read;
+        sum.total += add.total;
     }
 }
 
@@ -135,6 +147,8 @@ pub struct Stats {
     throughput: Window,
     queued: Window,
     split: [Window; 8],
+    /// The stages of the draw's CPU time, in the order of [`PARTS`].
+    parts: [Window; 8],
     /// Every frame's write and interval, milliseconds, for the drift between
     /// the first third of a session and the last.
     history: Vec<(f32, f32, f32)>,
@@ -150,6 +164,18 @@ const SPLIT: [&str; 8] = [
     "worker wait",
     "land",
     "turns / frame",
+];
+
+/// The stages of `draw (cpu)`, as the render thread spends them.
+const PARTS: [&str; 8] = [
+    "camera ease",
+    "stream share",
+    "scene, overlays",
+    "view upload",
+    "tile resolve",
+    "pass + submit",
+    "readback copy",
+    "the rest",
 ];
 
 /// A write blocked this long is a stall of the terminal worth counting.
@@ -186,6 +212,7 @@ impl Stats {
             interval: w(),
             throughput: w(),
             split: std::array::from_fn(|_| w()),
+            parts: std::array::from_fn(|_| w()),
             history: Vec::new(),
         }
     }
@@ -218,6 +245,20 @@ impl Stats {
             f64::from(s.turns),
         ];
         for (window, figure) in self.split.iter_mut().zip(figures) {
+            window.push(figure);
+        }
+        let p = s.parts;
+        let parts = [
+            ms(p.ease),
+            ms(p.stream),
+            ms(p.scene),
+            ms(p.view),
+            ms(p.resolve),
+            ms(p.encode),
+            ms(p.read),
+            ms(p.rest()),
+        ];
+        for (window, figure) in self.parts.iter_mut().zip(parts) {
             window.push(figure);
         }
         if self.history.len() < HISTORY {
@@ -259,6 +300,19 @@ impl Stats {
 
     /// The whole account, a figure a line, median and 95th percentile: what
     /// is written at exit and into the log.
+    /// Where `draw (cpu)` went, stage by stage, as the exit report gives it.
+    pub fn draw_report(&self) -> String {
+        let mut text = "draw (cpu), made of (ms a frame):\n".to_owned();
+        for (name, w) in PARTS.iter().zip(&self.parts) {
+            text += &format!(
+                "  {name:<16} p50 {:>9.2}   p95 {:>9.2}\n",
+                w.percentile(0.5),
+                w.percentile(0.95)
+            );
+        }
+        text
+    }
+
     pub fn report(&self) -> String {
         let line = |name: &str, unit: &str, w: &Window, scale: f64| {
             format!(
@@ -429,6 +483,7 @@ mod tests {
     /// The engine's turns add up.
     #[test]
     fn turns_are_summed_between_two_frames() {
+        use tuile_viewer::offscreen::RenderSplit;
         use tuile_viewer::offscreen::TurnSplit;
         let mut split = EngineSplit::default();
         let turn = |ms: u64| TurnSplit {
@@ -438,6 +493,11 @@ mod tests {
             worker_wait: Duration::from_millis(2 * ms),
             land: Duration::from_millis(ms),
             drew: true,
+            parts: RenderSplit {
+                encode: Duration::from_millis(ms),
+                total: Duration::from_millis(3 * ms),
+                ..RenderSplit::default()
+            },
         };
         split.add_turn(turn(1));
         split.add_turn(turn(2));
@@ -447,6 +507,8 @@ mod tests {
         assert_eq!(split.worker_wait, Duration::from_millis(6));
         assert_eq!(split.draw, Duration::from_millis(12));
         assert_eq!(split.land, Duration::from_millis(3));
+        assert_eq!(split.parts.encode, Duration::from_millis(3));
+        assert_eq!(split.parts.rest(), Duration::from_millis(6));
     }
 
     /// Writes over the stall limit are counted, those under it are not.

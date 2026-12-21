@@ -215,7 +215,7 @@ fn exit_report(stream: &Stream, asked: StatsMode) -> Option<String> {
             stream.output.name(),
             stream.adapter,
             stream.stats.report()
-        )
+        ) + &stream.stats.draw_report()
     })
 }
 
@@ -724,5 +724,9 @@ mod tests {
             "{report}"
         );
         assert!(report.contains("write blocked") && report.contains("640x480"));
+        assert!(
+            report.contains("tile resolve") && report.contains("pass + submit"),
+            "the draw's stages are in the exit report: {report}"
+        );
     }
 }
