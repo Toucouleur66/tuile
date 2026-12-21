@@ -9,7 +9,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use tuile_viewer::offscreen::{self, Asked, OffscreenStart, OffscreenViewer};
@@ -105,6 +105,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         credits: String::new(),
         panel: None,
         listing: Listing::default(),
+        budget: BudgetUi::default(),
         cursor: 0,
     };
     status(
@@ -160,7 +161,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
             break why;
         }
         refresh_credits(&mut viewer, &mut ui, &mut stream, &measured)?;
-        refresh_panel(&viewer, &mut ui, &mut stream);
+        refresh_panel(&mut viewer, &mut ui, &mut stream, &measured);
         if stream.pace.due(Instant::now()) {
             match viewer.turn() {
                 Some(picture) => stream.send(picture, &ui),
@@ -191,6 +192,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
     status(guard.out(), &ui.placed, "closing the session")?;
     // The last view, as a link that starts the next session from it.
     let link = viewer.link();
+    let budget = viewer.budget().map(|sample| sample.summary());
     drop(viewer);
     guard.give_back();
     crate::screen::restore_stderr();
@@ -201,6 +203,16 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
     // `--stats off` asks for no figures, here as on the screen.
     if let Some(report) = exit_report(&stream, options.stats) {
         let _ = writeln!(std::io::stderr(), "{report}");
+    }
+    if let Some(line) = budget {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
+    if ui.budget.redraws > 0 {
+        tracing::info!(
+            redraws = ui.budget.redraws,
+            mean_us = ui.budget.spent.as_micros() / u128::from(ui.budget.redraws),
+            "the budget panel's redraws"
+        );
     }
     Ok(())
 }
@@ -297,6 +309,8 @@ struct Ui {
     panel: Option<Panel>,
     /// What the panel lists, and what is marked in it.
     listing: Listing,
+    /// The budget views: the one shown, and the signals they are from.
+    budget: BudgetUi,
     /// The panel's line under the cursor.
     cursor: usize,
 }
@@ -308,6 +322,8 @@ enum Panel {
     Layers,
     /// The 3D Tiles tilesets: each on or off.
     Tilesets,
+    /// The graphics budget, as text: one of its views at a time.
+    Budget,
 }
 
 impl Panel {
@@ -316,15 +332,104 @@ impl Panel {
         match panel {
             None => Some(Self::Layers),
             Some(Self::Layers) => Some(Self::Tilesets),
-            Some(Self::Tilesets) => None,
+            Some(Self::Tilesets) => Some(Self::Budget),
+            Some(Self::Budget) => None,
+        }
+    }
+}
+
+/// The rows the budget panel takes at most: a view longer than that
+/// scrolls.
+const BUDGET_ROWS: usize = 12;
+
+/// The least time between two redraws of the budget panel: the signals are
+/// published every half second, and the panel follows no faster.
+const BUDGET_EVERY: Duration = Duration::from_millis(500);
+
+/// The budget panel's state.
+#[derive(Default)]
+struct BudgetUi {
+    /// The view shown.
+    view: usize,
+    /// The signals the views are written from, and those before them.
+    sample: Option<tuile_viewer::offscreen::BudgetSample>,
+    before: Option<tuile_viewer::offscreen::BudgetSample>,
+    /// The views, written for the columns there were.
+    views: Vec<(&'static str, Vec<String>)>,
+    cols: u16,
+    /// When the panel was last drawn from new signals.
+    drawn: Option<Instant>,
+    /// What the redraws cost, in all.
+    spent: Duration,
+    redraws: u32,
+}
+
+impl BudgetUi {
+    /// Reads the signals again: whether the views changed. Never more than
+    /// every [`BUDGET_EVERY`], and only when the published signals did.
+    fn refresh(&mut self, viewer: &OffscreenViewer, cols: u16, now: Instant) -> bool {
+        if self
+            .drawn
+            .is_some_and(|at| now.duration_since(at) < BUDGET_EVERY)
+        {
+            return false;
+        }
+        let Some(sample) = viewer.budget() else {
+            return false;
+        };
+        let moved = match &self.sample {
+            Some(old) => !old.same_as(&sample),
+            None => true,
+        };
+        if !moved && self.cols == cols {
+            return false;
+        }
+        let started = Instant::now();
+        if moved {
+            self.before = self.sample.take();
+        }
+        self.views = sample.views(self.before.as_ref(), usize::from(cols));
+        self.sample = Some(sample);
+        self.cols = cols;
+        self.drawn = Some(now);
+        self.spent += started.elapsed();
+        self.redraws += 1;
+        true
+    }
+
+    /// The panel's title and lines, the view's and the top row scrolled to.
+    fn lines(&self) -> Vec<(String, String)> {
+        match self.views.get(self.view) {
+            Some((_, lines)) => lines.iter().map(|l| (l.clone(), String::new())).collect(),
+            None => vec![(
+                "the budget has published nothing yet".to_owned(),
+                String::new(),
+            )],
         }
     }
 
-    fn title(self) -> &'static str {
+    fn title(&self) -> String {
+        let name = self.views.get(self.view).map_or("", |(name, _)| name);
+        format!(
+            "budget · {name} ({} of {}): b or 1-4 view, Up Down scroll, Tab or Esc close",
+            self.view + 1,
+            self.views.len().max(1)
+        )
+    }
+}
+
+impl Panel {
+    fn title(self, ui: &Ui) -> String {
         match self {
-            Self::Layers => chrome::LAYERS_TITLE,
-            Self::Tilesets => chrome::TILESETS_TITLE,
+            Self::Layers => chrome::LAYERS_TITLE.to_owned(),
+            Self::Tilesets => chrome::TILESETS_TITLE.to_owned(),
+            Self::Budget => ui.budget.title(),
         }
+    }
+
+    /// Whether the lines are numbered choices, else text.
+    fn numbered(self) -> bool {
+        self != Self::Budget
     }
 }
 
@@ -356,8 +461,18 @@ impl Listing {
         }
     }
 
+    /// The budget panel's lines: those of the view shown.
+    fn budget(budget: &BudgetUi) -> Self {
+        Self {
+            items: budget.lines(),
+            marked: Vec::new(),
+            assets: Vec::new(),
+        }
+    }
+
     fn of(panel: Panel, viewer: &OffscreenViewer) -> Self {
         match panel {
+            Panel::Budget => Self::default(),
             Panel::Layers => Self {
                 items: viewer.layers(),
                 marked: vec![viewer.layer()],
@@ -372,6 +487,7 @@ impl Ui {
     /// The layout for the terminal as it is now.
     fn place(&mut self, measured: &Measured<'_>, size: TerminalSize) {
         let wanted = match self.panel {
+            Some(Panel::Budget) => chrome::picker_rows(self.listing.items.len().min(BUDGET_ROWS)),
             Some(_) => chrome::picker_rows(self.listing.items.len()),
             None => 0,
         };
@@ -455,11 +571,21 @@ fn carry_out(
             ui.help = !ui.help;
             stream.show(ui, !ui.help);
         }
-        Gesture::Layers | Gesture::Tilesets | Gesture::NextPanel => {
+        Gesture::Budget if ui.panel == Some(Panel::Budget) => {
+            // The panel's own key: the next view, and closed after the last.
+            ui.budget.view += 1;
+            if ui.budget.view >= ui.budget.views.len().max(1) {
+                ui.panel = None;
+            }
+            open_listing(viewer, ui, measured);
+            relayout(viewer, ui, stream, measured);
+        }
+        Gesture::Layers | Gesture::Tilesets | Gesture::Budget | Gesture::NextPanel => {
             // The key of the panel open closes it; any other opens its own.
             let key_of = match gesture {
                 Gesture::Layers => Some(Panel::Layers),
                 Gesture::Tilesets => Some(Panel::Tilesets),
+                Gesture::Budget => Some(Panel::Budget),
                 _ => None,
             };
             ui.panel = match key_of {
@@ -467,10 +593,12 @@ fn carry_out(
                 Some(panel) => Some(panel),
                 None => Panel::next(ui.panel),
             };
-            if let Some(panel) = ui.panel {
-                ui.listing = Listing::of(panel, viewer);
-                ui.cursor = ui.listing.marked.first().copied().unwrap_or(0);
+            if ui.panel == Some(Panel::Budget) {
+                ui.budget.view = 0;
+                ui.budget.sample = None;
+                ui.budget.before = None;
             }
+            open_listing(viewer, ui, measured);
             relayout(viewer, ui, stream, measured);
         }
         Gesture::Panel(action) => {
@@ -498,12 +626,51 @@ fn carry_out(
     }
 }
 
+/// What a key does in the budget panel: Up and Down scroll the lines, a
+/// digit is a view.
+fn budget_key(ui: &mut Ui, action: PanelAction) {
+    let lines = ui.listing.items.len();
+    let most = lines.saturating_sub(BUDGET_ROWS - 1);
+    match action {
+        PanelAction::Up => ui.cursor = ui.cursor.saturating_sub(1),
+        PanelAction::Down => ui.cursor = (ui.cursor + 1).min(most),
+        PanelAction::Pick(n) if n < ui.budget.views.len() => {
+            ui.budget.view = n;
+            ui.cursor = 0;
+            ui.listing = Listing::budget(&ui.budget);
+        }
+        PanelAction::Pick(_) | PanelAction::Apply => {}
+    }
+}
+
+/// The lines of the panel just opened (or changed): from the signals as
+/// they are, the cursor on what it marks, or at the top of the budget's.
+fn open_listing(viewer: &OffscreenViewer, ui: &mut Ui, measured: &Measured<'_>) {
+    let Some(panel) = ui.panel else {
+        return;
+    };
+    if panel == Panel::Budget {
+        let cols = measure(measured.answers).cols;
+        ui.budget.drawn = None;
+        ui.budget.refresh(viewer, cols, Instant::now());
+        ui.listing = Listing::budget(&ui.budget);
+        ui.cursor = 0;
+    } else {
+        ui.listing = Listing::of(panel, viewer);
+        ui.cursor = ui.listing.marked.first().copied().unwrap_or(0);
+    }
+}
+
 /// What a key does in a panel: the cursor moves, or a line is applied. A
 /// layer is chosen through the shared `imagery?name=` action and the panel
 /// closes (the credits rows say whose pictures these now are); a tileset is
 /// switched through the shared `tileset?asset=&show=` action and the panel
 /// stays, its mark moving when the session has done it.
 fn panel_key(viewer: &mut OffscreenViewer, ui: &mut Ui, panel: Panel, action: PanelAction) {
+    if panel == Panel::Budget {
+        budget_key(ui, action);
+        return;
+    }
     let last = ui.listing.items.len().saturating_sub(1);
     let chosen = match action {
         PanelAction::Up => {
@@ -521,6 +688,7 @@ fn panel_key(viewer: &mut OffscreenViewer, ui: &mut Ui, panel: Panel, action: Pa
         return;
     };
     match panel {
+        Panel::Budget => {}
         Panel::Layers => match viewer.use_layer(index) {
             Ok(()) => ui.panel = None,
             Err(why) => tracing::warn!("the layer was not changed: {why}"),
@@ -557,16 +725,51 @@ fn relayout(
 
 /// What the panel marks, when it shows it: a layer chosen by a link or the
 /// `i` key, a tileset switched by a link, moves the mark.
-fn refresh_panel(viewer: &OffscreenViewer, ui: &mut Ui, stream: &mut Stream) {
+fn refresh_panel(
+    viewer: &mut OffscreenViewer,
+    ui: &mut Ui,
+    stream: &mut Stream,
+    measured: &Measured<'_>,
+) {
     let Some(panel) = ui.panel else {
         return;
     };
+    if panel == Panel::Budget {
+        return refresh_budget(viewer, ui, stream, measured);
+    }
     let now = Listing::of(panel, viewer);
     if now == ui.listing {
         return;
     }
     ui.listing = now;
     stream.show(ui, false);
+}
+
+/// The budget panel, when the published signals moved: its rows written
+/// again, alone — the picture is not sent again for them — in one
+/// synchronized update; the layout again only when the view's length
+/// changed.
+fn refresh_budget(
+    viewer: &mut OffscreenViewer,
+    ui: &mut Ui,
+    stream: &mut Stream,
+    measured: &Measured<'_>,
+) {
+    let started = Instant::now();
+    if !ui.budget.refresh(viewer, ui.placed.layout.cols, started) {
+        return;
+    }
+    let rows = ui.listing.items.len().min(BUDGET_ROWS);
+    ui.listing = Listing::budget(&ui.budget);
+    ui.cursor = ui
+        .cursor
+        .min(ui.listing.items.len().saturating_sub(BUDGET_ROWS - 1));
+    if ui.listing.items.len().min(BUDGET_ROWS) != rows {
+        relayout(viewer, ui, stream, measured);
+    } else {
+        stream.show_panel(ui);
+    }
+    ui.budget.spent += started.elapsed();
 }
 
 /// The layout for the stats now asked, on the terminal as it is.
@@ -650,20 +853,36 @@ impl Stream {
             placed: ui.placed,
             credits: ui.credits.clone(),
             picker: ui.panel.map(|panel| Picked {
-                title: panel.title().to_owned(),
+                title: panel.title(ui),
                 items: ui.listing.items.clone(),
                 marked: ui.listing.marked.clone(),
                 cursor: ui.cursor,
+                numbered: panel.numbered(),
             }),
             status: self.status_text(),
             report: self.report(ui),
             help: ui.help,
             help_was_up,
             redraw: false,
+            panel_only: false,
             engine: std::time::Duration::ZERO,
             split: EngineSplit::default(),
             handed: Instant::now(),
         }
+    }
+
+    /// The panel's rows alone, written again on the writer thread: one
+    /// synchronized update with nothing of the picture in it.
+    fn show_panel(&mut self, ui: &Ui) {
+        if ui.panel.is_none() || ui.help {
+            return;
+        }
+        let job = Job {
+            redraw: true,
+            panel_only: true,
+            ..self.job(ui, false)
+        };
+        self.hand_over(job);
     }
 
     /// The screen as `ui` says it, at once: the rows under the picture

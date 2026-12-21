@@ -182,6 +182,41 @@ impl std::fmt::Debug for OffscreenStart {
     }
 }
 
+/// The budget's signals as of an instant: what the terminal's budget views
+/// are written from, the window's own numbers as text.
+#[derive(Debug, Clone)]
+pub struct BudgetSample {
+    signals: tuile_core::budget::BudgetSignals,
+    at: std::time::Instant,
+}
+
+impl BudgetSample {
+    /// Whether the signals are the same as `other`'s: published again with
+    /// nothing changed is no news.
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.signals == other.signals
+    }
+
+    /// The views, each a name and lines of at most `cols` characters; the
+    /// rates are against `before`.
+    pub fn views(&self, before: Option<&Self>, cols: usize) -> Vec<(&'static str, Vec<String>)> {
+        let before = before.map(|b| (&b.signals, self.at.duration_since(b.at).as_secs_f64()));
+        tuile_ui::budget_text::views(&self.signals, before, cols)
+            .into_iter()
+            .map(|view| (view.name, view.lines))
+            .collect()
+    }
+
+    /// One line: what the GPU holds against the budget, the loads, the
+    /// pressure.
+    pub fn summary(&self) -> String {
+        tuile_ui::budget_text::summary(&self.signals)
+    }
+}
+
+/// The legend of every budget view, for the help.
+pub const BUDGET_LEGEND: [&str; 4] = tuile_ui::budget_text::LEGEND;
+
 /// What the command line asked: a start, or the usage.
 pub enum Asked {
     Start(Box<OffscreenStart>),
@@ -804,6 +839,16 @@ impl OffscreenViewer {
     /// one the window's `view url` gives.
     pub fn link(&self) -> String {
         self.app.link_to_this_view()
+    }
+
+    /// The budget's published signals now, the ones the window's board is
+    /// drawn from: `None` before the first (they are published every half
+    /// second).
+    pub fn budget(&self) -> Option<BudgetSample> {
+        tuile_core::metrics::budget().map(|signals| BudgetSample {
+            signals,
+            at: std::time::Instant::now(),
+        })
     }
 
     /// Whose pictures these are, as text: the imagery layer's name and

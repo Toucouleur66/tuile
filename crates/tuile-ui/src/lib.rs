@@ -4,6 +4,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod budget_board;
+pub mod budget_text;
 mod credits;
 mod nav;
 mod panel;
