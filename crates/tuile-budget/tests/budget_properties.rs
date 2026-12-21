@@ -435,6 +435,40 @@ fn decided_something(tr: &[Record]) -> bool {
     tr.iter().any(|r| !r.d.start.is_empty())
 }
 
+/// A tier of two meshes: the view's loads outnumber it.
+fn small_decoded_tier() -> BudgetConfig {
+    let mut cfg = interactive();
+    cfg.decoded_target = Bytes(MESH.0 * 2);
+    cfg
+}
+
+/// What the decoded tier may hold at `rec`'s step under
+/// [`small_decoded_tier`]: its target, the copies landed since the step
+/// before, one copy, and apart from them the copies in transit.
+fn decoded_bound(rec: &Record) -> Bytes {
+    let one = est(dr(t(0, 0, 0), 0)).gpu.max(MESH);
+    small_decoded_tier()
+        .decoded_target
+        .plus(rec.landed)
+        .plus(one)
+        .plus(rec.d.stats.in_transit)
+}
+
+fn within_the_decoded_tier(rec: &Record) -> bool {
+    rec.d.stats.decoded <= decoded_bound(rec)
+}
+
+fn decoded_overrun(rec: &Record) -> String {
+    format!(
+        "decoded {:?} over the target {:?} + landed {:?} + one copy + in transit {:?} = {:?}",
+        rec.d.stats.decoded,
+        small_decoded_tier().decoded_target,
+        rec.landed,
+        rec.d.stats.in_transit,
+        decoded_bound(rec)
+    )
+}
+
 fn config() -> ProptestConfig {
     let base = ProptestConfig::default();
     ProptestConfig {
@@ -452,14 +486,21 @@ fn config() -> ProptestConfig {
 proptest! {
     #![proptest_config(config())]
 
-    /// #484: the decoded tier holds at most its target, the copies landed
-    /// since the step before and one copy more — every start of the
-    /// present need waits for room counted with what is in flight, and
-    /// with nothing counted one starts, so a tier smaller than a copy
-    /// still brings the ground. Under a steady memory signal: a pressure
-    /// that lowers the target leaves the copies admitted before it held.
+    /// #484, I7: the decoded tier holds at most its target, the copies
+    /// landed since the step before and one copy more, beside the copies
+    /// in transit, which are counted apart — as the simulation's
+    /// `soak::the_tour_under_pressure_keeps_its_tracked_state_bounded`
+    /// counts them. Every start of the present need waits for room counted
+    /// with what is in flight, and with nothing counted one starts, so a
+    /// tier smaller than a copy still brings the ground (the one copy).
+    /// A copy in transit is the consumer's, bounded by the delivery credit:
+    /// a claim the gate has not admitted that is delivered into transit is
+    /// outside the decoded gate by design, so that the ground it brings is
+    /// not held back for the tier's sake. Under a steady memory signal: a
+    /// pressure that lowers the target leaves the copies admitted before
+    /// it held.
     #[test]
-    fn the_decoded_tier_holds_its_target_and_one_steps_landings(ops in script()) {
+    fn the_decoded_tier_holds_its_target_beside_the_copies_in_transit(ops in script()) {
         // The memory signal is held steady by leaving its changes out of
         // the script, not by rejecting every script that has one: four in
         // five have one, and the run aborted on rejects before it had its
@@ -468,18 +509,9 @@ proptest! {
             .into_iter()
             .filter(|o| !matches!(o, Op::Pressure(_)))
             .collect();
-        // A tier of two meshes: the view's loads outnumber it.
-        let mut cfg = interactive();
-        cfg.decoded_target = Bytes(MESH.0 * 2);
-        let one = est(dr(t(0, 0, 0), 0)).gpu.max(MESH);
-        let tr = trace(cfg.clone(), &ops);
+        let tr = trace(small_decoded_tier(), &ops);
         for rec in &tr {
-            let bound = cfg.decoded_target.plus(rec.landed).plus(one);
-            prop_assert!(
-                rec.d.stats.decoded <= bound,
-                "decoded {:?} over the target {:?} + landed {:?} + one copy {:?}",
-                rec.d.stats.decoded, cfg.decoded_target, rec.landed, one
-            );
+            prop_assert!(within_the_decoded_tier(rec), "{}", decoded_overrun(rec));
         }
         prop_assume!(decided_something(&tr));
     }
@@ -1103,5 +1135,40 @@ proptest! {
                 Landing::Wait(ms) => r.now = r.now.plus(Micros::from_millis(u64::from(ms))),
             }
         }
+    }
+}
+
+/// #484, I7: a counterexample to the decoded tier's bound as it stood
+/// before the copies in transit were counted apart, found on main on
+/// 2026-12-21 (random seed), shrunk by proptest and kept as it came. A
+/// drape of the floor started as a preload, uncounted; the floor's other
+/// drape started beside it, admitted with nothing counted; both landed,
+/// and at the next step the first, wanted as the floor, was delivered
+/// into transit though the gate had not admitted it. The tier holds the
+/// second; the first is in transit, counted apart.
+#[test]
+fn a_claim_delivered_into_transit_is_counted_apart_from_the_decoded_tier() {
+    let ops = [
+        Op::Step(0),
+        Op::Fail(1443572618267882568),
+        Op::Step(0),
+        Op::Fail(173951777336051317),
+        Op::Step(1404016386473352632),
+        Op::Wait(467),
+        Op::Step(7642892251649169759),
+        Op::Fail(819724592483206189),
+        Op::Step(0),
+        Op::Load(4299885529868051758),
+        Op::Step(9913938083975147423),
+        Op::Step(0),
+    ];
+    let tr = trace(small_decoded_tier(), &ops);
+    let last = tr.last().expect("steps");
+    assert!(
+        last.d.stats.in_transit > Bytes::ZERO,
+        "the script no longer holds a copy in transit: it proves nothing"
+    );
+    for rec in &tr {
+        assert!(within_the_decoded_tier(rec), "{}", decoded_overrun(rec));
     }
 }
