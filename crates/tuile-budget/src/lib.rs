@@ -437,11 +437,6 @@ pub struct Budget {
     optional_in_way: bool,
     ledger: Ledger,
     in_flight: PerClass<u32>,
-    /// The present need's loads in flight, any class, from any source, as
-    /// the step's envelope read them (`engine::envelope_step`): while there
-    /// is one, the preloads no pose asks for start nothing
-    /// (`engine::start_one`).
-    present_in_flight: u32,
     /// Per class, the network loads in flight for a moving pose's
     /// prediction (`engine::predicted`) as the last step left them, plus
     /// those started since: the gate of the present need's preemption
@@ -547,7 +542,6 @@ impl Budget {
             optional_in_way: false,
             ledger: Ledger::default(),
             in_flight: PerClass::splat(0),
-            present_in_flight: 0,
             preloads_in_flight: PerClass::splat(0),
             preloads_loading: PerClass::splat(0),
             local_reads: 0,
