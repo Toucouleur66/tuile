@@ -16,7 +16,7 @@ use std::cell::Cell;
 
 use tuile_camera::GlobeCamera;
 use tuile_tape::scan::Bare;
-use tuile_wgpu::GpuContext;
+use tuile_wgpu::{GpuContext, ReadbackRing};
 
 use super::capture::{Capture, DepthBasis};
 
@@ -41,6 +41,9 @@ pub(crate) struct Offscreen {
     size: (u32, u32),
     count: usize,
     released: bool,
+    /// The frames the streaming capture may have in flight, when the session
+    /// states it: the buffer's bytes follow the frame's size.
+    depth: Option<usize>,
     /// A frame asked for and not drawn yet: what a window's
     /// `request_redraw` is, with the loop being whoever steps the session.
     redraw: Cell<bool>,
@@ -56,6 +59,7 @@ impl Offscreen {
             size,
             count,
             released: false,
+            depth: None,
             redraw: Cell::new(true),
         }
     }
@@ -80,7 +84,35 @@ impl Offscreen {
             if !self.released {
                 self.eyes = (0..self.count).map(|_| eye(gpu, size)).collect();
             }
+            // What is in flight keeps its own size and its own slot; the
+            // buffer may hold as many frames of the new size as before.
+            if let Some(depth) = self.depth {
+                for capture in self.captures.iter_mut().filter(|c| c.is_streaming()) {
+                    capture.rebound(depth as u64 * ReadbackRing::slot_bytes(size));
+                }
+            }
         }
+    }
+
+    /// Streams eye 0 into `sink`, up to `depth` frames in flight whatever the
+    /// frame's size.
+    pub(crate) fn start_pipeline(
+        &mut self,
+        gpu: &GpuContext,
+        depth: usize,
+        sink: Box<dyn super::capture::FrameSink>,
+    ) -> Result<(), String> {
+        let depth = depth.max(1);
+        let basis = DepthBasis {
+            p50_us: 0,
+            p99_us: 0,
+            period_s: 0.0,
+            slots: 1,
+        };
+        let bytes_max = depth as u64 * ReadbackRing::slot_bytes(self.size);
+        self.start_streaming(gpu, &basis, bytes_max, sink)?;
+        self.depth = Some(depth);
+        Ok(())
     }
 
     /// Lets go of every eye's texture, as a phone lets go of its surface.
@@ -816,5 +848,62 @@ mod tests {
         assert_eq!(told, (0..frames).collect::<Vec<_>>());
         let bare = fly_bare(&gpu, frames);
         print_figures(&gpu, "grown", &basis, &mut run, &bare);
+    }
+
+    /// **The readback survives a resize.** Frames drawn before a resize are
+    /// in flight when the eye is made again, bigger then smaller: each lands
+    /// at the size and with the pixels it was drawn with, none is a picture
+    /// of two frames, none is lost to the new size, and the buffer's bound
+    /// follows the frame's size.
+    #[test]
+    fn frames_in_flight_across_a_resize_land_at_their_own_size() {
+        let _alone = crate::app::capture::TIMED.lock();
+        let Some(gpu) = gpu() else { return };
+        let keep = Keep::default();
+        let mut offscreen = Offscreen::new(&gpu, SIZE, 1);
+        offscreen
+            .start_pipeline(&gpu, 3, Box::new(keep.clone()))
+            .expect("streams");
+        let sizes = [SIZE, (SIZE.0 * 2, SIZE.1 * 3), (SIZE.0 / 2, SIZE.1 / 2)];
+        let mut drawn = Vec::new();
+        for size in &sizes {
+            offscreen.resize(&gpu, *size);
+            assert_eq!(
+                offscreen.capture().expect("streaming").bytes_max(),
+                3 * ReadbackRing::slot_bytes(*size),
+                "the bound follows the size"
+            );
+            for _ in 0..4 {
+                let n = drawn.len() as u64;
+                let picture = crate::frame_host::Letterbox {
+                    x: 0,
+                    y: 0,
+                    width: size.0,
+                    height: size.1,
+                };
+                offscreen.begin_frame();
+                draw(&gpu, &offscreen.eyes[0], n);
+                offscreen.read(&gpu, &[camera()], picture);
+                drawn.push((n, *size));
+            }
+        }
+        offscreen.capture().expect("streaming").finish(&gpu);
+        let tally = offscreen.capture().expect("streaming").tally();
+        let kept = keep.frames.lock().expect("frames").clone();
+        // A frame the buffer had no room for is a gap, told as one; every
+        // frame that did arrive is whole and of the size it was drawn at.
+        assert_eq!(tally.captured as usize, kept.len(), "{tally:?}");
+        assert!(!kept.is_empty());
+        for frame in &kept {
+            let (n, size) = drawn[frame.frame as usize];
+            assert_eq!(frame.size, size, "frame {n}");
+            assert_eq!(frame.rgba.len(), (size.0 * size.1 * 4) as usize);
+            assert_eq!(frame_of_picture(&frame.rgba), n);
+        }
+        assert_eq!(
+            kept.len() + keep.gaps.lock().expect("gaps").len(),
+            drawn.len(),
+            "every frame is delivered or told as a gap"
+        );
     }
 }

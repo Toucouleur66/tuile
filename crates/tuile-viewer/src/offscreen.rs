@@ -451,6 +451,52 @@ pub struct Picture<'a> {
     pub split: TurnSplit,
 }
 
+/// The newest frame the readback has brought, waiting for the loop: the
+/// capture worker puts it here, the turn takes it. A frame the loop did not
+/// take in time is replaced, never queued.
+#[derive(Default)]
+struct Mailbox {
+    state: std::sync::Mutex<MailboxState>,
+}
+
+#[derive(Default)]
+struct MailboxState {
+    waiting: Option<(Vec<u8>, (u32, u32))>,
+    /// A buffer the loop gave back, to be filled again.
+    spare: Vec<u8>,
+}
+
+struct MailboxSink(Arc<Mailbox>);
+
+impl crate::app::capture::FrameSink for MailboxSink {
+    fn accept(&mut self, _frame: u64, rgba: &[u8], size: (u32, u32)) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut buffer = match state.waiting.take() {
+            Some((replaced, _)) => replaced,
+            None => std::mem::take(&mut state.spare),
+        };
+        buffer.clear();
+        buffer.extend_from_slice(rgba);
+        state.waiting = Some((buffer, size));
+    }
+}
+
+impl Mailbox {
+    /// Moves the waiting frame into `held`, giving `held`'s old buffer back.
+    fn take(&self, held: &mut Vec<u8>) -> Option<(u32, u32)> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (buffer, size) = state.waiting.take()?;
+        state.spare = std::mem::replace(held, buffer);
+        Some(size)
+    }
+}
+
+/// The frames of the readback pipeline, as they reach the loop.
+struct Pipeline {
+    mailbox: Arc<Mailbox>,
+    held: Vec<u8>,
+}
+
 /// The application off screen: see the module.
 pub struct OffscreenViewer {
     app: App,
@@ -462,6 +508,8 @@ pub struct OffscreenViewer {
     /// How long the loop may sleep before the next turn: what the engine's
     /// own pacing asked for.
     wake: Duration,
+    /// The readback that does not wait, once asked for ([`Self::pipeline`]).
+    pipeline: Option<Pipeline>,
 }
 
 /// How long to wait for the next turn. None when the turn drew a frame: the
@@ -522,6 +570,7 @@ impl OffscreenViewer {
             requests: brought.requests,
             split: TurnSplit::default(),
             wake: Duration::ZERO,
+            pipeline: None,
         })
     }
 
@@ -538,8 +587,47 @@ impl OffscreenViewer {
 
     /// How long the loop may sleep before the next turn: the engine's own
     /// deadline, never more than a quarter second, a refresh when it has none.
-    pub fn wake(&self) -> Duration {
-        self.wake.min(Duration::from_millis(250))
+    pub fn wake(&mut self) -> Duration {
+        let wake = self.wake.min(Duration::from_millis(250));
+        // A frame still on its way is looked for again when it is likely to
+        // have landed, as the last one measured: the loop then takes it as
+        // it arrives, and does not wait a refresh for it.
+        match self.pipeline.as_ref().and(self.app.readback_due()) {
+            Some(due) => wake.min(due.max(Duration::from_millis(1))),
+            None => wake,
+        }
+    }
+
+    /// From now on a frame is read back while the next is drawn: the turn
+    /// that draws returns the frame drawn before it, once it has landed, and
+    /// never waits for the GPU. At most `depth` frames are on their way at
+    /// any size the picture comes to. A frame of a size the picture no longer
+    /// has is dropped when it lands.
+    pub fn pipeline(&mut self, depth: usize) -> Result<(), String> {
+        let mailbox = Arc::new(Mailbox::default());
+        self.app
+            .start_pipeline(depth, Box::new(MailboxSink(Arc::clone(&mailbox))))?;
+        self.pipeline = Some(Pipeline {
+            mailbox,
+            held: Vec::new(),
+        });
+        Ok(())
+    }
+
+    /// The readback pipeline's turn: the newest frame that landed, if it is
+    /// of the size the picture has now.
+    fn landed(&mut self, split: TurnSplit) -> Option<Picture<'_>> {
+        self.app.poll_capture();
+        let pipeline = self.pipeline.as_mut()?;
+        let size = pipeline.mailbox.take(&mut pipeline.held)?;
+        if self.app.screen_size().map(|(now, _)| now) != Some(size) {
+            return None;
+        }
+        Some(Picture {
+            pixels: &pipeline.held,
+            size,
+            split,
+        })
     }
 
     /// One turn of the application's loop, and the frame it drew if it drew
@@ -574,6 +662,9 @@ impl OffscreenViewer {
             land: landing.elapsed(),
             drew,
         };
+        if self.pipeline.is_some() {
+            return self.landed(self.split);
+        }
         if !drew {
             return None;
         }
@@ -757,5 +848,29 @@ mod wake_tests {
         ] {
             assert_eq!(wake_after(flow, true, refresh, now), Duration::ZERO);
         }
+    }
+}
+
+#[cfg(all(test, feature = "offscreen"))]
+mod mailbox_tests {
+    use super::*;
+    use crate::app::capture::FrameSink;
+
+    /// The loop takes the newest frame only: a frame that lands over one
+    /// not taken replaces it, nothing queues, and a taken frame is taken once.
+    #[test]
+    fn the_mailbox_keeps_the_newest_frame_and_gives_it_once() {
+        let mailbox = Arc::new(Mailbox::default());
+        let mut sink = MailboxSink(Arc::clone(&mailbox));
+        let mut held = Vec::new();
+        assert_eq!(mailbox.take(&mut held), None, "nothing landed");
+        sink.accept(0, &[1; 8], (2, 1));
+        sink.accept(1, &[2; 16], (2, 2));
+        assert_eq!(mailbox.take(&mut held), Some((2, 2)));
+        assert_eq!(held, vec![2; 16], "the older frame is gone");
+        assert_eq!(mailbox.take(&mut held), None, "a frame is given once");
+        sink.accept(2, &[3; 8], (2, 1));
+        assert_eq!(mailbox.take(&mut held), Some((2, 1)));
+        assert_eq!(held, vec![3; 8], "the size of each frame is its own");
     }
 }

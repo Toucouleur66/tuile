@@ -117,6 +117,10 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
     start.adapter = options.adapter;
     let mut viewer = OffscreenViewer::start(start).context("the viewer")?;
     let adapter = viewer.adapter().unwrap_or_else(|| "an adapter".to_owned());
+    viewer
+        .pipeline(options.readback_depth)
+        .map_err(anyhow::Error::msg)
+        .context("the readback")?;
     tracing::info!(%adapter, frame = ?ui.placed.layout.frame, "drawing");
     let writer = Writer::spawn(
         Encoder::new(output),

@@ -182,6 +182,50 @@ impl App {
         offscreen.start_streaming(&active.gpu, basis, bytes_max, sink)
     }
 
+    /// From now on eye 0 is read back into `sink` without waiting, up to
+    /// `depth` frames in flight at any size the frame comes to.
+    pub(crate) fn start_pipeline(
+        &mut self,
+        depth: usize,
+        sink: Box<dyn super::capture::FrameSink>,
+    ) -> Result<(), String> {
+        let active = self
+            .active
+            .as_mut()
+            .ok_or("the application has no screen")?;
+        let super::screen::Screen::Offscreen(offscreen) = &mut active.screen else {
+            return Err("only an offscreen screen is captured".to_owned());
+        };
+        offscreen.start_pipeline(&active.gpu, depth, sink)
+    }
+
+    /// Brings to the sink the frames the GPU has finished, without waiting.
+    /// The frame that draws does it itself; this is for a turn that draws
+    /// none, with a frame still on its way.
+    pub(crate) fn poll_capture(&mut self) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if let super::screen::Screen::Offscreen(offscreen) = &mut active.screen {
+            if let Some(capture) = offscreen.capture() {
+                capture.poll(&active.gpu);
+            }
+        }
+    }
+
+    /// How long until the frame still on its way is likely in the sink, as
+    /// the last one measured: `None` with none on its way.
+    pub(crate) fn readback_due(&mut self) -> Option<std::time::Duration> {
+        let active = self.active.as_mut()?;
+        let super::screen::Screen::Offscreen(offscreen) = &mut active.screen else {
+            return None;
+        };
+        let capture = offscreen.capture()?;
+        capture
+            .in_flight()
+            .then(|| capture.last_latency().unwrap_or_default())
+    }
+
     /// What each frame drawn since the last call cost its capture.
     pub(crate) fn capture_reports(&mut self) -> Vec<super::capture::FrameReport> {
         let Some(active) = self.active.as_mut() else {
