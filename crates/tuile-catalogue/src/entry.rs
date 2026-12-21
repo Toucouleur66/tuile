@@ -9,9 +9,10 @@
 //! | `id` | stable identifier, `[a-z0-9][a-z0-9._-]*`, at most 128 characters |
 //! | `name` | what a person reads |
 //! | `kind` | `imagery`, `map`, `overlay` (drawn above a base), `terrain`, `tileset` (3D Tiles) |
-//! | `reader` | how it is read, by level (see the crate): `tile-template`, `tilejson`, `quantized-mesh`, `3d-tiles`; `asset-service`; `connector` |
+//! | `reader` | how it is read, by level (see the crate): `tile-template`, `tilejson`, `wms`, `quantized-mesh`, `3d-tiles`; `asset-service`; `connector` |
 //! | `body` | the body it lies on: `earth` (the default), `moon`, `mars` |
 //! | `template`, `level_format`, `subdomains`, `params`, `crs`, `tile_size` | a tile template's, see [`tuile_core::template`]; `level_format` is `decimal` or `zero-padded-N`; `crs` 3857 or 4326, never assumed; `tile_size` 256 unless said |
+//! | `url`, `layers`, `styles`, `format`, `service_version`, `transparent` | a map service's (`wms`): its address, the layers and styles asked for, the image format, `1.1.1` or `1.3.0`, a transparent background (an overlay's); with `crs` (3857 or 4326) and `tile_size` |
 //! | `url` | the document a `tilejson`, `quantized-mesh` (`layer.json`) or `3d-tiles` (`tileset.json`) reader starts from; a `tilejson` entry may give `tile_size` for a document that does not |
 //! | `asset` | the asset service's number for the asset |
 //! | `connector`, `options` | a connector's name and its options, text |
@@ -34,6 +35,7 @@
 use std::collections::BTreeMap;
 
 use tuile_core::raster::{template_tiling, LevelFormat, TileTemplate, TilingScheme};
+use tuile_core::wms::{GetMap, WmsVersion};
 use url::Url;
 
 use crate::raw::{RawAccuracy, RawCapture, RawMeasure, RawPermissions, RawSource};
@@ -102,6 +104,8 @@ pub enum Reader {
     /// ([`tuile_core::tilejson`]): the template, levels and bounds are the
     /// document's; `tile_size` stands where it gives none.
     TileJson { url: Url, tile_size: u32 },
+    /// A map service's `GetMap`, asked tile by tile ([`tuile_core::wms`]).
+    Wms(GetMap),
     /// Quantized-mesh terrain from its `layer.json`.
     QuantizedMesh { url: Url },
     /// 3D Tiles from its `tileset.json`.
@@ -121,6 +125,7 @@ impl Reader {
         match self {
             Self::TileTemplate(_)
             | Self::TileJson { .. }
+            | Self::Wms(_)
             | Self::QuantizedMesh { .. }
             | Self::Tiles3d { .. } => Level::Generic,
             Self::AssetService { .. } => Level::AssetService,
@@ -437,6 +442,11 @@ fn fields_given(raw: &RawSource) -> Vec<&'static str> {
         ("crs", raw.crs.is_some()),
         ("tile_size", raw.tile_size.is_some()),
         ("url", raw.url.is_some()),
+        ("layers", raw.layers.is_some()),
+        ("styles", raw.styles.is_some()),
+        ("format", raw.format.is_some()),
+        ("service_version", raw.service_version.is_some()),
+        ("transparent", raw.transparent.is_some()),
         ("asset", raw.asset.is_some()),
         ("connector", raw.connector.is_some()),
         ("options", raw.options.is_some()),
@@ -454,7 +464,17 @@ const TEMPLATE_FIELDS: [&str; 6] = [
     "crs",
     "tile_size",
 ];
-const GENERIC_FIELDS: [&str; 7] = [
+const WMS_FIELDS: [&str; 8] = [
+    "url",
+    "layers",
+    "styles",
+    "format",
+    "service_version",
+    "transparent",
+    "crs",
+    "tile_size",
+];
+const GENERIC_FIELDS: [&str; 12] = [
     "template",
     "level_format",
     "subdomains",
@@ -462,6 +482,11 @@ const GENERIC_FIELDS: [&str; 7] = [
     "crs",
     "tile_size",
     "url",
+    "layers",
+    "styles",
+    "format",
+    "service_version",
+    "transparent",
 ];
 
 fn read_reader(raw: &RawSource) -> Result<Reader, Fault> {
@@ -504,6 +529,10 @@ fn read_reader(raw: &RawSource) -> Result<Reader, Fault> {
                 tile_size: read_tile_size(raw.tile_size)?,
             })
         }
+        "wms" => {
+            only(&WMS_FIELDS)?;
+            read_wms(raw).map(Reader::Wms)
+        }
         "quantized-mesh" | "3d-tiles" => {
             only(&["url"])?;
             let text = raw
@@ -533,9 +562,68 @@ fn read_reader(raw: &RawSource) -> Result<Reader, Fault> {
         other => Err(Fault::at(
             "reader",
             format!(
-                "{other:?} is not a reader: tile-template, tilejson, quantized-mesh, 3d-tiles, \
+                "{other:?} is not a reader: tile-template, tilejson, wms, quantized-mesh, 3d-tiles, \
                  asset-service or connector"
             ),
+        )),
+    }
+}
+
+fn read_wms(raw: &RawSource) -> Result<GetMap, Fault> {
+    let text = raw
+        .url
+        .as_deref()
+        .ok_or_else(|| Fault::at("url", "a map service is asked at its address"))?;
+    let service = url_at("url", text)?;
+    secret_free("url", query_names(text).iter())?;
+    let version = raw.service_version.as_deref().unwrap_or_default();
+    let version = WmsVersion::parse(version).ok_or_else(|| {
+        Fault::at(
+            "service_version",
+            format!("{version:?} is not 1.1.1 or 1.3.0"),
+        )
+    })?;
+    let layers = raw
+        .layers
+        .clone()
+        .filter(|l| !l.trim().is_empty())
+        .ok_or_else(|| Fault::at("layers", "a map service is asked for its layers by name"))?;
+    let format = raw
+        .format
+        .clone()
+        .filter(|f| f.starts_with("image/"))
+        .ok_or_else(|| {
+            Fault::at(
+                "format",
+                "the image format asked for: image/png, image/jpeg",
+            )
+        })?;
+    Ok(GetMap {
+        service,
+        version,
+        layers,
+        styles: raw.styles.clone().unwrap_or_default(),
+        format,
+        transparent: raw.transparent.unwrap_or(false),
+        geographic: read_grid(raw.crs)?,
+        tile_size: read_tile_size(raw.tile_size)?,
+        time: None,
+    })
+}
+
+/// The grid a `crs` names: geographic for 4326, web-mercator for 3857;
+/// never assumed.
+fn read_grid(crs: Option<u32>) -> Result<bool, Fault> {
+    match crs {
+        Some(3857) => Ok(false),
+        Some(4326) => Ok(true),
+        Some(other) => Err(Fault::at(
+            "crs",
+            format!("EPSG:{other} is not a grid read here: 3857 or 4326"),
+        )),
+        None => Err(Fault::at(
+            "crs",
+            "the grid is stated, never assumed: 3857 or 4326",
         )),
     }
 }
@@ -567,22 +655,7 @@ fn read_template(raw: &RawSource) -> Result<TemplateReader, Fault> {
         .template
         .as_deref()
         .ok_or_else(|| Fault::at("template", "a tile template is given"))?;
-    let geographic = match raw.crs {
-        Some(3857) => false,
-        Some(4326) => true,
-        Some(other) => {
-            return Err(Fault::at(
-                "crs",
-                format!("EPSG:{other} is not a grid read here: 3857 or 4326"),
-            ))
-        }
-        None => {
-            return Err(Fault::at(
-                "crs",
-                "the grid is stated, never assumed: 3857 or 4326",
-            ))
-        }
-    };
+    let geographic = read_grid(raw.crs)?;
     let mut template = TileTemplate::parse(text)
         .with_level_format(read_level_format(raw.level_format.as_deref())?);
     if let Some(subdomains) = &raw.subdomains {
@@ -701,6 +774,7 @@ fn check_kind_and_reader(kind: Kind, reader: &Reader, encoded: bool) -> Result<(
         Reader::TileTemplate(_) | Reader::TileJson { .. } => {
             kind.is_raster() || (kind == Kind::Terrain && encoded)
         }
+        Reader::Wms(_) => kind.is_raster(),
         Reader::QuantizedMesh { .. } => kind == Kind::Terrain,
         Reader::Tiles3d { .. } => kind == Kind::Tileset,
         Reader::AssetService { .. } | Reader::Connector { .. } => true,

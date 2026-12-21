@@ -137,7 +137,7 @@ impl GeoRect {
     }
 }
 
-pub use crate::template::{LevelFormat, TileTemplate};
+pub use crate::template::{AxisOrder, LevelFormat, TileTemplate};
 
 /// The latitude Web Mercator stops at, `2·atan(e^π) − π/2` — the one that
 /// makes the projected world square.

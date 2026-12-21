@@ -37,6 +37,7 @@ pub mod tilejson;
 pub mod tiles3d;
 pub mod tileset;
 pub mod traversal;
+pub mod wms;
 
 pub use content::{ContentFormat, DecodedTileContent, DrapeContent, TileContent};
 pub use drive::{drive_until_complete, BulkFrame, SceneState};

@@ -101,6 +101,19 @@ licence = "CC-BY-4.0"
 attribution = "© Example described tiles"
 
 [[source]]
+id = "example.regional-ortho"
+name = "Example regional orthophoto from a map service"
+kind = "imagery"
+reader = "wms"
+url = "https://maps.example.org/wms"
+service_version = "1.3.0"
+layers = "ortho_2022"
+format = "image/jpeg"
+crs = 4326
+licence = "CC-BY-4.0"
+attribution = "© Example region"
+
+[[source]]
 id = "example.terrain"
 name = "Example terrain"
 kind = "terrain"
