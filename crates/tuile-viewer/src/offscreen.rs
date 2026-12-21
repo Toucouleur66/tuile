@@ -23,6 +23,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use crate::app::RenderSplit;
 use crate::app::{App, Rig, Turn, ViewerConfig};
 use crate::embed::ViewerHost;
 use crate::steer::{Command, Goto, Request};
@@ -550,6 +551,9 @@ pub struct TurnSplit {
     pub land: Duration,
     /// Whether the turn drew a frame.
     pub drew: bool,
+    /// Of `render`, where the frame's CPU time went (empty when nothing was
+    /// drawn).
+    pub parts: RenderSplit,
 }
 
 impl OffscreenViewer {
@@ -661,6 +665,11 @@ impl OffscreenViewer {
             worker_wait: worker,
             land: landing.elapsed(),
             drew,
+            parts: if drew {
+                self.app.render_split()
+            } else {
+                RenderSplit::default()
+            },
         };
         if self.pipeline.is_some() {
             return self.landed(self.split);

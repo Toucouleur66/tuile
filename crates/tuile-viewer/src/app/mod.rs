@@ -512,6 +512,8 @@ pub struct App {
     /// frames by.
     #[cfg(feature = "offscreen")]
     presented: u64,
+    /// Where the last frame's CPU time went.
+    render_split: RenderSplit,
 }
 
 /// What a turn of the loop leaves the loop to do.
@@ -683,6 +685,7 @@ impl App {
             speaker: crate::desktop::try_alert,
             #[cfg(feature = "offscreen")]
             presented: 0,
+            render_split: RenderSplit::default(),
         };
         app.retries = config.retries;
         app.start_the_pictures();
@@ -1352,5 +1355,53 @@ mod world_overlay_tests {
             origin + DVec3::new(0.0, OVERLAY_REBASE_METRES + 1.0, 0.0),
             origin
         ));
+    }
+}
+
+/// Where one frame's time went on the render thread, from the top of the
+/// frame to the end of its readback: each stage, then what is left over.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RenderSplit {
+    /// The layout of the credits and the camera's ease.
+    pub ease: std::time::Duration,
+    /// The frame's share of the stream's work.
+    pub stream: std::time::Duration,
+    /// The overlays, the control, the light and the decision to draw.
+    pub scene: std::time::Duration,
+    /// The view's upload.
+    pub view: std::time::Duration,
+    /// The pump bringing the tiles to the render origin and choosing what is
+    /// drawn.
+    pub resolve: std::time::Duration,
+    /// Building the pass and submitting it.
+    pub encode: std::time::Duration,
+    /// The readback's copy and its polling.
+    pub read: std::time::Duration,
+    /// The whole frame, top to end.
+    pub total: std::time::Duration,
+}
+
+impl RenderSplit {
+    /// The time since `last`, which becomes now.
+    pub(crate) fn lap(last: &mut web_time::Instant) -> std::time::Duration {
+        let now = web_time::Instant::now();
+        let spent = now.saturating_duration_since(*last);
+        *last = now;
+        spent
+    }
+
+    /// The part of the frame no stage above accounts for: the account of the
+    /// draw's set-up, the frame's counters, the snapshots and what follows the
+    /// readback.
+    #[cfg(feature = "offscreen")]
+    pub fn rest(&self) -> std::time::Duration {
+        let parts = self.ease
+            + self.stream
+            + self.scene
+            + self.view
+            + self.resolve
+            + self.encode
+            + self.read;
+        self.total.saturating_sub(parts)
     }
 }

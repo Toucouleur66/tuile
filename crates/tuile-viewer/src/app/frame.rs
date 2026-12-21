@@ -47,15 +47,19 @@ impl App {
         let dt = self.start_the_frame();
         let after_a_frame = self.presented_last;
         let began = web_time::Instant::now();
+        self.render_split = super::RenderSplit::default();
+        let mut last = began;
         let uploads = tuile_core::metrics::metrics().uploads.get();
         // Before anything reads the viewport: the bar decides how much of
         // the frame the view has.
         self.lay_out_the_credits();
         self.ease_the_camera(dt);
+        self.render_split.ease = super::RenderSplit::lap(&mut last);
         if self.active.is_none() {
             return;
         }
         self.take_this_frames_share_of_the_stream();
+        self.render_split.stream = super::RenderSplit::lap(&mut last);
         // After the eye has moved for this frame — the host's drive, the
         // ease, a glide, a tape — so the packing origin is where it is drawn.
         self.upload_the_world_overlays();
@@ -71,8 +75,10 @@ impl App {
         // presented, and the surface keeps its image.
         let picture = self.picture_inputs();
         let draw = force || self.records_every_frame() || self.repaint.due(&picture);
+        self.render_split.scene = super::RenderSplit::lap(&mut last);
         let drew = if draw {
             self.upload_the_view();
+            self.render_split.view = super::RenderSplit::lap(&mut last);
             let drew = self.draw_and_present();
             if drew.is_some() {
                 self.repaint.shown(picture);
@@ -99,7 +105,9 @@ impl App {
             self.presented += 1;
         }
         self.count_the_frame(dt, after_a_frame);
+        last = web_time::Instant::now();
         self.read_the_eyes();
+        self.render_split.read = super::RenderSplit::lap(&mut last);
         self.resolution = Some(resolution);
         self.note_the_turn_over(old_imagery);
         // After the draw, and deliberately: neither of these is drawing, and
@@ -116,6 +124,7 @@ impl App {
         // The distributions a mean and a peak cannot give: what a frame's
         // work took, how far apart frames were, what one uploaded. Through
         // the facade, into the endpoint and the push alike.
+        self.render_split.total = began.elapsed();
         metrics::histogram!("tuile_frame_time_seconds").record(began.elapsed().as_secs_f64());
         metrics::histogram!("tuile_frame_uploads").record(
             tuile_core::metrics::metrics()
@@ -724,7 +733,9 @@ impl App {
         // fallback chain at all** — every unready tile reported lost, which is
         // the black square. The tree is the only thing that can answer, so the
         // server sends it and the pump reads it. Nothing here to get wrong.
+        let resolving = web_time::Instant::now();
         let (drawn, resolution) = active.pump.resolve(&active.gpu);
+        self.render_split.resolve = resolving.elapsed();
         // The tiles the levels are written on, read off what is drawn:
         // the tiles drawn as themselves. An ancestor standing in fills only
         // the ground nothing finer covers, and its centre is most often
@@ -916,6 +927,7 @@ impl App {
             super::screen::Screen::Offscreen(offscreen) => {
                 let _ = trace;
                 let gpu = &active.gpu;
+                let encoding = web_time::Instant::now();
                 offscreen.draw(
                     gpu,
                     &active.targets,
@@ -924,6 +936,7 @@ impl App {
                     clear,
                     (&paint, has_after.then_some(&after)),
                 );
+                self.render_split.encode = encoding.elapsed();
                 tuile_wgpu::Presented::Yes
             }
         };

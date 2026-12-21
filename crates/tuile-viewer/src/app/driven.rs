@@ -139,6 +139,11 @@ impl App {
         })
     }
 
+    /// Where the last frame's render time went.
+    pub(crate) fn render_split(&self) -> super::RenderSplit {
+        self.render_split
+    }
+
     /// Frames that reached the screen since the session began.
     pub(crate) fn frames_presented(&self) -> u64 {
         self.presented
