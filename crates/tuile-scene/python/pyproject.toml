@@ -8,7 +8,7 @@ build-backend = "maturin"
 [project]
 name = "tuile-scene"
 version = "0.1.0"
-description = "The scene document from Python: builders, and the Rust model to validate and digest it"
+description = "The scene document from Python: the Rust model validates, canonicalises and digests it; its types are derived from the model"
 license = "MIT OR Apache-2.0"
 authors = [{ name = "lapoule.dev" }]
 requires-python = ">=3.10"
@@ -30,3 +30,8 @@ python-source = "python"
 module-name = "tuile_scene._native"
 features = ["pyo3/extension-module"]
 locked = true
+
+[tool.pyo3-stub-gen]
+# `tuile_scene/__init__.py` is written from the extension's declaration that
+# the package re-exports its items (`reexport_module_members!` in src/lib.rs).
+generate-init-py = ["tuile_scene"]

@@ -3,12 +3,10 @@
     "python/tuile_scene",
     "tests"
   ],
-  "exclude": [
-    "python/tuile_scene/types.py"
-  ],
   "pythonVersion": "3.10",
   "typeCheckingMode": "strict",
   "reportMissingModuleSource": "none",
+  "reportUnnecessaryTypeIgnoreComment": "error",
   "extraPaths": [
     "python"
   ]

@@ -252,8 +252,7 @@ Routing, authentication and limits belong to whoever deploys it.
 | | `tuile-atmosphere` | Sun position, aerial perspective and sky |
 | | `tuile-ui` | On-screen controls for viewers |
 | Scenes | `tuile-scene` | The scene document: its model, refusals, canonical form, digest and emitted schema |
-| | `tuile-scene-web` | The scene model for browsers, by WebAssembly (`crates/tuile-scene/web`, with the npm package) |
-| | `tuile-scene-node` | The scene model for Node, as a Node-API addon (`crates/tuile-scene/node`) |
+| | `tuile-scene-web` | The scene model for browsers and Node, by WebAssembly (`crates/tuile-scene/web`, with the npm package) |
 | | `tuile-scene-python` | The scene model for Python, as a PyO3 extension (`crates/tuile-scene/python`, with the Python package) |
 | Sources | `tuile-cesium-ion` | Connector: asset endpoints, tokens, 3D Tiles, terrain and imagery |
 | | `tuile-bing` | Connector: imagery metadata, quadkeys, tiles |

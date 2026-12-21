@@ -356,8 +356,10 @@ jobs:
         uses: ./.github/actions/sccache-stats
 
   # The scene package for Python, proven as a package: the wheel built by
-  # maturin, its contents listed (the extension, `py.typed`, the generated
-  # types and the extension's stub), installed into clean virtual
+  # maturin, its contents listed (the extension, `py.typed`, the document's
+  # types, the `__init__.py` and the stub pyo3-stub-gen writes), its
+  # `__init__.py` and stub written again from the extension and found equal
+  # to the committed ones, installed into clean virtual
   # environments on the oldest and a recent CPython it supports, and the
   # tests run against the installed wheel; the package type-checked. The
   # extension's format and lints are the `static` job's: it is a workspace
@@ -367,9 +369,8 @@ jobs:
   # index. maturin and uv come from their GitHub releases, pinned by version
   # and SHA-256; uv fetches the CPythons from their GitHub releases and checks
   # them against its own table; pyright comes from npm, pinned in
-  # tools/package-lock.json with its integrity hash. The generated types are
-  # regenerated only where the index answers (datamodel-code-generator lives
-  # there): otherwise the step says so in a warning.
+  # tools/package-lock.json with its integrity hash. The document's types
+  # are held equal to the model's in the wasm job (`--features types`).
   scene-python:
     runs-on: tuile-linux
     defaults:
@@ -402,7 +403,7 @@ jobs:
           wheel=$(ls "$RUNNER_TEMP"/dist/*.whl)
           python3 -m zipfile -l "$wheel" | tee "$RUNNER_TEMP/wheel.txt"
           for item in tuile_scene/__init__.py tuile_scene/types.py tuile_scene/py.typed \
-                      tuile_scene/_native.pyi tuile_scene/_native.abi3.so; do
+                      tuile_scene/_native/__init__.pyi tuile_scene/_native.abi3.so; do
             grep -q "$item" "$RUNNER_TEMP/wheel.txt" || { echo "::error::the wheel lacks $item"; exit 1; }
           done
       - name: the tests, against the installed wheel, on CPython 3.10 and 3.13
@@ -422,15 +423,15 @@ jobs:
         run: |
           npm ci --prefix tools --no-audit --no-fund
           tools/node_modules/.bin/pyright --pythonpath "$RUNNER_TEMP/venv-3.13/bin/python"
-      - name: the generated types are the schema's
+      # Linked against the CPython 3.13 the tests ran on, and loaded from its
+      # library directory: the one build of the extension that needs
+      # libpython.
+      - name: the __init__.py and the stub are the extension's
+        env:
+          PYO3_PYTHON: ${{ runner.temp }}/venv-3.13/bin/python
         run: |
-          if ! uv venv --python 3.13 "$RUNNER_TEMP/gen" || \
-             ! timeout 120 uv pip install --python "$RUNNER_TEMP/gen" datamodel-code-generator==0.114.0; then
-            echo "::warning::the Python package index is out of reach: types.py was not regenerated (generate-types.sh after a schema change)"
-            exit 0
-          fi
-          PATH="$RUNNER_TEMP/gen/bin:$PATH" ./generate-types.sh
-          git diff --exit-code -- python/tuile_scene/types.py
+          LD_LIBRARY_PATH="$("$PYO3_PYTHON" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')" \
+            cargo test -p tuile-scene-python --features stubs --test stubs
       - if: always()
         uses: ./.github/actions/sccache-stats
 

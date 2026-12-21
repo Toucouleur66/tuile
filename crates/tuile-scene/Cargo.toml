@@ -12,7 +12,7 @@ keywords.workspace = true
 categories.workspace = true
 # The language bindings are sub-crates in their own directories, each with its
 # package files: none of it belongs in this crate's package.
-exclude = ["web/", "node/", "python/"]
+exclude = ["web/", "python/"]
 
 [lints]
 workspace = true
