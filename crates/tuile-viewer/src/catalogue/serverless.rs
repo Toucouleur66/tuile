@@ -30,6 +30,10 @@ impl Fetchers for Files {
     fn credential(&self, _name: &str) -> Option<String> {
         None
     }
+
+    fn connector(&self, _name: &str, _token: String) -> Option<Arc<dyn Sources>> {
+        None
+    }
 }
 
 /// A 256-pixel PNG of one colour.

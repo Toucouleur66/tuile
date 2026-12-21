@@ -7,14 +7,15 @@
 #
 # Every entry names a public endpoint, the licence and the attribution its
 # provider publishes, and the permissions its terms give; none carries a
-# credential's value. An entry of the asset service is drawn through the
-# host's connector, and is listed greyed until the host has its credential,
-# or until the dataset is added to the account (`in_account = false`).
+# credential's value. An entry of the asset service is read by its connector
+# (`reader = "connector"`) with the credential it names, by name only, and is
+# listed greyed until that credential is provided, or until the dataset is
+# added to the account (`in_account = false`).
 #
 # An id once shipped is never renamed: a scene may name it.
 
 schema_version = 1
-version = "built-in-1"
+version = "built-in-2"
 
 # ---------------------------------------------------------------- open ---
 
@@ -141,64 +142,563 @@ attribution = "USGS The National Map: Orthoimagery"
 permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "unknown" }
 docs = "https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits"
 
-# ------------------------------------------------------- asset service ---
-#
-# Drawn through the host's connector to the asset service, by asset number.
-# The service shows its own credits while an asset is drawn; its terms
-# depend on the account's plan, so commercial use is left unknown.
+# ------------------------------------------------------- open, shared ---
 
+# A volunteer-run tile service: no bulk download and no offline store; a
+# little look-ahead held for the session is allowed. Requests carry the
+# application's name and version, as its policy asks.
+[[source]]
+id = "org.openstreetmap.standard"
+name = "OpenStreetMap"
+kind = "map"
+reader = "tile-template"
+template = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+crs = 3857
+zoom = [0, 19]
+licence = "ODbL-1.0"
+attribution = "© OpenStreetMap contributors"
+docs = "https://operations.osmfoundation.org/policies/tiles/"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "yes" }
+
+# ------------------------------------------------------- asset service ---
+
+# Read by the asset service's connector, by asset number, with the service's
+# token named CESIUM_ION_TOKEN (the name only). The service shows its own
+# credits while an asset is drawn. Each entry's permissions carry its terms:
+# the service's own leave commercial use to the account's plan (unknown); a
+# provider's forbid keeping its tiles and asking for them ahead; a trial, an
+# evaluation or a preview forbids commercial use and says so in its name.
+
+# terrain
 [[source]]
 id = "ion.world-terrain"
 name = "Cesium World Terrain"
+description = "Global terrain; the service's terms."
 kind = "terrain"
-reader = "asset-service"
+reader = "connector"
+connector = "cesium-ion"
 asset = 1
 vertical_datum = "ellipsoid"
 licence = "LicenseRef-asset-service-terms"
 attribution = "Cesium World Terrain"
 permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
 
 [[source]]
 id = "ion.arcticdem"
-name = "ArcticDEM"
+name = "ArcticDEM Release 4"
+description = "Free on the service."
 kind = "terrain"
-reader = "asset-service"
+reader = "connector"
+connector = "cesium-ion"
 asset = 3956
-in_account = false
 vertical_datum = "ellipsoid"
 licence = "LicenseRef-asset-service-terms"
 attribution = "ArcticDEM"
 permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
 
 [[source]]
 id = "ion.world-bathymetry"
 name = "Cesium World Bathymetry"
+description = "The service's terms."
 kind = "terrain"
-reader = "asset-service"
+reader = "connector"
+connector = "cesium-ion"
 asset = 2426648
 in_account = false
 vertical_datum = "ellipsoid"
 licence = "LicenseRef-asset-service-terms"
 attribution = "Cesium World Bathymetry"
 permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.japan-regional-terrain"
+name = "Japan Regional Terrain"
+description = "Free on the service."
+kind = "terrain"
+reader = "connector"
+connector = "cesium-ion"
+asset = 2767062
+in_account = false
+vertical_datum = "ellipsoid"
+licence = "LicenseRef-asset-service-terms"
+attribution = "Geospatial Information Authority of Japan (GSI)"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.pamap-terrain"
+name = "PAMap Terrain, Pennsylvania"
+description = "Free on the service."
+kind = "terrain"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3957
+in_account = false
+vertical_datum = "ellipsoid"
+licence = "LicenseRef-asset-service-terms"
+attribution = "Pennsylvania Spatial Data Access (PASDA)"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+
+# imagery
+[[source]]
+id = "ion.sentinel-2"
+name = "Sentinel-2 cloudless"
+description = "To level 13; the service's terms."
+kind = "imagery"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3954
+zoom = [0, 13]
+licence = "LicenseRef-asset-service-terms"
+attribution = "Sentinel-2 cloudless"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.bing-aerial"
+name = "Bing Aerial"
+description = "The provider's terms."
+kind = "imagery"
+reader = "connector"
+connector = "cesium-ion"
+asset = 2
+licence = "LicenseRef-provider-terms"
+attribution = "Microsoft Bing"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.bing-aerial-labels"
+name = "Bing Aerial with Labels"
+description = "The provider's terms."
+kind = "imagery"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3
+licence = "LicenseRef-provider-terms"
+attribution = "Microsoft Bing"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.bing-road"
+name = "Bing Road"
+description = "The provider's terms."
+kind = "map"
+reader = "connector"
+connector = "cesium-ion"
+asset = 4
+licence = "LicenseRef-provider-terms"
+attribution = "Microsoft Bing"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.bing-labels"
+name = "Bing Labels Only"
+description = "The provider's terms."
+kind = "overlay"
+reader = "connector"
+connector = "cesium-ion"
+asset = 2411391
+in_account = false
+licence = "LicenseRef-provider-terms"
+attribution = "Microsoft Bing"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.google-2d-satellite"
+name = "Google Maps 2D Satellite"
+description = "The provider's platform terms."
+kind = "imagery"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3830182
+licence = "LicenseRef-provider-terms"
+attribution = "Google"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "no", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.google-2d-satellite-labels"
+name = "Google Maps 2D Satellite with Labels"
+description = "The provider's platform terms."
+kind = "imagery"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3830183
+licence = "LicenseRef-provider-terms"
+attribution = "Google"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "no", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.google-2d-roadmap"
+name = "Google Maps 2D Roadmap"
+description = "The provider's platform terms."
+kind = "map"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3830184
+licence = "LicenseRef-provider-terms"
+attribution = "Google"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "no", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.google-2d-contour"
+name = "Google Maps 2D Contour"
+description = "The provider's platform terms."
+kind = "map"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3830186
+licence = "LicenseRef-provider-terms"
+attribution = "Google"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "no", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.google-2d-labels"
+name = "Google Maps 2D Labels Only"
+description = "The provider's platform terms."
+kind = "overlay"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3830185
+licence = "LicenseRef-provider-terms"
+attribution = "Google"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "no", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.azure-aerial"
+name = "Azure Maps Aerial (preview, evaluation only)"
+description = "Technology preview: evaluation only, not production."
+kind = "imagery"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3891168
+in_account = false
+licence = "LicenseRef-provider-terms"
+attribution = "Microsoft Azure Maps"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "no", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.azure-roads"
+name = "Azure Maps Roads (preview, evaluation only)"
+description = "Technology preview: evaluation only, not production."
+kind = "map"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3891169
+in_account = false
+licence = "LicenseRef-provider-terms"
+attribution = "Microsoft Azure Maps"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "no", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.azure-labels"
+name = "Azure Maps Labels Only (preview, evaluation only)"
+description = "Technology preview: evaluation only, not production."
+kind = "overlay"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3891170
+in_account = false
+licence = "LicenseRef-provider-terms"
+attribution = "Microsoft Azure Maps"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "no", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.blue-marble"
+name = "Blue Marble Next Generation, July 2004"
+description = "500 m; free on the service."
+kind = "imagery"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3845
+in_account = false
+licence = "LicenseRef-asset-service-terms"
+attribution = "NASA Blue Marble"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
 
 [[source]]
 id = "ion.earth-at-night"
 name = "Earth at Night"
+description = "Black Marble, 500 m; free on the service."
 kind = "imagery"
-reader = "asset-service"
+reader = "connector"
+connector = "cesium-ion"
 asset = 3812
 in_account = false
 licence = "LicenseRef-asset-service-terms"
-attribution = "Earth at Night"
+attribution = "NASA Black Marble"
 permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.natural-earth-ii"
+name = "Natural Earth II"
+description = "Free on the service."
+kind = "imagery"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3813
+in_account = false
+licence = "LicenseRef-asset-service-terms"
+attribution = "Natural Earth"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.washington-dc-2017"
+name = "Washington DC 2017, 8 cm"
+description = "Free on the service."
+kind = "imagery"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3827
+in_account = false
+licence = "LicenseRef-asset-service-terms"
+attribution = "Washington DC 2017"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+
+# 3d tiles
+[[source]]
+id = "ion.google-photorealistic"
+name = "Google Photorealistic 3D Tiles"
+description = "The provider's platform terms."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 2275207
+licence = "LicenseRef-provider-terms"
+attribution = "Google"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "no", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "CESIUM_ION_TOKEN" }
 
 [[source]]
 id = "ion.osm-buildings"
 name = "Cesium OSM Buildings"
+description = "ODbL, and the service's terms."
 kind = "tileset"
-reader = "asset-service"
+reader = "connector"
+connector = "cesium-ion"
 asset = 96188
-licence = "LicenseRef-asset-service-terms"
+licence = "ODbL-1.0"
 attribution = "© OpenStreetMap contributors"
 permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.osm-buildings-bathymetry"
+name = "Cesium OSM Buildings, for the bathymetry terrain"
+description = "ODbL, and the service's terms."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 2521176
+in_account = false
+licence = "ODbL-1.0"
+attribution = "© OpenStreetMap contributors"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.moon"
+name = "Moon terrain"
+description = "The service's terms."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 2684829
+in_account = false
+body = "moon"
+licence = "LicenseRef-asset-service-terms"
+attribution = "Moon terrain"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.mars"
+name = "Mars"
+description = "The service's terms."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 3644333
+in_account = false
+body = "mars"
+licence = "LicenseRef-asset-service-terms"
+attribution = "Mars"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.japan-plateau"
+name = "Japan 3D Building Data (PLATEAU)"
+description = "Free; commercial use allowed."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 2602291
+in_account = false
+licence = "LicenseRef-asset-service-terms"
+attribution = "PLATEAU, Ministry of Land, Infrastructure, Transport and Tourism of Japan"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.new-york-buildings"
+name = "New York City 3D Buildings"
+description = "Free on the service."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 75343
+in_account = false
+licence = "LicenseRef-asset-service-terms"
+attribution = "New York City 3D Buildings"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.melbourne-photogrammetry"
+name = "Melbourne Photogrammetry 2018, 7.5 cm"
+description = "Free on the service."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 69380
+in_account = false
+licence = "LicenseRef-asset-service-terms"
+attribution = "Melbourne Photogrammetry 2018"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.melbourne-point-cloud"
+name = "Melbourne Point Cloud"
+description = "About 300 million points; free on the service."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 43978
+in_account = false
+content = ["pnts"]
+licence = "LicenseRef-asset-service-terms"
+attribution = "Melbourne Point Cloud"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.montreal-point-cloud"
+name = "Montreal Point Cloud"
+description = "About 10 billion classified points; free on the service."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 28945
+in_account = false
+content = ["pnts"]
+licence = "LicenseRef-asset-service-terms"
+attribution = "Montreal Point Cloud"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.aerometrex-denver"
+name = "Aerometrex Denver (trial)"
+description = "Non-commercial trial only."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 354307
+in_account = false
+licence = "LicenseRef-provider-terms"
+attribution = "Aerometrex"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "no", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.aerometrex-san-francisco"
+name = "Aerometrex San Francisco (trial, may have ended)"
+description = "Non-commercial trial; its stated end date, 18 December 2024, may have passed."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 1415196
+in_account = false
+licence = "LicenseRef-provider-terms"
+attribution = "Aerometrex"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "no", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.nearmap-boston"
+name = "Nearmap Boston Photogrammetry 2020 (trial)"
+description = "Non-commercial trial only."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 354759
+in_account = false
+licence = "LicenseRef-provider-terms"
+attribution = "Nearmap"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "no", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.vexcel-sydney"
+name = "Vexcel 3D Cities, Sydney (evaluation)"
+description = "Demonstration and evaluation only."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 2644092
+in_account = false
+licence = "LicenseRef-provider-terms"
+attribution = "Vexcel"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "no", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.vricon-washington-dc"
+name = "Vricon Washington DC, 50 cm (trial)"
+description = "Non-commercial, for a limited duration."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 57588
+in_account = false
+licence = "LicenseRef-provider-terms"
+attribution = "Vricon"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "no", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }
+
+[[source]]
+id = "ion.vricon-washington-state"
+name = "Vricon Washington State, 50 cm (trial)"
+description = "Non-commercial, for a limited duration."
+kind = "tileset"
+reader = "connector"
+connector = "cesium-ion"
+asset = 57590
+in_account = false
+licence = "LicenseRef-provider-terms"
+attribution = "Vricon"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "no", may_prefetch = "unknown" }
+credential = { name = "CESIUM_ION_TOKEN" }

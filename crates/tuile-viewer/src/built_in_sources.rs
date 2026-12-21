@@ -123,12 +123,98 @@ mod tests {
         "de.bkg.topplusopen",
         "no.kartverket.topo",
         "us.usgs.imagery",
+        "org.openstreetmap.standard",
         "ion.world-terrain",
         "ion.arcticdem",
         "ion.world-bathymetry",
+        "ion.japan-regional-terrain",
+        "ion.pamap-terrain",
+        "ion.sentinel-2",
+        "ion.bing-aerial",
+        "ion.bing-aerial-labels",
+        "ion.bing-road",
+        "ion.bing-labels",
+        "ion.google-2d-satellite",
+        "ion.google-2d-satellite-labels",
+        "ion.google-2d-roadmap",
+        "ion.google-2d-contour",
+        "ion.google-2d-labels",
+        "ion.azure-aerial",
+        "ion.azure-roads",
+        "ion.azure-labels",
+        "ion.blue-marble",
         "ion.earth-at-night",
+        "ion.natural-earth-ii",
+        "ion.washington-dc-2017",
+        "ion.google-photorealistic",
         "ion.osm-buildings",
+        "ion.osm-buildings-bathymetry",
+        "ion.moon",
+        "ion.mars",
+        "ion.japan-plateau",
+        "ion.new-york-buildings",
+        "ion.melbourne-photogrammetry",
+        "ion.melbourne-point-cloud",
+        "ion.montreal-point-cloud",
+        "ion.aerometrex-denver",
+        "ion.aerometrex-san-francisco",
+        "ion.nearmap-boston",
+        "ion.vexcel-sydney",
+        "ion.vricon-washington-dc",
+        "ion.vricon-washington-state",
     ];
+
+    /// Every entry of the asset service is read by the connector this
+    /// application has, with the service's token by its name; one under
+    /// a trial, an evaluation or a preview says so in its name and forbids
+    /// commercial use; one of another body is listed, never drawn on the
+    /// Earth.
+    #[test]
+    fn asset_service_entries_carry_their_terms() {
+        use tuile_catalogue::entry::{Need, Permission, Reader};
+        for source in read().catalogue.sources() {
+            let Reader::Connector { name, .. } = &source.reader else {
+                continue;
+            };
+            assert_eq!(name, tuile_cesium_ion::CONNECTOR, "{}", source.id);
+            let credential = source.credential.as_ref().expect("a credential");
+            assert_eq!(credential.name, tuile_cesium_ion::TOKEN_VARIABLE);
+            let restricted = ["trial", "evaluation", "preview"]
+                .iter()
+                .any(|word| source.name.contains(word));
+            if restricted {
+                assert_eq!(
+                    source.permissions.may_use_commercially,
+                    Permission::No,
+                    "{}",
+                    source.id
+                );
+            }
+        }
+        let catalogue = read().catalogue;
+        for id in ["ion.moon", "ion.mars"] {
+            let needs = catalogue.get(id).expect(id).needs();
+            assert!(
+                needs.iter().any(|n| matches!(n, Need::Body(_))),
+                "{id}: {needs:?}"
+            );
+        }
+    }
+
+    /// A shared volunteer tile service may be read a little ahead for the
+    /// session, never kept beyond its responses' own cache headers.
+    #[test]
+    fn a_shared_tile_service_is_never_stored() {
+        use tuile_catalogue::entry::Permission;
+        let shared = read()
+            .catalogue
+            .get("org.openstreetmap.standard")
+            .cloned()
+            .expect("listed");
+        assert_eq!(shared.permissions.may_store, Permission::No);
+        assert_eq!(shared.permissions.may_prefetch, Permission::Yes);
+        assert_eq!(shared.attribution, "© OpenStreetMap contributors");
+    }
 
     /// No built-in entry carries its credential in the query: a key in a
     /// URL is written in every log that prints one.

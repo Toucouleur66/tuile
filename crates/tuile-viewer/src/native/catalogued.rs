@@ -89,15 +89,24 @@ fn fetch(url: url::Url) -> Result<Vec<u8>, String> {
     })
 }
 
-/// A credential, by its name: the environment variable of that name. Not
-/// the host's own token, which is read under the host's name and answers
-/// for the host's sources only.
-fn provided(name: &str) -> Option<String> {
+/// A credential, by its name: the environment variable of that name — or,
+/// for the very name the host reads its own token under, wherever the host
+/// looks for it (its configuration file, the system's secure storage, its
+/// token file). The host's token is never handed to an entry naming any
+/// other name.
+pub(crate) fn provided(name: &str, host: &Identity) -> Option<String> {
     use crate::host::Host as _;
-    crate::host::Machine
+    let from_environment = crate::host::Machine
         .var(name)
         .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty());
+    from_environment.or_else(|| {
+        let host = &host.credential_variable;
+        (!host.is_empty() && host == name)
+            .then(|| crate::host::token(&crate::host::Machine, name).ok())
+            .flatten()
+            .map(|(token, _)| token)
+    })
 }
 
 /// Whether the host has its own credential, the one the asset service
@@ -112,19 +121,45 @@ fn host_token(identity: &Identity) -> HostToken {
     }
 }
 
-struct NativeFetchers(Arc<NativeHttp>);
+/// The API address a connector is asked at: the one the host's
+/// configuration file set, when the host reads its token under the
+/// connector's name; the service's own otherwise.
+pub(crate) fn api_for(host: &Identity) -> Option<url::Url> {
+    (host.credential_variable == tuile_cesium_ion::TOKEN_VARIABLE)
+        .then(|| crate::import::current_api(&host.config_section, &crate::host::Machine))
+        .flatten()
+}
+
+struct NativeFetchers {
+    http: Arc<NativeHttp>,
+    host: Identity,
+}
 
 impl Fetchers for NativeFetchers {
     fn plain(&self) -> Arc<dyn TileFetcher> {
-        Arc::clone(&self.0) as Arc<dyn TileFetcher>
+        Arc::clone(&self.http) as Arc<dyn TileFetcher>
     }
 
     fn with(&self, credential: Credential) -> Arc<dyn TileFetcher> {
-        Arc::new(self.0.with_credential(credential))
+        Arc::new(self.http.with_credential(credential))
     }
 
     fn credential(&self, name: &str) -> Option<String> {
-        provided(name)
+        provided(name, &self.host)
+    }
+
+    fn connector(&self, name: &str, token: String) -> Option<Arc<dyn Sources>> {
+        (name == tuile_cesium_ion::CONNECTOR).then(|| {
+            let sources = tuile_cesium_ion::IonSources::new(
+                Arc::clone(&self.http),
+                Arc::clone(&self.http),
+                token,
+            );
+            Arc::new(match api_for(&self.host) {
+                Some(api) => sources.with_api_base(api),
+                None => sources,
+            }) as Arc<dyn Sources>
+        })
     }
 }
 
@@ -143,7 +178,7 @@ impl ViewerHost for Catalogued {
         layers.extend(crate::catalogue::layers(
             &self.catalogue,
             &Provided {
-                named: &|name| provided(name).is_some(),
+                named: &|name| provided(name, &self.inner.identity()).is_some(),
                 host: host_token(&self.inner.identity()),
             },
         ));
@@ -155,7 +190,7 @@ impl ViewerHost for Catalogued {
         tilesets.extend(crate::catalogue::tilesets(
             &self.catalogue,
             &Provided {
-                named: &|name| provided(name).is_some(),
+                named: &|name| provided(name, &self.inner.identity()).is_some(),
                 host: host_token(&self.inner.identity()),
             },
         ));
@@ -170,7 +205,10 @@ impl ViewerHost for Catalogued {
             inner,
             catalogue: self.catalogue.clone(),
             base,
-            fetchers: Arc::new(NativeFetchers(http)),
+            fetchers: Arc::new(NativeFetchers {
+                http,
+                host: self.inner.identity(),
+            }),
         }))
     }
 }

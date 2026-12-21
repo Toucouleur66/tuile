@@ -33,6 +33,11 @@
 //! Terrain entries are answered here too: a quantized mesh from its
 //! `layer.json`, or a relief read from elevation tiles.
 //!
+//! An entry read by a connector this application has
+//! ([`CONNECTORS`]) is answered by that connector, asked for the entry's
+//! asset with the credential the entry names: imagery, terrain or 3D Tiles
+//! alike. An entry naming any other connector stays not yet drawable.
+//!
 //! Nothing here needs a server of ours: every entry is fetched from its
 //! source's own endpoint, through the core's fetchers.
 //!
@@ -51,6 +56,10 @@ use tuile_planetary::{Credit, Sources, TilesetSource};
 use tuile_terrain::{HttpTerrainSource, LayerJson, RgbEncoding, RgbTerrainSource, TerrainSource};
 
 use crate::embed::{ImageryChoice, TilesetChoice};
+
+/// The connectors this application has: an entry naming one of them is
+/// read by it.
+pub(crate) const CONNECTORS: &[&str] = &[tuile_cesium_ion::CONNECTOR];
 
 /// The first of the asset numbers catalogue layers are given.
 const CATALOGUE_ASSETS: i64 = -1_000_000;
@@ -120,10 +129,8 @@ pub(crate) fn listing(source: &Source, provided: &Provided<'_>) -> Listing {
         let why: Vec<String> = needs.iter().map(ToString::to_string).collect();
         return Listing::NotYetDrawable(why.join(", "));
     }
-    if source.level() == Level::Connector {
-        return Listing::NotYetDrawable(
-            "a connector of its own, which this application lacks".to_owned(),
-        );
+    if let Some(why) = unread_connector(source) {
+        return Listing::NotYetDrawable(why.to_owned());
     }
     if let (Level::AssetService, HostToken::Missing(name)) = (source.level(), &provided.host) {
         return Listing::NeedsCredential(name.clone());
@@ -136,6 +143,21 @@ pub(crate) fn listing(source: &Source, provided: &Provided<'_>) -> Listing {
     }
 }
 
+/// Why an entry read by a connector cannot be: the application lacks the
+/// connector, or the entry names no credential to read it with.
+fn unread_connector(source: &Source) -> Option<&'static str> {
+    let Reader::Connector { name, .. } = &source.reader else {
+        return None;
+    };
+    if !CONNECTORS.contains(&name.as_str()) {
+        return Some("a connector of its own, which this application lacks");
+    }
+    source
+        .credential
+        .is_none()
+        .then_some("a connector's entry names the credential it is read with")
+}
+
 /// The catalogue's 3D Tiles entries that can be drawn with what is
 /// provided, as tilesets to switch on, in its order.
 pub(crate) fn tilesets(catalogue: &Catalogue, provided: &Provided<'_>) -> Vec<TilesetChoice> {
@@ -143,7 +165,7 @@ pub(crate) fn tilesets(catalogue: &Catalogue, provided: &Provided<'_>) -> Vec<Ti
         .sources()
         .iter()
         .filter(|s| s.kind == Kind::Tileset && listing(s, provided) == Listing::Drawable)
-        .map(|s| TilesetChoice::new(&s.name, asset_of(&s.id)))
+        .map(|s| TilesetChoice::new(&listed_name(s), asset_of(&s.id)))
         .collect()
 }
 
@@ -158,11 +180,18 @@ pub(crate) fn layers(catalogue: &Catalogue, provided: &Provided<'_>) -> Vec<Imag
         .collect()
 }
 
-fn layer_of(source: &Source, listing: &Listing) -> ImageryChoice {
+/// The name an entry is listed under: one whose terms do not allow
+/// commercial use says so.
+fn listed_name(source: &Source) -> String {
     let mut name = source.name.clone();
     if source.permissions.may_use_commercially == Permission::No {
         name.push_str(" (not for commercial use)");
     }
+    name
+}
+
+fn layer_of(source: &Source, listing: &Listing) -> ImageryChoice {
+    let name = listed_name(source);
     let mut choice =
         ImageryChoice::new(&source.id, &name, asset_of(&source.id), &source.attribution)
             .cached_as(&format!("catalogue-{}", source.id));
@@ -180,6 +209,9 @@ pub(crate) trait Fetchers: Send + Sync {
     /// The value of the credential named `name`, if it is provided. Never
     /// logged.
     fn credential(&self, name: &str) -> Option<String>;
+    /// The sources of the connector named `name` ([`CONNECTORS`]), asked
+    /// with `token`; `None` for a connector this application lacks.
+    fn connector(&self, name: &str, token: String) -> Option<Arc<dyn Sources>>;
 }
 
 /// The host's sources, and the catalogue's layers by their numbers: see the
@@ -221,6 +253,31 @@ impl CatalogueSources {
                 Arc::new(QueryCredential::new(self.fetchers.plain(), param, &value))
             }
         })
+    }
+
+    /// The connector an entry is read by, with the credential it names, and
+    /// the entry's asset.
+    fn connected(&self, source: &Source) -> Result<(Arc<dyn Sources>, i64), String> {
+        let Reader::Connector { name, options } = &source.reader else {
+            return Err(format!("{}: read by no connector", source.id));
+        };
+        let asset = options
+            .get("asset")
+            .and_then(|a| a.parse().ok())
+            .ok_or_else(|| format!("{}: names no asset for its connector", source.id))?;
+        let credential = source
+            .credential
+            .as_ref()
+            .ok_or_else(|| format!("{}: names no credential", source.id))?;
+        let token = self
+            .fetchers
+            .credential(&credential.name)
+            .ok_or_else(|| format!("{}: needs {}", source.id, credential.name))?;
+        let sources = self
+            .fetchers
+            .connector(name, token)
+            .ok_or_else(|| format!("{}: no connector {name:?} here", source.id))?;
+        Ok((sources, asset))
     }
 
     /// The entry's pictures as its reader serves them: imagery, or the
@@ -265,6 +322,10 @@ impl CatalogueSources {
                 ))
             }
             Reader::AssetService { asset } => self.inner()?.imagery(asset).await?,
+            Reader::Connector { .. } => {
+                let (connector, asset) = self.connected(source)?;
+                connector.imagery(asset).await?
+            }
             other => return Err(format!("{}: {other:?} is no imagery reader", source.id)),
         })
     }
@@ -289,6 +350,10 @@ impl CatalogueSources {
             return Err(format!("{}: not yet drawable: {why}", source.id));
         }
         source.ellipsoidal_heights()?;
+        if let Reader::Connector { .. } = &source.reader {
+            let (connector, asset) = self.connected(source)?;
+            return connector.terrain(asset).await;
+        }
         if let Reader::QuantizedMesh { url } = &source.reader {
             let terrain = HttpTerrainSource::open(self.fetcher_for(source)?, url.clone())
                 .await
@@ -340,6 +405,10 @@ impl CatalogueSources {
                 }],
             }),
             Reader::AssetService { asset } => self.inner()?.tileset(*asset).await,
+            Reader::Connector { .. } => {
+                let (connector, asset) = self.connected(source)?;
+                connector.tileset(asset).await
+            }
             other => Err(format!("{}: {other:?} is no 3D Tiles reader", source.id)),
         }
     }
@@ -426,6 +495,8 @@ impl Sources for CatalogueSources {
     }
 }
 
+#[cfg(test)]
+mod connected;
 #[cfg(test)]
 mod serverless;
 

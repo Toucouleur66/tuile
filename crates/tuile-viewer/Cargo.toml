@@ -47,6 +47,9 @@ bytes = { workspace = true }
 # A terrain at a URL is stored under a hash of its layer.json when it declares
 # no version (`open`); the control API's socket speaks JSON too.
 serde_json = { workspace = true }
+# The connector of the asset service: a catalogue entry naming it is read by
+# it, on every target.
+tuile-cesium-ion = { version = "0.19.0", path = "../tuile-cesium-ion" }
 wgpu = { workspace = true }
 web-time = { workspace = true }
 winit = { workspace = true }
@@ -110,7 +113,6 @@ console_error_panic_hook = "0.1"
 js-sys = "0.3.76"
 serde = { workspace = true }
 serde-wasm-bindgen = "0.6.5"
-tuile-cesium-ion = { version = "0.19.0", path = "../tuile-cesium-ion" }
 tuile-web = { version = "0.19.0", path = "../tuile-web" }
 wasm-bindgen = "0.2.99"
 wasm-bindgen-futures = "0.4.49"

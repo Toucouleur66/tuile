@@ -26,6 +26,14 @@ pub use terrain::IonTerrainSource;
 
 pub const ION_API_BASE: &str = "https://api.cesium.com/";
 
+/// The name a catalogue entry gives this connector (`reader = "connector"`,
+/// `connector = "cesium-ion"`).
+pub const CONNECTOR: &str = "cesium-ion";
+
+/// The name a host reads this service's token under, by convention: the
+/// credential a catalogue entry of this connector names. Never a value.
+pub const TOKEN_VARIABLE: &str = "CESIUM_ION_TOKEN";
+
 #[derive(Debug, thiserror::Error)]
 pub enum IonError {
     #[error("http transport: {}", tuile_core::fetch::redact(.0))]
