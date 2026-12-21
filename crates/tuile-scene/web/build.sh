@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright (c) lapoule.dev
 #
-# Builds the package's WebAssembly: `tuile-scene-web` for wasm32, as a
-# `cdylib`, and its JavaScript bindings beside this script, under `wasm/`.
+# Builds the package: `tuile-scene-web` for wasm32, as a `cdylib`, and the
+# JavaScript and declarations wasm-bindgen writes from it, under `wasm/`:
+# `wasm/web/` for browsers and workers (the module is handed its bytes or its
+# address, `init`), `wasm/node/` for Node (an ES module that reads its bytes
+# beside itself when imported). The same wasm in both.
 #
 #   crates/tuile-scene/web/build.sh            # release
 #   crates/tuile-scene/web/build.sh --dev      # unoptimised, with debug info
@@ -11,8 +14,6 @@
 # As for the viewer's package: the crate's manifest stays `rlib`, `cargo
 # rustc --crate-type cdylib` asks for the cdylib for this one build, and the
 # bindings come from `wasm-bindgen` at exactly the version in Cargo.lock.
-# `--target web` serves a page, a worker and Node alike: the module is handed
-# its bytes (`load`), never fetched behind the caller's back.
 
 set -euo pipefail
 
@@ -37,6 +38,7 @@ CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" cargo rustc -p tuile-scene-web --lib \
   --profile "$profile" --target wasm32-unknown-unknown --crate-type cdylib
 
 rm -rf "$here/wasm"
-wasm-bindgen --target web --out-dir "$here/wasm" --out-name tuile_scene \
-  "${CARGO_TARGET_DIR:-$root/target}/wasm32-unknown-unknown/$dir/tuile_scene_web.wasm"
-echo "built $(du -h "$here/wasm/tuile_scene_bg.wasm" | cut -f1) into $here/wasm"
+wasm="${CARGO_TARGET_DIR:-$root/target}/wasm32-unknown-unknown/$dir/tuile_scene_web.wasm"
+wasm-bindgen --target web --out-dir "$here/wasm/web" --out-name tuile_scene "$wasm"
+wasm-bindgen --target experimental-nodejs-module --out-dir "$here/wasm/node" --out-name tuile_scene "$wasm"
+echo "built $(du -h "$here/wasm/web/tuile_scene_bg.wasm" | cut -f1) into $here/wasm"

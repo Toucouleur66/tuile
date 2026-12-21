@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! The committed language types are the ones the model derives: a change to
+//! the model that is not regenerated fails here. Rewrite them with
+//! `TUILE_SCENE_WRITE_TYPES=1 cargo test -p tuile-scene --features types --test types`.
+
+use std::path::PathBuf;
+
+fn held_equal(relative: &str, generated: String) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative);
+    if std::env::var_os("TUILE_SCENE_WRITE_TYPES").is_some() {
+        std::fs::write(&path, &generated).expect("the generated file is written");
+        return;
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed == generated,
+        "{relative} is not what the model derives: regenerate it (see this test's header)"
+    );
+}
+
+#[test]
+fn typescript_is_the_models() {
+    held_equal("web/types/scene.d.ts", tuile_scene::types::typescript());
+}
+
+#[test]
+fn generic_types_are_named_by_their_value() {
+    let ts = tuile_scene::types::typescript();
+    for name in ["ExprNumber", "ExprAngle", "KeysNumber", "KeysAngle"] {
+        assert!(
+            ts.contains(&format!("export type {name} =")),
+            "{name} is declared"
+        );
+    }
+    assert!(
+        ts.contains("keys: [number, number][];"),
+        "a pair is a typed tuple"
+    );
+    assert!(!ts.contains("null"), "the language has no null");
+}

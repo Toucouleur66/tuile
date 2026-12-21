@@ -340,17 +340,16 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npm run build
-      # The scene package: its wasm build and its Node addon (this runner's
-      # platform only), its types regenerated from the committed schema and
-      # found unchanged, the typings checked by tsc, and the shared documents
-      # built and digested through both bindings.
+      # The scene package: its document types derived again from the Rust
+      # model and found equal to the committed ones, its wasm build and the
+      # JavaScript and declarations wasm-bindgen writes for the browser and
+      # for Node, the typings checked by tsc, and the shared documents read
+      # and digested through both.
+      - run: cargo test -p tuile-scene --features types --test types
       - run: crates/tuile-scene/web/build.sh --dev
-      - run: crates/tuile-scene/web/build-native.sh --dev
       - working-directory: crates/tuile-scene/web
         run: |
           npm ci --no-audit --no-fund
-          npm run types
-          git diff --exit-code -- types/
           npm run check
           npm test
       - if: always()

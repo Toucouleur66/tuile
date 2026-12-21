@@ -110,7 +110,18 @@ parser on the YAML side, so a number has one double in both notations.
 The **JSON Schema** (draft-07) is emitted from the types
 ([`schema::json_schema`]) and committed as `schema/scene.schema.json`; a
 test holds the two equal. The schema gives the shape; the ranges, the order
-of key times and the conflicts between keys are the model's refusals.
+of key times and the conflicts between keys are the model's refusals. It is
+for editors and schema tools.
+
+The **language surfaces' types** are derived from the same Rust types, not
+from the schema: with the `types` feature (off by default, never in the wasm
+build), every type of the document also derives `specta::Type`, and
+`types::typescript` writes the TypeScript declarations from what it
+collects. Generic types are written once per value, named by it
+(`ExprNumber`, `ExprAngle`, `KeysNumber`…); optional keys are
+omittable and never `null`. `tests/types.rs` holds the committed files equal
+(`TUILE_SCENE_WRITE_TYPES=1 cargo test -p tuile-scene --features types --test
+types` rewrites them).
 
 ## Refusals
 
@@ -173,6 +184,12 @@ calibration places in `sky` and `look`; running a module.
   YAML parser, passes the YAML test suite, has no unsafe parser and no
   dependency on a platform, and only its event interface is used, so a
   replacement touches one module (`read`).
+- `specta` 2.0 (a release candidate) and `specta-serde`, behind the `types`
+  feature only: the derive the surfaces' types are written from. Not in the
+  wasm path, so the workspace's wasm rule does not bind it; pinned exactly,
+  since its interface still moves between candidates. Its own TypeScript
+  exporter is used for nothing: it writes floats and optional keys as
+  nullable, which the language is not.
 - `schemars` 1, for the emitted schema; `sha2`, for the digest;
   `serde_json` with `float_roundtrip`. That feature unifies across the
   workspace: every crate that reads JSON floats reads them correctly

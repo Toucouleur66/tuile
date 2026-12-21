@@ -24,6 +24,7 @@ pub const LANGUAGE_VERSION: u32 = 0;
 
 /// The scene's date at the first picture.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "types", derive(specta::Type), specta(type = String))]
 pub enum At {
     /// A live scene: scene time is real time.
     Now,
@@ -99,6 +100,7 @@ impl JsonSchema for At {
 
 /// `time`: the scene's clock. This version reads its date, `at`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Time {
     /// The scene's date at the first picture; `now` by default.
@@ -117,10 +119,12 @@ pub(crate) const TIME_LATER: &[(&str, &str)] = &[
 /// or from a tree ([`Document::from_value`]); every refusal is a
 /// [`SceneError`] naming its node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Document {
     /// The language's version: 0.
     #[serde(deserialize_with = "version")]
+    #[cfg_attr(feature = "types", specta(type = u32))]
     pub scene: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<Time>,

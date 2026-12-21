@@ -39,6 +39,20 @@ yaml-rust2 = { version = "0.13.2", default-features = false }
 schemars = "1.2.3"
 # The document's digest: SHA-256 of its canonical JSON (`write`).
 sha2 = "0.11"
+# The language surfaces' document types (`types`), derived from the model's
+# own types and their serde attributes: the derive collects them, and the
+# module writes each language from that collection. Off by default: a test
+# regenerates the committed files, nothing else builds it, and it is never in
+# the wasm build. Pinned exactly: a release candidate.
+specta = { version = "=2.0.0-rc.29", features = ["derive"], optional = true }
+specta-serde = { version = "=0.0.16", optional = true }
+
+[features]
+types = ["dep:specta", "dep:specta-serde"]
+
+[[test]]
+name = "types"
+required-features = ["types"]
 
 [dev-dependencies]
 proptest = { workspace = true }

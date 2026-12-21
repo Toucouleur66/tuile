@@ -17,6 +17,8 @@ pub mod read;
 pub mod schema;
 pub mod sky;
 pub mod surface;
+#[cfg(feature = "types")]
+pub mod types;
 pub mod write;
 
 pub use atmosphere::{Air, Atmosphere, Preset};

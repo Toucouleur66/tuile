@@ -5,8 +5,8 @@
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "target": "es2022",
-    "lib": ["es2022", "dom"],
+    "lib": ["es2022", "esnext.disposable", "dom"],
     "skipLibCheck": false
   },
-  "files": ["index.d.ts", "test/types.ts"]
+  "files": ["test/types.ts"]
 }

@@ -22,7 +22,6 @@ members = [
     "crates/tuile-pack-api",
     "crates/tuile-repository",
     "crates/tuile-scene",
-    "crates/tuile-scene/node",
     "crates/tuile-scene/web",
     "crates/tuile-sea",
     "crates/tuile-camera",

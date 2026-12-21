@@ -109,6 +109,7 @@ impl ExprValue for f64 {
 /// An angle in degrees: any finite number, read modulo a turn, interpolated
 /// the short way round.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(transparent)]
 pub struct Degrees(pub f64);
 
@@ -146,6 +147,7 @@ impl ExprValue for [f64; 3] {
 
 /// A property's value: a constant, or a function of the part's clock.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum Expr<V> {
@@ -158,6 +160,7 @@ pub enum Expr<V> {
 /// The `keys` operator: `[time, value]` pairs, times strictly increasing,
 /// at least one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Keys<V> {
     /// `[time, value]` pairs: seconds on the part's clock, then the value.
