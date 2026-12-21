@@ -24,23 +24,31 @@
 //!
 //! A layer that does not cover the world — it starts deeper than level 0,
 //! keeps to a box, or is an overlay — is drawn over what is under it: the
-//! entry's fallback, else the host's first layer
+//! entry's fallback, else the host's first layer, else the catalogue's first
+//! imagery entry that covers the world
 //! ([`tuile_core::stack::StackedImagery`]). Shallower than its first level
-//! and outside its box, the ground under it shows: never a hole.
+//! and outside its box, the ground under it shows: never a hole; with
+//! nothing at all under it, the layer is refused by name.
+//!
+//! Terrain entries are answered here too: a quantized mesh from its
+//! `layer.json`, or a relief read from elevation tiles.
+//!
+//! Nothing here needs a server of ours: every entry is fetched from its
+//! source's own endpoint, through the core's fetchers.
 //!
 //! A dated entry opens on its latest vintage here; the scene's date choosing
 //! among them is the render-date control's.
 
 use std::sync::Arc;
 
-use tuile_catalogue::entry::{Level, Permission, Reader};
+use tuile_catalogue::entry::{Carried, ElevationEncoding, Level, Permission, Reader};
 use tuile_catalogue::{Catalogue, Kind, Source};
-use tuile_core::fetch::{Credential, TileFetcher};
+use tuile_core::fetch::{Credential, QueryCredential, TileFetcher};
 use tuile_core::raster::{GeoRect, ImageryProvider, TemplateProvider};
 use tuile_core::stack::{Layer, StackedImagery};
 use tuile_core::tilejson::TileJson;
 use tuile_planetary::{Sources, TilesetSource};
-use tuile_terrain::{LayerJson, TerrainSource};
+use tuile_terrain::{HttpTerrainSource, LayerJson, RgbEncoding, RgbTerrainSource, TerrainSource};
 
 use crate::embed::ImageryChoice;
 
@@ -167,22 +175,23 @@ impl CatalogueSources {
             .fetchers
             .credential(&credential.name)
             .ok_or_else(|| format!("{}: needs {}", source.id, credential.name))?;
-        Ok(self
-            .fetchers
-            .with(Credential::under(&credential.header, &value)))
+        Ok(match &credential.carried {
+            Carried::Header(header) => self.fetchers.with(Credential::under(header, &value)),
+            Carried::Query(param) => {
+                Arc::new(QueryCredential::new(self.fetchers.plain(), param, &value))
+            }
+        })
     }
 
-    /// The entry's own tiles, at its latest vintage when it is dated.
-    async fn own(&self, source: &Source) -> Result<Arc<dyn ImageryProvider>, String> {
-        if let Listing::NotYetDrawable(why) = listing(source, &|_| true) {
-            return Err(format!("{}: not yet drawable: {why}", source.id));
-        }
-        let latest = source
-            .date
-            .as_ref()
-            .map_or(0, |d| d.vintages.len().saturating_sub(1));
+    /// The entry's pictures as its reader serves them: imagery, or the
+    /// elevation tiles of a terrain read from images.
+    async fn pictures(
+        &self,
+        source: &Source,
+        reader: Reader,
+    ) -> Result<Arc<dyn ImageryProvider>, String> {
         let fetcher = || self.fetcher_for(source);
-        Ok(match source.reader_for(latest) {
+        Ok(match reader {
             Reader::TileTemplate(t) => {
                 let tiling = t
                     .tiling(&source.coverage)
@@ -220,6 +229,42 @@ impl CatalogueSources {
         })
     }
 
+    /// The entry's own tiles, at its latest vintage when it is dated.
+    async fn own(&self, source: &Source) -> Result<Arc<dyn ImageryProvider>, String> {
+        if let Listing::NotYetDrawable(why) = listing(source, &|_| true) {
+            return Err(format!("{}: not yet drawable: {why}", source.id));
+        }
+        let latest = source
+            .date
+            .as_ref()
+            .map_or(0, |d| d.vintages.len().saturating_sub(1));
+        self.pictures(source, source.reader_for(latest)).await
+    }
+
+    /// The entry's relief: a quantized-mesh terrain from its `layer.json`,
+    /// or one read from elevation tiles. Its heights must be above the
+    /// ellipsoid: a terrain states its datum, and none is guessed.
+    async fn relief(&self, source: &Source) -> Result<(LayerJson, Arc<dyn TerrainSource>), String> {
+        if let Listing::NotYetDrawable(why) = listing(source, &|_| true) {
+            return Err(format!("{}: not yet drawable: {why}", source.id));
+        }
+        source.ellipsoidal_heights()?;
+        if let Reader::QuantizedMesh { url } = &source.reader {
+            let terrain = HttpTerrainSource::open(self.fetcher_for(source)?, url.clone())
+                .await
+                .map_err(|e| format!("{}: {e}", source.id))?;
+            return Ok((terrain.layer().clone(), Arc::new(terrain)));
+        }
+        let encoding = match source.elevation_encoding {
+            Some(ElevationEncoding::Terrarium) => RgbEncoding::Terrarium,
+            Some(ElevationEncoding::TerrainRgb) => RgbEncoding::TerrainRgb,
+            None => return Err(format!("{}: no terrain reader", source.id)),
+        };
+        let images = self.pictures(source, source.reader.clone()).await?;
+        let terrain = RgbTerrainSource::new(images, encoding);
+        Ok((terrain.layer(), Arc::new(terrain)))
+    }
+
     /// What a layer that does not cover the world is drawn over.
     async fn under(&self, source: &Source) -> Result<Arc<dyn ImageryProvider>, String> {
         if let Some(fallback) = source
@@ -229,10 +274,24 @@ impl CatalogueSources {
         {
             return self.own(fallback).await;
         }
-        match self.base {
-            Some(asset) => self.inner()?.imagery(asset).await,
+        if let Some(asset) = self.base {
+            return self.inner()?.imagery(asset).await;
+        }
+        match self.catalogue_base() {
+            Some(base) => self.own(base).await,
             None => Err(format!("{}: nothing to draw under it", source.id)),
         }
+    }
+
+    /// The catalogue's own base, when the host has no layer: its first
+    /// imagery or map entry that covers the world and can be drawn with what is
+    /// provided.
+    fn catalogue_base(&self) -> Option<&Source> {
+        self.catalogue.sources().iter().find(|s| {
+            matches!(s.kind, Kind::Imagery | Kind::Map)
+                && !covers_part(s)
+                && listing(s, &|name| self.fetchers.credential(name).is_some()) == Listing::Drawable
+        })
     }
 }
 
@@ -258,7 +317,10 @@ fn bounds_of(source: &Source) -> Option<GeoRect> {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl Sources for CatalogueSources {
     async fn terrain(&self, asset: i64) -> Result<(LayerJson, Arc<dyn TerrainSource>), String> {
-        self.inner()?.terrain(asset).await
+        match self.entry_of(asset) {
+            Some(source) if source.kind == Kind::Terrain => self.relief(source).await,
+            _ => self.inner()?.terrain(asset).await,
+        }
     }
 
     async fn imagery(&self, asset: i64) -> Result<Arc<dyn ImageryProvider>, String> {
@@ -285,6 +347,9 @@ impl Sources for CatalogueSources {
         self.inner()?.tileset(asset).await
     }
 }
+
+#[cfg(test)]
+mod serverless;
 
 #[cfg(test)]
 mod tests {

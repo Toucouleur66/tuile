@@ -29,7 +29,7 @@
 //! | `zoom`, `bbox` | the levels served, `[min, max]`; the area covered, `[west, south, east, north]` in degrees (west past east crosses the antimeridian) |
 //! | `licence`, `attribution` | SPDX identifier where one exists; the credit kept on screen |
 //! | `permissions` | `may_store`, `may_derive`, `may_mix_with_others`, `may_use_commercially`: `yes`, `no` or `unknown` (the default) |
-//! | `credential` | `name` of the secret the host resolves, `header` it goes in (`Authorization` by default); never a value |
+//! | `credential` | `name` of the secret the host resolves, and the `header` it goes in (`Authorization` by default) or, for a source that takes its key in no header, the `query` parameter added at the request; never a value |
 //! | `docs` | the provider's documentation |
 //! | `accuracy` | `gsd` (m), `positional` and `vertical` (`measure`: `rmse`, `ce90`/`le90`, `std-dev`; `value_m`), `surface` (`dtm`, `dsm`), `processing:level`, `processing:lineage`, and `documented_by` |
 //! | `capture` | `datetime`, or `start_datetime` and `end_datetime`; `grain` (`tile`, `scene`, `flight-footprint`, `region`, `vintage`, `none`); `eo:cloud_cover` (%), `view:sun_azimuth`, `view:sun_elevation` (degrees); and `documented_by` |
@@ -313,8 +313,18 @@ pub struct Permissions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialName {
     pub name: String,
-    /// The header it goes in.
-    pub header: String,
+    /// How it travels with each request.
+    pub carried: Carried,
+}
+
+/// How a credential travels with each request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Carried {
+    /// In the header of this name: the default, and the one to prefer.
+    Header(String),
+    /// As the query parameter of this name, added at the request: for a
+    /// source that takes its key in no header.
+    Query(String),
 }
 
 /// An accuracy measure, after ISO 19157.
@@ -1043,7 +1053,7 @@ fn secret_free<S: AsRef<str>>(field: &str, names: impl Iterator<Item = S>) -> Re
                 field,
                 format!(
                     "{:?} carries a credential: a catalogue names it in [credential] and the host \
-                     sends it in a header, never in the URL",
+                     adds it at the request, never in the written URL",
                     name.as_ref()
                 ),
             ));
@@ -1207,21 +1217,39 @@ fn read_credential(
             "a credential is the NAME of a secret, [A-Z][A-Z0-9_]*, which the host resolves",
         ));
     }
-    let header = raw.header.unwrap_or_else(|| "Authorization".to_owned());
-    let header_ok = !header.is_empty()
-        && header
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if !header_ok {
-        return Err(Fault::at(
+    let carried = match (raw.header, raw.query) {
+        (Some(_), Some(_)) => {
+            return Err(Fault::at(
+                "credential.query",
+                "a credential travels in a header or in the query, not both",
+            ))
+        }
+        (None, Some(query)) => Carried::Query(name_of("credential.query", query)?),
+        (header, None) => Carried::Header(name_of(
             "credential.header",
-            format!("{header:?} is not a header name"),
-        ));
-    }
+            header.unwrap_or_else(|| "Authorization".to_owned()),
+        )?),
+    };
     Ok(Some(CredentialName {
         name: raw.name,
-        header,
+        carried,
     }))
+}
+
+/// `name`, if it is a header or parameter name: letters, digits, `-`, `_`.
+fn name_of(field: &str, name: String) -> Result<String, Fault> {
+    let ok = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if ok {
+        Ok(name)
+    } else {
+        Err(Fault::at(
+            field,
+            format!("{name:?} is not a header or parameter name"),
+        ))
+    }
 }
 
 fn url_at(field: &str, text: &str) -> Result<Url, Fault> {
