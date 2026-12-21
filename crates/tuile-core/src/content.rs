@@ -91,7 +91,7 @@ pub struct ContentHints {
     pub geometric_error: f64,
     /// Which block formats the consumer's device holds, for the textures a
     /// tile stores already compressed (KTX 2.0): see
-    /// [`StoredPlan`](crate::texels::StoredPlan). [`StoredPlan::OFF`]
+    /// [`StoredPlan`](crate::texels::StoredPlan). [`StoredPlan::OFF`](crate::texels::StoredPlan::OFF)
     /// (the default of a consumer that did not opt in) unpacks UASTC to
     /// RGBA8, bit-exact, and refuses stored BC7 and ASTC.
     pub stored: crate::texels::StoredPlan,
