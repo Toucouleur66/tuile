@@ -99,14 +99,18 @@ pub(crate) type Opening = tokio::sync::oneshot::Receiver<Result<Surface, String>
 /// chosen.
 pub(crate) const TILESET_ERROR_PX: f64 = 16.0;
 
-/// How a tileset joins the scene: traversed at [`TILESET_ERROR_PX`] whatever
-/// the globe's threshold — a terrain's errors are the quantized mesh's, a
+/// How a tileset joins the scene: traversed at [`TILESET_ERROR_PX`], divided
+/// by its `detail` (1 unless a scene says: 2 refines until errors are half as
+/// large), whatever the globe's threshold — a terrain's errors are the quantized mesh's, a
 /// tileset's are its author's, and asking the second for the first's pixel or
 /// two loads many times the tiles the screen can show — and standing for the
 /// ground under it, which is then refined coarser, kept as the fallback.
-pub(crate) fn options(globe: &tuile_core::traversal::Config) -> tuile_core::SourceOptions {
+pub(crate) fn options(
+    globe: &tuile_core::traversal::Config,
+    detail: f64,
+) -> tuile_core::SourceOptions {
     tuile_core::SourceOptions {
-        sse_factor: TILESET_ERROR_PX / globe.maximum_screen_space_error,
+        sse_factor: TILESET_ERROR_PX / detail / globe.maximum_screen_space_error,
         covers_ground: true,
     }
 }
@@ -129,9 +133,13 @@ mod tests {
                 maximum_screen_space_error: globe,
                 ..tuile_core::traversal::Config::interactive_globe()
             };
-            let o = options(&config);
+            let o = options(&config, 1.0);
             assert_eq!(o.sse_factor * globe, 16.0);
             assert!(o.covers_ground);
+            // A detail of 2 refines until the errors are 8 pixels; 0.5
+            // stops at 32.
+            assert_eq!(options(&config, 2.0).sse_factor * globe, 8.0);
+            assert_eq!(options(&config, 0.5).sse_factor * globe, 32.0);
         }
     }
 

@@ -28,6 +28,14 @@ cargo run --release --bin tuile -- \
   --lon 10.0 --lat 0.0 --altitude 12000 --pitch 45
 ```
 
+A scene document opens the same way as in a window: its eye, date and
+pace, air, relief, imagery and tilesets, a flag winning over what it says.
+
+```sh
+# The example's addresses are example hosts: put your own sources in a copy.
+cargo run --release --bin tuile -- --scene my-valley.yaml
+```
+
 `--help` lists the terminal's flags, then the viewer's.
 
 ## The access token

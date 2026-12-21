@@ -253,6 +253,18 @@ pub struct Start {
     /// The host's 3D Tiles tilesets drawn over the globe, by asset number:
     /// none unless a run asks (`--tileset` in a window).
     pub tilesets: Vec<i64>,
+    /// Tilesets on offer beside the host's, switched off unless among
+    /// [`Self::tilesets`]: a scene's ([`Self::scene`]).
+    pub tilesets_offered: Vec<crate::embed::TilesetChoice>,
+    /// How finely each tileset is refined, by asset: a scene's `detail`; 1
+    /// for the rest.
+    pub tileset_detail: Vec<(i64, f64)>,
+    /// Scene seconds for each second of the run: 0, the stated instant held,
+    /// unless a scene says otherwise.
+    pub pace: f64,
+    /// The air's tuning: today's defaults, never the environment's, unless
+    /// a scene says otherwise.
+    pub air: tuile_atmosphere::AirTuning,
     /// Where the eye's pictures go. `None`: read back synchronously — the
     /// step waits for its frame and its scan, and [`State::eyes`] and
     /// [`Headless::picture`] are that frame's, as a script wants. `Some`:
@@ -284,8 +296,62 @@ impl Start {
             budget_topics: None,
             imagery_compression: tuile_wgpu::ImageryCompression::Off,
             tilesets: Vec::new(),
+            tilesets_offered: Vec::new(),
+            tileset_detail: Vec::new(),
+            pace: 0.0,
+            air: tuile_atmosphere::AirTuning::default(),
             capture: None,
         }
+    }
+
+    /// This run, on the scene at `path` — the same reading a window's
+    /// `--scene` makes (`crate::native::scene`): its sources in place of the
+    /// host's, its eye, its date and pace, its air and look, its tilesets
+    /// and their details. A run stays lit; a scene lit for `now` keeps the
+    /// run's stated instant ([`Self::lit_at`]), so that two runs are lit
+    /// alike. What the viewer cannot draw yet is refused by its node.
+    pub fn scene(mut self, path: &std::path::Path) -> Result<Self, Refused> {
+        let at = |why: String| Refused::Session(why);
+        let opened = crate::native::scene::read(path).map_err(at)?;
+        let clock = opened.clock;
+        let none: [String; 0] = [];
+        let mut run = crate::start::parse(none.iter()).map_err(at)?;
+        let mut settings = crate::config_file::Settings::default();
+        let layers = self.host.imagery();
+        let identity = self.host.identity();
+        let taken = crate::native::scene::apply(
+            opened,
+            &none,
+            &identity.config_section,
+            &layers,
+            &mut run,
+            &mut settings,
+        )
+        .map_err(|refusal| at(format!("{}: {refusal}", path.display())))?;
+        let crate::start::Invocation::Run {
+            view, addresses, ..
+        } = run
+        else {
+            return Err(at("the scene's run did not start".to_owned()));
+        };
+        self.view = view.into();
+        if let Some(clock) = clock {
+            if let tuile_atmosphere::Start::At(seconds) = clock.start {
+                self.lit_at = seconds;
+            }
+            self.pace = clock.rate;
+        }
+        if let Some(opened) = &taken.opened {
+            opened.tune(&mut self.air);
+        }
+        if let Some(on) = &taken.on {
+            self.tilesets = on.clone();
+        }
+        self.tilesets_offered = taken.offered(std::mem::take(&mut self.tilesets_offered));
+        self.tileset_detail = taken.detail;
+        let host = crate::native::configured::Configured::wrap(self.host, settings);
+        self.host = crate::native::open::Addressed::wrap(host, addresses);
+        Ok(self)
     }
 }
 
@@ -527,23 +593,25 @@ impl Headless {
                 // renderer's whole picture, and the viewers' default (off) is
                 // a person's choice, not a scenario's.
                 lighting: crate::lighting::Lighting::On,
-                // A stated instant, held: two runs of a scenario are lit
-                // alike.
+                // A stated instant, held unless a scene sets its pace: two
+                // runs of a scenario are lit alike.
                 clock: tuile_atmosphere::ClockSettings {
                     start: tuile_atmosphere::Start::At(start.lit_at),
                     offset: 0.0,
-                    rate: 0.0,
+                    rate: start.pace,
                 },
                 imagery_compression: start.imagery_compression,
                 // The baseline, named: a run's pictures do not move with a
                 // person's settings or the environment.
                 imagery_encode_level: tuile_wgpu::DEFAULT_ENCODE_LEVEL,
-                air: tuile_atmosphere::AirTuning::default(),
+                air: start.air,
                 controls: true,
+                tilesets: start.tilesets_offered.clone(),
+                tilesets_on: start.tilesets.clone(),
+                tileset_detail: start.tileset_detail.clone(),
             },
             rig: start.eyes.rig(),
             profile: start.device.profile(),
-            tilesets_on: start.tilesets.clone(),
             // Able to hold every choice the adapter can: a script may switch
             // it under the run, as the menu does.
             switchable: true,

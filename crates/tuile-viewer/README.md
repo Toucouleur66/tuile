@@ -72,6 +72,18 @@ through `HostCamera::set_min_altitude` and `set_max_altitude`, or on the
 `CameraController` it hands the viewer.
 
 
+`--scene <file>` opens a scene document (`.yaml`, `.yml` or `.json`, the
+scene language of `tuile-scene`): the eye of its camera, its date and pace,
+its air and look, its relief, its imagery layer and its 3D Tiles, each
+handed to what the flags and the configuration file already fill — a flag
+wins over the scene, the scene over the file. A window, the terminal
+(`tuile --scene`) and a headless run (`control::Start::scene`) read it
+through one entry, `tuile_viewer::scene::open`. What this viewer cannot
+draw yet (a Sun set by hand, an author's body, an air that changes with
+time, a second imagery layer, a tileset by address…) is refused with the
+node that says it; nothing is dropped in silence. `scenes/valley.yaml` is
+an example, its addresses example hosts.
+
 C copies a link to the present view and its moment. A running viewer can be
 steered by other programs with URLs of the same form — `tuile://goto?…`,
 `north`, `here`, `view?…`: see `steer` for the vocabulary and what it cannot

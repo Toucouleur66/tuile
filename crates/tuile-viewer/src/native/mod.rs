@@ -11,10 +11,11 @@ pub mod android;
 // the host.
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android_signals;
-mod configured;
+pub(crate) mod configured;
 pub(crate) mod launch;
 pub(crate) mod limits;
 pub(crate) mod open;
+pub(crate) mod scene;
 pub(crate) mod settings;
 pub(crate) mod store;
 
@@ -158,7 +159,7 @@ pub fn main(embedder: impl ViewerHost) -> ! {
         Ok(start::Invocation::Run { config, .. }) => config.clone(),
         _ => None,
     };
-    let configured = match crate::import::start(
+    let mut configured = match crate::import::start(
         &identity.config_section,
         flag.as_deref(),
         &host::Machine,
@@ -177,6 +178,19 @@ pub fn main(embedder: impl ViewerHost) -> ! {
     if let Ok(start::Invocation::Run { view, .. }) = &mut invocation {
         start::fill_in(view, &arguments, &configured.start);
     }
+    // `--scene`: what it says goes where the flags and the file put the
+    // same things, over the file's and under the flags' (`scene`).
+    let taken = match taken_from_the_scene(&embedder, &arguments, &mut invocation, &mut configured)
+    {
+        Ok(taken) => taken,
+        Err(why) => {
+            eprintln!("{}: {why}", identity.executable);
+            if in_a_bundle() {
+                desktop::alert("The scene cannot be opened", &why);
+            }
+            std::process::exit(2);
+        }
+    };
     // Sources the command line named by address take the host's place —
     // before the layers are adopted, since a template is then the only one.
     let addresses = match &invocation {
@@ -187,7 +201,7 @@ pub fn main(embedder: impl ViewerHost) -> ! {
     let embedder = open::Addressed::wrap(embedder, addresses);
     embed::adopt(embedder.identity(), embedder.imagery());
     journal::open();
-    if let Err(error) = session(embedder, invocation) {
+    if let Err(error) = session(embedder, invocation, taken) {
         journal::note(&format!("session failed: {error:#}"));
         // From an icon, stderr is the system log and nobody is reading it: an
         // application that fails must say so in a window, or it has simply
@@ -224,9 +238,45 @@ fn event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
     EventLoop::new()
 }
 
+/// The scene `--scene` names, opened and handed to `invocation` and the
+/// configuration's `settings`, for `host` — nothing when none is named.
+pub(crate) fn taken_from_the_scene(
+    host: &dyn ViewerHost,
+    arguments: &[String],
+    invocation: &mut Result<start::Invocation, String>,
+    settings: &mut crate::config_file::Settings,
+) -> Result<scene::Taken, String> {
+    let Ok(run @ start::Invocation::Run { .. }) = invocation else {
+        return Ok(scene::Taken::default());
+    };
+    let start::Invocation::Run {
+        scene: Some(path), ..
+    } = &*run
+    else {
+        return Ok(scene::Taken::default());
+    };
+    let path = path.clone();
+    let opened = scene::read(&path)?;
+    let layers = if settings.imagery.is_empty() {
+        host.imagery()
+    } else {
+        configured::layers(&host.imagery(), &settings.imagery)
+    };
+    scene::apply(
+        opened,
+        arguments,
+        &host.identity().config_section,
+        &layers,
+        run,
+        settings,
+    )
+    .map_err(|refusal| format!("--scene {}: {refusal}", path.display()))
+}
+
 fn session(
     embedder: Arc<dyn ViewerHost>,
     invocation: Result<start::Invocation, String>,
+    taken: scene::Taken,
 ) -> anyhow::Result<()> {
     // The command line, read by `main`. Exit code 2 is the usual one for a
     // command that was not understood.
@@ -320,6 +370,7 @@ fn session(
             encode_level,
             lighting,
             clock,
+            scene: taken.opened.clone(),
         },
         &host::Machine,
         &settings::Kept::read(),
@@ -345,8 +396,13 @@ fn session(
     // Those on offer, each a switch; and those on: what was asked for, else
     // the phone's settings switch, else the person's choice last time —
     // none, until they turn one on.
-    let offered = embedder.tilesets();
-    let on = settings::tilesets_on(tilesets, &offered, &host::Machine, tilesets_kept_on);
+    // A scene's tilesets are offered beside the host's, and when it names
+    // any it says which are on — unless `--tileset` said.
+    let offered = taken.offered(embedder.tilesets());
+    let on = match taken.on {
+        Some(on) => on,
+        None => settings::tilesets_on(tilesets, &offered, &host::Machine, tilesets_kept_on),
+    };
     // `TUILE_BACKEND=gl` forces one — a launch setting on Android.
     let backends = crate::app::backend_named(std::env::var("TUILE_BACKEND").ok().as_deref())
         .map_err(anyhow::Error::msg)?;
@@ -517,6 +573,7 @@ fn session(
         record,
         tilesets: offered,
         tilesets_on: on.clone(),
+        tileset_detail: taken.detail,
         tileset_filter,
         keeps_choices: true,
     };

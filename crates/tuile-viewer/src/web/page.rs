@@ -218,6 +218,7 @@ fn start_viewer_with(
         record: Default::default(),
         tilesets: offered,
         tilesets_on,
+        tileset_detail: Vec::new(),
         tileset_filter,
         keeps_choices: true,
     };

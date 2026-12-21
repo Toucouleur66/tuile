@@ -161,6 +161,13 @@ pub struct OffscreenStart {
     /// Whether the on-screen controls (the compass, the zoom buttons) are
     /// drawn into the frame and take the pointer first, as in a window.
     pub controls: bool,
+    /// The 3D Tiles tilesets on offer beside the host's: a scene's.
+    pub tilesets: Vec<crate::embed::TilesetChoice>,
+    /// Those switched on at the start, by asset number.
+    pub tilesets_on: Vec<i64>,
+    /// How finely each is refined, by asset: a scene's `detail`; 1 for
+    /// the rest.
+    pub tileset_detail: Vec<(i64, f64)>,
 }
 
 impl std::fmt::Debug for OffscreenStart {
@@ -198,12 +205,31 @@ pub enum Asked {
 ///
 /// The tile store is the host's, in a directory of its own beside the
 /// window's: a window and a shell open together do not share one.
+///
+/// `--scene` opens a scene document as a window does
+/// (`crate::native::scene`): its sources in place of the host's, its eye,
+/// clock, air and tilesets — a flag winning over what it says.
 pub fn from_command_line(
     host: Arc<dyn ViewerHost>,
     args: &[String],
     config_file: &str,
 ) -> Result<Asked, String> {
-    let invocation = crate::start::parse(args)?;
+    let mut invocation = Ok(crate::start::parse(args)?);
+    // The scene's sources only: a shell reads the configuration for its
+    // token, and draws the host's sources unless a scene names its own.
+    let mut sourced = crate::config_file::Settings::default();
+    let taken = match crate::native::taken_from_the_scene(
+        host.as_ref(),
+        args,
+        &mut invocation,
+        &mut sourced,
+    ) {
+        Ok(taken) => taken,
+        Err(why) => return Ok(Asked::Refused(why)),
+    };
+    let Ok(invocation) = invocation else {
+        return Ok(Asked::Help(crate::start::usage()));
+    };
     let crate::start::Invocation::Run {
         config,
         view,
@@ -236,6 +262,7 @@ pub fn from_command_line(
             encode_level,
             lighting,
             clock,
+            scene: taken.opened.clone(),
         },
         &crate::host::Machine,
         &crate::native::settings::Kept::read(),
@@ -245,6 +272,7 @@ pub fn from_command_line(
         Ok(scene) => scene,
         Err(why) => return Ok(Asked::Refused(why)),
     };
+    let host = crate::native::configured::Configured::wrap(host, sourced);
     let host = crate::native::open::Addressed::wrap(host, addresses);
     let store = tuile_storage_foyer::default_cache_dir()
         .join(format!("{}-offscreen", host.identity().store));
@@ -261,6 +289,9 @@ pub fn from_command_line(
         imagery_encode_level: scene.encode_level,
         air: scene.air,
         controls: false,
+        tilesets: taken.offered(Vec::new()),
+        tilesets_on: taken.on.clone().unwrap_or_default(),
+        tileset_detail: taken.detail,
     })))
 }
 
@@ -270,8 +301,6 @@ pub(crate) struct Bringing {
     pub start: OffscreenStart,
     pub rig: Rig,
     pub profile: crate::profile::Profile,
-    /// The 3D Tiles tilesets on, by asset number.
-    pub tilesets_on: Vec<i64>,
     /// Whether the device may switch its imagery compression under the run.
     pub switchable: bool,
     /// What a headless run watches the session with, if it asks.
@@ -300,7 +329,6 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         start,
         rig,
         profile,
-        tilesets_on,
         switchable,
         instruments,
     } = bringing;
@@ -396,10 +424,11 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         imagery_encode_level: start.imagery_encode_level,
         lighting: start.lighting,
         record: Default::default(),
-        // The run's, all on, and a switch never kept: a run leaves the
-        // person's choice alone.
-        tilesets: Vec::new(),
-        tilesets_on,
+        // The run's, and a switch never kept: a run leaves the person's
+        // choice alone.
+        tilesets: start.tilesets,
+        tilesets_on: start.tilesets_on,
+        tileset_detail: start.tileset_detail,
         tileset_filter: Default::default(),
         keeps_choices: false,
     };
@@ -564,7 +593,6 @@ impl OffscreenViewer {
             start,
             rig: Rig::MONO,
             profile,
-            tilesets_on: Vec::new(),
             switchable: false,
             instruments: None,
         })?;
