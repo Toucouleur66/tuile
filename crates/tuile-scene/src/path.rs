@@ -3,7 +3,7 @@
 
 //! Where a node stands in a document: the path every refusal names.
 //!
-//! Written as a JSON Pointer (RFC 6901): `/atmosphere/physical/medium/aerosol/turbidity`,
+//! Written as a JSON Pointer (RFC 6901): `/sky/bodies/0/with/period`,
 //! `/time/at`, `/look/contrast/keys/2/1`. The same path in either notation,
 //! because both notations are one tree.
 

@@ -15,16 +15,6 @@ atmosphere:
   clarity: { keys: [[0, 0.4], [3600, 0.85]] }
   refraction: off
   aerial_perspective: on
-  physical:
-    schema: tuile-air-defaults/1
-    medium:
-      aerosol:
-        scale_height_m: 1500
-        anisotropy: 0.76
-      ozone:
-        absorption_per_m: [0.65e-6, 1.881e-6, 0.085e-6]
-    planet:
-      ground_albedo: 0.25
 look:
   exposure_ev: { keys: [[0, 0.5], [20, 1]] }
   contrast: 1.05

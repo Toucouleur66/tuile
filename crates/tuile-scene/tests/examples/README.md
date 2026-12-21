@@ -14,7 +14,6 @@ under the project's licence (MIT OR Apache-2.0, copyright lapoule.dev).
 - `evening.yaml` and `evening.json`: one scene written in both notations,
   with different key orders and spellings of the same numbers. They must
   have one digest.
-- `physical.yaml`: every key of `atmosphere.physical` the model reads.
 - `brought.yaml`: an author's medium, body and backdrop, declared as modules,
   and a constant body.
 - `diagram.yaml`: no air, a Sun set by hand that turns, flat ground.

@@ -33,6 +33,3 @@ atmosphere:
       implements: medium
       params: { ash: number, sulphate: bool }
     with: { ash: 0.3, sulphate: true }
-  physical:
-    schema: tuile-air-defaults/1
-    planet: { thickness_m: 80000 }

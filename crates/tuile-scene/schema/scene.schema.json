@@ -2,53 +2,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
   "definitions": {
-    "Aerosol": {
-      "additionalProperties": false,
-      "description": "The aerosols: `[medium.aerosol]`. Their amount is a turbidity or an\naerosol optical depth at 550 nm, not both.",
-      "properties": {
-        "anisotropy": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "How far forward they scatter (Cornette-Shanks g)."
-        },
-        "aod_550": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "The aerosols' optical depth straight up from sea level at 550 nm."
-        },
-        "scale_height_m": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "The height over which they thin by a factor of e, in metres; under\nthe molecules'."
-        },
-        "single_scattering_albedo": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "The share of the light they take that they scatter."
-        },
-        "turbidity": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "The air's optical depth in the green over its molecules' alone."
-        }
-      },
-      "type": "object"
-    },
     "Air": {
       "additionalProperties": false,
       "description": "An air.",
@@ -87,9 +40,6 @@
             }
           ],
           "description": "The author's own composition of the air, given by a module\nimplementing `medium`."
-        },
-        "physical": {
-          "$ref": "#/definitions/Physical"
         },
         "refraction": {
           "anyOf": [
@@ -385,29 +335,6 @@
       ],
       "description": "A property's value: a constant, or a function of the part's clock."
     },
-    "ExprTriple": {
-      "anyOf": [
-        {
-          "description": "A literal.",
-          "items": {
-            "format": "double",
-            "type": "number"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": "array"
-        },
-        {
-          "allOf": [
-            {
-              "$ref": "#/definitions/KeysTriple"
-            }
-          ],
-          "description": "`{ keys: [[time, value], …] }`."
-        }
-      ],
-      "description": "A property's value: a constant, or a function of the part's clock."
-    },
     "GroundLight": {
       "description": "How the ground is lit.",
       "oneOf": [
@@ -527,41 +454,6 @@
       ],
       "type": "object"
     },
-    "KeysTriple": {
-      "additionalProperties": false,
-      "description": "The `keys` operator: `[time, value]` pairs, times strictly increasing,\nat least one.",
-      "properties": {
-        "keys": {
-          "description": "`[time, value]` pairs: seconds on the part's clock, then the value.",
-          "items": {
-            "items": [
-              {
-                "format": "double",
-                "type": "number"
-              },
-              {
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "maxItems": 3,
-                "minItems": 3,
-                "type": "array"
-              }
-            ],
-            "maxItems": 2,
-            "minItems": 2,
-            "type": "array"
-          },
-          "minItems": 1,
-          "type": "array"
-        }
-      },
-      "required": [
-        "keys"
-      ],
-      "type": "object"
-    },
     "Look": {
       "additionalProperties": false,
       "description": "`look`.",
@@ -590,25 +482,6 @@
         },
         "white_balance": {
           "$ref": "#/definitions/WhiteBalance"
-        }
-      },
-      "type": "object"
-    },
-    "Medium": {
-      "additionalProperties": false,
-      "description": "`[medium.*]`.",
-      "properties": {
-        "aerosol": {
-          "$ref": "#/definitions/Aerosol"
-        },
-        "ozone": {
-          "$ref": "#/definitions/Ozone"
-        },
-        "rayleigh": {
-          "$ref": "#/definitions/Rayleigh"
-        },
-        "refraction": {
-          "$ref": "#/definitions/Refraction"
         }
       },
       "type": "object"
@@ -668,37 +541,6 @@
       ],
       "type": "string"
     },
-    "Ozone": {
-      "additionalProperties": false,
-      "description": "Ozone: `[medium.ozone]`, a tent of absorption.",
-      "properties": {
-        "absorption_per_m": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprTriple"
-            }
-          ],
-          "description": "Absorption at its densest, per metre, red, green, blue."
-        },
-        "centre_m": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "The height it is densest at, in metres."
-        },
-        "half_width_m": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "How far either side of its centre it reaches, in metres."
-        }
-      },
-      "type": "object"
-    },
     "ParamType": {
       "description": "The type of a module's parameter: the language's value types (section\n4, \"Values\").",
       "enum": [
@@ -711,49 +553,6 @@
         "bool"
       ],
       "type": "string"
-    },
-    "Physical": {
-      "additionalProperties": false,
-      "description": "`atmosphere.physical`: overrides of the calibrated defaults, key by key,\nin their own schema.",
-      "properties": {
-        "medium": {
-          "$ref": "#/definitions/Medium"
-        },
-        "planet": {
-          "$ref": "#/definitions/Planet"
-        },
-        "schema": {
-          "description": "The schema the keys were written against: `tuile-air-defaults/1`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "schema"
-      ],
-      "type": "object"
-    },
-    "Planet": {
-      "additionalProperties": false,
-      "description": "`[planet]`.",
-      "properties": {
-        "ground_albedo": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "The ground's mean albedo in the model."
-        },
-        "thickness_m": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "Where the air is taken to end, over the ground, in metres."
-        }
-      },
-      "type": "object"
     },
     "Preset": {
       "description": "A shipped atmosphere, by name: a partial overlay of the defaults, as\nthe calibration file's `[[preset]]` entries are.",
@@ -769,52 +568,6 @@
           "type": "string"
         }
       ]
-    },
-    "Rayleigh": {
-      "additionalProperties": false,
-      "description": "The air's molecules: `[medium.rayleigh]`.",
-      "properties": {
-        "scale_height_m": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "The height over which they thin by a factor of e, in metres."
-        },
-        "scattering_per_m": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprTriple"
-            }
-          ],
-          "description": "Scattering at sea level, per metre, red, green, blue."
-        }
-      },
-      "type": "object"
-    },
-    "Refraction": {
-      "additionalProperties": false,
-      "description": "The bending of light by the air: `[medium.refraction]`.",
-      "properties": {
-        "refractivity": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "The air's refractivity at sea level, n − 1."
-        },
-        "scale_height_m": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExprNumber"
-            }
-          ],
-          "description": "The height over which it thins by a factor of e, in metres."
-        }
-      },
-      "type": "object"
     },
     "Sky": {
       "additionalProperties": false,

@@ -19,7 +19,7 @@ pub mod sky;
 pub mod surface;
 pub mod write;
 
-pub use atmosphere::{Air, Atmosphere, Physical, Preset, AIR_SCHEMA};
+pub use atmosphere::{Air, Atmosphere, Preset};
 pub use compile::{compile, ResolvedScene};
 pub use document::{At, Document, Time, LANGUAGE_VERSION};
 pub use error::{ErrorKind, Notation, SceneError};

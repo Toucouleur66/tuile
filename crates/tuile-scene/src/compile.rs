@@ -13,20 +13,16 @@
 //! than inventing one.
 //!
 //! Order of overrides, last wins (the calibration's §6.4): the defaults,
-//! then the preset (`use`), then `physical`, then the plain numbers
-//! (`clarity`).
+//! then the preset (`use`), then the plain numbers (`clarity`).
 
 use tuile_atmosphere::params;
 use tuile_atmosphere::SkyLook;
 
 use crate::atmosphere::{Air, Atmosphere, Haze, Preset, Towns};
 use crate::brought::Brought;
-use crate::decode::{refuse, Result};
 use crate::document::{At, Document};
-use crate::error::ErrorKind;
-use crate::expr::{self, Expr};
+use crate::expr::Expr;
 use crate::look::{Exposure, GroundLight, WhiteBalance};
-use crate::path::Path;
 use crate::sky::{Body, Direction, Ephemeris, Sun, Switch};
 
 /// The turbidity of `AtmosphereParams::clear` (`tuile-atmosphere`,
@@ -69,32 +65,22 @@ pub struct ResolvedSky {
     pub backdrop: Option<Brought>,
 }
 
-/// The aerosols' amount, as the document or its preset states it: the two
-/// units of the engine (`AtmosphereParams::with_turbidity`,
-/// `with_aerosol_depth`).
-#[derive(Debug, Clone, PartialEq)]
-pub enum AerosolAmount {
-    Turbidity(Expr<f64>),
-    Aod550(Expr<f64>),
-}
-
 /// The shipped medium, every number filled: `[medium.*]` of the calibrated
-/// defaults' schema.
+/// defaults' schema. A document sets only the aerosols' amount, through its
+/// preset and `clarity`; the rest are the engine's defaults.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedMedium {
     pub rayleigh_scattering_per_m: Expr<[f64; 3]>,
     pub rayleigh_scale_height_m: Expr<f64>,
-    pub aerosol_amount: AerosolAmount,
+    /// The aerosols' amount as a turbidity, the engine's unit for it
+    /// (`AtmosphereParams::with_turbidity`).
+    pub aerosol_turbidity: Expr<f64>,
     pub aerosol_scale_height_m: Expr<f64>,
     pub aerosol_single_scattering_albedo: Expr<f64>,
     pub aerosol_anisotropy: Expr<f64>,
     pub ozone_absorption_per_m: Expr<[f64; 3]>,
     pub ozone_centre_m: Expr<f64>,
     pub ozone_half_width_m: Expr<f64>,
-    /// `[medium.refraction]` as written; the engine on this commit has no
-    /// refraction, so no default.
-    pub refractivity: Option<Expr<f64>>,
-    pub refraction_scale_height_m: Option<Expr<f64>>,
 }
 
 /// What the air is made of.
@@ -206,10 +192,6 @@ fn resolve_sky(document: &Document) -> ResolvedSky {
     }
 }
 
-fn or<V: expr::ExprValue>(written: Option<&Expr<V>>, default: Expr<V>) -> Expr<V> {
-    written.cloned().unwrap_or(default)
-}
-
 /// The turbidity for a clarity: 1 is the clear preset's, 0 the hazy one's,
 /// linear between — so keys of clarity are keys of turbidity, exactly.
 fn turbidity_of_clarity(clarity: f64) -> f64 {
@@ -217,70 +199,30 @@ fn turbidity_of_clarity(clarity: f64) -> f64 {
 }
 
 fn resolve_medium(air: &Air) -> ResolvedMedium {
-    let medium = air.physical.as_ref().and_then(|p| p.medium.as_ref());
-    let rayleigh = medium.and_then(|m| m.rayleigh.as_ref());
-    let aerosol = medium.and_then(|m| m.aerosol.as_ref());
-    let ozone = medium.and_then(|m| m.ozone.as_ref());
-    let refraction = medium.and_then(|m| m.refraction.as_ref());
-
     let preset_turbidity = match air.preset {
         None => params::CLEAR_TURBIDITY,
         Some(Preset::Clear) => CLEAR_PRESET_TURBIDITY,
         Some(Preset::Hazy) => HAZY_PRESET_TURBIDITY,
     };
-    let mut aerosol_amount = AerosolAmount::Turbidity(Expr::constant(preset_turbidity));
-    if let Some(t) = aerosol.and_then(|a| a.turbidity.as_ref()) {
-        aerosol_amount = AerosolAmount::Turbidity(t.clone());
-    }
-    if let Some(d) = aerosol.and_then(|a| a.aod_550.as_ref()) {
-        aerosol_amount = AerosolAmount::Aod550(d.clone());
-    }
-    if let Some(clarity) = &air.clarity {
-        aerosol_amount = AerosolAmount::Turbidity(clarity.map_numbers(&turbidity_of_clarity));
-    }
-
+    let aerosol_turbidity = match &air.clarity {
+        Some(clarity) => clarity.map_numbers(&turbidity_of_clarity),
+        None => Expr::constant(preset_turbidity),
+    };
     ResolvedMedium {
-        rayleigh_scattering_per_m: or(
-            rayleigh.and_then(|r| r.scattering_per_m.as_ref()),
-            Expr::constant(params::RAYLEIGH_SCATTERING),
-        ),
-        rayleigh_scale_height_m: or(
-            rayleigh.and_then(|r| r.scale_height_m.as_ref()),
-            Expr::constant(params::RAYLEIGH_SCALE_HEIGHT),
-        ),
-        aerosol_amount,
-        aerosol_scale_height_m: or(
-            aerosol.and_then(|a| a.scale_height_m.as_ref()),
-            Expr::constant(params::MIE_SCALE_HEIGHT),
-        ),
-        aerosol_single_scattering_albedo: or(
-            aerosol.and_then(|a| a.single_scattering_albedo.as_ref()),
-            Expr::constant(params::MIE_SINGLE_SCATTERING_ALBEDO),
-        ),
-        aerosol_anisotropy: or(
-            aerosol.and_then(|a| a.anisotropy.as_ref()),
-            Expr::constant(params::MIE_ANISOTROPY),
-        ),
-        ozone_absorption_per_m: or(
-            ozone.and_then(|o| o.absorption_per_m.as_ref()),
-            Expr::constant(params::OZONE_ABSORPTION),
-        ),
-        ozone_centre_m: or(
-            ozone.and_then(|o| o.centre_m.as_ref()),
-            Expr::constant(params::OZONE_CENTRE),
-        ),
-        ozone_half_width_m: or(
-            ozone.and_then(|o| o.half_width_m.as_ref()),
-            Expr::constant(params::OZONE_HALF_WIDTH),
-        ),
-        refractivity: refraction.and_then(|r| r.refractivity.clone()),
-        refraction_scale_height_m: refraction.and_then(|r| r.scale_height_m.clone()),
+        rayleigh_scattering_per_m: Expr::constant(params::RAYLEIGH_SCATTERING),
+        rayleigh_scale_height_m: Expr::constant(params::RAYLEIGH_SCALE_HEIGHT),
+        aerosol_turbidity,
+        aerosol_scale_height_m: Expr::constant(params::MIE_SCALE_HEIGHT),
+        aerosol_single_scattering_albedo: Expr::constant(params::MIE_SINGLE_SCATTERING_ALBEDO),
+        aerosol_anisotropy: Expr::constant(params::MIE_ANISOTROPY),
+        ozone_absorption_per_m: Expr::constant(params::OZONE_ABSORPTION),
+        ozone_centre_m: Expr::constant(params::OZONE_CENTRE),
+        ozone_half_width_m: Expr::constant(params::OZONE_HALF_WIDTH),
     }
 }
 
 /// Compile an air.
 pub(crate) fn resolve_air(air: &Air) -> ResolvedAir {
-    let planet = air.physical.as_ref().and_then(|p| p.planet.as_ref());
     let composition = match (&air.air, &air.medium) {
         (Some(whole), _) => Composition::BroughtAir(whole.clone()),
         (None, Some(medium)) => Composition::BroughtMedium(medium.clone()),
@@ -289,58 +231,12 @@ pub(crate) fn resolve_air(air: &Air) -> ResolvedAir {
     ResolvedAir {
         preset: air.preset,
         composition,
-        thickness_m: or(
-            planet.and_then(|p| p.thickness_m.as_ref()),
-            Expr::constant(params::ATMOSPHERE_THICKNESS),
-        ),
-        ground_albedo: or(
-            planet.and_then(|p| p.ground_albedo.as_ref()),
-            Expr::constant(params::GROUND_ALBEDO),
-        ),
+        thickness_m: Expr::constant(params::ATMOSPHERE_THICKNESS),
+        ground_albedo: Expr::constant(params::GROUND_ALBEDO),
         refraction: air.refraction.unwrap_or(Switch::Off),
         aerial_perspective: air.aerial_perspective.unwrap_or(Switch::On),
         haze: air.haze.clone(),
         towns: air.towns.clone(),
-    }
-}
-
-/// The checks that need the defaults filled: the aerosols lie under the
-/// molecules at every instant (the engine's tuning refuses otherwise,
-/// `tuning.rs`).
-pub(crate) fn check_air(air: &Air, path: &Path) -> Result<()> {
-    let resolved = resolve_air(air);
-    let Composition::Shipped(medium) = &resolved.composition else {
-        return Ok(());
-    };
-    match expr::first_not_below(
-        &medium.aerosol_scale_height_m,
-        &medium.rayleigh_scale_height_m,
-    ) {
-        None => Ok(()),
-        Some((at_s, aerosol_m, rayleigh_m)) => {
-            // Name the aerosols' height when the document wrote it, else the
-            // molecules'.
-            let physical = path.key("physical").key("medium");
-            let wrote_aerosol = air
-                .physical
-                .as_ref()
-                .and_then(|p| p.medium.as_ref())
-                .and_then(|m| m.aerosol.as_ref())
-                .is_some_and(|a| a.scale_height_m.is_some());
-            let at = if wrote_aerosol {
-                physical.key("aerosol").key("scale_height_m")
-            } else {
-                physical.key("rayleigh").key("scale_height_m")
-            };
-            refuse(
-                &at,
-                ErrorKind::AerosolAboveMolecules {
-                    aerosol_m,
-                    rayleigh_m,
-                    at_s,
-                },
-            )
-        }
     }
 }
 

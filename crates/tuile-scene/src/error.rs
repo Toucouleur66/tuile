@@ -133,12 +133,6 @@ pub enum ErrorKind {
         "version {found} of the scene language is not known; this model reads version {supported}"
     )]
     UnsupportedVersion { found: String, supported: u32 },
-    /// `atmosphere.physical.schema` names a schema this model does not read.
-    #[error("the schema `{found}` is not known; this model reads `{supported}`")]
-    UnknownSchema {
-        found: String,
-        supported: &'static str,
-    },
     /// A number outside the range in which it still means something.
     /// `bound` says where the range comes from.
     #[error("{value} is outside {} ({bound})", range_text(.min, .max))]
@@ -198,14 +192,6 @@ pub enum ErrorKind {
     /// Two bodies of one sky under one name.
     #[error("the name `{name}` is taken")]
     DuplicateName { name: String },
-    /// The aerosols' scale height at or over the molecules': the engine's
-    /// tuning refuses it.
-    #[error("the aerosols lie lower than the molecules: at scene second {at_s} their scale height is {aerosol_m} m against the molecules' {rayleigh_m} m")]
-    AerosolAboveMolecules {
-        aerosol_m: f64,
-        rayleigh_m: f64,
-        at_s: f64,
-    },
     /// `atmosphere.use` names no shipped preset.
     #[error("`{name}` is not a shipped atmosphere; the shipped ones are: {}", .known.join(", "))]
     UnknownPreset {
@@ -235,7 +221,6 @@ impl ErrorKind {
             Self::NumberForString { .. } => "number-for-string",
             Self::UnknownWord { .. } => "unknown-word",
             Self::UnsupportedVersion { .. } => "unsupported-version",
-            Self::UnknownSchema { .. } => "unknown-schema",
             Self::OutOfRange { .. } => "out-of-range",
             Self::NotAnExpression { .. } => "not-an-expression",
             Self::OperatorNotInThisVersion { .. } => "operator-not-in-this-version",
@@ -251,7 +236,6 @@ impl ErrorKind {
             Self::UnknownParameter { .. } => "unknown-parameter",
             Self::ParameterType { .. } => "parameter-type",
             Self::DuplicateName { .. } => "duplicate-name",
-            Self::AerosolAboveMolecules { .. } => "aerosol-above-molecules",
             Self::UnknownPreset { .. } => "unknown-preset",
         }
     }
@@ -278,13 +262,12 @@ mod tests {
     fn a_code_is_the_variants_name() {
         assert_eq!(ErrorKind::EmptyKeys.code(), "empty-keys");
         assert_eq!(
-            ErrorKind::AerosolAboveMolecules {
-                aerosol_m: 1.0,
-                rayleigh_m: 1.0,
-                at_s: 0.0
+            ErrorKind::KeysOutOfOrder {
+                previous: 1.0,
+                time: 1.0
             }
             .code(),
-            "aerosol-above-molecules"
+            "keys-out-of-order"
         );
     }
 

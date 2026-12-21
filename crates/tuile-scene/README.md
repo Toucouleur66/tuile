@@ -62,10 +62,6 @@ atmosphere:                           # or `off`
   refraction: on
   aerial_perspective: on
   towns: { glow: 1.0 }
-  physical:                           # the calibrated defaults' own keys
-    schema: tuile-air-defaults/1
-    medium: { aerosol: { aod_550: 0.06, scale_height_m: 1500 } }
-    planet: { ground_albedo: 0.25 }
   medium: { module: … }               # the author's composition
   air: { module: … }                  # the author's whole air
 look:
@@ -115,7 +111,7 @@ of key times and the conflicts between keys are the model's refusals.
 ## Refusals
 
 Every refusal is a [`SceneError`]: a [`Path`] (a JSON Pointer such as
-`/atmosphere/physical/medium/aerosol/turbidity`) and a typed [`ErrorKind`]. A
+`/sky/bodies/0/with/period`) and a typed [`ErrorKind`]. A
 key, operator or form that the design has and this version does not read is
 refused as [`ErrorKind::NotInThisVersion`] or
 [`ErrorKind::OperatorNotInThisVersion`], never as a typo and never misread.
@@ -134,13 +130,18 @@ medium's from `tuile_atmosphere::params`, the white balance from
 saturation written once here with a test that holds them equal to the
 engine's. Where the engine has no value, the compiled scene keeps `None`
 and says so. Overrides apply in the calibration's order: defaults, preset,
-`physical`, then `clarity` (which maps 1 to the clear preset's turbidity and
-0 to the hazy one's, linearly).
+then `clarity` (which maps 1 to the clear preset's turbidity and 0 to the
+hazy one's, linearly).
+
+`atmosphere.physical`, the calibrated defaults' own numbers (the medium's
+profiles and coefficients, the planet's), is refused as not in this
+version. It comes back with the atmosphere crate's own types for those
+numbers, so that the defaults file and the scene read one definition.
 
 [`engine::air_at`] reads a compiled scene at an instant as the engine's own
 types — `AtmosphereParams` for the medium, `LookTuning` and a white balance
 for the look — and lists in `not_taken` every node the engine on this commit
-cannot take: a haze, the towns' glow, refraction (on, or its numbers), aerial
+cannot take: a haze, the towns' glow, refraction on, aerial
 perspective off, a brought medium or air, flat ground.
 
 **Not mapped yet** (the next lot): the sky. The engine computes the Sun and

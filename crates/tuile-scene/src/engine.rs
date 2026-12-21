@@ -19,7 +19,7 @@
 use tuile_atmosphere::{AtmosphereParams, LookTuning};
 
 use crate::compile::{
-    AerosolAmount, Composition, ResolvedAtmosphere, ResolvedExposure, ResolvedMedium, ResolvedScene,
+    Composition, ResolvedAtmosphere, ResolvedExposure, ResolvedMedium, ResolvedScene,
 };
 use crate::look::GroundLight;
 use crate::path::Path;
@@ -66,12 +66,6 @@ pub fn air_at(scene: &ResolvedScene, scene_s: f64, shown_s: f64) -> EngineAir {
                     params.ground_albedo = air.ground_albedo.at(scene_s);
                     // Thickness and albedo do not enter the aerosols'
                     // amount: set after it, nothing is recomputed.
-                    if medium.refractivity.is_some() || medium.refraction_scale_height_m.is_some() {
-                        note(
-                            at.key("physical").key("medium").key("refraction"),
-                            "the engine on this commit has no refraction to set",
-                        );
-                    }
                     Some(params)
                 }
                 Composition::BroughtMedium(_) => {
@@ -145,8 +139,5 @@ fn params_at(medium: &ResolvedMedium, t: f64) -> AtmosphereParams {
     p.ozone_absorption = medium.ozone_absorption_per_m.at(t);
     p.ozone_centre = medium.ozone_centre_m.at(t);
     p.ozone_half_width = medium.ozone_half_width_m.at(t);
-    match &medium.aerosol_amount {
-        AerosolAmount::Turbidity(turbidity) => p.with_turbidity(turbidity.at(t)),
-        AerosolAmount::Aod550(depth) => p.with_aerosol_depth(depth.at(t)),
-    }
+    p.with_turbidity(medium.aerosol_turbidity.at(t))
 }

@@ -368,23 +368,6 @@ fn decode_keys<V: ExprValue>(value: &Value, path: &Path) -> Result<Keys<V>> {
     Keys::new(pairs).map_err(|kind| crate::error::SceneError::new(path.clone(), kind))
 }
 
-/// Whether `low` stays strictly under `high` at every instant; the first
-/// instant where it does not. Both move linearly between their keys, so
-/// their difference does too, and checking at every key time of either (and
-/// at one instant when both are constant) is exact.
-pub(crate) fn first_not_below(low: &Expr<f64>, high: &Expr<f64>) -> Option<(f64, f64, f64)> {
-    let mut times = low.times();
-    times.extend(high.times());
-    if times.is_empty() {
-        times.push(0.0);
-    }
-    times.sort_by(f64::total_cmp);
-    times
-        .into_iter()
-        .map(|t| (t, low.at(t), high.at(t)))
-        .find(|(_, l, h)| l >= h)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,13 +402,5 @@ mod tests {
                 time: 1.0
             })
         );
-    }
-
-    #[test]
-    fn two_lines_are_compared_at_every_key_of_either() {
-        let low = Expr::keys(vec![(0.0, 1.0), (10.0, 3.0)]).unwrap();
-        let high = Expr::constant(2.5);
-        assert_eq!(first_not_below(&low, &high), Some((10.0, 3.0, 2.5)));
-        assert_eq!(first_not_below(&Expr::constant(1.0), &high), None);
     }
 }

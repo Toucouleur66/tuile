@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use tuile_atmosphere::AtmosphereParams;
-use tuile_scene::compile::{AerosolAmount, Composition, ResolvedAtmosphere, ResolvedSun};
+use tuile_scene::compile::{ResolvedAtmosphere, ResolvedSun};
 use tuile_scene::engine::air_at;
 use tuile_scene::sky::Ephemeris;
 use tuile_scene::{from_json, from_yaml, At, Document, ErrorKind, Switch};
@@ -136,9 +136,6 @@ fn the_evening_digest_is_stable() {
         document.to_canonical_json(),
         concat!(
             r#"{"atmosphere":{"aerial_perspective":"on","clarity":{"keys":[[0,0.4],[3600,0.85]]},"#,
-            r#""physical":{"medium":{"aerosol":{"anisotropy":0.76,"scale_height_m":1500},"#,
-            r#""ozone":{"absorption_per_m":[6.5e-7,0.000001881,8.5e-8]}},"#,
-            r#""planet":{"ground_albedo":0.25},"schema":"tuile-air-defaults/1"},"#,
             r#""refraction":"off","use":"clear"},"#,
             r#""look":{"contrast":1.05,"exposure_ev":{"keys":[[0,0.5],[20,1]]},"ground":"lit","#,
             r#""saturation":0.95,"white_balance":"daylight"},"#,
@@ -148,7 +145,7 @@ fn the_evening_digest_is_stable() {
     );
     assert_eq!(
         document.digest().to_string(),
-        "sha256:57641efa49ba111462f6010355e6c0e8688f925be80ea877bbb2edde3cf05189"
+        "sha256:a0275bee2a43ad297f39a448188530f4dbc63d73a75fffe398aba89d21e9f00d"
     );
 }
 
@@ -168,10 +165,11 @@ fn the_evening_compiles_and_maps_to_the_engine() {
     assert!(start.not_taken.is_empty(), "{:?}", start.not_taken);
     let params = start.params.unwrap();
     assert!((params.turbidity() - (0.4 * 1.3 + 0.6 * 4.0)).abs() < 1e-12);
-    assert_eq!(params.mie_scale_height, 1500.0);
-    assert_eq!(params.mie_anisotropy, 0.76);
-    assert_eq!(params.ground_albedo, 0.25);
-    assert_eq!(params.rayleigh_scale_height, 8000.0);
+    // Every other number is the engine's own.
+    assert_eq!(
+        params,
+        AtmosphereParams::default().with_turbidity(0.4 * 1.3 + 0.6 * 4.0)
+    );
     assert_eq!(start.look.exposure_ev, Some(0.5));
     assert_eq!(start.look.contrast, Some(1.05f64 as f32));
 
@@ -179,30 +177,6 @@ fn the_evening_compiles_and_maps_to_the_engine() {
     let params = later.params.unwrap();
     assert!((params.turbidity() - (0.85 * 1.3 + 0.15 * 4.0)).abs() < 1e-12);
     assert_eq!(later.look.exposure_ev, Some(0.75));
-}
-
-/// The engine's own constants, written out as a document, give the engine's
-/// default atmosphere back, but for the aerosols' amount it states.
-#[test]
-fn the_engines_constants_as_a_document_are_the_engines_air() {
-    let scene = from_yaml(include_str!("examples/physical.yaml"))
-        .unwrap()
-        .compile();
-    let air = air_at(&scene, 0.0, 0.0);
-    assert_eq!(
-        air.params,
-        Some(AtmosphereParams::default().with_aerosol_depth(0.06))
-    );
-    // Its refraction numbers have nowhere to go on this commit.
-    let not_taken: Vec<String> = air.not_taken.iter().map(|n| n.path.pointer()).collect();
-    assert_eq!(not_taken, ["/atmosphere/physical/medium/refraction"]);
-    let ResolvedAtmosphere::Air(resolved) = &scene.atmosphere else {
-        panic!("an air");
-    };
-    let Composition::Shipped(medium) = &resolved.composition else {
-        panic!("the shipped medium");
-    };
-    assert!(matches!(medium.aerosol_amount, AerosolAmount::Aod550(_)));
 }
 
 #[test]
@@ -274,7 +248,6 @@ fn a_diagram_has_no_air_and_a_sun_that_turns() {
 fn every_example_reads_back_from_both_notations() {
     for text in [
         include_str!("examples/evening.yaml"),
-        include_str!("examples/physical.yaml"),
         include_str!("examples/brought.yaml"),
         include_str!("examples/diagram.yaml"),
     ] {
@@ -287,10 +260,9 @@ fn every_example_reads_back_from_both_notations() {
 
 /// The documents every surface builds (Rust, TypeScript, Python), with the
 /// digest each must reach. The digests were computed outside this crate.
-const SHARED: [(&str, &str); 5] = [
+const SHARED: [(&str, &str); 4] = [
     ("empty", include_str!("shared/empty.json")),
     ("evening", include_str!("shared/evening.json")),
-    ("physical", include_str!("shared/physical.json")),
     ("diagram", include_str!("shared/diagram.json")),
     ("bodies", include_str!("shared/bodies.json")),
 ];

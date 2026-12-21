@@ -7,13 +7,13 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use proptest::prelude::*;
-use tuile_scene::atmosphere::{Aerosol, Medium, Ozone, Planet, Rayleigh, Towns};
+use tuile_scene::atmosphere::{Haze, Towns};
 use tuile_scene::brought::Colour;
 use tuile_scene::look::{Auto, Daylight, Exposure, GroundLight, WhiteBalance};
 use tuile_scene::sky::{Body, ConstantBody, Direction, Ephemeris, Sun};
 use tuile_scene::{
-    from_json, from_yaml, read, write, Air, At, Atmosphere, Degrees, Document, Expr, Look,
-    Physical, Preset, Sky, Switch, Time, AIR_SCHEMA,
+    from_json, from_yaml, read, write, Air, At, Atmosphere, Degrees, Document, Expr, Look, Preset,
+    Sky, Switch, Time,
 };
 
 fn expr(lo: f64, hi: f64) -> BoxedStrategy<Expr<f64>> {
@@ -38,10 +38,6 @@ fn degrees() -> BoxedStrategy<Expr<Degrees>> {
         }),
     ]
     .boxed()
-}
-
-fn triple(lo: f64, hi: f64) -> impl Strategy<Value = Expr<[f64; 3]>> {
-    [lo..=hi, lo..=hi, lo..=hi].prop_map(Expr::constant)
 }
 
 fn direction() -> impl Strategy<Value = Direction> {
@@ -91,42 +87,8 @@ fn sky() -> impl Strategy<Value = Sky> {
         })
 }
 
-fn physical() -> impl Strategy<Value = Physical> {
-    (
-        proptest::option::of(triple(1e-7, 1e-4)),
-        proptest::option::of(expr(5_000.0, 12_000.0)),
-        proptest::option::of(expr(100.0, 4_000.0)),
-        proptest::option::of(expr(0.5, 1.0)),
-        proptest::option::of(expr(0.0, 0.95)),
-        proptest::option::of(triple(0.0, 1e-5)),
-        proptest::option::of(expr(0.0, 1.0)),
-    )
-        .prop_map(
-            |(scattering, rayleigh_height, aerosol_height, albedo, g, ozone, ground)| Physical {
-                schema: AIR_SCHEMA.to_owned(),
-                medium: Some(Medium {
-                    rayleigh: Some(Rayleigh {
-                        scattering_per_m: scattering,
-                        scale_height_m: rayleigh_height,
-                    }),
-                    aerosol: Some(Aerosol {
-                        scale_height_m: aerosol_height,
-                        single_scattering_albedo: albedo,
-                        anisotropy: g,
-                        ..Aerosol::default()
-                    }),
-                    ozone: Some(Ozone {
-                        absorption_per_m: ozone,
-                        ..Ozone::default()
-                    }),
-                    refraction: None,
-                }),
-                planet: Some(Planet {
-                    ground_albedo: ground,
-                    ..Planet::default()
-                }),
-            },
-        )
+fn haze() -> impl Strategy<Value = Haze> {
+    (expr(0.0, 10.0), expr(0.0, 12_000.0)).prop_map(|(density, top_m)| Haze { density, top_m })
 }
 
 fn atmosphere() -> impl Strategy<Value = Atmosphere> {
@@ -137,17 +99,17 @@ fn atmosphere() -> impl Strategy<Value = Atmosphere> {
         switch(),
         switch(),
         proptest::option::of(expr(0.0, 10.0)),
-        proptest::option::of(physical()),
+        proptest::option::of(haze()),
     )
         .prop_map(
-            |(preset, clarity, refraction, aerial_perspective, glow, physical)| {
+            |(preset, clarity, refraction, aerial_perspective, glow, haze)| {
                 Atmosphere::Air(Box::new(Air {
                     preset,
                     clarity,
                     refraction,
                     aerial_perspective,
                     towns: glow.map(|glow| Towns { glow }),
-                    physical,
+                    haze,
                     ..Air::default()
                 }))
             },

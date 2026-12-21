@@ -21,11 +21,6 @@ fn json(text: &str) -> SceneError {
     }
 }
 
-/// `scene: 0` and `atmosphere:` with `physical:` holding `body`.
-fn physical(body: &str) -> String {
-    format!("scene: 0\natmosphere:\n  physical:\n    schema: tuile-air-defaults/1\n{body}")
-}
-
 #[test]
 fn text_that_is_not_well_formed() {
     let e = json("{\"scene\": 0,");
@@ -167,48 +162,38 @@ fn nothing_is_null() {
 
 #[test]
 fn a_number_where_a_string_is_written_is_told_to_be_quoted() {
-    let e = yaml("scene: 0\natmosphere:\n  physical:\n    schema: 1.0\n");
-    assert_eq!(e.path.pointer(), "/atmosphere/physical/schema");
+    let e = yaml("scene: 0\natmosphere:\n  use: 1.0\n");
+    assert_eq!(e.path.pointer(), "/atmosphere/use");
     assert!(matches!(e.kind, ErrorKind::NumberForString { .. }), "{e}");
-    let e = yaml(&physical("").replace("tuile-air-defaults/1", "tuile-air-defaults/2"));
-    assert!(matches!(e.kind, ErrorKind::UnknownSchema { .. }), "{e}");
 }
 
 #[test]
 fn numbers_outside_the_engines_ranges() {
-    let e = yaml(&physical(
-        "    medium:\n      aerosol:\n        turbidity: 12\n",
-    ));
-    assert_eq!(
-        e.path.pointer(),
-        "/atmosphere/physical/medium/aerosol/turbidity"
-    );
-    assert_eq!(
-        e.kind,
-        ErrorKind::OutOfRange {
-            value: 12.0,
-            min: 1.0,
-            max: 10.0,
-            bound: "TUILE_AIR_TURBIDITY"
-        }
+    let e = yaml("scene: 0\nlook:\n  saturation: 5\n");
+    assert_eq!(e.path.pointer(), "/look/saturation");
+    assert!(
+        matches!(
+            e.kind,
+            ErrorKind::OutOfRange {
+                value: 5.0,
+                bound: "TUILE_LOOK_SATURATION",
+                ..
+            }
+        ),
+        "{e}"
     );
     // A key's value, named by its place in the keys.
     let e = yaml("scene: 0\nlook:\n  contrast: { keys: [[0, 1], [10, 9]] }\n");
     assert_eq!(e.path.pointer(), "/look/contrast/keys/1/1");
     // A channel, named by its index.
-    let e = yaml(&physical(
-        "    medium:\n      rayleigh:\n        scattering_per_m: [5.8e-6, 13.5e-6, 1.0]\n",
-    ));
-    assert_eq!(
-        e.path.pointer(),
-        "/atmosphere/physical/medium/rayleigh/scattering_per_m/2"
-    );
+    let e = yaml("scene: 0\nlook:\n  white_balance: [1, 1, 0]\n");
+    assert_eq!(e.path.pointer(), "/look/white_balance/2");
     let e = yaml("scene: 0\natmosphere:\n  clarity: 1.5\n");
     assert_eq!(e.path.pointer(), "/atmosphere/clarity");
     let e = yaml("scene: 0\nsky:\n  sun: { azimuth_deg: 10, elevation_deg: 91 }\n");
     assert_eq!(e.path.pointer(), "/sky/sun/elevation_deg");
-    let e = yaml(&physical("    planet:\n      thickness_m: 0\n"));
-    assert_eq!(e.path.pointer(), "/atmosphere/physical/planet/thickness_m");
+    let e = yaml("scene: 0\natmosphere:\n  haze: { density: -1, top_m: 1800 }\n");
+    assert_eq!(e.path.pointer(), "/atmosphere/haze/density");
 }
 
 #[test]
@@ -251,24 +236,6 @@ fn expressions_beyond_keys() {
 
 #[test]
 fn two_keys_that_say_the_same_thing() {
-    let e = yaml(&format!(
-        "{}  clarity: 0.5\n",
-        physical("    medium:\n      aerosol:\n        turbidity: 2\n")
-    ));
-    assert_eq!(e.path.pointer(), "/atmosphere/clarity");
-    assert_eq!(
-        e.kind,
-        ErrorKind::Conflict {
-            other: "/atmosphere/physical/medium/aerosol/turbidity".into()
-        }
-    );
-    let e = yaml(&physical(
-        "    medium:\n      aerosol:\n        turbidity: 2\n        aod_550: 0.1\n",
-    ));
-    assert_eq!(
-        e.path.pointer(),
-        "/atmosphere/physical/medium/aerosol/aod_550"
-    );
     let module = |interface: &str| {
         format!(
             "{{ module: {{ from: {{ url: \"https://m.example/a.wasm\" }}, digest: \"sha256:{}\", implements: {interface} }} }}",
@@ -385,40 +352,23 @@ fn bodies_and_modules_badly_declared() {
     assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
 }
 
+/// The calibrated defaults' own numbers are not in this version: refused by
+/// capability, whatever they hold.
 #[test]
-fn aerosols_over_the_molecules() {
-    let e = yaml(&physical(
-        "    medium:\n      rayleigh:\n        scale_height_m: 6000\n      aerosol:\n        scale_height_m: 7000\n",
-    ));
-    assert_eq!(
-        e.path.pointer(),
-        "/atmosphere/physical/medium/aerosol/scale_height_m"
-    );
-    assert_eq!(
-        e.kind,
-        ErrorKind::AerosolAboveMolecules {
-            aerosol_m: 7000.0,
-            rayleigh_m: 6000.0,
-            at_s: 0.0
-        }
-    );
-    // The molecules thinning over a minute: refused at the instant they pass
-    // under the aerosols.
-    let e = yaml(&physical(
-        "    medium:\n      rayleigh:\n        scale_height_m: { keys: [[0, 8000], [60, 5000]] }\n      aerosol:\n        scale_height_m: 6000\n",
-    ));
-    assert_eq!(
-        e.path.pointer(),
-        "/atmosphere/physical/medium/aerosol/scale_height_m"
-    );
-    assert_eq!(
-        e.kind,
-        ErrorKind::AerosolAboveMolecules {
-            aerosol_m: 6000.0,
-            rayleigh_m: 5000.0,
-            at_s: 60.0
-        }
-    );
+fn the_physical_numbers_are_not_in_this_version() {
+    for body in [
+        "  physical:\n    schema: tuile-air-defaults/1\n",
+        "  physical:\n    medium: { aerosol: { aod_550: 0.06 } }\n",
+        "  physical: 1\n",
+    ] {
+        let e = yaml(&format!("scene: 0\natmosphere:\n{body}"));
+        assert_eq!(e.path.pointer(), "/atmosphere/physical", "{body}");
+        assert!(
+            matches!(e.kind, ErrorKind::NotInThisVersion { .. }),
+            "{body}: {e}"
+        );
+        assert_eq!(e.kind.code(), "not-in-this-version");
+    }
 }
 
 #[test]
