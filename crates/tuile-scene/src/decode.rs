@@ -260,6 +260,12 @@ fn later(name: &str) -> &'static [(&'static str, &'static str)] {
         "Time" => crate::document::TIME_LATER,
         "Air" => crate::atmosphere::AIR_LATER,
         "Brought" | "BroughtBody" | "ConstantBody" => crate::brought::BROUGHT_LATER,
+        "Place" => crate::camera::PLACE_LATER,
+        "Pose" => crate::camera::POSE_LATER,
+        "Camera" => crate::camera::CAMERA_LATER,
+        "Provider" => crate::source::FROM_LATER,
+        "Ground" => crate::source::GROUND_LATER,
+        "Layer" => crate::source::LAYER_LATER,
         _ => &[],
     }
 }
@@ -283,6 +289,11 @@ fn form(name: &str) -> Form {
         "At" => check(crate::document::check_at),
         "Preset" => check(crate::atmosphere::check_preset),
         "Colour" => check(crate::brought::check_colour),
+        "Time" => check(crate::document::check_time),
+        "Place" => check(crate::camera::check_place),
+        "Tiles" => check(crate::source::check_tiles),
+        "Provider" => check(crate::source::check_provider),
+        "LayerKind" => check(crate::source::check_kind),
         "Body" => Form {
             check: Some(crate::sky::check_body),
             key: Some("module"),
@@ -387,8 +398,18 @@ impl<'v> de::Deserializer<'v> for Node<'v> {
         self.deserialize_f64(visitor)
     }
 
+    /// A whole number, at least zero, however the notation wrote it: the
+    /// YAML reader gives every number as a double.
     fn deserialize_u64<V: Visitor<'v>>(self, visitor: V) -> Out<V::Value> {
-        match self.value.as_u64() {
+        let whole = match (self.value.as_u64(), self.value.as_f64()) {
+            (Some(u), _) => Some(u),
+            // Whole, at least zero and under 2^53: exact as an integer.
+            (None, Some(x)) if x.fract() == 0.0 && (0.0..9_007_199_254_740_992.0).contains(&x) => {
+                Some(x as u64)
+            }
+            _ => None,
+        };
+        match whole {
             Some(u) => visitor.visit_u64(u).map_err(|e: Error| e.at(&self.path)),
             None => self.wrong("a whole number, at least zero"),
         }
@@ -474,6 +495,9 @@ impl<'v> de::Deserializer<'v> for Node<'v> {
             return self.wrong("a map");
         };
         self.known_keys(entries, name, fields)?;
+        if let Some(check) = form(name).check {
+            check(self.value, &self.path).map_err(Error::placed)?;
+        }
         visitor
             .visit_map(Entries::new(entries, &self.path))
             .map_err(|e: Error| e.at(&self.path))
@@ -486,6 +510,15 @@ impl<'v> de::Deserializer<'v> for Node<'v> {
         visitor: V,
     ) -> Out<V::Value> {
         let form = form(name);
+        // A word that carries a value is a map of one key, read as a struct
+        // whose fields are the words: its keys first, then its form.
+        let words = match self.value {
+            Value::Object(entries) if variants != SHAPED => {
+                self.known_keys(entries, name, variants)?;
+                Some(entries)
+            }
+            _ => None,
+        };
         if let Some(check) = form.check {
             check(self.value, &self.path).map_err(Error::placed)?;
         }
@@ -501,14 +534,20 @@ impl<'v> de::Deserializer<'v> for Node<'v> {
             Value::String(word) => visitor
                 .visit_enum(word.as_str().into_deserializer())
                 .map_err(|e: Error| e.at(&self.path)),
-            // A word that carries a value: a map of one key.
-            Value::Object(entries) if entries.len() == 1 => visitor
-                .visit_enum(Tagged {
-                    entries,
-                    path: &self.path,
-                })
-                .map_err(|e: Error| e.at(&self.path)),
-            _ => self.wrong("a word"),
+            _ => match (words, variants) {
+                (Some(entries), _) if entries.len() == 1 => visitor
+                    .visit_enum(Tagged {
+                        entries,
+                        path: &self.path,
+                    })
+                    .map_err(|e: Error| e.at(&self.path)),
+                // No word written where only one is known: that one is
+                // missing.
+                (Some(entries), [only]) if entries.is_empty() => {
+                    Err(Error::new(ErrorKind::Missing { field: only }).at(&self.path))
+                }
+                _ => self.wrong("a word"),
+            },
         }
     }
 

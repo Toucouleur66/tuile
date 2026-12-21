@@ -17,3 +17,8 @@ under the project's licence (MIT OR Apache-2.0, copyright lapoule.dev).
 - `brought.yaml`: an author's medium, body and backdrop, declared as modules,
   and a constant body.
 - `diagram.yaml`: no air, a Sun set by hand that turns, flat ground.
+- `view.yaml` and `view.json`: a whole first scene — date, pace, a fixed
+  pose, a relief by address and an imagery template — in both notations,
+  one digest.
+- `catalogue.yaml`: the ground and two imagery layers named by a source
+  catalogue's ids, one with the name of a credential.

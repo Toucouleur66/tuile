@@ -2,5 +2,6 @@
   "empty": "sha256:7f45d9388b01d532cea3dad55e47b935424552ad585bfef1491468e1d67973d4",
   "evening": "sha256:a0275bee2a43ad297f39a448188530f4dbc63d73a75fffe398aba89d21e9f00d",
   "diagram": "sha256:cc18f0c28531d5b356b4008645e643239be1ebf928b839fcd2f93e45d28f8237",
-  "bodies": "sha256:f027ddeccd6cca9e2b7b901bff86a5f49bf425ebdede5e6f5f0ee1af6f7d4e41"
+  "bodies": "sha256:f027ddeccd6cca9e2b7b901bff86a5f49bf425ebdede5e6f5f0ee1af6f7d4e41",
+  "view": "sha256:8e675f05542e49f2d75eee8463f0e632593365aedadd08d32940cf33cbc8fd43"
 }

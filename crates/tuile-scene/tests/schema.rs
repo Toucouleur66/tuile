@@ -79,6 +79,18 @@ fn the_schema_names_the_parts() {
     let properties = schema["properties"].as_object().unwrap();
     let mut names: Vec<&str> = properties.keys().map(String::as_str).collect();
     names.sort_unstable();
-    assert_eq!(names, ["atmosphere", "look", "scene", "sky", "time"]);
+    assert_eq!(
+        names,
+        [
+            "atmosphere",
+            "camera",
+            "ground",
+            "layers",
+            "look",
+            "scene",
+            "sky",
+            "time"
+        ]
+    );
     assert_eq!(schema["required"], serde_json::json!(["scene"]));
 }

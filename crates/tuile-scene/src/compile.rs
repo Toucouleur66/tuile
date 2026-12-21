@@ -20,10 +20,12 @@ use tuile_atmosphere::SkyLook;
 
 use crate::atmosphere::{Air, Atmosphere, Haze, Preset, Towns};
 use crate::brought::Brought;
+use crate::camera::Pose;
 use crate::document::{At, Document};
 use crate::expr::Expr;
 use crate::look::{Exposure, GroundLight, WhiteBalance};
 use crate::sky::{Body, Direction, Ephemeris, Sun, Switch};
+use crate::source::{Ground, Layer};
 
 /// The turbidity of `AtmosphereParams::clear` (`tuile-atmosphere`,
 /// `params.rs`): after rain. The engine has no constant for it; a test holds
@@ -36,12 +38,24 @@ pub const HAZY_PRESET_TURBIDITY: f64 = 4.0;
 /// defaults (`tuning.rs`, `LOOK_CONTRAST` and `LOOK_SATURATION`, "1.0").
 pub const DEFAULT_CONTRAST: f64 = 1.0;
 pub const DEFAULT_SATURATION: f64 = 1.0;
+/// The pace when `time` states none: one scene second for each shown
+/// second, real time. Not a tuning: the identity of the two clocks.
+pub const REAL_TIME_PACE: f64 = 1.0;
 
 /// A compiled scene.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedScene {
     /// The scene's date at the first picture.
     pub at: At,
+    /// Scene seconds for each shown second.
+    pub pace: f64,
+    /// The eye at the first picture; `None` leaves it to the host, which
+    /// opens on its own view.
+    pub view: Option<Pose>,
+    /// The relief; `None` is the host's own.
+    pub ground: Option<Ground>,
+    /// The imagery layers, in order; empty is the host's own pictures.
+    pub imagery: Vec<Layer>,
     pub sky: ResolvedSky,
     pub atmosphere: ResolvedAtmosphere,
     pub look: ResolvedLook,
@@ -152,8 +166,17 @@ pub fn compile(document: &Document) -> ResolvedScene {
         .as_ref()
         .and_then(|t| t.at.clone())
         .unwrap_or(At::Now);
+    let pace = document
+        .time
+        .as_ref()
+        .and_then(|t| t.pace)
+        .unwrap_or(REAL_TIME_PACE);
     ResolvedScene {
         at,
+        pace,
+        view: document.camera.as_ref().map(|c| c.first_pose()),
+        ground: document.ground.clone(),
+        imagery: document.layers.clone().unwrap_or_default(),
         sky: resolve_sky(document),
         atmosphere: match &document.atmosphere {
             Some(Atmosphere::Off(_)) => ResolvedAtmosphere::Off,

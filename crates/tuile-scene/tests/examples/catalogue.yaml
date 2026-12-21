@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+#
+# Sources named by the catalogue a host loaded, one of them behind a
+# credential the host resolves: the document holds its name, never a value.
+scene: 0
+ground:
+  from: { catalogue: example.terrain }
+layers:
+  - name: survey
+    kind: imagery
+    from: { catalogue: example.aerial }
+    credential: EXAMPLE_TILES_KEY
+  - name: topo
+    kind: imagery
+    from: { catalogue: example.topo }

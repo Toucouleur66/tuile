@@ -123,7 +123,7 @@ fn unknown_fields_and_parts_not_in_this_version() {
     let e = yaml("scene: 0\nlook:\n  contrst: 1\n");
     assert_eq!(e.path.pointer(), "/look/contrst");
     assert!(matches!(e.kind, ErrorKind::UnknownField { ref field, .. } if field == "contrst"));
-    for part in ["camera", "layers", "ground", "define", "import", "needs"] {
+    for part in ["define", "import", "needs"] {
         let e = yaml(&format!("scene: 0\n{part}: {{}}\n"));
         assert_eq!(e.path.pointer(), format!("/{part}"));
         assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
@@ -139,7 +139,7 @@ fn unknown_fields_and_parts_not_in_this_version() {
 fn the_version_first() {
     let e = yaml("look: {}\n");
     assert_eq!(e.kind, ErrorKind::Missing { field: "scene" });
-    let e = yaml("scene: 1\ncamera: {}\n");
+    let e = yaml("scene: 1\ndefine: {}\n");
     assert_eq!(e.path.pointer(), "/scene");
     assert!(
         matches!(e.kind, ErrorKind::UnsupportedVersion { supported: 0, .. }),
@@ -389,4 +389,165 @@ fn a_refusal_names_its_node_in_its_message() {
         e.to_string(),
         "/look/contrast: 9 is outside [0.25, 4] (TUILE_LOOK_CONTRAST)"
     );
+}
+
+/// `scene: 0`, then `body`.
+fn scene(body: &str) -> SceneError {
+    yaml(&format!("scene: 0\n{body}"))
+}
+
+const POSE: &str = "camera:\n  pose:\n    eye: { lon: 2, lat: 46, height_m: 2000 }\n";
+
+#[test]
+fn a_camera_is_one_pose_in_this_version() {
+    let e = scene("camera: {}\n");
+    assert_eq!(e.path.pointer(), "/camera");
+    assert_eq!(e.kind, ErrorKind::Missing { field: "pose" });
+    for later in ["follow", "look_at", "keys", "then", "hand", "clear"] {
+        let e = scene(&format!("camera:\n  {later}: {{}}\n"));
+        assert_eq!(e.path.pointer(), format!("/camera/{later}"));
+        assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+    }
+    let e = scene(&format!(
+        "{POSE}    heading_deg: 0\n    pitch_deg: 0\n    roll_deg: 5\n"
+    ));
+    assert_eq!(e.path.pointer(), "/camera/pose/roll_deg");
+    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+    let e = scene(&format!("{POSE}    heading_deg: 0\n"));
+    assert_eq!(e.kind, ErrorKind::Missing { field: "pitch_deg" });
+}
+
+#[test]
+fn a_pose_out_of_its_ranges() {
+    for (body, at) in [
+        (
+            "    heading_deg: 0\n    pitch_deg: 91\n",
+            "/camera/pose/pitch_deg",
+        ),
+        (
+            "    heading_deg: 0\n    pitch_deg: -90.5\n",
+            "/camera/pose/pitch_deg",
+        ),
+        (
+            "    heading_deg: 361\n    pitch_deg: 0\n",
+            "/camera/pose/heading_deg",
+        ),
+    ] {
+        let e = scene(&format!("{POSE}{body}"));
+        assert_eq!(e.path.pointer(), at);
+        assert!(matches!(e.kind, ErrorKind::OutOfRange { .. }), "{e}");
+    }
+    let e = scene("camera:\n  pose:\n    eye: { lon: 181, lat: 0, height_m: 0 }\n");
+    assert_eq!(e.path.pointer(), "/camera/pose/eye/lon");
+    assert!(matches!(e.kind, ErrorKind::OutOfRange { .. }), "{e}");
+    let e = scene("camera:\n  pose:\n    eye: { lon: 0, lat: -91, height_m: 0 }\n");
+    assert_eq!(e.path.pointer(), "/camera/pose/eye/lat");
+    let e = scene("camera:\n  pose:\n    eye: { lon: 0, lat: 0, above_ground_m: 50 }\n");
+    assert_eq!(e.path.pointer(), "/camera/pose/eye/above_ground_m");
+    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+}
+
+#[test]
+fn a_pace_is_a_constant_that_never_runs_backwards() {
+    let e = scene("time:\n  pace: -1\n");
+    assert_eq!(e.path.pointer(), "/time/pace");
+    assert!(matches!(e.kind, ErrorKind::OutOfRange { .. }), "{e}");
+    let e = scene("time:\n  pace: { keys: [[0, 1], [10, 60]] }\n");
+    assert_eq!(e.path.pointer(), "/time/pace");
+    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+}
+
+#[test]
+fn a_credential_never_rides_in_an_address() {
+    for address in [
+        "https://tiles.example/{z}/{x}/{y}.png?key=abc",
+        "https://tiles.example/{z}/{x}/{y}.png?v=2&Access_Token=abc",
+        "https://user:pass@tiles.example/{z}/{x}/{y}.png",
+    ] {
+        let e = scene(&format!(
+            "layers:\n  - {{ name: a, kind: imagery, from: {{ tiles: {{ template: \"{address}\" }} }} }}\n"
+        ));
+        assert_eq!(e.path.pointer(), "/layers/0/from/tiles/template");
+        assert!(
+            matches!(e.kind, ErrorKind::CredentialInAddress { .. }),
+            "{e}"
+        );
+        assert_eq!(e.kind.code(), "credential-in-address");
+    }
+    let e = scene("ground:\n  from: { url: \"https://t.example/layer.json?token=x\" }\n");
+    assert_eq!(e.path.pointer(), "/ground/from/url");
+    assert!(
+        matches!(e.kind, ErrorKind::CredentialInAddress { .. }),
+        "{e}"
+    );
+    let e = scene("ground:\n  from: { catalogue: a }\n  credential: \"not a name\"\n");
+    assert_eq!(e.path.pointer(), "/ground/credential");
+    assert!(matches!(e.kind, ErrorKind::BadIdentifier { .. }), "{e}");
+}
+
+#[test]
+fn a_source_has_one_provider_that_gives_what_its_place_reads() {
+    let e = scene("ground:\n  from: { url: \"https://t.example/layer.json\", catalogue: a }\n");
+    assert_eq!(e.path.pointer(), "/ground/from");
+    assert_eq!(e.kind, ErrorKind::OneProvider { count: 2 });
+    let e = scene("ground:\n  from: {}\n");
+    assert_eq!(e.kind, ErrorKind::OneProvider { count: 0 });
+    let e =
+        scene("ground:\n  from: { tiles: { template: \"https://t.example/{z}/{x}/{y}.png\" } }\n");
+    assert_eq!(e.path.pointer(), "/ground/from/tiles");
+    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+    let e = scene("layers:\n  - { name: a, kind: imagery, from: { url: \"https://t.example/tiles.json\" } }\n");
+    assert_eq!(e.path.pointer(), "/layers/0/from/url");
+    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+    let e = scene("ground:\n  from: { archive: {} }\n");
+    assert_eq!(e.path.pointer(), "/ground/from/archive");
+    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+    let e = scene("ground:\n  from: { catalogue: Example.Terrain }\n");
+    assert_eq!(e.path.pointer(), "/ground/from/catalogue");
+    assert!(matches!(e.kind, ErrorKind::BadIdentifier { .. }), "{e}");
+    let e = scene("ground:\n  from: { url: \"ftp://t.example/layer.json\" }\n");
+    assert!(matches!(e.kind, ErrorKind::BadAddress { .. }), "{e}");
+}
+
+#[test]
+fn a_template_and_its_levels() {
+    let layer = |tiles: &str| {
+        scene(&format!(
+            "layers:\n  - {{ name: a, kind: imagery, from: {{ tiles: {tiles} }} }}\n"
+        ))
+    };
+    let e = layer("{ template: \"https://t.example/{z}/{x}.png\" }");
+    assert_eq!(e.path.pointer(), "/layers/0/from/tiles/template");
+    assert!(matches!(e.kind, ErrorKind::BadAddress { .. }), "{e}");
+    let e = layer("{ template: \"https://t.example/{z}/{x}/{y}.png\", levels: [12, 3] }");
+    assert_eq!(e.path.pointer(), "/layers/0/from/tiles/levels/1");
+    assert!(matches!(e.kind, ErrorKind::OutOfRange { .. }), "{e}");
+    let e = layer("{ template: \"https://t.example/{z}/{x}/{y}.png\", levels: [0, 31] }");
+    assert_eq!(e.path.pointer(), "/layers/0/from/tiles/levels/1");
+    let e = layer("{ template: \"https://t.example/{z}/{x}/{y}.png\", levels: [0, 2.5] }");
+    assert!(matches!(e.kind, ErrorKind::WrongType { .. }), "{e}");
+    let e = layer("{ template: \"https://t.example/{z}/{x}/{y}.png\", scheme: mercator }");
+    assert!(matches!(e.kind, ErrorKind::UnknownWord { .. }), "{e}");
+}
+
+#[test]
+fn layers_are_named_once_and_of_a_kind_this_version_reads() {
+    let e = scene(
+        "layers:\n  - { name: a, kind: imagery, from: { catalogue: x } }\n  - { name: a, kind: imagery, from: { catalogue: y } }\n",
+    );
+    assert_eq!(e.path.pointer(), "/layers/1/name");
+    assert!(matches!(e.kind, ErrorKind::DuplicateName { .. }), "{e}");
+    let e = scene("layers:\n  - { name: city, kind: tileset, from: { catalogue: x } }\n");
+    assert_eq!(e.path.pointer(), "/layers/0/kind");
+    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+    let e = scene("layers:\n  - { name: a, kind: picture-frame, from: { catalogue: x } }\n");
+    assert!(matches!(e.kind, ErrorKind::UnknownWord { .. }), "{e}");
+    let e =
+        scene("layers:\n  - { name: a, kind: imagery, from: { catalogue: x }, opacity: 0.5 }\n");
+    assert_eq!(e.path.pointer(), "/layers/0/opacity");
+    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+    let e = scene("layers: {}\n");
+    assert!(matches!(e.kind, ErrorKind::WrongType { .. }), "{e}");
+    let e = scene("layers:\n  - { name: \"a b\", kind: imagery, from: { catalogue: x } }\n");
+    assert!(matches!(e.kind, ErrorKind::BadIdentifier { .. }), "{e}");
 }

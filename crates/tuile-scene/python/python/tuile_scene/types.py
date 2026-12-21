@@ -287,9 +287,152 @@ A body beyond the Sun, the Moon and the stars.
 """
 
 
+class Place(TypedDict, closed=True):
+    """
+    A place: WGS 84 longitude and latitude in degrees, and a height in
+    metres above the ellipsoid.
+    """
+    lon: float
+    """
+    Degrees, east positive, -180 to 180.
+    """
+    lat: float
+    """
+    Degrees, north positive, -90 to 90.
+    """
+    height_m: float
+    """
+    Metres above the WGS 84 ellipsoid. Not above the ground: the relief
+    is a source, not known when the document is read.
+    """
+
+
+class Pose(TypedDict, closed=True):
+    """
+    An eye and where it looks.
+    """
+    eye: Place
+    """
+    Where the eye is.
+    """
+    heading_deg: float
+    """
+    Degrees clockwise from true north, a full turn either way.
+    """
+    pitch_deg: float
+    """
+    Degrees of the line of sight below the horizon: 0 level, 90 straight
+    down, negative up.
+    """
+
+
+class CameraPose(TypedDict, closed=True):
+    pose: Pose
+
+
+Camera: TypeAlias = CameraPose
+"""
+`camera`: in this version, one fixed pose.
+
+- ``CameraPose``: The eye held at one pose for the whole scene.
+"""
+
+
 Daylight: TypeAlias = Literal['daylight']
 """
 The word `daylight`.
+"""
+
+
+class ProviderCatalogue(TypedDict, closed=True):
+    catalogue: str
+
+
+Scheme: TypeAlias = Literal['webmercator', 'geographic']
+"""
+A tiling scheme of an imagery template.
+
+- ``Literal['webmercator']``: Web Mercator (EPSG:3857), one tile at level 0, row 0 in the north.
+
+- ``Literal['geographic']``: Geographic (EPSG:4326), two tiles at level 0, row 0 in the north.
+"""
+
+
+class Tiles(TypedDict, closed=True):
+    """
+    Imagery from a URL template.
+    """
+    template: str
+    """
+    An `http` or `https` address naming `{z}`, `{x}` and `{y}`.
+    """
+    scheme: NotRequired[Scheme]
+    """
+    `webmercator` when left out.
+    """
+    levels: NotRequired[tuple[int, int]]
+    """
+    The first and last level the template serves, each from 0 to 30.
+    Deeper than the last, its tiles are stretched.
+    """
+
+
+class ProviderTiles(TypedDict, closed=True):
+    tiles: Tiles
+
+
+class ProviderUrl(TypedDict, closed=True):
+    url: str
+
+
+Provider: TypeAlias = ProviderUrl | ProviderTiles | ProviderCatalogue
+"""
+Where a source comes from: its provider, and that provider's own way of
+naming the thing.
+
+- ``ProviderUrl``: An address that speaks a protocol the engine knows: for the ground, a quantized-mesh terrain's `layer.json`.
+
+- ``ProviderTiles``: Imagery from a URL template.
+
+- ``ProviderCatalogue``: The id of an entry of the source catalogue the host loaded: lower case, `[a-z0-9._-]`.
+"""
+
+
+Ground = TypedDict(
+    'Ground',
+    {
+        'from': Provider,
+        'credential': NotRequired[str],
+        'attribution': NotRequired[str],
+    },
+    closed=True,
+)
+"""
+`ground`: the relief everything stands on.
+"""
+
+
+LayerKind: TypeAlias = Literal['imagery']
+"""
+The kinds of layer this version reads.
+
+- ``Literal['imagery']``: Pictures by tile, draped on the ground.
+"""
+
+
+Layer = TypedDict(
+    'Layer',
+    {
+        'name': str,
+        'kind': LayerKind,
+        'from': Provider,
+        'credential': NotRequired[str],
+        'attribution': NotRequired[str],
+    },
+    closed=True,
+)
+"""
+One layer of `layers`.
 """
 
 
@@ -390,11 +533,18 @@ class Sky(TypedDict, closed=True):
 
 class Time(TypedDict, closed=True):
     """
-    `time`: the scene's clock. This version reads its date, `at`.
+    `time`: the scene's clock. This version reads its date, `at`, and a
+    constant `pace`.
     """
     at: NotRequired[At]
     """
     The scene's date at the first picture; `now` by default.
+    """
+    pace: NotRequired[float]
+    """
+    Scene seconds for each shown second, at least 0: 1 is real time (the
+    default), 60 an hour a minute, 0 the world held while the pictures go
+    on. A constant in this version.
     """
 
 
@@ -414,3 +564,9 @@ class Document(TypedDict, closed=True):
     sky: NotRequired[Sky]
     atmosphere: NotRequired[Atmosphere]
     look: NotRequired[Look]
+    ground: NotRequired[Ground]
+    layers: NotRequired[list[Layer]]
+    """
+    Everything drawn, in order. This version reads `imagery` layers.
+    """
+    camera: NotRequired[Camera]
