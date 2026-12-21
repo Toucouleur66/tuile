@@ -34,6 +34,7 @@ use crate::sky::Switch;
 
 /// The word `off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum Off {
     Off,
@@ -41,6 +42,7 @@ pub enum Off {
 
 /// `atmosphere`: `off`, or an air.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(untagged)]
 pub enum Atmosphere {
     /// No air: a globe in space light.
@@ -51,6 +53,7 @@ pub enum Atmosphere {
 /// A shipped atmosphere, by name: a partial overlay of the defaults, as
 /// the calibration file's `[[preset]]` entries are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
     /// After rain, all but free of aerosols: the engine's
@@ -67,6 +70,7 @@ impl Preset {
 
 /// A layer of haze and where it ends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Haze {
     /// How thick, at least zero. The design gives it no unit yet.
@@ -77,6 +81,7 @@ pub struct Haze {
 
 /// The lights of towns at night.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Towns {
     /// How bright, at least zero.
@@ -85,6 +90,7 @@ pub struct Towns {
 
 /// An air.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Air {
     /// A shipped atmosphere the rest overrides.

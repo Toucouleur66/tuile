@@ -1,0 +1,51 @@
+{
+  "name": "@lapoule-dev/tuile-scene",
+  "version": "0.1.0",
+  "description": "The scene document from JavaScript and TypeScript: the Rust model compiled to WebAssembly validates, canonicalises and digests it; its types are derived from the model",
+  "license": "MIT OR Apache-2.0",
+  "author": "lapoule.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lapoule-dev/tuile.git",
+    "directory": "crates/tuile-scene/web"
+  },
+  "type": "module",
+  "types": "./wasm/web/tuile_scene.d.ts",
+  "exports": {
+    ".": {
+      "node": {
+        "types": "./wasm/node/tuile_scene.d.ts",
+        "default": "./wasm/node/tuile_scene.js"
+      },
+      "default": {
+        "types": "./wasm/web/tuile_scene.d.ts",
+        "default": "./wasm/web/tuile_scene.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "wasm/web/tuile_scene.js",
+    "wasm/web/tuile_scene.d.ts",
+    "wasm/web/tuile_scene_bg.wasm",
+    "wasm/node/tuile_scene.js",
+    "wasm/node/tuile_scene.d.ts",
+    "wasm/node/tuile_scene_bg.wasm",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "check": "tsc --project tsconfig.json",
+    "test": "node --test test/shared.test.js && TUILE_SCENE_BUILD=web node --test test/shared.test.js"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2"
+  },
+  "keywords": [
+    "scene",
+    "3d-tiles",
+    "globe",
+    "atmosphere",
+    "wasm"
+  ]
+}

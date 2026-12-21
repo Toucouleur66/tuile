@@ -3,8 +3,10 @@
 
 //! The document's JSON Schema, emitted from the types — never written by
 //! hand (rule 4 of the scene document's plan). The committed copy,
-//! `schema/scene.schema.json`, is held equal to it by a test; the TypeScript
-//! types and a tool server's inputs are to be generated from it.
+//! `schema/scene.schema.json`, is held equal to it by a test. It is for the
+//! tools that read schemas — editors, a tool server's inputs; the language
+//! surfaces' types are not generated from it but from the Rust types
+//! themselves (`tuile_scene::types`, feature `types`).
 //!
 //! The schema states the document's shape: its keys, its words, its kinds
 //! of values. It does not state the ranges, the order of key times, the
@@ -21,9 +23,9 @@ use crate::document::Document;
 
 /// The JSON Schema (draft-07) of a document.
 ///
-/// Draft-07, not 2020-12: the generators of the language surfaces read a
-/// pair (`[time, value]`) as a typed tuple only from draft-07's array form
-/// of `items`; 2020-12's `prefixItems` comes out as `unknown`.
+/// Draft-07, not 2020-12: the draft editors and schema tools read most
+/// widely, whose array form of `items` states a pair (`[time, value]`) as a
+/// typed tuple.
 pub fn json_schema() -> Value {
     let generator = SchemaSettings::draft07().into_generator();
     let mut schema = generator.into_root_schema_for::<Document>();

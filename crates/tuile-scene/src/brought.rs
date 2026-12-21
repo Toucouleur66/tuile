@@ -24,6 +24,7 @@ use crate::path::Path;
 /// The language's extension interfaces (section 5b, "The extension
 /// interfaces").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(rename_all = "kebab-case")]
 pub enum Interface {
     ScalarSignal,
@@ -68,6 +69,7 @@ impl Interface {
 /// The type of a module's parameter: the language's value types (section
 /// 4, "Values").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum ParamType {
     Number,
@@ -81,6 +83,7 @@ pub enum ParamType {
 
 /// Where a module's bytes come from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct ModuleSource {
     /// The address the module is fetched from. Its content is pinned by the
@@ -91,6 +94,7 @@ pub struct ModuleSource {
 /// A module: sandboxed code that implements one extension interface,
 /// named by its digest.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Module {
     pub from: ModuleSource,
@@ -105,6 +109,7 @@ pub struct Module {
 
 /// An argument given to a module's parameter: a literal of its type.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(untagged)]
 pub enum Arg {
     Bool(bool),
@@ -116,6 +121,7 @@ pub enum Arg {
 /// Something an author brings in place of a shipped part: a module and
 /// the arguments it is called with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Brought {
     pub module: Module,
@@ -225,6 +231,7 @@ pub(crate) fn is_digest(text: &str) -> bool {
 /// A colour (section 4, "Values"): a hex string is sRGB, as every design
 /// tool writes it; four numbers are linear red, green, blue and alpha.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(untagged)]
 pub enum Colour {
     /// `#rrggbb`, sRGB.

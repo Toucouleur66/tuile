@@ -25,6 +25,7 @@ use crate::path::Path;
 
 /// The word `auto`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum Auto {
     Auto,
@@ -32,6 +33,7 @@ pub enum Auto {
 
 /// The exposure: the engine's own, or stops of the look's.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(untagged)]
 pub enum Exposure {
     /// The engine's own: its default stops and its camera's response to
@@ -45,6 +47,7 @@ pub enum Exposure {
 
 /// The word `daylight`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum Daylight {
     Daylight,
@@ -52,6 +55,7 @@ pub enum Daylight {
 
 /// The white balance, under the camera's own adaptation to the light.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(untagged)]
 pub enum WhiteBalance {
     /// No correction of the look's: the engine's default, gains of one.
@@ -62,6 +66,7 @@ pub enum WhiteBalance {
 
 /// How the ground is lit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum GroundLight {
     /// Lit by the sun and the sky.
@@ -72,6 +77,7 @@ pub enum GroundLight {
 
 /// `look`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Look {
     #[serde(skip_serializing_if = "Option::is_none")]

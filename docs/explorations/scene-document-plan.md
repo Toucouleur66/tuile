@@ -43,8 +43,10 @@ not do before.
   (`scene-language-design.md`, section 12). An author's own code comes by tracing,
   sampling or a module, and meets the same interface.
 - **The schema is emitted, never written.** The JSON Schema of the document
-  comes from the Rust types. The TypeScript types and the tool server's
-  inputs are generated from it, so a binding cannot drift.
+  comes from the Rust types, for editors and the tool server's inputs. The
+  TypeScript and Python types come from the same Rust types, through one
+  derive, and the bindings' code from the binding macros, so a binding
+  cannot drift and no surface is written by hand.
 - **Web equals desktop.** A lot that makes the viewer play something is done
   when the browser plays it too; the handheld apps follow through the same
   host contract.

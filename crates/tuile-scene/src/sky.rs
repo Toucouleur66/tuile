@@ -32,6 +32,7 @@ use crate::path::Path;
 /// `on` or `off`. Written as the words: the profile reads `on` and `off`
 /// as strings, never as booleans.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum Switch {
     On,
@@ -40,6 +41,7 @@ pub enum Switch {
 
 /// `real` or `off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum Ephemeris {
     /// Where the body stands at the scene's date, by the engine's
@@ -51,6 +53,7 @@ pub enum Ephemeris {
 
 /// A true direction in the sky, each angle an expression of scene time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Direction {
     /// Degrees clockwise from true north.
@@ -72,6 +75,7 @@ impl Direction {
 
 /// The Sun: real, off, or set by hand.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(untagged)]
 pub enum Sun {
     Ephemeris(Ephemeris),
@@ -99,6 +103,7 @@ impl<'de> Deserialize<'de> for Sun {
 /// A body of the author's that answers where it is, how large and how
 /// bright, and never moves with the date unless its expressions do.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct ConstantBody {
     pub name: String,
@@ -112,6 +117,7 @@ pub struct ConstantBody {
 
 /// A body of the author's given by a module implementing `body`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct BroughtBody {
     pub name: String,
@@ -123,6 +129,7 @@ pub struct BroughtBody {
 
 /// A body beyond the Sun, the Moon and the stars.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(untagged)]
 pub enum Body {
     Constant(ConstantBody),
@@ -201,6 +208,7 @@ impl Body {
 
 /// `sky`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Sky {
     /// The Sun: `real` by default.

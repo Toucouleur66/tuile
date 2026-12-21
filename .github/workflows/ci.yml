@@ -306,13 +306,14 @@ jobs:
           -p tuile-camera
           -p tuile-atmosphere
           -p tuile-scene
+          -p tuile-scene-web
           -p tuile-film-gpu
           -p tuile-ui
           -p tuile-film
           -p tuile-bevy
       # The viewer's web shell, its transport and its renderer, as the
       # browser builds them: no native build ever compiles that code.
-      - run: cargo clippy --target wasm32-unknown-unknown -p tuile-viewer -p tuile-web -p tuile-wgpu -p tuile-bevy -- -D warnings
+      - run: cargo clippy --target wasm32-unknown-unknown -p tuile-viewer -p tuile-web -p tuile-wgpu -p tuile-bevy -p tuile-scene-web -- -D warnings
       # The Bevy viewer's page, in each of its two builds: Bevy compiles for
       # WebGPU or for WebGL2, never both.
       - run: cargo clippy --target wasm32-unknown-unknown -p tuile-bevy-viewer --features webgpu -- -D warnings
@@ -339,6 +340,18 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npm run build
+      # The scene package: its document types derived again from the Rust
+      # model and found equal to the committed ones, its wasm build and the
+      # JavaScript and declarations wasm-bindgen writes for the browser and
+      # for Node, the typings checked by tsc, and the shared documents read
+      # and digested through both.
+      - run: cargo test -p tuile-scene --features types --test types
+      - run: crates/tuile-scene/web/build.sh --dev
+      - working-directory: crates/tuile-scene/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
       - if: always()
         uses: ./.github/actions/sccache-stats
 
