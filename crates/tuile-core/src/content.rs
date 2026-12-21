@@ -29,6 +29,11 @@ pub enum ContentError {
     Compressed(#[from] tuile_pnts::compressed::CompressedError),
     #[error("unsupported texture format {0:?}")]
     Texture(String),
+    /// The glTF lists an extension in `extensionsRequired` that this crate
+    /// does not implement: the tile cannot be drawn as its author meant, and
+    /// is refused by that name (its parent stays drawn).
+    #[error("required glTF extension {0} is not supported")]
+    RequiredExtension(String),
 }
 
 /// Wire-level format of a raw content payload.
@@ -84,6 +89,12 @@ pub struct ContentHints {
     /// ([`DecodedPoints::spacing`](crate::points::DecodedPoints::spacing)).
     /// 0 for a leaf, whose points' own spacing is used instead.
     pub geometric_error: f64,
+    /// Which block formats the consumer's device holds, for the textures a
+    /// tile stores already compressed (KTX 2.0): see
+    /// [`StoredPlan`](crate::texels::StoredPlan). [`StoredPlan::OFF`]
+    /// (the default of a consumer that did not opt in) unpacks UASTC to
+    /// RGBA8, bit-exact, and refuses stored BC7 and ASTC.
+    pub stored: crate::texels::StoredPlan,
 }
 
 /// Decoded, render-ready content. Positions are f32 in a local frame
@@ -650,10 +661,29 @@ fn y_up_to_z_up() -> DMat4 {
 /// composed in f64, then positions are rebased onto `hints.origin_ecef` and
 /// cast to f32.
 pub fn decode(bytes: &[u8], hints: &ContentHints) -> Result<DecodedTileContent, ContentError> {
+    decode_with_report(bytes, hints).map(|(content, _)| content)
+}
+
+/// What a decode refused without failing the tile: the textures it drew as
+/// the stand-in, each by name.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct DecodeReport {
+    pub refused_textures: Vec<crate::gltf_textures::TextureRefusal>,
+}
+
+/// [`decode`], and the textures it could not read (the tile is drawn
+/// all the same, with the stand-in in their place).
+pub fn decode_with_report(
+    bytes: &[u8],
+    hints: &ContentHints,
+) -> Result<(DecodedTileContent, DecodeReport), ContentError> {
     match sniff(bytes)? {
-        ContentFormat::Pnts => Ok(DecodedTileContent::of_points(
-            crate::points::decode_pnts(bytes, hints)?,
-            hints.origin_ecef,
+        ContentFormat::Pnts => Ok((
+            DecodedTileContent::of_points(
+                crate::points::decode_pnts(bytes, hints)?,
+                hints.origin_ecef,
+            ),
+            DecodeReport::default(),
         )),
         ContentFormat::Glb => decode_glb(bytes, hints, DVec3::ZERO),
         ContentFormat::B3dm => {
@@ -691,6 +721,8 @@ struct Walk<'a> {
     hints: &'a ContentHints,
     buffers: &'a [gltf::buffer::Data],
     doc: &'a gltf::Document,
+    /// Per glTF material, the slot of its base colour among the textures.
+    material_slots: &'a [Option<usize>],
     raw: crate::points::RawPoints,
     meshes: Vec<DecodedMesh>,
     points: Vec<crate::points::DecodedPoints>,
@@ -700,7 +732,7 @@ fn decode_glb(
     glb: &[u8],
     hints: &ContentHints,
     rtc_center: DVec3,
-) -> Result<DecodedTileContent, ContentError> {
+) -> Result<(DecodedTileContent, DecodeReport), ContentError> {
     // Skip glTF semantic validation: 3D Tiles content routinely carries
     // custom vertex attributes (`_BATCHID`, `_FEATURE_ID_0`, …) that the
     // strict validator rejects but that we simply ignore. We still load
@@ -715,15 +747,20 @@ fn decode_glb(
     if let Some(name) = &raw.refused {
         return Err(ContentError::Unsupported(name.clone()));
     }
+    crate::gltf_textures::check_required(&doc)?;
     let buffers = gltf::import_buffers(&doc, None, blob)?;
-    let images = gltf::import_images(&doc, None, &buffers)?;
+    // The images are read here, not by the glTF reader: it knows PNG and
+    // JPEG only and fails the whole tile on any other.
+    let crate::gltf_textures::Textures {
+        textures,
+        material_slots,
+        refused,
+    } = crate::gltf_textures::read(glb, &doc, &buffers, hints.stored)?;
 
     // tile world × RTC translation × Y-up→Z-up; glTF node transforms
     // compose underneath.
     let content_world =
         hints.world_transform * DMat4::from_translation(rtc_center) * y_up_to_z_up();
-
-    let textures = images.iter().map(to_rgba8).collect::<Result<Vec<_>, _>>()?;
 
     let scene = doc
         .default_scene()
@@ -733,6 +770,7 @@ fn decode_glb(
         hints,
         buffers: &buffers,
         doc: &doc,
+        material_slots: &material_slots,
         raw,
         meshes: Vec::new(),
         points: Vec::new(),
@@ -751,7 +789,7 @@ fn decode_glb(
         .filter(|c| !c.is_empty())
         .map(std::sync::Arc::from);
 
-    Ok(DecodedTileContent {
+    let content = DecodedTileContent {
         shed: Vec::new(),
         apart: None,
         water: None,
@@ -764,7 +802,13 @@ fn decode_glb(
         imagery: Vec::new(),
         local_origin_ecef: hints.origin_ecef,
         transform_local: Mat4::IDENTITY,
-    })
+    };
+    Ok((
+        content,
+        DecodeReport {
+            refused_textures: refused,
+        },
+    ))
 }
 
 fn walk_node(
@@ -829,9 +873,10 @@ fn walk_node(
             let pbr = prim.material().pbr_metallic_roughness();
             let material = MaterialDesc {
                 base_color_factor: pbr.base_color_factor(),
-                base_color_texture: pbr
-                    .base_color_texture()
-                    .map(|info| info.texture().source().index()),
+                base_color_texture: prim
+                    .material()
+                    .index()
+                    .and_then(|m| walk.material_slots.get(m).copied().flatten()),
                 unlit: prim.material().unlit(),
             };
 
@@ -889,36 +934,6 @@ fn triangles(
         uvs: reader.read_tex_coords(0).map(|tc| tc.into_f32().collect()),
         indices: reader.read_indices().map(|idx| idx.into_u32().collect()),
     }))
-}
-
-/// Converts a gltf-imported image to tightly packed RGBA8.
-fn to_rgba8(img: &gltf::image::Data) -> Result<DecodedTexture, ContentError> {
-    use gltf::image::Format;
-    let px = (img.width as usize) * (img.height as usize);
-    let mut rgba8 = vec![0u8; px * 4];
-    match img.format {
-        Format::R8G8B8A8 => rgba8.copy_from_slice(&img.pixels),
-        Format::R8G8B8 => {
-            for i in 0..px {
-                rgba8[i * 4..i * 4 + 3].copy_from_slice(&img.pixels[i * 3..i * 3 + 3]);
-                rgba8[i * 4 + 3] = 255;
-            }
-        }
-        Format::R8 => {
-            for i in 0..px {
-                let v = img.pixels[i];
-                rgba8[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, 255]);
-            }
-        }
-        Format::R8G8 => {
-            for i in 0..px {
-                let v = img.pixels[i * 2];
-                rgba8[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, img.pixels[i * 2 + 1]]);
-            }
-        }
-        other => return Err(ContentError::Texture(format!("{other:?}"))),
-    }
-    Ok(DecodedTexture::from_rgba8(img.width, img.height, rgba8))
 }
 
 #[cfg(test)]
@@ -1091,6 +1106,7 @@ pub(crate) mod tests {
             world_transform: DMat4::IDENTITY,
             origin_ecef: origin,
             geometric_error: 0.0,
+            stored: crate::texels::StoredPlan::OFF,
         }
     }
 
@@ -1174,6 +1190,7 @@ pub(crate) mod tests {
                 world_transform: DMat4::from_translation(at),
                 origin_ecef: origin,
                 geometric_error: 0.0,
+                stored: crate::texels::StoredPlan::OFF,
             },
         )
         .expect("decode");
@@ -1272,6 +1289,7 @@ pub(crate) mod tests {
             world_transform: DMat4::from_translation(origin),
             origin_ecef: origin,
             geometric_error: 0.0,
+            stored: crate::texels::StoredPlan::OFF,
         };
         let d = decode(&test_glb(), &h).expect("decode");
         // World position is origin + rotated vertex; rebased = rotated vertex,

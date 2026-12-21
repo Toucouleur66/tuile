@@ -371,6 +371,7 @@ impl Handles {
         let (scene, gate) = (self.scene.clone(), self.gate.clone());
         let tilesets = Rc::clone(&self.tilesets);
         let asked = Rc::clone(&self.asked);
+        let plan = self.plan.clone();
         let request = {
             let mut asked = asked.borrow_mut();
             let n = asked.entry(asset).or_default();
@@ -397,11 +398,18 @@ impl Handles {
             }
             let joined = opened.and_then(|(tileset, source)| {
                 let arena = Arc::new(std::sync::RwLock::new(tileset));
+                let plan = plan.clone();
                 let loader: Arc<dyn TileLoader> = Arc::new(Gated {
-                    inner: Arc::new(tuile_core::TilesetLoader::new(
-                        Arc::clone(&arena),
-                        Arc::new(tuile_planetary::Held(Arc::clone(&source.fetcher))),
-                    )),
+                    inner: Arc::new(
+                        tuile_core::TilesetLoader::new(
+                            Arc::clone(&arena),
+                            Arc::new(tuile_planetary::Held(Arc::clone(&source.fetcher))),
+                        )
+                        // What the page's device holds, asked at each tile.
+                        .with_stored_plan_from(Arc::new(move || {
+                            plan.stored_or(tuile_core::texels::StoredPlan::OFF)
+                        })),
+                    ),
                     gate,
                 });
                 let tag = scene

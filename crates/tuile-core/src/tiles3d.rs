@@ -14,6 +14,7 @@
 use crate::content::{self, ContentHints, DecodedTileContent};
 use crate::fetch::TileFetcher;
 use crate::source::{LoadError, Loaded, TileId, TileLoader, TileProperties, TileTree};
+use crate::texels::StoredPlan;
 use crate::tileset::{ContentKind, Tileset};
 use async_trait::async_trait;
 use std::sync::{Arc, RwLock};
@@ -103,11 +104,37 @@ impl TileTree for TilesetTree {
 pub struct TilesetLoader<F: TileFetcher> {
     arena: SharedTileset,
     fetcher: Arc<F>,
+    /// Asked at every decode, so a consumer that changes its choice under a
+    /// running session is obeyed from the next tile on.
+    stored: StoredPlanSource,
 }
+
+/// What a loader asks for the plan of the textures stored compressed.
+pub type StoredPlanSource = Arc<dyn Fn() -> StoredPlan + Send + Sync>;
 
 impl<F: TileFetcher> TilesetLoader<F> {
     pub fn new(arena: SharedTileset, fetcher: Arc<F>) -> Self {
-        Self { arena, fetcher }
+        Self {
+            arena,
+            fetcher,
+            stored: Arc::new(|| StoredPlan::OFF),
+        }
+    }
+
+    /// Which block formats the consumer's device holds, for the textures a
+    /// tile stores already compressed (KTX 2.0): a UASTC texture is then
+    /// transcoded straight to the device's format and a stored BC7 or ASTC
+    /// one is kept as it is. The default, [`StoredPlan::OFF`], unpacks UASTC
+    /// to RGBA8 and draws a texture it cannot hold as the stand-in.
+    pub fn with_stored_plan(self, stored: StoredPlan) -> Self {
+        self.with_stored_plan_from(Arc::new(move || stored))
+    }
+
+    /// [`Self::with_stored_plan`], read again at every decode: for a consumer
+    /// whose device is known after the session opened, or whose choice changes.
+    pub fn with_stored_plan_from(mut self, stored: StoredPlanSource) -> Self {
+        self.stored = stored;
+        self
     }
 }
 
@@ -163,6 +190,7 @@ impl<F: TileFetcher> TilesetLoader<F> {
                 world_transform: t.world_transform,
                 origin_ecef: t.bounding_volume.center(),
                 geometric_error: t.geometric_error,
+                stored: (self.stored)(),
             }
         };
         content::decode(bytes, &hints).map_err(|e| LoadError::Failed(e.to_string()))
