@@ -570,6 +570,16 @@ impl Source {
         reader
     }
 
+    /// The asset number it is read by, at the asset service or through a
+    /// connector; `None` for a generic reader's source.
+    pub fn asset(&self) -> Option<i64> {
+        match &self.reader {
+            Reader::AssetService { asset } => Some(*asset),
+            Reader::Connector { options, .. } => options.get("asset")?.parse().ok(),
+            _ => None,
+        }
+    }
+
     /// What drawing it asks beyond the readers and grids every host has
     /// ([`Need`]): empty for a source any host draws.
     pub fn needs(&self) -> Vec<Need> {
