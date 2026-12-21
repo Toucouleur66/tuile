@@ -187,6 +187,9 @@ pub(crate) struct SceneFlags {
     pub encode_level: Option<u32>,
     pub lighting: Option<crate::lighting::Lighting>,
     pub clock: tuile_atmosphere::ClockSettings,
+    /// The scene `--scene` opened: its air and look over the environment's
+    /// tuning ([`crate::scene::Opened::tune`]).
+    pub scene: Option<crate::scene::Opened>,
 }
 
 /// What the person's last session left: the choices of the menu.
@@ -207,19 +210,24 @@ impl Kept {
 }
 
 /// The scene's settings: the flags, else the host's settings page, else what
-/// was kept, else the defaults; the environment's air and pinned instant.
+/// was kept, else the defaults; the environment's air and pinned instant,
+/// under what a scene document says of the air and the look.
 pub(crate) fn scene(
     flags: SceneFlags,
     host: &dyn crate::host::Host,
     kept: &Kept,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Scene, String> {
+    let mut air = tuile_atmosphere::AirTuning::from_lookup(env).map_err(|e| e.to_string())?;
+    if let Some(scene) = &flags.scene {
+        scene.tune(&mut air);
+    }
     Ok(Scene {
         compression: imagery_compression(flags.compression, host, || kept.compression)?,
         encode_level: imagery_encode_level(flags.encode_level, host)?,
         lighting: lighting(flags.lighting, host, || kept.lighting)?,
         clock: clock_in(flags.clock, env).map_err(|e| e.to_string())?,
-        air: tuile_atmosphere::AirTuning::from_lookup(env).map_err(|e| e.to_string())?,
+        air,
     })
 }
 
@@ -331,6 +339,34 @@ mod tests {
         let pinned = |name: &str| (name == "TUILE_LIT_AT").then(|| "1750000000".to_owned());
         let at = scene(SceneFlags::default(), &Page(None), &kept, &pinned).unwrap();
         assert_eq!(at.clock.start, tuile_atmosphere::Start::At(1_750_000_000.0));
+        // A scene's look over the environment's tuning; what it leaves out
+        // stays the environment's.
+        let tuned = |name: &str| {
+            [
+                ("TUILE_LOOK_SATURATION", "0.9"),
+                ("TUILE_LOOK_CONTRAST", "0.8"),
+            ]
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| (*v).to_owned())
+        };
+        let opened = crate::scene::open(
+            "scene: 0\nlook:\n  contrast: 1.1\n",
+            crate::scene::Notation::Yaml,
+        )
+        .unwrap();
+        let said = scene(
+            SceneFlags {
+                scene: Some(opened),
+                ..SceneFlags::default()
+            },
+            &Page(None),
+            &kept,
+            &tuned,
+        )
+        .unwrap();
+        assert_eq!(said.air.look.contrast, Some(1.1));
+        assert_eq!(said.air.look.saturation, Some(0.9));
     }
 
     /// A machine whose settings page holds `page`, if anything.

@@ -30,6 +30,9 @@ pub(super) struct Slot {
     pub name: String,
     /// Whether it is meant to be drawn.
     pub on: bool,
+    /// How finely it is refined: 1 unless a scene says
+    /// (`crate::surface::options`).
+    pub detail: f64,
     /// Its server on its way up, after it was switched on.
     opening: Option<crate::surface::Opening>,
     /// Whether its last opening failed: it is not tried again until it is
@@ -47,13 +50,23 @@ pub(super) struct Tilesets {
 
 impl Tilesets {
     /// The tilesets `offered`, those among `on` switched on, and any of
-    /// `on` not offered added after them.
-    pub(super) fn new(offered: &[crate::embed::TilesetChoice], on: &[i64], keeps: bool) -> Self {
+    /// `on` not offered added after them; each refined to its `detail`, 1
+    /// where none is given.
+    pub(super) fn new(
+        offered: &[crate::embed::TilesetChoice],
+        on: &[i64],
+        detail: &[(i64, f64)],
+        keeps: bool,
+    ) -> Self {
         Self {
             slots: offered_and(offered, on)
                 .into_iter()
                 .map(|choice| Slot {
                     on: on.contains(&choice.asset),
+                    detail: detail
+                        .iter()
+                        .find(|(asset, _)| *asset == choice.asset)
+                        .map_or(1.0, |&(_, detail)| detail),
                     asset: choice.asset,
                     name: choice.name,
                     opening: None,
@@ -192,7 +205,7 @@ impl App {
                 .iter()
                 .any(|surface| surface.asset == slot.asset);
             if slot.on && !slot.failed && !up {
-                slot.opening = Some(session.open_tileset(slot.asset));
+                slot.opening = Some(session.open_tileset(slot.asset, slot.detail));
             }
         }
         if !failures.is_empty() {
@@ -218,14 +231,16 @@ mod tests {
     #[test]
     fn offered_tilesets_are_off_unless_asked_for() {
         let offered = [TilesetChoice::new("Mesh", 7), TilesetChoice::new("City", 8)];
-        let none = Tilesets::new(&offered, &[], true);
+        let none = Tilesets::new(&offered, &[], &[], true);
         assert_eq!(none.bits(), 0);
         assert!(none.on().is_empty());
-        let some = Tilesets::new(&offered, &[8, 9], true);
+        let some = Tilesets::new(&offered, &[8, 9], &[(9, 2.0)], true);
         assert_eq!(some.bits(), 0b110);
         assert_eq!(some.on(), vec![8, 9]);
+        let details: Vec<f64> = some.slots.iter().map(|s| s.detail).collect();
+        assert_eq!(details, [1.0, 1.0, 2.0], "1 where none is given");
         let names: Vec<&str> = some.slots.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Mesh", "City", "3D Tiles 9"]);
-        assert_eq!(Tilesets::new(&[], &[], false).bits(), 0);
+        assert_eq!(Tilesets::new(&[], &[], &[], false).bits(), 0);
     }
 }

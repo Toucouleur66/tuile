@@ -70,6 +70,11 @@ FLAGS (each takes one number; `--flag value` or `--flag=value`):
                        config.tuile in the support directory is read if it
                        exists; a flag wins over what the file says. Opening a
                        file in the application (File > Open) keeps it instead
+    --scene <file>     a scene document (.yaml, .yml or .json) to open on: the
+                       eye, the date and pace, the air and the look, the
+                       relief, the imagery and the tilesets it names, over the
+                       configuration's; a flag wins over what it says. What
+                       this viewer cannot draw yet is refused, by its node
 IMAGERY_LAYERS
     --imagery-compression <off|auto|bc7|astc>
                        how imagery is held on the GPU: off (RGBA8, the
@@ -268,10 +273,7 @@ pub(crate) fn remembered(host: &dyn crate::host::Host) -> Option<StartView> {
 pub(crate) fn fill_in(view: &mut StartView, arguments: &[String], start: &[(String, f64)]) {
     for (key, value) in start {
         let flag = format!("--{key}");
-        let given = arguments
-            .iter()
-            .any(|a| a == &flag || a.starts_with(&format!("{flag}=")));
-        if given {
+        if given(arguments, &flag) {
             continue;
         }
         if let Some(f) = FLAGS.iter().find(|f| f.name == flag) {
@@ -330,6 +332,9 @@ pub(crate) enum Invocation {
         /// `--config`: a configuration file read for this session — its
         /// token used, nothing kept (see `crate::import`).
         config: Option<std::path::PathBuf>,
+        /// `--scene`: a scene document the session opens on (see
+        /// `crate::scene`); a flag wins over what it says.
+        scene: Option<std::path::PathBuf>,
         /// `--tileset`: the host's 3D Tiles tilesets to draw over the globe,
         /// by asset number, when the flag was given.
         tilesets: Option<Vec<i64>>,
@@ -539,7 +544,7 @@ where
     let mut here = false;
     let mut imagery: Option<String> = None;
     // The flags that take text: each at most once.
-    let mut texts: [(&str, Option<String>); 19] = [
+    let mut texts: [(&str, Option<String>); 20] = [
         ("--terrain-url", None),
         ("--imagery-template", None),
         ("--imagery-scheme", None),
@@ -559,6 +564,7 @@ where
         ("--imagery-encode-level", None),
         ("--lighting", None),
         ("--tileset-filter", None),
+        ("--scene", None),
     ];
     let mut compression: Option<tuile_wgpu::ImageryCompression> = None;
     let mut seen = [false; FLAGS.len()];
@@ -645,7 +651,7 @@ where
     if here && (seen[0] || seen[1]) {
         return Err("--here and --lon/--lat both say where to start; give one".to_owned());
     }
-    let [(_, terrain), (_, template), (_, scheme), (_, max_level), (_, time), (_, offset), (_, rate), (_, ceiling), (_, record), (_, record_fps), (_, record_scale), (_, record_codec), (_, replay), (_, replay_period), (_, config), (_, tileset), (_, encode_level), (_, lighting), (_, tileset_filter)] =
+    let [(_, terrain), (_, template), (_, scheme), (_, max_level), (_, time), (_, offset), (_, rate), (_, ceiling), (_, record), (_, record_fps), (_, record_scale), (_, record_codec), (_, replay), (_, replay_period), (_, config), (_, tileset), (_, encode_level), (_, lighting), (_, tileset_filter), (_, scene)] =
         texts;
     let tileset_filter = tileset_filter
         .map(|text| tileset_filter_named(&text))
@@ -708,7 +714,17 @@ where
             )?,
         },
         config: config.map(std::path::PathBuf::from),
+        scene: scene.map(std::path::PathBuf::from),
     })
+}
+
+/// Whether the command line `arguments` gave `flag`, as `--flag value` or
+/// `--flag=value`: what a file's or a scene's value gives way to.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn given(arguments: &[String], flag: &str) -> bool {
+    arguments
+        .iter()
+        .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
 }
 
 /// `--replay-period`'s text: seconds as a fraction, `1/24` or `1001/30000`.
@@ -845,6 +861,28 @@ fn addresses(
 
 #[cfg(test)]
 mod tests {
+    /// `--scene` names a file, once; whether a flag was given is read from
+    /// the command line as it was typed, in either spelling.
+    #[test]
+    fn a_scene_is_named_once_and_a_flag_is_seen_given() {
+        match parse(["--scene", "valley.yaml", "--lon", "3"]) {
+            Ok(Invocation::Run { scene, .. }) => {
+                assert_eq!(scene, Some(std::path::PathBuf::from("valley.yaml")))
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(parse(["--scene=a.yaml", "--scene", "b.yaml"]).is_err());
+        assert!(parse(["--scene"]).is_err());
+        let typed: Vec<String> = ["--time=sunset", "--lon", "3"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(given(&typed, "--time"));
+        assert!(given(&typed, "--lon"));
+        assert!(!given(&typed, "--lat"));
+        assert!(!given(&typed, "--time-rate"));
+    }
+
     /// The numbers a scene's eye is held to are the flags they name.
     #[test]
     fn a_scenes_eye_is_held_to_the_flags_bounds() {
@@ -870,6 +908,7 @@ mod tests {
             max_altitude: None,
             record: _,
             config: None,
+            scene: None,
             tilesets: None,
             lighting: None,
             tileset_filter: _,
@@ -1391,6 +1430,7 @@ mod tests {
                 max_altitude: None,
                 record: Default::default(),
                 config: None,
+                scene: None,
                 tilesets: None,
                 lighting: None,
                 tileset_filter: Default::default(),

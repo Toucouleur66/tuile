@@ -88,7 +88,7 @@ impl Started {
     /// Opens the host's tileset `asset` again, after the session is up — a
     /// person switched it back on: added to the scene once its root is in;
     /// the answer arrives on the receiver.
-    pub(crate) fn open_tileset(&self, asset: i64) -> crate::surface::Opening {
+    pub(crate) fn open_tileset(&self, asset: i64, detail: f64) -> crate::surface::Opening {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let sources = Arc::clone(&self.sources);
         let config = self.plan.config.clone();
@@ -99,8 +99,16 @@ impl Started {
         let stored: tuile_core::StoredPlanSource =
             Arc::new(move || handle.stored_or(tuile_core::texels::StoredPlan::OFF));
         self.runtime.spawn(async move {
-            let opened =
-                open_surface(sources.as_ref(), asset, &config, &scene, &gate, stored).await;
+            let opened = open_surface(
+                sources.as_ref(),
+                asset,
+                detail,
+                &config,
+                &scene,
+                &gate,
+                stored,
+            )
+            .await;
             let _ = tx.send(opened);
         });
         rx
@@ -377,6 +385,7 @@ async fn bring_up_now(
 async fn open_surface(
     sources: &dyn crate::embed::Sources,
     asset: i64,
+    detail: f64,
     globe: &tuile_core::traversal::Config,
     scene: &tuile_core::Composite,
     gate: &Gate,
@@ -405,7 +414,7 @@ async fn open_surface(
         .add(
             Box::new(tuile_core::TilesetTree::new(arena)),
             loader,
-            crate::surface::options(globe),
+            crate::surface::options(globe, detail),
         )
         .map_err(|e| format!("the scene has no room for it: {e}"))?;
     let scene = scene.clone();
@@ -483,6 +492,7 @@ mod tests {
         let surface = futures_executor::block_on(open_surface(
             &sources,
             7,
+            1.0,
             &globe,
             &scene,
             &Gate::default(),

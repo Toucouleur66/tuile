@@ -41,6 +41,9 @@ pub struct Opened {
     pub air: Option<AtmosphereParams>,
     /// The look's values the document states; the rest unset.
     pub look: LookTuning,
+    /// Which of the look's values the document states: an exposure stated
+    /// `auto` is the engine's own, whatever the viewer was tuned with.
+    pub look_stated: LookStated,
     /// Whether the document states an atmosphere or a look: the ground is
     /// then drawn lit, the air over it, as the scene asks.
     pub lit: bool,
@@ -50,6 +53,36 @@ pub struct Opened {
     pub imagery: Option<Imagery>,
     /// The 3D Tiles over the globe, in the document's order.
     pub tilesets: Vec<Tileset>,
+}
+
+/// Which of the look's values a document states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LookStated {
+    pub exposure_ev: bool,
+    pub contrast: bool,
+    pub saturation: bool,
+}
+
+impl Opened {
+    /// The viewer's air, tuned as the scene says: its medium in place of
+    /// the viewer's, and each value of the look it states. What the scene
+    /// leaves out stays as the viewer was tuned (its defaults, or the
+    /// `TUILE_AIR_*` values of a desktop's environment).
+    pub fn tune(&self, air: &mut tuile_atmosphere::AirTuning) {
+        if let Some(params) = self.air {
+            air.params = params;
+        }
+        let stated = self.look_stated;
+        if stated.exposure_ev {
+            air.look.exposure_ev = self.look.exposure_ev;
+        }
+        if stated.contrast {
+            air.look.contrast = self.look.contrast;
+        }
+        if stated.saturation {
+            air.look.saturation = self.look.saturation;
+        }
+    }
 }
 
 /// The eye, in the units the viewer's start view takes: degrees and metres
@@ -178,7 +211,7 @@ pub fn open(text: &str, notation: Notation) -> Result<Opened, Refusal> {
 pub fn opened(document: &Document) -> Result<Opened, Refusal> {
     let scene = document.compile();
     sky(&scene)?;
-    let (air, look) = air_and_look(document, &scene)?;
+    let (air, look, look_stated) = air_and_look(document, &scene)?;
     Ok(Opened {
         digest: document.digest().to_string(),
         view: view(&scene)?,
@@ -192,6 +225,7 @@ pub fn opened(document: &Document) -> Result<Opened, Refusal> {
         }),
         air,
         look,
+        look_stated,
         lit: document.atmosphere.is_some() || document.look.is_some(),
         ground: ground(document)?,
         imagery: imagery(document)?,
@@ -286,7 +320,7 @@ fn view(scene: &ResolvedScene) -> Result<Option<Eye>, Refusal> {
 fn air_and_look(
     document: &Document,
     scene: &ResolvedScene,
-) -> Result<(Option<AtmosphereParams>, LookTuning), Refusal> {
+) -> Result<(Option<AtmosphereParams>, LookTuning, LookStated), Refusal> {
     if let ResolvedAtmosphere::Air(air) = &scene.atmosphere {
         if let Composition::Shipped(medium) = &air.composition {
             let varies = medium.aerosol_turbidity.depends_on_time()
@@ -310,6 +344,7 @@ fn air_and_look(
         return refuse(first.path.pointer(), first.why);
     }
     let mut look = LookTuning::default();
+    let mut said = LookStated::default();
     if let Some(stated) = &document.look {
         if scene.look.white_balance != [1.0; 3] {
             return refuse(
@@ -332,18 +367,21 @@ fn air_and_look(
                 constant(stops.depends_on_time(), "exposure_ev")?;
             }
             look.exposure_ev = engine.look.exposure_ev;
+            said.exposure_ev = true;
         }
         if stated.contrast.is_some() {
             constant(scene.look.contrast.depends_on_time(), "contrast")?;
             look.contrast = engine.look.contrast;
+            said.contrast = true;
         }
         if stated.saturation.is_some() {
             constant(scene.look.saturation.depends_on_time(), "saturation")?;
             look.saturation = engine.look.saturation;
+            said.saturation = true;
         }
     }
     let air = document.atmosphere.as_ref().and(engine.params);
-    Ok((air, look))
+    Ok((air, look, said))
 }
 
 /// An asset of a service, as the viewer numbers its host's assets.
@@ -593,6 +631,39 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The scene's air and stated look replace the viewer's; what it leaves
+    /// out stays as the viewer was tuned.
+    #[test]
+    fn the_scene_tunes_the_viewers_air_where_it_speaks() {
+        let tuned_before = tuile_atmosphere::AirTuning {
+            look: LookTuning {
+                exposure_ev: Some(0.5),
+                saturation: Some(0.9),
+                contrast: Some(0.8),
+                ..LookTuning::default()
+            },
+            ..tuile_atmosphere::AirTuning::default()
+        };
+        let mut air = tuned_before;
+        let opened = yaml(VALLEY).expect("opens");
+        opened.tune(&mut air);
+        assert_eq!(air.params, opened.air.expect("an air"));
+        assert_eq!(air.look.contrast, Some(1.1), "stated");
+        assert_eq!(air.look.saturation, Some(0.9), "left as tuned");
+        assert_eq!(air.look.exposure_ev, Some(0.5), "left as tuned");
+        // `auto` is stated: the engine's own, not the tuned one.
+        let mut air = tuned_before;
+        yaml("scene: 0\nlook:\n  exposure_ev: auto\n")
+            .expect("opens")
+            .tune(&mut air);
+        assert_eq!(air.look.exposure_ev, None);
+        assert_eq!(air.params, tuned_before.params, "no atmosphere stated");
+        // Nothing said, nothing changed.
+        let mut air = tuned_before;
+        yaml("scene: 0\n").expect("opens").tune(&mut air);
+        assert_eq!(air, tuned_before);
     }
 
     /// The two notations of one scene open alike, digest included.
