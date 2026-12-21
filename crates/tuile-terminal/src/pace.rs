@@ -37,6 +37,15 @@ impl Pace {
         }
     }
 
+    /// How long until a frame may be sent, when a cap holds the next one back.
+    pub fn until_due(&self, now: Instant) -> Option<Duration> {
+        match (self.cap, self.last) {
+            (Some(cap), Some(last)) => cap.checked_sub(now.duration_since(last)),
+            _ => None,
+        }
+        .filter(|rest| !rest.is_zero())
+    }
+
     /// A frame was sent at `now`.
     pub fn note(&mut self, now: Instant) {
         self.last = Some(now);
@@ -56,9 +65,15 @@ mod tests {
         capped.note(start);
         assert!(!capped.due(start + Duration::from_millis(50)));
         assert!(capped.due(start + Duration::from_millis(100)));
+        assert_eq!(
+            capped.until_due(start + Duration::from_millis(40)),
+            Some(Duration::from_millis(60))
+        );
+        assert_eq!(capped.until_due(start + Duration::from_millis(100)), None);
         let mut free = Pace::new(None);
         free.note(start);
         assert!(free.due(start));
         assert_eq!(free.frames, 1);
+        assert_eq!(free.until_due(start), None);
     }
 }

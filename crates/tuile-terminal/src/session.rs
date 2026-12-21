@@ -167,7 +167,13 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
             break why;
         }
         let waiting = Instant::now();
-        crossterm::event::poll(viewer.wake())?;
+        // A frame just drawn means the next is due: no wait for input in
+        // between, unless a cap holds it back.
+        let sleep = stream
+            .pace
+            .until_due(Instant::now())
+            .unwrap_or_else(|| viewer.wake());
+        crossterm::event::poll(sleep)?;
         stream.gap.poll += waiting.elapsed();
     };
     tracing::info!(ended, frames = stream.pace.frames, "the session ends");
