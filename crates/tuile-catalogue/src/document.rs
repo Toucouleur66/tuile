@@ -129,6 +129,8 @@ impl Catalogue {
                 Err(refusal) => refusals.push(refusal),
             }
         }
+        let (sources, mut fallbacks) = refuse_missing_fallbacks(sources);
+        refusals.append(&mut fallbacks);
         Ok(Loaded {
             catalogue: Catalogue { sources, revision },
             refusals,
@@ -220,6 +222,28 @@ fn read_entry(place: usize, value: serde_json::Value) -> Result<Source, Refusal>
     })
 }
 
+/// The sources whose fallback names an entry of the document, and a
+/// refusal for each of the others: a fallback is drawn under a hole, and one
+/// that names nothing would leave the hole.
+fn refuse_missing_fallbacks(sources: Vec<Source>) -> (Vec<Source>, Vec<Refusal>) {
+    let ids: std::collections::BTreeSet<String> = sources.iter().map(|s| s.id.clone()).collect();
+    let (kept, refused): (Vec<Source>, Vec<Source>) = sources
+        .into_iter()
+        .partition(|s| s.fallback.as_ref().is_none_or(|f| ids.contains(f)));
+    let refusals = refused
+        .into_iter()
+        .map(|s| Refusal {
+            reason: format!(
+                "{:?} is no entry of the document",
+                s.fallback.unwrap_or_default()
+            ),
+            entry: s.id,
+            field: Some("fallback".to_owned()),
+        })
+        .collect();
+    (kept, refusals)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,7 +262,7 @@ mod tests {
         let loaded = read(EXAMPLE);
         assert_eq!(loaded.refusals, [], "{:?}", loaded.refusals);
         let catalogue = loaded.catalogue;
-        assert_eq!(catalogue.sources().len(), 12);
+        assert_eq!(catalogue.sources().len(), 14);
         assert_eq!(catalogue.revision().version.as_deref(), Some("example-1"));
         let topo = catalogue.get("example.topo").unwrap();
         let Reader::TileTemplate(reader) = &topo.reader else {
@@ -250,15 +274,17 @@ mod tests {
             y: 11,
         };
         assert_eq!(
-            reader.template.url(at, &reader.tiling(&topo.coverage)),
+            reader
+                .template
+                .url(at, &reader.tiling(&topo.coverage).unwrap()),
             "https://maps.example.org/wmts/1.0.0/topo/default/default/05/11/16.png"
         );
         let lights = catalogue.get("example.global-lights").unwrap();
         let Reader::TileTemplate(reader) = &lights.reader else {
             panic!("a template")
         };
-        let scheme = reader.tiling(&lights.coverage);
-        assert!(reader.geographic);
+        let scheme = reader.tiling(&lights.coverage).unwrap();
+        assert_eq!(reader.grid, crate::entry::Grid::Geographic);
         assert_eq!((scheme.tile_size, scheme.maximum_level), (512, 8));
         let keyed = catalogue.get("example.keyed-aerial").unwrap();
         assert_eq!(
@@ -329,7 +355,7 @@ mod tests {
              licence = \"CC0-1.0\"\nattribution = \"x\"\n\n[[source]]\nname = \"No id\"\n"
         );
         let loaded = read(&text);
-        assert_eq!(loaded.catalogue.sources().len(), 12);
+        assert_eq!(loaded.catalogue.sources().len(), 14);
         assert_eq!(loaded.refusals.len(), 2, "{:?}", loaded.refusals);
         assert_eq!(loaded.refusals[0].entry, "example.broken");
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("template"));
@@ -338,7 +364,7 @@ mod tests {
             "{}",
             loaded.refusals[0]
         );
-        assert_eq!(loaded.refusals[1].entry, "#13");
+        assert_eq!(loaded.refusals[1].entry, "#15");
     }
 
     /// One entry, written with `extra` lines, as the only one of a document.
@@ -446,13 +472,66 @@ mod tests {
         ));
         let twice = EXAMPLE.to_owned() + &EXAMPLE[EXAMPLE.find("[[source]]").unwrap()..];
         let loaded = read(&twice);
-        assert_eq!(loaded.catalogue.sources().len(), 12);
-        assert_eq!(loaded.refusals.len(), 12);
+        assert_eq!(loaded.catalogue.sources().len(), 14);
+        assert_eq!(loaded.refusals.len(), 14);
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("id"));
     }
 
     /// What a server adds is kept, and a client reads it without a new
     /// schema version.
+    #[test]
+    fn a_source_says_what_drawing_it_needs() {
+        use crate::entry::{Grid, Need, Reader};
+        let catalogue = read(EXAMPLE).catalogue;
+        let projected = catalogue.get("example.regional-ortho-projected").unwrap();
+        let Reader::TileTemplate(reader) = &projected.reader else {
+            panic!("a template")
+        };
+        assert_eq!(reader.grid, Grid::Projected(2154));
+        assert_eq!(reader.tiling(&projected.coverage), None);
+        assert_eq!(projected.needs(), vec![Need::ProjectedGrid(2154)]);
+        assert_eq!(
+            projected.needs()[0].to_string(),
+            "projected tile matrix set (EPSG:2154)"
+        );
+        let cloud = catalogue.get("example.point-cloud").unwrap();
+        assert_eq!(
+            cloud.needs(),
+            vec![Need::Content("pnts".to_owned()), Need::AddedToAccount]
+        );
+        assert_eq!(Need::AddedToAccount.to_string(), "not added to the account");
+        let regional = catalogue.get("example.regional-ortho").unwrap();
+        assert_eq!(regional.fallback.as_deref(), Some("example.aerial"));
+        assert_eq!(
+            regional.collection.as_deref(),
+            Some("Example regional orthophotos")
+        );
+        assert!(regional.needs().is_empty());
+        assert!(catalogue.get("example.aerial").unwrap().in_account);
+    }
+
+    /// A fallback naming no entry would leave the hole it is there to
+    /// cover: the entry is refused, and the rest loads.
+    #[test]
+    fn a_fallback_names_an_entry_of_the_document() {
+        let text = EXAMPLE.replace(
+            "fallback = \"example.aerial\"",
+            "fallback = \"example.nowhere\"",
+        );
+        let loaded = read(&text);
+        assert_eq!(loaded.catalogue.sources().len(), 13);
+        let refusal = loaded
+            .refusals
+            .iter()
+            .find(|r| r.entry == "example.regional-ortho")
+            .unwrap();
+        assert_eq!(refusal.field.as_deref(), Some("fallback"));
+        let content = refusal_of("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/tileset.json\"\ncontent = [\"obj\"]\n");
+        assert_eq!(content.field.as_deref(), Some("content"));
+        let account = refusal_of("kind = \"imagery\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\ncrs = 3857\nin_account = false\n");
+        assert_eq!(account.field.as_deref(), Some("in_account"));
+    }
+
     #[test]
     fn a_servers_fields_are_kept() {
         let text = "schema_version = 1\ngenerated_at = \"2026-12-20T10:00:00Z\"\n[[source]]\nid = \"example.kept\"\n\

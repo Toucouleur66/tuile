@@ -110,6 +110,22 @@ service_version = "1.3.0"
 layers = "ortho_2022"
 format = "image/jpeg"
 crs = 4326
+zoom = [6, 19]
+bbox = [-5.5, 41.0, 10.0, 51.5]
+collection = "Example regional orthophotos"
+description = "Served from level 6 over the region only: shallower and outside, the fallback is drawn."
+fallback = "example.aerial"
+licence = "CC-BY-4.0"
+attribution = "© Example region"
+
+[[source]]
+id = "example.regional-ortho-projected"
+name = "Example regional orthophoto on a national grid"
+kind = "imagery"
+reader = "tile-template"
+template = "https://tiles.example.org/national/{z}/{x}/{y}.jpg"
+crs = 2154
+collection = "Example regional orthophotos"
 licence = "CC-BY-4.0"
 attribution = "© Example region"
 
@@ -154,8 +170,23 @@ name = "Example buildings"
 kind = "tileset"
 reader = "3d-tiles"
 url = "https://tiles3d.example.org/buildings/tileset.json"
+content = ["b3dm", "glb"]
 licence = "ODbL-1.0"
 attribution = "© Example contributors"
+
+[[source]]
+id = "example.point-cloud"
+name = "Example city point cloud"
+kind = "tileset"
+reader = "asset-service"
+asset = 2
+content = ["pnts"]
+in_account = false
+licence = "proprietary"
+attribution = "Example asset service"
+
+[source.credential]
+name = "EXAMPLE_ASSET_SERVICE_TOKEN"
 
 [[source]]
 id = "example.hosted-terrain"

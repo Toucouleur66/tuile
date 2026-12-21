@@ -35,6 +35,16 @@ pub(crate) struct RawSource {
     pub reader: String,
     #[serde(default)]
     pub body: Option<String>,
+    #[serde(default)]
+    pub collection: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub fallback: Option<String>,
+    #[serde(default)]
+    pub content: Option<Vec<String>>,
+    #[serde(default)]
+    pub in_account: Option<bool>,
 
     // The tile template's.
     #[serde(default)]
