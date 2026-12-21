@@ -16,6 +16,7 @@
 pub mod admin;
 pub mod catalogue;
 pub mod etag;
+pub mod render;
 
 pub use admin::{AdminError, CatalogueAdmin, CatalogueStorage, StorageError};
 pub use catalogue::{CatalogueRead, Conditional, Held, ReadError, Snapshot};
