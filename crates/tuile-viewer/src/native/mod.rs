@@ -15,6 +15,7 @@ pub(crate) mod catalogued;
 pub(crate) mod configured;
 pub(crate) mod launch;
 pub(crate) mod limits;
+mod listed;
 pub(crate) mod open;
 pub(crate) mod scene;
 pub(crate) mod settings;

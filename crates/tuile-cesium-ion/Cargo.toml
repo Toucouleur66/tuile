@@ -38,6 +38,8 @@ tower-http = { version = "0.6", optional = true, features = ["cors"] }
 
 [dev-dependencies]
 futures-executor = { workspace = true }
+# The listing's document is read back as a catalogue in its tests.
+tuile-catalogue = { version = "0.19.0", path = "../tuile-catalogue" }
 image = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

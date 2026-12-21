@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tuile_core::fetch::{FetchError, TileFetcher};
 use url::Url;
 
+pub mod listing;
 // The catalog behind a proxy: a server's, never a page's.
 pub mod map_tiles;
 #[cfg(not(target_arch = "wasm32"))]

@@ -10293,6 +10293,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tuile-bing",
+ "tuile-catalogue",
  "tuile-core",
  "tuile-planetary",
  "tuile-terrain",

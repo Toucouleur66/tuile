@@ -29,8 +29,9 @@ pub(crate) struct Catalogued {
 
 impl Catalogued {
     /// `inner` with the catalogue at `at` laid over the built-in sources
-    /// beside it ([`crate::built_in_sources`]); `inner` itself when there
-    /// is neither. A catalogue that cannot be read is said on stderr and
+    /// beside it ([`crate::built_in_sources`]), and under both what the
+    /// connector last listed of the account (`super::listed`), which it
+    /// lists again in the background; `inner` itself when there is none. A catalogue that cannot be read is said on stderr and
     /// left out: the built-in sources and the host's own layers are still a
     /// globe.
     pub(crate) fn wrap(
@@ -43,7 +44,15 @@ impl Catalogued {
                 .map_err(|why| eprintln!("the catalogue {at}: {why}"))
                 .ok()
         });
-        match with_built_in(given, built_in) {
+        let identity = inner.identity();
+        let at = super::listed::kept_at(&tuile_storage_foyer::default_cache_dir(), &identity);
+        let listed = super::listed::kept(&at);
+        super::listed::refresh(at, &identity);
+        let catalogue = match (with_built_in(given, built_in), listed) {
+            (Some(written), Some(listed)) => Some(written.over_listed(&listed)),
+            (written, listed) => written.or(listed),
+        };
+        match catalogue {
             Some(catalogue) => Arc::new(Self { inner, catalogue }),
             None => inner,
         }
