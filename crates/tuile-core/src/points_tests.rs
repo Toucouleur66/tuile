@@ -15,6 +15,7 @@ fn hints(world: DMat4, origin: DVec3, geometric_error: f64) -> ContentHints {
         world_transform: world,
         origin_ecef: origin,
         geometric_error,
+        stored: crate::texels::StoredPlan::OFF,
     }
 }
 

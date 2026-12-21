@@ -12,6 +12,7 @@ pub mod empty_imagery;
 pub mod fade;
 pub mod fetch;
 pub mod geo;
+pub mod gltf_textures;
 pub mod ground;
 pub mod implicit;
 pub mod math;
@@ -49,6 +50,6 @@ pub use source::{
     Composite, CompositeError, CompositeLoader, CompositeTileTree, DrapeReach, LoadError, Loaded,
     SourceOptions, TileId, TileLoader, TileProperties, TileTree,
 };
-pub use tiles3d::{SharedTileset, TilesetLoader, TilesetTree};
+pub use tiles3d::{SharedTileset, StoredPlanSource, TilesetLoader, TilesetTree};
 pub use tileset::Tileset;
 pub use traversal::{Config, ViewState};

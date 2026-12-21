@@ -93,8 +93,14 @@ impl Started {
         let sources = Arc::clone(&self.sources);
         let config = self.plan.config.clone();
         let (scene, gate) = (self.scene.clone(), self.gate.clone());
+        // What the device holds, for a tileset's textures stored compressed:
+        // asked at each tile, so it is the choice of the moment.
+        let handle = self.imagery_plan.clone();
+        let stored: tuile_core::StoredPlanSource =
+            Arc::new(move || handle.stored_or(tuile_core::texels::StoredPlan::OFF));
         self.runtime.spawn(async move {
-            let opened = open_surface(sources.as_ref(), asset, &config, &scene, &gate).await;
+            let opened =
+                open_surface(sources.as_ref(), asset, &config, &scene, &gate, stored).await;
             let _ = tx.send(opened);
         });
         rx
@@ -374,6 +380,7 @@ async fn open_surface(
     globe: &tuile_core::traversal::Config,
     scene: &tuile_core::Composite,
     gate: &Gate,
+    stored: tuile_core::StoredPlanSource,
 ) -> Result<crate::surface::Surface, String> {
     let source = sources.tileset(asset).await?;
     let root = source
@@ -385,10 +392,13 @@ async fn open_surface(
         .map_err(|e| format!("its root: {e}"))?;
     let arena = Arc::new(std::sync::RwLock::new(tileset));
     let loader: Arc<dyn TileLoader> = Arc::new(Gated {
-        inner: Arc::new(tuile_core::TilesetLoader::new(
-            Arc::clone(&arena),
-            Arc::new(tuile_planetary::Held(Arc::clone(&source.fetcher))),
-        )),
+        inner: Arc::new(
+            tuile_core::TilesetLoader::new(
+                Arc::clone(&arena),
+                Arc::new(tuile_planetary::Held(Arc::clone(&source.fetcher))),
+            )
+            .with_stored_plan_from(stored),
+        ),
         gate: gate.clone(),
     });
     let tag = scene
@@ -470,9 +480,15 @@ mod tests {
         let sources = OneTileset(url::Url::from_file_path(&path).expect("a url"));
         let scene = tuile_core::Composite::new();
         let globe = tuile_core::traversal::Config::interactive_globe();
-        let surface =
-            futures_executor::block_on(open_surface(&sources, 7, &globe, &scene, &Gate::default()))
-                .expect("opened");
+        let surface = futures_executor::block_on(open_surface(
+            &sources,
+            7,
+            &globe,
+            &scene,
+            &Gate::default(),
+            Arc::new(|| tuile_core::texels::StoredPlan::OFF),
+        ))
+        .expect("opened");
         assert_eq!(surface.asset, 7);
         assert_eq!(scene.tags(), vec![surface.tag]);
         assert_eq!(surface.credits.len(), 1);
