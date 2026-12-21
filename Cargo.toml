@@ -26,6 +26,7 @@ members = [
     "crates/tuile-scene/web",
     "crates/tuile-sea",
     "crates/tuile-camera",
+    "crates/tuile-catalogue",
     "crates/tuile-native-fetchers",
     "crates/tuile-pack",
     "crates/tuile-core",

@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+#
+# Example entries of a source catalogue: every host is an example host, and
+# nothing here is served. The schema is `src/entry.rs`'s documentation; a
+# real catalogue is data a host loads from a file or, as the usual case, a
+# URL.
+
+schema_version = 1
+version = "example-1"
+
+[[source]]
+id = "example.aerial"
+name = "Example aerial imagery"
+kind = "imagery"
+reader = "tile-template"
+template = "https://{s}.tiles.example.org/aerial/{z}/{x}/{y}.jpeg"
+subdomains = ["a", "b", "c"]
+crs = 3857
+zoom = [0, 19]
+bbox = [5.0, 45.0, 11.0, 48.0]
+licence = "CC-BY-4.0"
+attribution = "© Example aerial survey"
+permissions = { may_store = "yes", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes" }
+docs = "https://example.org/aerial"
+
+[source.accuracy]
+gsd = 0.1
+positional = { measure = "std-dev", value_m = 0.15 }
+documented_by = "https://example.org/aerial/accuracy"
+
+[source.capture]
+start_datetime = "2023-06"
+end_datetime = "2023-08"
+grain = "flight-footprint"
+documented_by = "https://example.org/aerial/flights"
+
+[[source]]
+id = "example.topo"
+name = "Example topographic map"
+kind = "map"
+reader = "tile-template"
+# A map service that numbers its levels in two digits, the row before the
+# column.
+template = "https://maps.example.org/wmts/1.0.0/topo/default/{Style}/{TileMatrix}/{TileRow}/{TileCol}.png"
+level_format = "zero-padded-2"
+params = { Style = "default" }
+crs = 3857
+zoom = [0, 18]
+licence = "CC-BY-4.0"
+attribution = "© Example mapping agency"
+
+[[source]]
+id = "example.slopes"
+name = "Example slopes over 30°"
+kind = "overlay"
+reader = "tile-template"
+# A tile map service: rows from the south edge.
+template = "https://tms.example.org/slopes/{z}/{x}/{-y}.png"
+crs = 3857
+zoom = [0, 17]
+licence = "CC0-1.0"
+attribution = "Example slopes"
+
+[[source]]
+id = "example.global-lights"
+name = "Example night lights on the geographic grid"
+kind = "overlay"
+reader = "tile-template"
+template = "https://lights.example.org/{z}/{y}/{x}.png"
+crs = 4326
+tile_size = 512
+zoom = [0, 8]
+licence = "CC0-1.0"
+attribution = "Example lights"
+
+[[source]]
+id = "example.keyed-aerial"
+name = "Example aerial imagery behind a key"
+kind = "imagery"
+reader = "tile-template"
+template = "https://keyed.example.org/tile/{q}.jpeg"
+crs = 3857
+zoom = [1, 20]
+licence = "proprietary"
+attribution = "© Example imagery company"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "no", may_use_commercially = "no" }
+
+[source.credential]
+name = "EXAMPLE_IMAGERY_KEY"
+header = "Authorization"
+
+[[source]]
+id = "example.terrain"
+name = "Example terrain"
+kind = "terrain"
+reader = "quantized-mesh"
+url = "https://terrain.example.org/layer.json"
+vertical_datum = "ellipsoid"
+licence = "CC-BY-4.0"
+attribution = "© Example elevation model"
+
+[[source]]
+id = "example.buildings"
+name = "Example buildings"
+kind = "tileset"
+reader = "3d-tiles"
+url = "https://tiles3d.example.org/buildings/tileset.json"
+licence = "ODbL-1.0"
+attribution = "© Example contributors"
+
+[[source]]
+id = "example.hosted-terrain"
+name = "Example terrain hosted by the asset service"
+kind = "terrain"
+reader = "asset-service"
+asset = 1
+vertical_datum = "ellipsoid"
+licence = "proprietary"
+attribution = "Example asset service"
+
+[source.credential]
+name = "EXAMPLE_ASSET_SERVICE_TOKEN"

@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! A catalogue document, read: its sources, the entries refused and why,
+//! and its revision.
+//!
+//! The document is untrusted input. It is read in two steps so that one bad
+//! entry costs that entry and nothing else: the head first — its
+//! `schema_version` must be [`SCHEMA_VERSION`], or the whole document is
+//! refused — then each entry on its own, from a generic value. An entry that
+//! does not read, or reads and does not check, is a [`Refusal`] naming it
+//! (its `id` when it has one, its place otherwise) and the field at fault.
+//! An `id` given twice keeps its first entry.
+
+use std::collections::BTreeMap;
+
+use crate::entry::{Fault, Source};
+use crate::raw::{RawDocument, RawSource};
+
+/// The schema version this crate reads and writes.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Why a whole document was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DocumentError {
+    #[error("the catalogue is neither JSON nor TOML: {0}")]
+    Syntax(String),
+    #[error("the catalogue's head does not read: {0}")]
+    Head(String),
+    #[error("the catalogue is schema version {found}; this reader reads version {expected}")]
+    Version { found: u32, expected: u32 },
+}
+
+/// An entry refused: which, where, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// Its `id`, or `#<place>` (from 0) when it gave none.
+    pub entry: String,
+    /// The field at fault, when one is.
+    pub field: Option<String>,
+    pub reason: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.field {
+            Some(field) => write!(f, "{}: {field}: {}", self.entry, self.reason),
+            None => write!(f, "{}: {}", self.entry, self.reason),
+        }
+    }
+}
+
+/// Which catalogue this is: the server's label, if it gives one, and a
+/// digest of the very bytes — what a report names it by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revision {
+    pub version: Option<String>,
+    /// When the server rendered the document, as it wrote it.
+    pub generated_at: Option<String>,
+    /// FNV-1a 64 of the document's bytes, in hex.
+    pub digest: String,
+}
+
+impl std::fmt::Display for Revision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.version {
+            Some(version) => write!(f, "{version} ({})", self.digest),
+            None => f.write_str(&self.digest),
+        }
+    }
+}
+
+/// The sources of a document, in its order, by unique id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Catalogue {
+    sources: Vec<Source>,
+    revision: Revision,
+}
+
+/// A document read: the catalogue, and the entries it refused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    pub catalogue: Catalogue,
+    pub refusals: Vec<Refusal>,
+}
+
+/// What changed from one catalogue to the next, by id.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Changes {
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+impl Changes {
+    /// Whether nothing changed.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.changed.is_empty() && self.removed.is_empty()
+    }
+}
+
+impl Catalogue {
+    /// Reads a document: JSON when its first character is `{`, TOML
+    /// otherwise.
+    pub fn read(bytes: &[u8]) -> Result<Loaded, DocumentError> {
+        let value = parse(bytes)?;
+        let (head, entries) = split(value)?;
+        if head.schema_version != SCHEMA_VERSION {
+            return Err(DocumentError::Version {
+                found: head.schema_version,
+                expected: SCHEMA_VERSION,
+            });
+        }
+        let revision = Revision {
+            version: head.version,
+            generated_at: head.generated_at,
+            digest: digest(bytes),
+        };
+        let mut sources: Vec<Source> = Vec::new();
+        let mut refusals = Vec::new();
+        for (place, entry) in entries.into_iter().enumerate() {
+            match read_entry(place, entry) {
+                Ok(source) if sources.iter().any(|s| s.id == source.id) => refusals.push(Refusal {
+                    entry: source.id,
+                    field: Some("id".to_owned()),
+                    reason: "given twice: the first entry stands".to_owned(),
+                }),
+                Ok(source) => sources.push(source),
+                Err(refusal) => refusals.push(refusal),
+            }
+        }
+        Ok(Loaded {
+            catalogue: Catalogue { sources, revision },
+            refusals,
+        })
+    }
+
+    /// The sources, in the document's order.
+    pub fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+
+    /// The source `id`.
+    pub fn get(&self, id: &str) -> Option<&Source> {
+        self.sources.iter().find(|s| s.id == id)
+    }
+
+    /// Which catalogue this is.
+    pub fn revision(&self) -> &Revision {
+        &self.revision
+    }
+
+    /// What `next` adds, changes and removes from this one, by id, each in
+    /// its document's order.
+    pub fn changes_to(&self, next: &Catalogue) -> Changes {
+        let before: BTreeMap<&str, &Source> =
+            self.sources.iter().map(|s| (s.id.as_str(), s)).collect();
+        let after: BTreeMap<&str, &Source> =
+            next.sources.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut changes = Changes::default();
+        for source in &next.sources {
+            match before.get(source.id.as_str()) {
+                None => changes.added.push(source.id.clone()),
+                Some(old) if *old != source => changes.changed.push(source.id.clone()),
+                Some(_) => {}
+            }
+        }
+        changes.removed = self
+            .sources
+            .iter()
+            .filter(|s| !after.contains_key(s.id.as_str()))
+            .map(|s| s.id.clone())
+            .collect();
+        changes
+    }
+}
+
+/// FNV-1a 64 of `bytes`, in hex: the address key the core files stores
+/// under, over bytes rather than text.
+fn digest(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn parse(bytes: &[u8]) -> Result<serde_json::Value, DocumentError> {
+    let text = std::str::from_utf8(bytes).map_err(|e| DocumentError::Syntax(e.to_string()))?;
+    if text.trim_start().starts_with('{') {
+        return serde_json::from_str(text).map_err(|e| DocumentError::Syntax(e.to_string()));
+    }
+    let table: toml::Table =
+        toml::from_str(text).map_err(|e| DocumentError::Syntax(e.to_string()))?;
+    serde_json::to_value(table).map_err(|e| DocumentError::Syntax(e.to_string()))
+}
+
+fn split(value: serde_json::Value) -> Result<(RawDocument, Vec<serde_json::Value>), DocumentError> {
+    let mut head: RawDocument =
+        serde_json::from_value(value).map_err(|e| DocumentError::Head(e.to_string()))?;
+    let entries = std::mem::take(&mut head.source);
+    Ok((head, entries))
+}
+
+fn read_entry(place: usize, value: serde_json::Value) -> Result<Source, Refusal> {
+    let named = value
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .map_or_else(|| format!("#{place}"), str::to_owned);
+    let raw: RawSource = serde_json::from_value(value).map_err(|e| Refusal {
+        entry: named.clone(),
+        field: None,
+        reason: e.to_string(),
+    })?;
+    Source::read(raw).map_err(|Fault { field, reason }| Refusal {
+        entry: named,
+        field,
+        reason,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entry::{Kind, Level, Permission, Reader, VerticalDatum};
+
+    const EXAMPLE: &str = include_str!("../example-catalogue.toml");
+
+    fn read(text: &str) -> Loaded {
+        Catalogue::read(text.as_bytes()).expect("a document")
+    }
+
+    /// The repository's example catalogue loads whole, every reader level
+    /// in it.
+    #[test]
+    fn the_example_catalogue_loads_whole() {
+        let loaded = read(EXAMPLE);
+        assert_eq!(loaded.refusals, [], "{:?}", loaded.refusals);
+        let catalogue = loaded.catalogue;
+        assert_eq!(catalogue.sources().len(), 8);
+        assert_eq!(catalogue.revision().version.as_deref(), Some("example-1"));
+        let topo = catalogue.get("example.topo").unwrap();
+        let Reader::TileTemplate(reader) = &topo.reader else {
+            panic!("a template")
+        };
+        let at = tuile_core::raster::ImageryCoord {
+            level: 5,
+            x: 16,
+            y: 11,
+        };
+        assert_eq!(
+            reader.template.url(at, &reader.tiling(&topo.coverage)),
+            "https://maps.example.org/wmts/1.0.0/topo/default/default/05/11/16.png"
+        );
+        let lights = catalogue.get("example.global-lights").unwrap();
+        let Reader::TileTemplate(reader) = &lights.reader else {
+            panic!("a template")
+        };
+        let scheme = reader.tiling(&lights.coverage);
+        assert!(reader.geographic);
+        assert_eq!((scheme.tile_size, scheme.maximum_level), (512, 8));
+        let keyed = catalogue.get("example.keyed-aerial").unwrap();
+        assert_eq!(
+            keyed.credential.as_ref().unwrap().name,
+            "EXAMPLE_IMAGERY_KEY"
+        );
+        assert_eq!(keyed.permissions.may_mix_with_others, Permission::No);
+        assert_eq!(keyed.permissions.may_use_commercially, Permission::No);
+        let terrain = catalogue.get("example.terrain").unwrap();
+        assert_eq!(
+            (terrain.kind, terrain.vertical_datum),
+            (Kind::Terrain, Some(VerticalDatum::Ellipsoid))
+        );
+        assert_eq!(
+            catalogue.get("example.hosted-terrain").unwrap().level(),
+            Level::AssetService
+        );
+        let aerial = catalogue.get("example.aerial").unwrap();
+        assert!(aerial.coverage.bbox.unwrap().contains(7.0, 46.0));
+        assert_eq!(aerial.accuracy.as_ref().unwrap().gsd_m, Some(0.1));
+    }
+
+    /// The same document in JSON reads the same, digest apart.
+    #[test]
+    fn json_and_toml_are_one_schema() {
+        let toml_value: toml::Table = toml::from_str(EXAMPLE).unwrap();
+        let json = serde_json::to_string(&toml_value).unwrap();
+        let (a, b) = (read(EXAMPLE).catalogue, read(&json).catalogue);
+        assert_eq!(a.sources(), b.sources());
+        assert_ne!(a.revision().digest, b.revision().digest);
+    }
+
+    /// An entry the schema refuses is refused by its id and its field; the
+    /// others load.
+    #[test]
+    fn a_bad_entry_is_refused_by_name_and_the_rest_loads() {
+        let text = format!(
+            "{EXAMPLE}\n[[source]]\nid = \"example.broken\"\nname = \"Broken\"\nkind = \"imagery\"\n\
+             reader = \"tile-template\"\ntemplate = \"https://x.example.org/{{z}}/{{x}}.png\"\ncrs = 3857\n\
+             licence = \"CC0-1.0\"\nattribution = \"x\"\n\n[[source]]\nname = \"No id\"\n"
+        );
+        let loaded = read(&text);
+        assert_eq!(loaded.catalogue.sources().len(), 8);
+        assert_eq!(loaded.refusals.len(), 2, "{:?}", loaded.refusals);
+        assert_eq!(loaded.refusals[0].entry, "example.broken");
+        assert_eq!(loaded.refusals[0].field.as_deref(), Some("template"));
+        assert!(
+            loaded.refusals[0].reason.contains("row"),
+            "{}",
+            loaded.refusals[0]
+        );
+        assert_eq!(loaded.refusals[1].entry, "#9");
+    }
+
+    /// One entry, written with `extra` lines, as the only one of a document.
+    fn refusal_of(extra: &str) -> Refusal {
+        let text = format!(
+            "schema_version = 1\n[[source]]\nid = \"example.one\"\nname = \"One\"\nlicence = \"CC0-1.0\"\n\
+             attribution = \"x\"\n{extra}"
+        );
+        let mut loaded = read(&text);
+        assert!(loaded.catalogue.sources().is_empty(), "{extra} loaded");
+        loaded.refusals.remove(0)
+    }
+
+    const TEMPLATE: &str = "kind = \"imagery\"\nreader = \"tile-template\"\ncrs = 3857\n";
+
+    /// A credential is a name: a value, a token in the URL or in a
+    /// parameter, or a name that is not one, is refused.
+    #[test]
+    fn a_credential_is_named_never_given() {
+        let valued = refusal_of(&format!(
+            "{TEMPLATE}template = \"https://t.example.org/{{z}}/{{x}}/{{y}}\"\n\
+             credential = {{ name = \"KEY\", value = \"s3cr3t\" }}\n"
+        ));
+        assert!(valued.reason.contains("value"), "{valued}");
+        let in_query = refusal_of(&format!(
+            "{TEMPLATE}template = \"https://t.example.org/{{z}}/{{x}}/{{y}}?token=abc\"\n"
+        ));
+        assert_eq!(in_query.field.as_deref(), Some("template"));
+        let in_params = refusal_of(&format!(
+            "{TEMPLATE}template = \"https://t.example.org/{{z}}/{{x}}/{{y}}?k={{apiKey}}\"\n\
+             params = {{ apiKey = \"abc\" }}\n"
+        ));
+        assert_eq!(in_params.field.as_deref(), Some("params"));
+        let lower = refusal_of(&format!(
+            "{TEMPLATE}template = \"https://t.example.org/{{z}}/{{x}}/{{y}}\"\ncredential = {{ name = \"my key\" }}\n"
+        ));
+        assert_eq!(lower.field.as_deref(), Some("credential.name"));
+    }
+
+    /// The order of preference: a level below the generic readers given a
+    /// generic reader's fields is refused.
+    #[test]
+    fn a_connector_is_refused_where_a_generic_reader_suffices() {
+        let connector = refusal_of(
+            "kind = \"imagery\"\nreader = \"connector\"\nconnector = \"some-service\"\n\
+             template = \"https://t.example.org/{z}/{x}/{y}\"\n",
+        );
+        assert_eq!(connector.field.as_deref(), Some("template"));
+        assert!(connector.reason.contains("generic"), "{connector}");
+        let hidden = refusal_of(
+            "kind = \"imagery\"\nreader = \"connector\"\nconnector = \"some-service\"\n\
+             options = { template = \"https://t.example.org/{z}/{x}/{y}\" }\n",
+        );
+        assert_eq!(hidden.field.as_deref(), Some("options"));
+        let asset = refusal_of(
+            "kind = \"tileset\"\nreader = \"asset-service\"\nasset = 7\nurl = \"https://t.example.org/tileset.json\"\n",
+        );
+        assert_eq!(asset.field.as_deref(), Some("url"));
+    }
+
+    /// What the schema holds a source to, each refused by its field.
+    #[test]
+    fn each_field_is_held_to_the_schema() {
+        let cases = [
+            ("kind = \"vector\"\nreader = \"tile-template\"\n", "kind"),
+            ("kind = \"imagery\"\nreader = \"guess\"\n", "reader"),
+            ("kind = \"imagery\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\n", "crs"),
+            ("kind = \"terrain\"\nreader = \"quantized-mesh\"\nurl = \"https://t.example.org/layer.json\"\n", "vertical_datum"),
+            ("kind = \"imagery\"\nreader = \"quantized-mesh\"\nurl = \"https://t.example.org/layer.json\"\n", "kind"),
+            ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\nsubdomains = [\"a\"]\n", "subdomains"),
+            ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\nbbox = [10.0, 5.0, 20.0, 1.0]\n", "bbox"),
+            ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\nzoom = [5, 2]\n", "zoom"),
+            ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\nbody = \"pluto\"\n", "body"),
+            ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\npermissions = { may_store = \"maybe\" }\n", "permissions.may_store"),
+            ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\ncapture = { grain = \"vintage\", datetime = \"2023\", end_datetime = \"2024\", documented_by = \"https://example.org\" }\n", "capture.datetime"),
+        ];
+        for (extra, field) in cases {
+            assert_eq!(refusal_of(extra).field.as_deref(), Some(field), "{extra}");
+        }
+    }
+
+    /// A document of another schema version is refused whole; a second
+    /// entry under an id keeps the first.
+    #[test]
+    fn a_document_is_refused_whole_only_for_its_head() {
+        assert_eq!(
+            Catalogue::read(b"schema_version = 2\n"),
+            Err(DocumentError::Version {
+                found: 2,
+                expected: SCHEMA_VERSION
+            })
+        );
+        assert!(matches!(
+            Catalogue::read(b"{ not json"),
+            Err(DocumentError::Syntax(_))
+        ));
+        assert!(matches!(
+            Catalogue::read(b"schema = 1\n"),
+            Err(DocumentError::Head(_))
+        ));
+        let twice = EXAMPLE.to_owned() + &EXAMPLE[EXAMPLE.find("[[source]]").unwrap()..];
+        let loaded = read(&twice);
+        assert_eq!(loaded.catalogue.sources().len(), 8);
+        assert_eq!(loaded.refusals.len(), 8);
+        assert_eq!(loaded.refusals[0].field.as_deref(), Some("id"));
+    }
+
+    /// What a server adds is kept, and a client reads it without a new
+    /// schema version.
+    #[test]
+    fn a_servers_fields_are_kept() {
+        let text = "schema_version = 1\ngenerated_at = \"2026-12-20T10:00:00Z\"\n[[source]]\nid = \"example.kept\"\n\
+                    name = \"Kept\"\nkind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\n\
+                    licence = \"CC0-1.0\"\nattribution = \"x\"\nrevision = \"7\"\nretired_at = \"2027-01-01T00:00:00Z\"\n\
+                    [source.store]\nbucket = \"tiles\"\nlevels = 12\n";
+        let loaded = read(text);
+        assert_eq!(loaded.refusals, []);
+        let kept = loaded.catalogue.get("example.kept").unwrap();
+        assert_eq!(kept.revision.as_deref(), Some("7"));
+        assert!(kept.retired_at.is_some());
+        assert_eq!(kept.store.as_ref().unwrap()["levels"], 12);
+    }
+
+    /// What changed between two catalogues, by id.
+    #[test]
+    fn changes_are_named_by_id() {
+        let a = read(EXAMPLE).catalogue;
+        let edited = EXAMPLE.replace("Example topographic map", "Renamed map");
+        let b = read(&edited).catalogue;
+        let changes = a.changes_to(&b);
+        assert_eq!(changes.changed, ["example.topo"]);
+        assert!(changes.added.is_empty() && changes.removed.is_empty());
+        assert!(a.changes_to(&a).is_empty());
+    }
+}

@@ -254,7 +254,8 @@ Routing, authentication and limits belong to whoever deploys it.
 | Scenes | `tuile-scene` | The scene document: its model, refusals, canonical form, digest and emitted schema |
 | | `tuile-scene-web` | The scene model for browsers and Node, by WebAssembly (`crates/tuile-scene/web`, with the npm package) |
 | | `tuile-scene-python` | The scene model for Python, as a PyO3 extension (`crates/tuile-scene/python`, with the Python package) |
-| Sources | `tuile-cesium-ion` | Connector: asset endpoints, tokens, 3D Tiles, terrain and imagery |
+| Sources | `tuile-catalogue` | A catalogue of map sources as data: schema, validation, a revalidating loader |
+| | `tuile-cesium-ion` | Connector: asset endpoints, tokens, 3D Tiles, terrain and imagery |
 | | `tuile-bing` | Connector: imagery metadata, quadkeys, tiles |
 | | `tuile-native-fetchers` | Pooled HTTP client with a browser-style cache |
 | | `tuile-storage-foyer` | A memory-over-disk content store |
