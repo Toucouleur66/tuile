@@ -181,6 +181,22 @@ class Air(TypedDict, closed=True):
     """
 
 
+class AssetService(TypedDict, closed=True):
+    """
+    An asset of an asset service: the service by the name the host gave it
+    (its address, account and credential are the host's configuration,
+    never the document's), and the asset's number in it.
+    """
+    service: str
+    """
+    The service, by the host's name for it: `[A-Za-z0-9._-]`.
+    """
+    asset: int
+    """
+    The asset's number in that service, at least 1.
+    """
+
+
 At: TypeAlias = str
 """
 The scene's date at the first picture.
@@ -344,6 +360,15 @@ The word `daylight`.
 """
 
 
+ProviderAssetService = TypedDict(
+    'ProviderAssetService',
+    {
+        'asset-service': AssetService,
+    },
+    closed=True,
+)
+
+
 class ProviderCatalogue(TypedDict, closed=True):
     catalogue: str
 
@@ -385,7 +410,7 @@ class ProviderUrl(TypedDict, closed=True):
     url: str
 
 
-Provider: TypeAlias = ProviderUrl | ProviderTiles | ProviderCatalogue
+Provider: TypeAlias = ProviderUrl | ProviderTiles | ProviderCatalogue | ProviderAssetService
 """
 Where a source comes from: its provider, and that provider's own way of
 naming the thing.
@@ -395,6 +420,8 @@ naming the thing.
 - ``ProviderTiles``: Imagery from a URL template.
 
 - ``ProviderCatalogue``: The id of an entry of the source catalogue the host loaded: lower case, `[a-z0-9._-]`.
+
+- ``ProviderAssetService``: An asset of an asset service the host configured.
 """
 
 
@@ -412,11 +439,13 @@ Ground = TypedDict(
 """
 
 
-LayerKind: TypeAlias = Literal['imagery']
+LayerKind: TypeAlias = Literal['imagery', 'tileset']
 """
 The kinds of layer this version reads.
 
 - ``Literal['imagery']``: Pictures by tile, draped on the ground.
+
+- ``Literal['tileset']``: OGC 3D Tiles content, drawn over the globe: where it has content it takes the ground's place, elsewhere the globe shows.
 """
 
 
@@ -428,6 +457,8 @@ Layer = TypedDict(
         'from': Provider,
         'credential': NotRequired[str],
         'attribution': NotRequired[str],
+        'visible': NotRequired[bool],
+        'detail': NotRequired[float],
     },
     closed=True,
 )

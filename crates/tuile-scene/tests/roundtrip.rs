@@ -12,7 +12,7 @@ use tuile_scene::brought::Colour;
 use tuile_scene::camera::{Camera, Place, Pose};
 use tuile_scene::look::{Auto, Daylight, Exposure, GroundLight, WhiteBalance};
 use tuile_scene::sky::{Body, ConstantBody, Direction, Ephemeris, Sun};
-use tuile_scene::source::{Ground, Layer, LayerKind, Provider, Scheme, Tiles};
+use tuile_scene::source::{AssetService, Ground, Layer, LayerKind, Provider, Scheme, Tiles};
 use tuile_scene::{
     from_json, from_yaml, read, write, Air, At, Atmosphere, Degrees, Document, Expr, Look, Preset,
     Sky, Switch, Time,
@@ -240,28 +240,58 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
                 levels: levels.map(|(a, b)| [a, b]),
             })),
         catalogue_id().prop_map(Provider::Catalogue),
+        asset_service(),
     ];
-    prop::collection::vec(
-        (
-            from,
-            proptest::option::of("[A-Za-z0-9._-]{1,12}"),
-            proptest::option::of("[ -~]{0,24}"),
-        ),
-        0..4,
+    let imagery = (
+        from,
+        proptest::option::of("[A-Za-z0-9._-]{1,12}"),
+        proptest::option::of("[ -~]{0,24}"),
     )
-    .prop_map(|items| {
+        .prop_map(|(from, credential, attribution)| Layer {
+            name: String::new(),
+            kind: LayerKind::Imagery,
+            from,
+            credential,
+            attribution,
+            visible: None,
+            detail: None,
+        });
+    let tileset = (
+        prop_oneof![
+            Just(Provider::Url(
+                "https://tiles.example/city/tileset.json".to_owned()
+            )),
+            catalogue_id().prop_map(Provider::Catalogue),
+            asset_service(),
+        ],
+        proptest::option::of(any::<bool>()),
+        proptest::option::of(0.01f64..16.0),
+        proptest::option::of("[ -~]{0,24}"),
+    )
+        .prop_map(|(from, visible, detail, attribution)| Layer {
+            name: String::new(),
+            kind: LayerKind::Tileset,
+            from,
+            credential: None,
+            attribution,
+            visible,
+            detail,
+        });
+    prop::collection::vec(prop_oneof![imagery, tileset], 0..5).prop_map(|items| {
         items
             .into_iter()
             .enumerate()
-            .map(|(i, (from, credential, attribution))| Layer {
+            .map(|(i, layer)| Layer {
                 name: format!("layer-{i}"),
-                kind: LayerKind::Imagery,
-                from,
-                credential,
-                attribution,
+                ..layer
             })
             .collect()
     })
+}
+
+fn asset_service() -> impl Strategy<Value = Provider> {
+    ("[A-Za-z0-9._-]{1,12}", 1u64..=(1 << 53) - 1)
+        .prop_map(|(service, asset)| Provider::AssetService(AssetService { service, asset }))
 }
 
 proptest! {

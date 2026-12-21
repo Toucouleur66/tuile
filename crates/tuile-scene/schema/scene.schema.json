@@ -81,6 +81,27 @@
       ],
       "description": "An argument given to a module's parameter: a literal of its type."
     },
+    "AssetService": {
+      "additionalProperties": false,
+      "description": "An asset of an asset service: the service by the name the host gave it\n(its address, account and credential are the host's configuration,\nnever the document's), and the asset's number in it.",
+      "properties": {
+        "asset": {
+          "description": "The asset's number in that service, at least 1.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service": {
+          "description": "The service, by the host's name for it: `[A-Za-z0-9._-]`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "asset"
+      ],
+      "type": "object"
+    },
     "At": {
       "description": "`now`, or an RFC 3339 instant: `2026-06-21T13:05:00Z`, `2026-06-21T15:05+02:00`.",
       "type": "string"
@@ -498,12 +519,17 @@
       "description": "One layer of `layers`.",
       "properties": {
         "attribution": {
-          "description": "Whose pictures, as the picture must credit them.",
+          "description": "Whose content, as the picture must credit it. Credits the source\nitself carries (a tileset's, a catalogue entry's) are shown too.",
           "type": "string"
         },
         "credential": {
           "description": "The name of the credential the host resolves for this source.",
           "type": "string"
+        },
+        "detail": {
+          "description": "A tileset: how finely it is refined, more than 0; 1 when left out.\nThe screen-space error it is refined to is the host's threshold\ndivided by `detail`: 2 refines until errors are half as large, 0.5\nstops at errors twice as large.",
+          "format": "double",
+          "type": "number"
         },
         "from": {
           "$ref": "#/definitions/Provider"
@@ -514,6 +540,10 @@
         "name": {
           "description": "The layer's name, unique in the scene: `[A-Za-z0-9._-]`.",
           "type": "string"
+        },
+        "visible": {
+          "description": "A tileset: whether it is drawn; `true` when left out.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -529,6 +559,11 @@
         {
           "const": "imagery",
           "description": "Pictures by tile, draped on the ground.",
+          "type": "string"
+        },
+        {
+          "const": "tileset",
+          "description": "OGC 3D Tiles content, drawn over the globe: where it has content it\ntakes the ground's place, elsewhere the globe shows.",
           "type": "string"
         }
       ]
@@ -744,6 +779,19 @@
           },
           "required": [
             "catalogue"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An asset of an asset service the host configured.",
+          "properties": {
+            "asset-service": {
+              "$ref": "#/definitions/AssetService"
+            }
+          },
+          "required": [
+            "asset-service"
           ],
           "type": "object"
         }

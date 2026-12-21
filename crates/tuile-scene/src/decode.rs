@@ -293,6 +293,7 @@ fn form(name: &str) -> Form {
         "Place" => check(crate::camera::check_place),
         "Tiles" => check(crate::source::check_tiles),
         "Provider" => check(crate::source::check_provider),
+        "AssetService" => check(crate::source::check_asset_service),
         "LayerKind" => check(crate::source::check_kind),
         "Body" => Form {
             check: Some(crate::sky::check_body),

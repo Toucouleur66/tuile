@@ -1,0 +1,27 @@
+{
+  "scene": 0,
+  "camera": {
+    "pose": {
+      "eye": { "lon": -73.9857, "lat": 40.7484, "height_m": 1200 },
+      "heading_deg": 30,
+      "pitch_deg": 35
+    }
+  },
+  "ground": { "from": { "asset-service": { "service": "main", "asset": 1 } } },
+  "layers": [
+    { "name": "aerial", "kind": "imagery", "from": { "catalogue": "example.aerial" } },
+    {
+      "name": "city",
+      "kind": "tileset",
+      "from": { "url": "https://tiles.example/city/tileset.json" },
+      "attribution": "Example city model",
+      "detail": 1.5
+    },
+    {
+      "name": "campus",
+      "kind": "tileset",
+      "from": { "asset-service": { "service": "main", "asset": 96188 } },
+      "visible": false
+    }
+  ]
+}

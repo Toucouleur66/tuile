@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+#
+# 3D Tiles over the globe, from the three places a tileset can come from:
+# an address, the host's catalogue, and an asset service the host
+# configured, named by the host's name for it. Example hosts only.
+scene: 0
+layers:
+  - name: aerial
+    kind: imagery
+    from: { catalogue: example.aerial }
+  - name: city
+    kind: tileset
+    from: { url: "https://tiles.example/city/tileset.json" }
+    attribution: "Example city model"
+  - name: survey
+    kind: tileset
+    from: { catalogue: example.mesh }
+    detail: 2                  # refined until errors are half the host's threshold
+  - name: campus
+    kind: tileset
+    from: { asset-service: { service: main, asset: 96188 } }
+    visible: false             # in the scene, not drawn

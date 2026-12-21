@@ -2,7 +2,7 @@
 // Copyright (c) lapoule.dev
 
 //! Where the ground and its pictures come from (section 6): `ground`, and
-//! the `imagery` layers of `layers`.
+//! the `imagery` and `tileset` layers of `layers`.
 //!
 //! A source is written where it is used. It has a provider (`from`) and,
 //! at most, the *name* of a credential that the host resolves: never a
@@ -26,9 +26,14 @@
 //!
 //! | provider | for | names a thing by |
 //! |---|---|---|
-//! | `url` | the ground | the address of a quantized-mesh terrain's `layer.json` |
+//! | `url` | the ground, a tileset | the address of a quantized-mesh terrain's `layer.json`, or of a 3D Tiles `tileset.json` |
 //! | `tiles` | an imagery layer | a URL template with `{z}`, `{x}` and `{y}`, a tiling scheme, a level range |
-//! | `catalogue` | both | the id of an entry of the source catalogue the host loaded |
+//! | `catalogue` | every place | the id of an entry of the source catalogue the host loaded |
+//! | `asset-service` | every place | an asset service the host configured, by the name the host gave it, and an asset number |
+//!
+//! `catalogue` and `asset-service` are resolved by the host: from a
+//! catalogue file or address it reads itself, or from a server that serves
+//! the same catalogue. The document never says which.
 //!
 //! A scene that writes no `ground` stands on the host's own relief, and one
 //! with no imagery layer shows the host's own pictures.
@@ -159,15 +164,49 @@ pub enum Provider {
     /// The id of an entry of the source catalogue the host loaded:
     /// lower case, `[a-z0-9._-]`.
     Catalogue(String),
+    /// An asset of an asset service the host configured.
+    #[serde(rename = "asset-service")]
+    AssetService(AssetService),
+}
+
+/// An asset of an asset service: the service by the name the host gave it
+/// (its address, account and credential are the host's configuration,
+/// never the document's), and the asset's number in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct AssetService {
+    /// The service, by the host's name for it: `[A-Za-z0-9._-]`.
+    pub service: String,
+    /// The asset's number in that service, at least 1.
+    pub asset: u64,
+}
+
+/// The largest asset number a document carries: the largest integer a
+/// double holds exactly, so that every surface reads it alike.
+pub const LARGEST_ASSET: u64 = (1 << 53) - 1;
+
+/// An asset service's form, on the tree: the service a name, the asset a
+/// whole number from 1 to [`LARGEST_ASSET`].
+pub(crate) fn check_asset_service(value: &Value, path: &Path) -> Result<()> {
+    if let Some(service) = value.get("service") {
+        let at = path.key("service");
+        check_identifier(decode::string(service, &at)?, &at)?;
+    }
+    if let Some(asset) = value.get("asset") {
+        let at = path.key("asset");
+        let x = decode::number(asset, &at)?;
+        decode::within(x, &at, 1.0, LARGEST_ASSET as f64, "an asset number")?;
+        if x.fract() != 0.0 {
+            return decode::wrong(&at, "a whole asset number", asset);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) const FROM_LATER: &[(&str, &str)] = &[
     ("archive", "a single-file tile archive, `archive`,"),
     ("inline", "a value written in the document, `inline`,"),
-    (
-        "asset-service",
-        "an asset service's asset, `asset-service`,",
-    ),
     ("tile-service", "a tile service's layer, `tile-service`,"),
     ("host", "data the host provides, `host`,"),
     (
@@ -181,6 +220,7 @@ pub(crate) const FROM_LATER: &[(&str, &str)] = &[
 enum Gives {
     Terrain,
     Raster,
+    Tileset,
 }
 
 /// A provider's form, on the tree: one provider, its address or its
@@ -229,6 +269,13 @@ impl Provider {
                 ErrorKind::NotInThisVersion {
                     what: "an imagery layer from the address of a description (TileJSON)"
                         .to_owned(),
+                },
+            ),
+            (Provider::Tiles(_), Gives::Tileset) => refuse(
+                &path.key("tiles"),
+                ErrorKind::NotForThisKind {
+                    field: "tiles".to_owned(),
+                    kind: "tileset",
                 },
             ),
             (Provider::Tiles(_), Gives::Terrain) => refuse(
@@ -347,6 +394,9 @@ impl Ground {
 pub enum LayerKind {
     /// Pictures by tile, draped on the ground.
     Imagery,
+    /// OGC 3D Tiles content, drawn over the globe: where it has content it
+    /// takes the ground's place, elsewhere the globe shows.
+    Tileset,
 }
 
 /// A layer kind of the design that this version does not read is refused
@@ -365,8 +415,8 @@ pub(crate) fn check_kind(value: &Value, path: &Path) -> Result<()> {
 
 /// Layer kinds of the design that this version does not read.
 const LATER_KINDS: &[&str] = &[
-    "tileset", "path", "trail", "scatter", "icon", "text", "polygon", "mesh", "column", "arc",
-    "grid", "model", "picture", "card", "sea",
+    "path", "trail", "scatter", "icon", "text", "polygon", "mesh", "column", "arc", "grid",
+    "model", "picture", "card", "sea",
 ];
 
 /// One layer of `layers`.
@@ -381,14 +431,23 @@ pub struct Layer {
     /// The name of the credential the host resolves for this source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
-    /// Whose pictures, as the picture must credit them.
+    /// Whose content, as the picture must credit it. Credits the source
+    /// itself carries (a tileset's, a catalogue entry's) are shown too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attribution: Option<String>,
+    /// A tileset: whether it is drawn; `true` when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    /// A tileset: how finely it is refined, more than 0; 1 when left out.
+    /// The screen-space error it is refined to is the host's threshold
+    /// divided by `detail`: 2 refines until errors are half as large, 0.5
+    /// stops at errors twice as large.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<f64>,
 }
 
 pub(crate) const LAYER_LATER: &[(&str, &str)] = &[
     ("opacity", "a layer's opacity, `opacity`,"),
-    ("visible", "a layer's visibility, `visible`,"),
     (
         "accept",
         "what may be given up when frames run late, `accept`,",
@@ -400,8 +459,37 @@ pub(crate) const LAYER_LATER: &[(&str, &str)] = &[
 impl Layer {
     fn check(&self, path: &Path) -> Result<()> {
         check_identifier(&self.name, &path.key("name"))?;
-        match self.kind {
-            LayerKind::Imagery => self.from.check(&path.key("from"), Gives::Raster)?,
+        let gives = match self.kind {
+            LayerKind::Imagery => Gives::Raster,
+            LayerKind::Tileset => Gives::Tileset,
+        };
+        self.from.check(&path.key("from"), gives)?;
+        if self.visible.is_some() && self.kind == LayerKind::Imagery {
+            return refuse(
+                &path.key("visible"),
+                ErrorKind::NotInThisVersion {
+                    what: "an imagery layer's visibility, `visible`,".to_owned(),
+                },
+            );
+        }
+        if let Some(detail) = self.detail {
+            let at = path.key("detail");
+            if self.kind != LayerKind::Tileset {
+                return refuse(
+                    &at,
+                    ErrorKind::NotForThisKind {
+                        field: "detail".to_owned(),
+                        kind: "imagery",
+                    },
+                );
+            }
+            decode::within(
+                detail,
+                &at,
+                f64::MIN_POSITIVE,
+                f64::MAX,
+                "a tileset's detail, more than 0",
+            )?;
         }
         if let Some(credential) = &self.credential {
             check_credential(credential, &path.key("credential"))?;
