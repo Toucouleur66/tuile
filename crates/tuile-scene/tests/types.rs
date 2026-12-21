@@ -40,3 +40,33 @@ fn generic_types_are_named_by_their_value() {
     );
     assert!(!ts.contains("null"), "the language has no null");
 }
+
+#[test]
+fn python_is_the_models() {
+    held_equal(
+        "python/python/tuile_scene/types.py",
+        tuile_scene::types::python(),
+    );
+}
+
+#[test]
+fn python_names_generic_types_by_their_value() {
+    let py = tuile_scene::types::python();
+    for name in ["ExprNumber", "ExprAngle"] {
+        assert!(
+            py.contains(&format!("{name}: TypeAlias = ")),
+            "{name} is declared"
+        );
+    }
+    for name in ["KeysNumber", "KeysAngle"] {
+        assert!(
+            py.contains(&format!("class {name}(TypedDict, closed=True):")),
+            "{name} is declared"
+        );
+    }
+    assert!(
+        py.contains("keys: list[tuple[float, float]]"),
+        "a pair is a typed tuple"
+    );
+    assert!(!py.contains("None"), "the language has no null");
+}

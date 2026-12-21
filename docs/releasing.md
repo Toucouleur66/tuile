@@ -202,6 +202,7 @@ Every crate whose manifest does not say `publish = false`. Not published:
 | `tuile-viewer`, `tuile-viewer-bundle`, `tuile-record`, `tuile-star-catalogue` | the applications, their packager and their tools |
 | `tuile-hydra` | a static library for the OpenUSD/Hydra plugin's C++ build |
 | `tuile-pack-api` | a deployed service, one binary |
+| `tuile-scene-web`, `tuile-scene-python` | the scene model's bindings, sub-crates of `tuile-scene`, shipped inside the npm and Python packages beside them, not as crates |
 | everything under `examples/` | examples and benches |
 
 The metadata a published crate carries — licence, repository, homepage,

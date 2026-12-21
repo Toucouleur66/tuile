@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "tuile-scene"
+version = "0.1.0"
+description = "The scene document from Python: the Rust model validates, canonicalises and digests it; its types are derived from the model"
+license = "MIT OR Apache-2.0"
+authors = [{ name = "lapoule.dev" }]
+requires-python = ">=3.10"
+# The generated types use `NotRequired` and closed TypedDicts (PEP 728) from typing-extensions.
+dependencies = ["typing-extensions>=4.13"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Scientific/Engineering :: GIS",
+]
+
+[project.urls]
+Repository = "https://github.com/lapoule-dev/tuile"
+
+[tool.maturin]
+# The extension is this directory's crate, a workspace member: the workspace's
+# Cargo.lock is the one lock.
+python-source = "python"
+module-name = "tuile_scene._native"
+features = ["pyo3/extension-module"]
+locked = true
+
+[tool.pyo3-stub-gen]
+# `tuile_scene/__init__.py` is written from the extension's declaration that
+# the package re-exports its items (`reexport_module_members!` in src/lib.rs).
+generate-init-py = ["tuile_scene"]

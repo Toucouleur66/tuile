@@ -1,0 +1,13 @@
+{
+  "include": [
+    "python/tuile_scene",
+    "tests"
+  ],
+  "pythonVersion": "3.10",
+  "typeCheckingMode": "strict",
+  "reportMissingModuleSource": "none",
+  "reportUnnecessaryTypeIgnoreComment": "error",
+  "extraPaths": [
+    "python"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "tuile-scene-python-tools",
+  "private": true,
+  "description": "The type checker the scene-python CI job runs, pinned here by version and, in package-lock.json, by checksum: the runners reach the npm registry but not the Python package index",
+  "license": "MIT OR Apache-2.0",
+  "devDependencies": {
+    "pyright": "1.1.414"
+  }
+}

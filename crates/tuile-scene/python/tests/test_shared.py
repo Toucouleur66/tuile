@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+"""The package from Python's side: the shared documents
+(crates/tuile-scene/tests/shared/), read through the extension, each
+reaching the digest the Rust and TypeScript surfaces reach. One of the few
+files of the package written by hand: it proves the generated surface from
+the language its authors use."""
+
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from tuile_scene import SceneRefusal, check, from_json, from_yaml, language_version, schema
+
+if TYPE_CHECKING:
+    # The generated types, for the type checker only: at run time a document
+    # is plain dicts and lists, and nothing imports typing-extensions.
+    from tuile_scene.types import Document, ExprNumber
+
+SHARED = Path(__file__).resolve().parents[2] / "tests" / "shared"
+DIGESTS: dict[str, str] = json.loads((SHARED / "digests.json").read_text())
+
+
+class Shared(unittest.TestCase):
+    def test_the_model_reads_scene_0(self) -> None:
+        self.assertEqual(language_version(), 0)
+        self.assertEqual(json.loads(schema())["properties"]["scene"]["type"], "integer")
+
+    def test_every_shared_document_reaches_its_digest(self) -> None:
+        for name, digest in DIGESTS.items():
+            with self.subTest(name):
+                written = (SHARED / f"{name}.json").read_text()
+                read = from_json(written)
+                self.assertEqual(read.digest, digest)
+                self.assertEqual(check(json.loads(written)).digest, digest)
+                # Its YAML reads back to the same document.
+                self.assertEqual(from_yaml(read.yaml).digest, digest)
+
+    def test_a_typed_document_is_read(self) -> None:
+        clarity: ExprNumber = {"keys": [(0, 0.4), (3600, 0.85)]}
+        evening: Document = {
+            "scene": 0,
+            "time": {"at": "2026-06-21T18:30:00+02:00"},
+            "sky": {"sun": {"azimuth_deg": 250, "elevation_deg": 12}, "stars": "on"},
+            "atmosphere": {"use": "clear", "clarity": clarity},
+            "look": {"exposure_ev": "auto", "white_balance": (1, 0.95, 0.9)},
+        }
+        self.assertTrue(check(evening).digest.startswith("sha256:"))
+
+
+class Refusals(unittest.TestCase):
+    def test_a_refusal_carries_its_node_and_its_name(self) -> None:
+        with self.assertRaises(SceneRefusal) as caught:
+            check({"scene": 0, "look": {"contrast": 9}})
+        self.assertEqual(caught.exception.path, "/look/contrast")
+        self.assertEqual(caught.exception.code, "out-of-range")
+        self.assertTrue(str(caught.exception).startswith("/look/contrast: "))
+        self.assertEqual(caught.exception.message, str(caught.exception))
+
+        with self.assertRaises(SceneRefusal) as caught:
+            from_yaml("scene: 0\nlook: &a { contrast: 1 }\n")
+        self.assertEqual((caught.exception.path, caught.exception.code), ("/look", "yaml-anchor"))
+
+    def test_the_types_refuse_what_the_model_refuses(self) -> None:
+        # Each of these is an error to the type checker (pyright fails on an
+        # ignore it does not need) and a refusal to the model.
+        stars: Document = {"scene": 0, "sky": {"stars": "maybe"}}  # pyright: ignore[reportAssignmentType]
+        typo: Document = {"scene": 0, "look": {"contrst": 1}}  # pyright: ignore[reportAssignmentType]
+        null: Document = {"scene": 0, "look": {"contrast": None}}  # pyright: ignore[reportAssignmentType]
+        pair: ExprNumber = {"keys": [(0, 1, 2)]}  # pyright: ignore[reportAssignmentType]
+        wrong: list[Document] = [stars, typo, null, {"scene": 0, "look": {"contrast": pair}}]
+        for document in wrong:
+            with self.assertRaises(SceneRefusal):
+                check(document)
+
+    def test_an_infinity_is_refused_before_the_model(self) -> None:
+        with self.assertRaises(ValueError):
+            check({"scene": 0, "look": {"contrast": float("inf")}})
+
+
+if __name__ == "__main__":
+    unittest.main()

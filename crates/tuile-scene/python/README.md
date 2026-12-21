@@ -1,0 +1,88 @@
+# tuile-scene (Python)
+
+The scene document from Python, for the parts the model reads in this
+version: `time.at`, `sky`, `atmosphere` and `look`.
+
+Nothing of this package is written by hand in Python:
+
+- **The functions and classes** are the Rust crate of this directory,
+  `tuile-scene-python`, a PyO3 extension (`tuile_scene._native`).
+  `check(document)`, `from_json(text)` and `from_yaml(text)` hand the
+  document to the model (`tuile-scene`), which validates it, writes its
+  canonical form (RFC 8785 JSON) and its digest (`sha256:` and the
+  hexadecimal SHA-256 of the canonical form) — the same as the Rust and
+  TypeScript surfaces give — and returns them in a `Checked`, with the
+  document in the YAML profile. A refusal is raised as `SceneRefusal`
+  carrying `path` (a JSON Pointer), `code` (the refusal's stable name) and
+  `message`, the model's sentence. There is no second validator in Python.
+- **The package's `__init__.py` and the extension's stub**
+  (`tuile_scene/_native/__init__.pyi`) are written by pyo3-stub-gen from the
+  crate's own items (feature `stubs`); `tests/stubs.rs` holds the committed
+  ones equal (`TUILE_SCENE_WRITE_STUBS=1 cargo test -p tuile-scene-python
+  --features stubs --test stubs` rewrites them; it links libpython).
+- **The document's types** (`tuile_scene.types`: `Document`, `ExprNumber`,
+  `KeysAngle`…, `TypedDict`s closed to other keys) are derived from the
+  model's own Rust types (`tuile_scene::types`, through a `specta` derive
+  behind the crate's `types` feature), held equal by
+  `crates/tuile-scene/tests/types.rs`. Not generated from the JSON Schema:
+  the schema is for editors and tools.
+
+```python
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from tuile_scene import check
+
+if TYPE_CHECKING:
+    from tuile_scene.types import Document
+
+evening: Document = {
+    "scene": 0,
+    "time": {"at": "2026-06-21T18:30:00+02:00"},
+    "atmosphere": {"use": "clear", "clarity": {"keys": [(0, 0.4), (3600, 0.85)]}},
+}
+print(check(evening).digest)
+```
+
+The types need `typing-extensions` (the package's one dependency), for type
+checkers only: at run time a document is plain dicts and lists.
+
+Build: `maturin build` in this directory (the workspace's `Cargo.lock` is the
+one lock). One wheel per platform serves every CPython from 3.10 (the stable
+ABI, `abi3-py310`). The wheel ships the extension, the `__init__.py`, the
+stub, `types.py` and `py.typed`.
+
+Written by hand, and why: `pyproject.toml` (the package's metadata and the
+tools' configuration), `pyrightconfig.json`, `tools/package.json` (the
+pinned type checker), and `tests/test_shared.py`, which proves the generated
+surface from the language its authors write — including, through pyright
+failing on an ignore it does not need, that the types refuse a wrong word,
+an unknown key, a malformed pair and `None`.
+
+The exception's attributes are declared to pyo3-stub-gen in `src/lib.rs`
+rather than derived: under the stable ABI before CPython 3.12 an exception
+cannot be a `#[pyclass]`, so the derive cannot read them.
+
+CI (`scene-python`): the wheel built, its contents listed, installed into
+clean virtual environments on CPython 3.10 and 3.13, the tests run against
+the installed wheel, the package type-checked by pyright (strict), and the
+stub and `__init__.py` written again and compared. Linux x86-64 only.
+
+Publication, not done: wheels for Linux x86-64 and aarch64 (manylinux 2_28
+and musllinux 1_2), macOS arm64 and x86-64, and Windows x86-64 — one per
+platform thanks to the stable ABI; an sdist (which needs the workspace's
+crates beside the extension's, or a vendored tree); trusted publishing from
+a release workflow to the index. Nothing is published.
+
+Not in this version: the rest of the language and every operator but
+`keys`.
+
+## The crate `tuile-scene-python`
+
+A workspace member like `tuile-scene-web`. Its manifest is `rlib` and turns
+on neither `extension-module` nor `auto-initialize`, so a workspace build or
+lint needs a Python interpreter (PyO3 reads its version) but no Python
+development files; only the `stubs` test links libpython. maturin builds the
+wheel from `pyproject.toml`, asking for the `cdylib` and the
+`extension-module` feature for that build alone.

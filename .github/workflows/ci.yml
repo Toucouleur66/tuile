@@ -355,6 +355,86 @@ jobs:
       - if: always()
         uses: ./.github/actions/sccache-stats
 
+  # The scene package for Python, proven as a package: the wheel built by
+  # maturin, its contents listed (the extension, `py.typed`, the document's
+  # types, the `__init__.py` and the stub pyo3-stub-gen writes), its
+  # `__init__.py` and stub written again from the extension and found equal
+  # to the committed ones, installed into clean virtual
+  # environments on the oldest and a recent CPython it supports, and the
+  # tests run against the installed wheel; the package type-checked. The
+  # extension's format and lints are the `static` job's: it is a workspace
+  # crate. Linux x86-64 only, the runner's platform.
+  #
+  # The runners reach GitHub and the npm registry, not the Python package
+  # index. maturin and uv come from their GitHub releases, pinned by version
+  # and SHA-256; uv fetches the CPythons from their GitHub releases and checks
+  # them against its own table; pyright comes from npm, pinned in
+  # tools/package-lock.json with its integrity hash. The document's types
+  # are held equal to the model's in the wasm job (`--features types`).
+  scene-python:
+    runs-on: tuile-linux
+    defaults:
+      run:
+        working-directory: crates/tuile-scene/python
+    env:
+      MATURIN_VERSION: 1.16.0
+      MATURIN_SHA256: 804add817bf3b8a3760324ace2e2c39c345f7a99b3ace1296aeed1abc3a1d8c4
+      UV_VERSION: 0.14.0
+      UV_SHA256: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-host
+      - uses: ./.github/actions/rust-toolchain
+      - name: maturin and uv, from their releases, checked
+        run: |
+          fetch() {
+            curl -fsSL -o "$RUNNER_TEMP/$2" "$1"
+            echo "$3  $RUNNER_TEMP/$2" | sha256sum --check --strict
+            tar xzf "$RUNNER_TEMP/$2" -C "$RUNNER_TEMP"
+          }
+          fetch "https://github.com/PyO3/maturin/releases/download/v${MATURIN_VERSION}/maturin-x86_64-unknown-linux-musl.tar.gz" maturin.tar.gz "$MATURIN_SHA256"
+          fetch "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" uv.tar.gz "$UV_SHA256"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
+      - name: the wheel
+        run: maturin build --release --interpreter python3 --out "$RUNNER_TEMP/dist"
+      - name: what the wheel ships
+        run: |
+          wheel=$(ls "$RUNNER_TEMP"/dist/*.whl)
+          python3 -m zipfile -l "$wheel" | tee "$RUNNER_TEMP/wheel.txt"
+          for item in tuile_scene/__init__.py tuile_scene/types.py tuile_scene/py.typed \
+                      tuile_scene/_native/__init__.pyi tuile_scene/_native.abi3.so; do
+            grep -q "$item" "$RUNNER_TEMP/wheel.txt" || { echo "::error::the wheel lacks $item"; exit 1; }
+          done
+      - name: the tests, against the installed wheel, on CPython 3.10 and 3.13
+        run: |
+          for version in 3.10 3.13; do
+            uv venv --python "$version" "$RUNNER_TEMP/venv-$version"
+            # No index: the wheel alone. Its one dependency, typing-extensions,
+            # is for type checkers; the package imports nothing from it.
+            uv pip install --python "$RUNNER_TEMP/venv-$version" --no-index --no-deps "$RUNNER_TEMP"/dist/*.whl
+            # From the tests' directory: the source tree is not on the path.
+            (cd tests && "$RUNNER_TEMP/venv-$version/bin/python" -m unittest -v)
+          done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: the package's types (pyright, strict)
+        run: |
+          npm ci --prefix tools --no-audit --no-fund
+          tools/node_modules/.bin/pyright --pythonpath "$RUNNER_TEMP/venv-3.13/bin/python"
+      # Linked against the CPython 3.13 the tests ran on, and loaded from its
+      # library directory: the one build of the extension that needs
+      # libpython.
+      - name: the __init__.py and the stub are the extension's
+        env:
+          PYO3_PYTHON: ${{ runner.temp }}/venv-3.13/bin/python
+        run: |
+          LD_LIBRARY_PATH="$("$PYO3_PYTHON" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')" \
+            cargo test -p tuile-scene-python --features stubs --test stubs
+      - if: always()
+        uses: ./.github/actions/sccache-stats
+
   # The bench's comparison page: plain ES modules, no build; the node tests
   # cover alignment, the store reader, the address bar and the mp4 sample table.
   bench-web:
