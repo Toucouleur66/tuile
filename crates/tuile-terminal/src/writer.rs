@@ -15,7 +15,7 @@
 //! new-before-old image swap is unchanged: one encoder, one thread.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -65,6 +65,8 @@ pub struct Job {
     pub redraw: bool,
     /// Draw the panel's rows alone, with nothing of the picture.
     pub panel_only: bool,
+    /// Save the last frame, as it was sent, as a PNG at this path.
+    pub capture: Option<PathBuf>,
     /// How long the engine took to bring this frame up, from the last hand-over.
     pub engine: Duration,
     pub split: EngineSplit,
@@ -115,6 +117,7 @@ impl Slot {
             job.redraw |= old.redraw;
             // Rows alone only when nothing else is waiting to be drawn.
             job.panel_only &= old.panel_only;
+            job.capture = job.capture.take().or(old.capture.take());
             job.help_was_up |= old.help_was_up;
             if job.rgba.is_none() && old.rgba.is_some() {
                 job.rgba = old.rgba.take();
@@ -158,6 +161,7 @@ impl Slot {
 pub struct Writer {
     slot: Arc<Slot>,
     results: Receiver<Result<Option<Done>, String>>,
+    captures: Receiver<Result<PathBuf, String>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -171,15 +175,17 @@ impl Writer {
     ) -> std::io::Result<Self> {
         let slot = Arc::new(Slot::default());
         let (tx, results) = channel();
+        let (captured, captures) = channel();
         let thread = {
             let slot = Arc::clone(&slot);
             std::thread::Builder::new()
                 .name("tuile-terminal-writer".to_owned())
-                .spawn(move || run(&slot, encoder, out, dump, &tx))?
+                .spawn(move || run(&slot, encoder, out, dump, &tx, captured))?
         };
         Ok(Self {
             slot,
             results,
+            captures,
             thread: Some(thread),
         })
     }
@@ -196,6 +202,11 @@ impl Writer {
             done.extend(result?);
         }
         Ok(done)
+    }
+
+    /// The captures saved (the path) or failed (why) since the last call.
+    pub fn captured(&self) -> Vec<Result<PathBuf, String>> {
+        self.captures.try_iter().collect()
     }
 
     /// Ends the thread after the frame it holds, and collects the rest.
@@ -225,6 +236,7 @@ fn run(
     out: impl Write,
     dump: Option<PathBuf>,
     results: &Sender<Result<Option<Done>, String>>,
+    captured: Sender<Result<PathBuf, String>>,
 ) {
     let mut writer = Written {
         encoder,
@@ -234,6 +246,7 @@ fn run(
         last_size: (0, 0),
         dump,
         n: 0,
+        captured,
     };
     while let Some(job) = slot.take() {
         let result = writer.write(job);
@@ -254,9 +267,29 @@ struct Written<W: Write> {
     last_size: (u32, u32),
     dump: Option<PathBuf>,
     n: u64,
+    /// Where the outcome of each capture goes.
+    captured: Sender<Result<PathBuf, String>>,
 }
 
 impl<W: Write> Written<W> {
+    /// The last frame, as it was sent, as a PNG at `path`: the engine's
+    /// pixels at their own size, not the terminal's picture.
+    fn capture(&self, path: &Path) -> Result<PathBuf, String> {
+        if self.last_size == (0, 0) {
+            return Err("no frame has been drawn yet".to_owned());
+        }
+        let frame = Frame {
+            rgba: &self.last,
+            size: self.last_size,
+        };
+        let png = crate::encode::png_of(frame).map_err(|e| e.to_string())?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        std::fs::write(path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(path.to_path_buf())
+    }
+
     /// Puts `job` on the terminal. A frame is reported; a redraw alone is not.
     fn write(&mut self, job: Job) -> Result<Option<Done>, String> {
         let began = Instant::now();
@@ -265,6 +298,9 @@ impl<W: Write> Written<W> {
         if let Some(pixels) = job.rgba {
             returned = std::mem::replace(&mut self.last, pixels);
             self.last_size = job.size;
+        }
+        if let Some(path) = &job.capture {
+            let _ = self.captured.send(self.capture(path));
         }
         // Under the help page a frame is only kept, to be drawn when it goes.
         if (job.help && !job.redraw) || (!new_frame && !job.redraw) {
@@ -415,6 +451,7 @@ mod tests {
             help_was_up: false,
             redraw: false,
             panel_only: false,
+            capture: None,
             engine: Duration::from_millis(5),
             split: EngineSplit::default(),
             handed,
@@ -623,6 +660,39 @@ mod tests {
         );
         assert!(text.contains("pressure normal"), "{text:?}");
         assert_eq!(text.matches("redrawn").count(), 0, "no status: {text:?}");
+    }
+
+    /// A capture saves the last frame as it was sent — the engine's
+    /// pixels at their own size — as a PNG, and says where; asked before any
+    /// frame, it says there is none and the thread lives on.
+    #[test]
+    fn a_capture_saves_the_frame_at_its_full_size() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("sub").join("shot.png");
+        let sink = Sink::default();
+        let mut writer =
+            Writer::spawn(Encoder::new(Output::ApcGraphics), sink.clone(), None).expect("thread");
+        let mut early = redraw(Instant::now());
+        early.capture = Some(path.clone());
+        writer.hand_over(early);
+        let wait = |writer: &Writer| loop {
+            let outcomes = writer.captured();
+            if let Some(outcome) = outcomes.into_iter().next() {
+                break outcome;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(wait(&writer).is_err(), "no frame yet");
+        let mut job = frame(2, Instant::now());
+        job.capture = Some(path.clone());
+        writer.hand_over(job);
+        assert_eq!(wait(&writer), Ok(path.clone()));
+        let _ = writer.finish();
+        let decoder = png::Decoder::new(std::io::BufReader::new(
+            std::fs::File::open(&path).expect("the file"),
+        ));
+        let reader = decoder.read_info().expect("a png");
+        assert_eq!((reader.info().width, reader.info().height), (4, 4));
     }
 
     /// Under the help page a frame is kept and nothing is drawn.
