@@ -10680,6 +10680,7 @@ dependencies = [
  "texcomp",
  "tracing",
  "tuile-bing",
+ "tuile-catalogue",
  "tuile-core",
  "tuile-terrain",
  "url",

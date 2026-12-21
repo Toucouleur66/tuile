@@ -130,6 +130,35 @@ licence = "CC-BY-4.0"
 attribution = "© Example region"
 
 [[source]]
+id = "example.ortho-archive"
+name = "Example orthophoto archive, one layer per vintage"
+kind = "imagery"
+reader = "tile-template"
+template = "https://archive.example.org/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER={Layer}&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={TileMatrix}&TILEROW={TileRow}&TILECOL={TileCol}&FORMAT=image/jpeg"
+crs = 3857
+zoom = [6, 18]
+fallback = "example.aerial"
+licence = "CC-BY-4.0"
+attribution = "© Example archive"
+
+[source.date]
+asked_by = "param"
+param = "Layer"
+pick = "latest-before"
+
+[[source.date.vintage]]
+value = "ORTHO.2000-2005"
+label = "2000-2005"
+published = "2000/2005"
+
+[[source.date.vintage]]
+value = "ORTHO.2021"
+label = "2021"
+published = "2021"
+captured = "2018/2021"
+metadata = "https://archive.example.org/vintages/2021.json"
+
+[[source]]
 id = "example.terrain"
 name = "Example terrain"
 kind = "terrain"

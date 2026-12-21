@@ -262,7 +262,7 @@ mod tests {
         let loaded = read(EXAMPLE);
         assert_eq!(loaded.refusals, [], "{:?}", loaded.refusals);
         let catalogue = loaded.catalogue;
-        assert_eq!(catalogue.sources().len(), 14);
+        assert_eq!(catalogue.sources().len(), 15);
         assert_eq!(catalogue.revision().version.as_deref(), Some("example-1"));
         let topo = catalogue.get("example.topo").unwrap();
         let Reader::TileTemplate(reader) = &topo.reader else {
@@ -355,7 +355,7 @@ mod tests {
              licence = \"CC0-1.0\"\nattribution = \"x\"\n\n[[source]]\nname = \"No id\"\n"
         );
         let loaded = read(&text);
-        assert_eq!(loaded.catalogue.sources().len(), 14);
+        assert_eq!(loaded.catalogue.sources().len(), 15);
         assert_eq!(loaded.refusals.len(), 2, "{:?}", loaded.refusals);
         assert_eq!(loaded.refusals[0].entry, "example.broken");
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("template"));
@@ -364,7 +364,7 @@ mod tests {
             "{}",
             loaded.refusals[0]
         );
-        assert_eq!(loaded.refusals[1].entry, "#15");
+        assert_eq!(loaded.refusals[1].entry, "#16");
     }
 
     /// One entry, written with `extra` lines, as the only one of a document.
@@ -472,8 +472,8 @@ mod tests {
         ));
         let twice = EXAMPLE.to_owned() + &EXAMPLE[EXAMPLE.find("[[source]]").unwrap()..];
         let loaded = read(&twice);
-        assert_eq!(loaded.catalogue.sources().len(), 14);
-        assert_eq!(loaded.refusals.len(), 14);
+        assert_eq!(loaded.catalogue.sources().len(), 15);
+        assert_eq!(loaded.refusals.len(), 15);
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("id"));
     }
 
@@ -514,12 +514,14 @@ mod tests {
     /// cover: the entry is refused, and the rest loads.
     #[test]
     fn a_fallback_names_an_entry_of_the_document() {
-        let text = EXAMPLE.replace(
+        // Only the first fallback, the regional orthophotos', is broken.
+        let text = EXAMPLE.replacen(
             "fallback = \"example.aerial\"",
             "fallback = \"example.nowhere\"",
+            1,
         );
         let loaded = read(&text);
-        assert_eq!(loaded.catalogue.sources().len(), 13);
+        assert_eq!(loaded.catalogue.sources().len(), 14);
         let refusal = loaded
             .refusals
             .iter()
@@ -530,6 +532,32 @@ mod tests {
         assert_eq!(content.field.as_deref(), Some("content"));
         let account = refusal_of("kind = \"imagery\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\ncrs = 3857\nin_account = false\n");
         assert_eq!(account.field.as_deref(), Some("in_account"));
+    }
+
+    #[test]
+    fn a_vintage_is_asked_for_and_matched_by_its_capture() {
+        use crate::date::Basis;
+        use crate::entry::Reader;
+        use crate::time::parse_period;
+        let catalogue = read(EXAMPLE).catalogue;
+        let archive = catalogue.get("example.ortho-archive").unwrap();
+        let dates = archive.date.as_ref().unwrap();
+        let choice = dates.choose(parse_period("2023").unwrap().start).unwrap();
+        assert_eq!((choice.index, choice.basis), (1, Basis::Captured));
+        assert_eq!(dates.vintages[1].label, "2021");
+        assert!(dates.vintages[1].metadata.is_some());
+        let Reader::TileTemplate(t) = archive.reader_for(choice.index) else {
+            panic!("a template")
+        };
+        let at = tuile_core::raster::ImageryCoord {
+            level: 7,
+            x: 64,
+            y: 44,
+        };
+        let url = t.template.url(at, &t.tiling(&archive.coverage).unwrap());
+        assert!(url.contains("LAYER=ORTHO.2021&"), "{url}");
+        let early = dates.choose(parse_period("2003").unwrap().start).unwrap();
+        assert_eq!((early.index, early.basis), (0, Basis::Published));
     }
 
     #[test]

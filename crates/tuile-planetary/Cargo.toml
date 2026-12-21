@@ -26,6 +26,8 @@ tracing = { workspace = true }
 # The CPU encode's clock, in a browser's decode worker as natively.
 web-time = { workspace = true }
 tuile-core = { version = "0.19.0", path = "../tuile-core" }
+# A dated source's vintages and pick rule (`dated`).
+tuile-catalogue = { version = "0.19.0", path = "../tuile-catalogue" }
 # What an imagery source sends for "no imagery": stood over, never draped.
 tuile-bing = { version = "0.19.0", path = "../tuile-bing" }
 tuile-terrain = { version = "0.19.0", path = "../tuile-terrain" }
