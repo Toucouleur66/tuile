@@ -511,11 +511,9 @@ enum Drive {
     /// The eye's distance to the seams when the neighbourhood changed, and
     /// whether the neighbours became finer there.
     Camera { from: f64, finer: bool },
-    /// When the neighbour landed, and over how long the band goes.
-    Clock {
-        since: web_time::Instant,
-        seconds: f32,
-    },
+    /// When the neighbour landed, on the host's time
+    /// (`ContentPump::set_time`), and over how long the band goes.
+    Clock { since: Micros, seconds: f32 },
 }
 
 /// The eye's distance, in metres, to the nearest point a tile shares
@@ -632,7 +630,7 @@ impl PreparedTile {
         plan: &tuile_core::stitch::Stitch,
         eye: DVec3,
         driver: Option<Driver>,
-        now: web_time::Instant,
+        now: Micros,
     ) -> bool {
         use tuile_core::stitch::Strips;
         // More knots than the uniform holds: the band is fitted to its rows
@@ -779,16 +777,13 @@ impl PreparedTile {
     }
 
     /// Puts the tile's band where its driver has it: the eye at `eye`
-    /// ([`morphed`]) or the clock at `now` ([`landed`]). Returns whether the
+    /// ([`morphed`]) or the host's time at `now` ([`landed`]) — never the
+    /// real clock, so that a slow frame leaves the band where the host's
+    /// time has it. Returns whether the
     /// tile still morphs — a band the camera drives does for as long as its
     /// neighbourhood stays, one the clock drives until it has arrived — and
     /// whether the factor moved.
-    pub(crate) fn morph(
-        &mut self,
-        gpu: &GpuContext,
-        eye: DVec3,
-        now: web_time::Instant,
-    ) -> (bool, bool) {
+    pub(crate) fn morph(&mut self, gpu: &GpuContext, eye: DVec3, now: Micros) -> (bool, bool) {
         let Some(morph) = self.stitching.morph.as_mut() else {
             return (false, false);
         };
@@ -798,7 +793,8 @@ impl PreparedTile {
                 (morphed(from, finer, at), true)
             }
             Drive::Clock { since, seconds } => {
-                let m = landed(now.saturating_duration_since(since).as_secs_f32(), seconds);
+                let elapsed = now.0.saturating_sub(since.0) as f64 / 1e6;
+                let m = landed(elapsed as f32, seconds);
                 (m, m < 1.0)
             }
         };

@@ -303,8 +303,10 @@ pub enum Morphing {
     /// it were already on the GPU, the eye's distance to the seam, from where
     /// it was when they changed: no clock — a camera that stops leaves the
     /// band part-way, one that goes back runs it back (`prepare::morphed`).
-    /// When a tile beside it was asked for and landed late, the time since
-    /// it landed, over [`LANDING_MORPH_SECONDS`] (`prepare::landed`).
+    /// When a tile beside it was asked for and landed late, the host's time
+    /// since it landed ([`ContentPump::set_time`]), over
+    /// [`LANDING_MORPH_SECONDS`] (`prepare::landed`): a host that does not
+    /// move its time holds the band where it is, as it holds a fade.
     Continuous,
 }
 
@@ -451,8 +453,10 @@ impl ContentPump {
     /// frame time when interactive; a film's or a headless run's own time —
     /// the frame's index over its rate — so that the same frames draw the
     /// same pictures. The imagery crossfade is a function of it and of
-    /// nothing else (`docs/explorations/imagery-crossfade.md`): a host that
-    /// does not move it holds every fade where it is. Called once a frame,
+    /// nothing else (`docs/explorations/imagery-crossfade.md`), and so is a
+    /// band going to a tile that landed late ([`Morphing::Continuous`]): a
+    /// host that does not move it holds every fade and every such band
+    /// where it is. Called once a frame,
     /// before [`Self::resolve`]; while a fade runs, a new time is a new
     /// [`Self::revision`].
     pub fn set_time(&mut self, now: Micros) {
@@ -639,7 +643,10 @@ impl ContentPump {
 
     fn restitch_now(&mut self, gpu: &GpuContext) {
         let (eye, setting) = (self.render_origin, self.stitching);
-        let now = web_time::Instant::now();
+        // A band that goes by the clock goes by the host's time
+        // ([`Self::set_time`]), never the real clock: the frames a host
+        // draws decide where it is, whatever a frame took to draw.
+        let now = self.now;
         // The tiles drawn as ground: exact, the finer tiles held on a
         // zoom-out, and the ancestors standing in for tiles not arrived —
         // ground drawn beside other ground, put on one line with it.
