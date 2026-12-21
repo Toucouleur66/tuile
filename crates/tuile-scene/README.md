@@ -93,8 +93,12 @@ JSON is read whole; YAML through the strict profile of the design
 ([`read`]): the core schema of YAML 1.2 (`on`, `off`, `yes`, `no` are
 strings), no anchors, aliases, merge keys or tags, one document, no
 infinity or NaN. A duplicate key is refused in both. Both readers give the
-same tree, which one hand-written reader turns into the model, so the two
-notations cannot drift apart.
+same tree, which one reader turns into the model, so the two notations
+cannot drift apart. That reader is serde's: the model's types derive
+`Deserialize`, so the keys a part reads, those it requires and the words it
+takes are the types' own, and a deserializer that walks the tree
+(`decode::Node`) gives each refusal its type and the path of its node.
+Ranges and conflicting keys are checked once the document is read.
 
 The **canonical form** is RFC 8785 (JSON Canonicalization Scheme) of the
 model, and the **digest** SHA-256 of it, written `sha256:<64 hex>` — the form

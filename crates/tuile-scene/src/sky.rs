@@ -19,37 +19,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::de::VariantAccess;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::brought::{Arg, Brought, Colour, Interface, Module, BROUGHT_LATER};
-use crate::decode::{self, refuse, Result};
+use crate::brought::{self, Arg, Brought, Colour, Interface, Module};
+use crate::decode::{self, refuse, Result, Shape, Shaped};
 use crate::error::ErrorKind;
 use crate::expr::{Degrees, Expr};
 use crate::path::Path;
 
 /// `on` or `off`. Written as the words: the profile reads `on` and `off`
 /// as strings, never as booleans.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Switch {
     On,
     Off,
 }
 
-impl Switch {
-    pub(crate) fn decode(value: &Value, path: &Path) -> Result<Self> {
-        decode::word(
-            value,
-            path,
-            &[("on", Switch::On), ("off", Switch::Off)],
-            &["on", "off"],
-        )
-    }
-}
-
 /// `real` or `off`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Ephemeris {
     /// Where the body stands at the scene's date, by the engine's
@@ -59,19 +49,8 @@ pub enum Ephemeris {
     Off,
 }
 
-impl Ephemeris {
-    fn decode(value: &Value, path: &Path) -> Result<Self> {
-        decode::word(
-            value,
-            path,
-            &[("real", Ephemeris::Real), ("off", Ephemeris::Off)],
-            &["real", "off"],
-        )
-    }
-}
-
 /// A true direction in the sky, each angle an expression of scene time.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Direction {
     /// Degrees clockwise from true north.
@@ -80,24 +59,14 @@ pub struct Direction {
     pub elevation_deg: Expr<f64>,
 }
 
-const DIRECTION_FIELDS: &[&str] = &["azimuth_deg", "elevation_deg"];
-
 impl Direction {
-    fn decode(value: &Value, path: &Path) -> Result<Self> {
-        let entries = decode::map(value, path, DIRECTION_FIELDS, &[])?;
-        let azimuth_deg = decode::required(entries, path, "azimuth_deg", Expr::decode)?;
-        let elevation_deg: Expr<f64> =
-            decode::required(entries, path, "elevation_deg", Expr::decode)?;
-        elevation_deg.within(
+    fn check(&self, path: &Path) -> Result<()> {
+        self.elevation_deg.within(
             &path.key("elevation_deg"),
             -90.0,
             90.0,
             "an elevation, from the nadir to the zenith",
-        )?;
-        Ok(Self {
-            azimuth_deg,
-            elevation_deg,
-        })
+        )
     }
 }
 
@@ -110,18 +79,26 @@ pub enum Sun {
     Fixed(Direction),
 }
 
-impl Sun {
-    fn decode(value: &Value, path: &Path) -> Result<Self> {
-        match value {
-            Value::Object(_) => Direction::decode(value, path).map(Sun::Fixed),
-            _ => Ephemeris::decode(value, path).map(Sun::Ephemeris),
+impl<'de> Shaped<'de> for Sun {
+    const NAME: &'static str = "Sun";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::Map | Shape::MapWithKey => node.newtype_variant().map(Sun::Fixed),
+            _ => node.newtype_variant().map(Sun::Ephemeris),
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for Sun {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
     }
 }
 
 /// A body of the author's that answers where it is, how large and how
 /// bright, and never moves with the date unless its expressions do.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConstantBody {
     pub name: String,
@@ -134,7 +111,7 @@ pub struct ConstantBody {
 }
 
 /// A body of the author's given by a module implementing `body`.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BroughtBody {
     pub name: String,
@@ -162,67 +139,68 @@ impl Body {
     }
 }
 
-const CONSTANT_BODY_FIELDS: &[&str] = &["name", "direction", "radiance", "colour", "size_deg"];
-const BROUGHT_BODY_FIELDS: &[&str] = &["name", "module", "with"];
+impl<'de> Shaped<'de> for Body {
+    const NAME: &'static str = "Body";
+
+    /// A body that names a module is brought; any other is constant.
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::MapWithKey => node.newtype_variant().map(Body::Brought),
+            _ => node.newtype_variant().map(Body::Constant),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Body {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+/// A body is a map. `- sun` in a list of bodies (section 5b's example) is
+/// refused for what it says: the shipped Sun and Moon are `sky.sun` and
+/// `sky.moon`.
+pub(crate) fn check_body(value: &Value, path: &Path) -> Result<()> {
+    match value {
+        Value::Object(_) => Ok(()),
+        Value::String(word) if word == "sun" || word == "moon" => refuse(
+            path,
+            ErrorKind::Conflict {
+                other: format!("/sky/{word}"),
+            },
+        ),
+        _ => decode::wrong(path, "a body: a map", value),
+    }
+}
 
 impl Body {
-    fn decode(value: &Value, path: &Path) -> Result<Self> {
-        let entries = match value {
-            Value::Object(entries) => entries,
-            // `- sun` in a list of bodies (section 5b's example): the shipped
-            // Sun and Moon are `sky.sun` and `sky.moon`.
-            Value::String(word) if word == "sun" || word == "moon" => {
-                return refuse(
-                    path,
-                    ErrorKind::Conflict {
-                        other: format!("/sky/{word}"),
-                    },
+    fn check(&mut self, path: &Path) -> Result<()> {
+        match self {
+            Body::Brought(body) => {
+                brought::check_declaration(&body.module, &mut body.with, path, Interface::Body)
+            }
+            Body::Constant(body) => {
+                body.direction.check(&path.key("direction"))?;
+                body.radiance.within(
+                    &path.key("radiance"),
+                    0.0,
+                    f64::MAX,
+                    "a radiance, never negative",
+                )?;
+                body.colour.check(&path.key("colour"))?;
+                body.size_deg.within(
+                    &path.key("size_deg"),
+                    f64::MIN_POSITIVE,
+                    180.0,
+                    "an apparent diameter, more than zero and at most half the sky",
                 )
             }
-            _ => return decode::wrong(path, "a body: a map", value),
-        };
-        let brought = entries.contains_key("module");
-        let fields = if brought {
-            BROUGHT_BODY_FIELDS
-        } else {
-            CONSTANT_BODY_FIELDS
-        };
-        decode::map(value, path, fields, BROUGHT_LATER)?;
-        let name = decode::required(entries, path, "name", |v, p| {
-            decode::string(v, p).map(str::to_owned)
-        })?;
-        if brought {
-            let Brought { module, with } = Brought::decode_fields(entries, path, Interface::Body)?;
-            return Ok(Body::Brought(BroughtBody { name, module, with }));
         }
-        let direction = decode::required(entries, path, "direction", Direction::decode)?;
-        let radiance: Expr<f64> = decode::required(entries, path, "radiance", Expr::decode)?;
-        radiance.within(
-            &path.key("radiance"),
-            0.0,
-            f64::MAX,
-            "a radiance, never negative",
-        )?;
-        let colour = decode::required(entries, path, "colour", Colour::decode)?;
-        let size_deg: Expr<f64> = decode::required(entries, path, "size_deg", Expr::decode)?;
-        size_deg.within(
-            &path.key("size_deg"),
-            f64::MIN_POSITIVE,
-            180.0,
-            "an apparent diameter, more than zero and at most half the sky",
-        )?;
-        Ok(Body::Constant(ConstantBody {
-            name,
-            direction,
-            radiance,
-            colour,
-            size_deg,
-        }))
     }
 }
 
 /// `sky`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sky {
     /// The Sun: `real` by default.
@@ -246,40 +224,31 @@ pub struct Sky {
     pub backdrop: Option<Brought>,
 }
 
-const SKY_FIELDS: &[&str] = &["sun", "moon", "stars", "bodies", "backdrop"];
-
 impl Sky {
-    pub(crate) fn decode(value: &Value, path: &Path) -> Result<Self> {
-        let entries = decode::map(value, path, SKY_FIELDS, &[])?;
-        let sun = decode::field(entries, path, "sun", Sun::decode)?;
-        let moon = decode::field(entries, path, "moon", Ephemeris::decode)?;
-        let stars = decode::field(entries, path, "stars", Switch::decode)?;
-        let bodies = decode::field(entries, path, "bodies", |v, p| {
-            let Value::Array(items) = v else {
-                return decode::wrong(p, "a list of bodies", v);
-            };
-            let mut names = BTreeSet::new();
-            let mut bodies = Vec::with_capacity(items.len());
-            for (i, item) in items.iter().enumerate() {
-                let at = p.index(i);
-                let body = Body::decode(item, &at)?;
-                if !names.insert(body.name().to_owned()) {
-                    return refuse(
-                        &at.key("name"),
-                        ErrorKind::DuplicateName {
-                            name: body.name().to_owned(),
-                        },
-                    );
-                }
-                bodies.push(body);
+    /// Each part's numbers and places; one name per body; no backdrop with
+    /// the stars on.
+    pub(crate) fn check(&mut self, path: &Path) -> Result<()> {
+        if let Some(Sun::Fixed(direction)) = &self.sun {
+            direction.check(&path.key("sun"))?;
+        }
+        let at = path.key("bodies");
+        let mut names = BTreeSet::new();
+        for (i, body) in self.bodies.iter_mut().enumerate() {
+            let at = at.index(i);
+            body.check(&at)?;
+            if !names.insert(body.name().to_owned()) {
+                return refuse(
+                    &at.key("name"),
+                    ErrorKind::DuplicateName {
+                        name: body.name().to_owned(),
+                    },
+                );
             }
-            Ok(bodies)
-        })?
-        .unwrap_or_default();
-        let backdrop = decode::field(entries, path, "backdrop", |v, p| {
-            Brought::decode(v, p, Interface::Backdrop)
-        })?;
-        if backdrop.is_some() && stars == Some(Switch::On) {
+        }
+        if let Some(backdrop) = &mut self.backdrop {
+            backdrop.check(&path.key("backdrop"), Interface::Backdrop)?;
+        }
+        if self.backdrop.is_some() && self.stars == Some(Switch::On) {
             return refuse(
                 &path.key("stars"),
                 ErrorKind::Conflict {
@@ -287,12 +256,6 @@ impl Sky {
                 },
             );
         }
-        Ok(Self {
-            sun,
-            moon,
-            stars,
-            bodies,
-            backdrop,
-        })
+        Ok(())
     }
 }
