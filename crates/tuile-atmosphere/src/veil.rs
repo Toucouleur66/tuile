@@ -9,8 +9,9 @@
 //! The bound keeps the relief under a twilight sky: there the air, still
 //! lit high above, would lay over ground lit by little a uniform grey
 //! many times the ground's own light. Bounded, the veil is never more than
-//! a few times the light of ground of a tenth's reflectance under it
-//! ([`cap`]), softly (`v / √(1 + (v/cap)²)`), keeping its colour.
+//! a few times the light of ground of a tenth's reflectance under it (the
+//! bound `B` of [`VeilLaw`]), softly (`v / √(1 + (v/B)²)`), keeping its
+//! colour.
 //!
 //! The bound is there for the ground the eye still sees, and the air lets
 //! through `T` of it: the veil drawn is the bounded veil where all of the
