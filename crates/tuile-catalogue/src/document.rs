@@ -160,14 +160,23 @@ impl Catalogue {
     /// one's version, and a digest of both digests: either changing changes
     /// it.
     pub fn over(&self, under: &Catalogue) -> Catalogue {
+        self.laid_over(under, |s| self.get(&s.id).is_none())
+    }
+
+    /// This catalogue, then the entries of `listed` that name neither an id
+    /// nor an asset number this one names: what a listing of an account
+    /// adds beyond the entries already written, which win.
+    pub fn over_listed(&self, listed: &Catalogue) -> Catalogue {
+        let named: std::collections::BTreeSet<i64> =
+            self.sources.iter().filter_map(Source::asset).collect();
+        self.laid_over(listed, |s| {
+            self.get(&s.id).is_none() && s.asset().is_none_or(|a| !named.contains(&a))
+        })
+    }
+
+    fn laid_over(&self, under: &Catalogue, keep: impl Fn(&Source) -> bool) -> Catalogue {
         let mut sources = self.sources.clone();
-        sources.extend(
-            under
-                .sources
-                .iter()
-                .filter(|s| self.get(&s.id).is_none())
-                .cloned(),
-        );
+        sources.extend(under.sources.iter().filter(|s| keep(s)).cloned());
         let both = format!("{}{}", self.revision.digest, under.revision.digest);
         Catalogue {
             sources,
@@ -454,6 +463,40 @@ mod tests {
             merged.revision().digest,
             given.over(&given).revision().digest
         );
+    }
+
+    /// A listing adds what the catalogue does not name: an entry naming an
+    /// asset an entry of the catalogue already names, at the asset service
+    /// or through a connector, is left out, and so is one of the same id.
+    #[test]
+    fn a_listing_adds_only_the_assets_not_named() {
+        let entry = |id: &str, reader: &str| {
+            format!(
+                "[[source]]\nid = \"{id}\"\nname = \"{id}\"\nkind = \"imagery\"\n{reader}\n\
+                 licence = \"x\"\nattribution = \"x\"\n"
+            )
+        };
+        let service = |asset: u32| format!("reader = \"asset-service\"\nasset = {asset}");
+        let connector =
+            |asset: u32| format!("reader = \"connector\"\nconnector = \"svc\"\nasset = {asset}");
+        let written = read(&format!(
+            "schema_version = 1\n{}{}",
+            entry("example.one", &service(1)),
+            entry("example.two", &connector(2))
+        ))
+        .catalogue;
+        let listed = read(&format!(
+            "schema_version = 1\n{}{}{}{}",
+            entry("svc.1", &connector(1)),
+            entry("svc.2", &connector(2)),
+            entry("example.one", &connector(5)),
+            entry("svc.3", &connector(3))
+        ))
+        .catalogue;
+        let merged = written.over_listed(&listed);
+        let ids: Vec<&str> = merged.sources().iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["example.one", "example.two", "svc.3"]);
+        assert_eq!(merged.get("example.two").unwrap().asset(), Some(2));
     }
 
     /// One entry, written with `extra` lines, as the only one of a document.
