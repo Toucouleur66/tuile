@@ -138,6 +138,7 @@ template = "https://archive.example.org/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSIO
 crs = 3857
 zoom = [6, 18]
 fallback = "example.aerial"
+footprints = "example.ortho-footprints"
 licence = "CC-BY-4.0"
 attribution = "© Example archive"
 
@@ -157,6 +158,18 @@ label = "2021"
 published = "2021"
 captured = "2018/2021"
 metadata = "https://archive.example.org/vintages/2021.json"
+
+[[source]]
+id = "example.ortho-footprints"
+name = "Example orthophoto capture footprints"
+kind = "footprints"
+reader = "feature-service"
+template = "https://archive.example.org/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=footprints&OUTPUTFORMAT=application/json&BBOX={bbox},EPSG:4326"
+axis_order = "north-east"
+date_property = "flown_on"
+resolution_property = "gsd_m"
+licence = "CC-BY-4.0"
+attribution = "© Example archive"
 
 [[source]]
 id = "example.terrain"
