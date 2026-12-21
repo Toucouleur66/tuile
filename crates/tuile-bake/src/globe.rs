@@ -698,7 +698,7 @@ async fn resolve(
         .await
         .map_err(|e| GlobeError::Ion(e.to_string()))?
     {
-        AssetEndpoint::Imagery(e) => e,
+        AssetEndpoint::Imagery(e) => *e,
         _ => return Err(GlobeError::NotImagery(imagery_asset_id)),
     };
 

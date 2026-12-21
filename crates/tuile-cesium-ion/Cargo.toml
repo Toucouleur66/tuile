@@ -26,6 +26,8 @@ tuile-core = { version = "0.19.0", path = "../tuile-core" }
 tuile-planetary = { version = "0.19.0", path = "../tuile-planetary" }
 tuile-terrain = { version = "0.19.0", path = "../tuile-terrain" }
 url = { workspace = true }
+# The wall clock a session lapses by; wasm has none of its own.
+web-time = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { workspace = true, optional = true, features = ["gzip"] }

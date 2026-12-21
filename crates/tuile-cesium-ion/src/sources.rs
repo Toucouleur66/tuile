@@ -6,7 +6,8 @@
 //! The one place that knows what an ion asset *is* once resolved. An imagery
 //! asset ion hosts itself answers with a tile map resource, cut on the
 //! geographic grid; one it serves through Bing answers with a key and a map
-//! style, cut on web-mercator. Each provider says which grid it is on, and the
+//! style, cut on web-mercator; one it points at 2D map tiles carries a session
+//! (see `map_tiles`). Each provider says which grid it is on, and the
 //! crossing drapes either.
 //!
 //! Generic over the transport, so the desktop application (a pooled, cached
@@ -24,6 +25,7 @@ use tuile_planetary::{Sources, TilesetSource};
 use tuile_terrain::{LayerJson, TerrainSource};
 use url::Url;
 
+use crate::map_tiles::MapTilesImagery;
 use crate::tms::TmsImagery;
 use crate::{AssetEndpoint, IonClient, IonHttp, IonTerrainSource, IonTileFetcher};
 
@@ -89,7 +91,7 @@ where
         let id = asset_number(asset)?;
         let ion = self.client();
         let endpoint = match ion.asset_endpoint(id).await.map_err(|e| e.to_string())? {
-            AssetEndpoint::Imagery(endpoint) => endpoint,
+            AssetEndpoint::Imagery(endpoint) => *endpoint,
             _ => return Err(format!("asset {asset} is not imagery")),
         };
         match endpoint.external_type.as_deref() {
@@ -112,6 +114,15 @@ where
                         .map_err(|e| e.to_string())?,
                 ))
             }
+            Some(crate::map_tiles::EXTERNAL_TYPE) => Ok(Arc::new(
+                MapTilesImagery::from_endpoint(
+                    ion,
+                    id,
+                    endpoint,
+                    Arc::new(crate::map_tiles::WallClock),
+                )
+                .map_err(|e| e.to_string())?,
+            )),
             Some(other) => Err(format!(
                 "asset {asset} is served as {other:?}, which is not handled"
             )),
@@ -236,6 +247,38 @@ mod tests {
         drop(asked);
         let (_, terrain) = sources(r#"{"type":"TERRAIN","url":"https://t.test/"}"#);
         assert!(futures_executor::block_on(terrain.tileset(1)).is_err());
+    }
+
+    /// External 2D map tiles are an imagery provider, on the web-mercator grid
+    /// at the tile size the endpoint states, under terms that forbid keeping
+    /// them beyond their headers, fetching them ahead and mixing them; one
+    /// that carries no session is refused in words.
+    #[test]
+    fn external_map_tiles_are_a_provider_under_their_terms() {
+        use tuile_core::raster::{Layer, Mixing, Prefetch, Storage};
+        let (_, ion) = sources(
+            r#"{"type":"IMAGERY","externalType":"GOOGLE_2D_MAPS","options":{
+                "url":"https://maps.test/","key":"K","session":"S","expiry":"4102444800",
+                "tileWidth":512,"tileHeight":512,"imageFormat":"png",
+                "mapType":"satellite","layerTypes":["layerRoadmap"],"overlay":true}}"#,
+        );
+        let provider = futures_executor::block_on(ion.imagery(5)).expect("a provider");
+        assert_eq!(provider.tiling_scheme().tile_size, 512);
+        let terms = provider.terms();
+        assert_eq!(terms.storage, Storage::OriginHeadersOnly);
+        assert_eq!(terms.prefetch, Prefetch::Forbidden);
+        assert_eq!(terms.mixing, Mixing::Exclusive);
+        assert_eq!(terms.layer, Layer::Overlay, "labels only is an overlay");
+        let (_, bare) = sources(
+            r#"{"type":"IMAGERY","externalType":"GOOGLE_2D_MAPS","options":{"url":"https://maps.test/"}}"#,
+        );
+        let refused = futures_executor::block_on(bare.imagery(5))
+            .err()
+            .expect("no session");
+        assert!(
+            refused.contains("no key") || refused.contains("no session"),
+            "{refused}"
+        );
     }
 
     /// A negative number is not an asset, and nothing is asked.

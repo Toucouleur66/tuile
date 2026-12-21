@@ -35,6 +35,20 @@ impl MockHttp {
             });
     }
 
+    /// [`MockHttp::push`], with the `Cache-Control: max-age` the origin states.
+    pub fn push_aged(&self, url: &str, body: &str, max_age: std::time::Duration) {
+        self.responses
+            .lock()
+            .expect("lock")
+            .entry(url.to_owned())
+            .or_default()
+            .push(HttpResponse {
+                max_age: Some(max_age),
+                status: 200,
+                body: Bytes::from(body.to_owned()),
+            });
+    }
+
     pub fn calls(&self) -> Vec<(String, Option<String>)> {
         self.log.lock().expect("lock").clone()
     }

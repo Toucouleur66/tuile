@@ -87,6 +87,15 @@ impl ImageryProvider for SwitchableImagery {
         provider.fetch_tile_bytes(coord).await
     }
 
+    fn terms(&self) -> tuile_core::raster::ImageryTerms {
+        self.now().1.terms()
+    }
+
+    async fn attribution(&self, view: tuile_core::raster::GeoRect, level: u32) -> Option<String> {
+        let (_, provider) = self.now();
+        provider.attribution(view, level).await
+    }
+
     fn generation(&self) -> u64 {
         self.now().0
     }

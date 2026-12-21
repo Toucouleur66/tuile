@@ -12,6 +12,7 @@ use tuile_core::fetch::{FetchError, TileFetcher};
 use url::Url;
 
 // The catalog behind a proxy: a server's, never a page's.
+pub mod map_tiles;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod proxy;
 pub mod sources;
@@ -192,6 +193,45 @@ pub struct ImageryOptions {
     pub url: Option<String>,
     #[serde(rename = "mapStyle", default)]
     pub map_style: Option<String>,
+    /// The session an externally-hosted map-tiles endpoint hands out: see
+    /// [`map_tiles`].
+    #[serde(default)]
+    pub session: Option<String>,
+    /// When that session lapses: seconds since the epoch, as the service
+    /// states it (a string) or as a number.
+    #[serde(default)]
+    pub expiry: Option<Expiry>,
+    #[serde(rename = "tileWidth", default)]
+    pub tile_width: Option<u32>,
+    #[serde(rename = "tileHeight", default)]
+    pub tile_height: Option<u32>,
+    #[serde(rename = "imageFormat", default)]
+    pub image_format: Option<String>,
+    /// What the session was made for, when the endpoint says: the theme.
+    #[serde(rename = "mapType", default)]
+    pub map_type: Option<String>,
+    #[serde(rename = "layerTypes", default)]
+    pub layer_types: Vec<String>,
+    #[serde(default)]
+    pub overlay: Option<bool>,
+}
+
+/// A time in seconds since the epoch, as an endpoint writes it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Expiry {
+    Text(String),
+    Seconds(u64),
+}
+
+impl Expiry {
+    /// The seconds, when the text is a number of them.
+    pub fn seconds(&self) -> Option<u64> {
+        match self {
+            Self::Text(text) => text.trim().parse().ok(),
+            Self::Seconds(seconds) => Some(*seconds),
+        }
+    }
 }
 
 /// A resolved 3D Tiles asset endpoint.
@@ -260,7 +300,8 @@ impl ImageryEndpoint {
 pub enum AssetEndpoint {
     Tiles3d(Tiles3dEndpoint),
     Terrain(TerrainEndpoint),
-    Imagery(ImageryEndpoint),
+    /// Boxed: it is the largest by far, and the others are not to pay for it.
+    Imagery(Box<ImageryEndpoint>),
 }
 
 /// Talks to the ion REST API with an account token.
@@ -287,10 +328,25 @@ impl<H: IonHttp> IonClient<H> {
 
     /// Resolves `/v1/assets/{id}/endpoint` into a typed endpoint.
     pub async fn asset_endpoint(&self, asset_id: u64) -> Result<AssetEndpoint, IonError> {
+        self.resolve(asset_id, false).await
+    }
+
+    /// [`IonClient::asset_endpoint`], answered by the origin and never by a
+    /// cache ([`IonHttp::get_fresh`]): for a caller that asks again because
+    /// the credential in the last answer is about to lapse.
+    pub async fn asset_endpoint_fresh(&self, asset_id: u64) -> Result<AssetEndpoint, IonError> {
+        self.resolve(asset_id, true).await
+    }
+
+    async fn resolve(&self, asset_id: u64, fresh: bool) -> Result<AssetEndpoint, IonError> {
         let url = self
             .api_base
             .join(&format!("v1/assets/{asset_id}/endpoint"))?;
-        let response = self.http.get(&url, Some(&self.account_token)).await?;
+        let response = if fresh {
+            self.http.get_fresh(&url, Some(&self.account_token)).await?
+        } else {
+            self.http.get(&url, Some(&self.account_token)).await?
+        };
         if response.status != 200 {
             return Err(IonError::Status {
                 status: response.status,
@@ -318,7 +374,7 @@ impl<H: IonHttp> IonClient<H> {
                 access_token: json.access_token.unwrap_or_default(),
                 attributions: json.attributions,
             })),
-            "IMAGERY" => Ok(AssetEndpoint::Imagery(ImageryEndpoint {
+            "IMAGERY" => Ok(AssetEndpoint::Imagery(Box::new(ImageryEndpoint {
                 url: match json.url.as_deref() {
                     Some(u) if !u.is_empty() => Some(Url::parse(u)?),
                     _ => None,
@@ -327,7 +383,7 @@ impl<H: IonHttp> IonClient<H> {
                 external_type: json.external_type,
                 options: json.options.unwrap_or_default(),
                 attributions: json.attributions,
-            })),
+            }))),
             other => Err(IonError::UnsupportedAssetType {
                 asset_id,
                 kind: other.to_owned(),

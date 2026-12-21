@@ -526,6 +526,16 @@ impl ImageryProvider for DeferredImagery {
         self.scheme
     }
 
+    /// The terms of the provider once it is open; unrestricted before, when
+    /// no tile has been asked for.
+    fn terms(&self) -> tuile_core::raster::ImageryTerms {
+        self.held().map(|p| p.terms()).unwrap_or_default()
+    }
+
+    async fn attribution(&self, view: tuile_core::raster::GeoRect, level: u32) -> Option<String> {
+        self.held()?.attribution(view, level).await
+    }
+
     async fn fetch_tile_stamp(&self, coord: ImageryCoord) -> tuile_core::storage::Stamp {
         match self.held() {
             Some(provider) => provider.fetch_tile_stamp(coord).await,

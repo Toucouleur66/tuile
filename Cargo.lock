@@ -10297,6 +10297,7 @@ dependencies = [
  "tuile-planetary",
  "tuile-terrain",
  "url",
+ "web-time",
 ]
 
 [[package]]
