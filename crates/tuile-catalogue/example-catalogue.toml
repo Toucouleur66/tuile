@@ -91,6 +91,16 @@ name = "EXAMPLE_IMAGERY_KEY"
 header = "Authorization"
 
 [[source]]
+id = "example.described"
+name = "Example tiles described by a TileJSON document"
+kind = "imagery"
+reader = "tilejson"
+url = "https://described.example.org/tilejson.json"
+tile_size = 512
+licence = "CC-BY-4.0"
+attribution = "© Example described tiles"
+
+[[source]]
 id = "example.terrain"
 name = "Example terrain"
 kind = "terrain"

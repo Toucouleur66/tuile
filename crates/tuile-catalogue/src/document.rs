@@ -238,7 +238,7 @@ mod tests {
         let loaded = read(EXAMPLE);
         assert_eq!(loaded.refusals, [], "{:?}", loaded.refusals);
         let catalogue = loaded.catalogue;
-        assert_eq!(catalogue.sources().len(), 8);
+        assert_eq!(catalogue.sources().len(), 9);
         assert_eq!(catalogue.revision().version.as_deref(), Some("example-1"));
         let topo = catalogue.get("example.topo").unwrap();
         let Reader::TileTemplate(reader) = &topo.reader else {
@@ -279,6 +279,11 @@ mod tests {
         let aerial = catalogue.get("example.aerial").unwrap();
         assert!(aerial.coverage.bbox.unwrap().contains(7.0, 46.0));
         assert_eq!(aerial.accuracy.as_ref().unwrap().gsd_m, Some(0.1));
+        let described = catalogue.get("example.described").unwrap();
+        assert!(matches!(
+            &described.reader,
+            Reader::TileJson { tile_size: 512, url } if url.host_str() == Some("described.example.org")
+        ));
     }
 
     /// The same document in JSON reads the same, digest apart.
@@ -301,7 +306,7 @@ mod tests {
              licence = \"CC0-1.0\"\nattribution = \"x\"\n\n[[source]]\nname = \"No id\"\n"
         );
         let loaded = read(&text);
-        assert_eq!(loaded.catalogue.sources().len(), 8);
+        assert_eq!(loaded.catalogue.sources().len(), 9);
         assert_eq!(loaded.refusals.len(), 2, "{:?}", loaded.refusals);
         assert_eq!(loaded.refusals[0].entry, "example.broken");
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("template"));
@@ -310,7 +315,7 @@ mod tests {
             "{}",
             loaded.refusals[0]
         );
-        assert_eq!(loaded.refusals[1].entry, "#9");
+        assert_eq!(loaded.refusals[1].entry, "#10");
     }
 
     /// One entry, written with `extra` lines, as the only one of a document.
@@ -413,8 +418,8 @@ mod tests {
         ));
         let twice = EXAMPLE.to_owned() + &EXAMPLE[EXAMPLE.find("[[source]]").unwrap()..];
         let loaded = read(&twice);
-        assert_eq!(loaded.catalogue.sources().len(), 8);
-        assert_eq!(loaded.refusals.len(), 8);
+        assert_eq!(loaded.catalogue.sources().len(), 9);
+        assert_eq!(loaded.refusals.len(), 9);
         assert_eq!(loaded.refusals[0].field.as_deref(), Some("id"));
     }
 
