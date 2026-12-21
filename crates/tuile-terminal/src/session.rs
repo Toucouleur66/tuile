@@ -559,14 +559,11 @@ impl Stream {
             size: (0, 0),
             placed: ui.placed,
             credits: ui.credits.clone(),
-            picker: match ui.panel {
-                Some(Panel::Layers) => Some(Picked {
-                    layers: ui.layers.clone(),
-                    current: ui.layer,
-                    cursor: ui.cursor,
-                }),
-                None => None,
-            },
+            picker: ui.panel.map(|Panel::Layers| Picked {
+                layers: ui.layers.clone(),
+                current: ui.layer,
+                cursor: ui.cursor,
+            }),
             status: self.status_text(),
             report: self.report(ui),
             help: ui.help,
