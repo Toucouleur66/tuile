@@ -39,7 +39,7 @@ mod support;
 use glam::{DVec3, Vec3};
 
 use support::{exact, exacts, fallback, gpu, mesh, Scripted};
-use tuile_core::budget::FrameDeadline;
+use tuile_core::budget::{FrameDeadline, Micros};
 use tuile_core::content::DecodedTileContent;
 use tuile_core::geo::{geodetic_to_ecef, Geodetic};
 use tuile_core::source::TileId;
@@ -944,6 +944,19 @@ fn a_seam_follows_the_camera_and_holds_when_it_stops() {
     }
 }
 
+/// A frame at sixty a second, in seconds: how far the host's time
+/// (`ContentPump::set_time`) moves between two frames of these tests.
+const A_FRAME: f64 = 1.0 / 60.0;
+
+/// Moves the host's time `seconds` on: the clock a band beside a late tile
+/// goes by. Never the real clock — a frame a software rasterizer draws
+/// takes longer than the whole morph, and the host's time is what the pump
+/// is told a frame is at.
+fn later_by(pump: &mut ContentPump, seconds: f64) {
+    let step = (seconds * 1e6).round() as u64;
+    pump.set_time(Micros(pump.time().0 + step));
+}
+
 /// **A band beside a tile that came late goes by the clock.** The tile was
 /// asked for before it was on the GPU — its ancestor stood in meanwhile —
 /// and nothing of the scene moves when it lands: the camera stays where it
@@ -966,6 +979,7 @@ fn a_band_beside_a_tile_that_lands_late_goes_by_the_clock() {
     let mut now: Vec<TileId> = vec![fine];
     now.extend(&children);
     let frame = |pump: &mut ContentPump, stream: &mut Scripted| {
+        later_by(pump, A_FRAME);
         pump.rebase(&gpu.queue, eye);
         pump.pump(stream, &gpu, FrameDeadline::UNBOUNDED);
         let picture = render(&gpu, pump, eye, seam, DIAGNOSTIC_UNLIT, None);
@@ -1000,17 +1014,13 @@ fn a_band_beside_a_tile_that_lands_late_goes_by_the_clock() {
     frame(&mut pump, &mut stream);
     // They are the ground there: the band sets off, by the clock.
     stream.inbox.push_back(support::select(exacts(&now), 3));
-    let began = std::time::Instant::now();
     let set_off = frame(&mut pump, &mut stream).expect("the band morphs");
-    let took = began.elapsed().as_secs_f32();
     assert!(
         set_off < 1.0,
-        "{set_off}: at once, {took} s after it set off"
+        "{set_off}: at once, a frame after it set off"
     );
     // The camera never moves; the band arrives all the same.
-    std::thread::sleep(std::time::Duration::from_secs_f32(
-        tuile_wgpu::LANDING_MORPH_SECONDS,
-    ));
+    later_by(&mut pump, f64::from(tuile_wgpu::LANDING_MORPH_SECONDS));
     assert_eq!(frame(&mut pump, &mut stream), None, "the band has arrived");
 }
 
@@ -1041,6 +1051,7 @@ fn a_band_part_way_meets_a_late_tile_without_a_jump() {
     let start = seam + up * 60_000.0 - east * 60_000.0;
     let mid = seam + (start - seam) * 0.5f64.sqrt();
     let frame = |pump: &mut ContentPump, stream: &mut Scripted, eye: DVec3| {
+        later_by(pump, A_FRAME);
         pump.rebase(&gpu.queue, eye);
         pump.pump(stream, &gpu, FrameDeadline::UNBOUNDED);
         let picture = render(&gpu, pump, eye, seam, DIAGNOSTIC_UNLIT, None);
@@ -1095,7 +1106,7 @@ fn a_band_part_way_meets_a_late_tile_without_a_jump() {
     stream.inbox.push_back(support::select(exacts(&all_now), 4));
     let set_off = held(&mut pump, &mut stream, "they became the ground")
         .expect("the band morphs on, by the clock");
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    later_by(&mut pump, 0.5);
     let later = frame(&mut pump, &mut stream, mid)
         .1
         .expect("still on its way");
