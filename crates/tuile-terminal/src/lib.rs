@@ -14,5 +14,6 @@ pub mod replay;
 pub mod screen;
 mod session;
 pub mod stats;
+mod writer;
 
 pub use session::main;

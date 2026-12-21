@@ -68,6 +68,8 @@ pub struct FrameTimes {
     pub base64: Duration,
     /// Time blocked writing the frame to the terminal.
     pub write: Duration,
+    /// Time the finished frame waited in the hand-off before the writer took it.
+    pub queued: Duration,
     /// What was written.
     pub bytes: usize,
     /// The frame's size, pixels.
@@ -116,6 +118,11 @@ impl Window {
 #[derive(Debug, Clone)]
 pub struct Stats {
     pub frames: u64,
+    /// Frames the engine finished that a newer one replaced before the writer
+    /// took them.
+    pub dropped: u64,
+    /// Writes that blocked longer than [`SLOW_WRITE`].
+    pub slow_writes: u64,
     size: (u32, u32),
     engine: Window,
     encode: Window,
@@ -126,6 +133,7 @@ pub struct Stats {
     interval: Window,
     /// Bytes a second through the write, per frame.
     throughput: Window,
+    queued: Window,
     split: [Window; 8],
     /// Every frame's write and interval, milliseconds, for the drift between
     /// the first third of a session and the last.
@@ -143,6 +151,9 @@ const SPLIT: [&str; 8] = [
     "land",
     "turns / frame",
 ];
+
+/// A write blocked this long is a stall of the terminal worth counting.
+pub const SLOW_WRITE: Duration = Duration::from_millis(100);
 
 /// Frames kept for the drift; a longer session keeps its first ones.
 const HISTORY: usize = 200_000;
@@ -162,6 +173,9 @@ impl Stats {
         let w = || Window::new(window.max(1));
         Self {
             frames: 0,
+            dropped: 0,
+            slow_writes: 0,
+            queued: w(),
             size: (0, 0),
             engine: w(),
             encode: w(),
@@ -179,6 +193,10 @@ impl Stats {
     pub fn note(&mut self, frame: FrameTimes) {
         self.frames += 1;
         self.size = frame.size;
+        self.queued.push(ms(frame.queued));
+        if frame.write > SLOW_WRITE {
+            self.slow_writes += 1;
+        }
         self.engine.push(ms(frame.engine));
         self.encode.push(ms(frame.encode));
         self.compress.push(ms(frame.compress));
@@ -265,6 +283,13 @@ impl Stats {
         text += &line("frame interval", "ms", &self.interval, 1.0);
         text += &line("bytes a frame", "MB", &self.bytes, 1e6);
         text += &line("write rate", "MB/s", &self.throughput, 1e6);
+        text += &line("queued (slot)", "ms", &self.queued, 1.0);
+        text += &format!(
+            "  writes over {} ms: {}; frames replaced unsent: {}\n",
+            SLOW_WRITE.as_millis(),
+            self.slow_writes,
+            self.dropped
+        );
         text += "engine ready, made of (ms a frame):\n";
         for (name, window) in SPLIT.iter().zip(&self.split) {
             text += &line(name, "", window, 1.0);
@@ -317,6 +342,7 @@ mod tests {
             compress: Duration::from_millis(150),
             base64: Duration::from_millis(30),
             write: Duration::from_millis(write_ms),
+            queued: Duration::ZERO,
             bytes,
             size: (1584, 1190),
             interval: Some(Duration::from_millis(interval_ms)),
@@ -421,6 +447,17 @@ mod tests {
         assert_eq!(split.worker_wait, Duration::from_millis(6));
         assert_eq!(split.draw, Duration::from_millis(12));
         assert_eq!(split.land, Duration::from_millis(3));
+    }
+
+    /// Writes over the stall limit are counted, those under it are not.
+    #[test]
+    fn slow_writes_are_counted() {
+        let mut stats = Stats::default();
+        for write in [30, 100, 101, 400] {
+            stats.note(frame(write, 1_000_000, 500));
+        }
+        assert_eq!(stats.slow_writes, 2);
+        assert!(stats.report().contains("writes over 100 ms: 2"));
     }
 
     #[test]

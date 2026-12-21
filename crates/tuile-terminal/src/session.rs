@@ -16,18 +16,14 @@ use tuile_viewer::offscreen::{self, Asked, OffscreenStart, OffscreenViewer};
 use tuile_viewer::ViewerHost;
 
 use crate::chrome::{self, Placed, StatsMode};
-use crate::encode::{Encoder, Frame, Span};
+use crate::encode::Encoder;
 use crate::input::{gesture_in, Gesture, PanelAction};
 use crate::options::{usage, Options};
 use crate::output::{Output, TerminalSize};
 use crate::pace::Pace;
 use crate::screen::{Guard, ProcessModes};
 use crate::stats::{EngineSplit, FrameTimes, Stats};
-
-/// Synchronized output: the terminal shows nothing of a frame until all of
-/// it has arrived. A terminal without it ignores both.
-const BEGIN_FRAME: &[u8] = b"\x1b[?2026h";
-const END_FRAME: &[u8] = b"\x1b[?2026l";
+use crate::writer::{Done, Job, Picked, Writer};
 
 /// Exit codes, as the window's viewer has them.
 const EXIT_FAILED: i32 = 1;
@@ -122,17 +118,22 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
     let mut viewer = OffscreenViewer::start(start).context("the viewer")?;
     let adapter = viewer.adapter().unwrap_or_else(|| "an adapter".to_owned());
     tracing::info!(%adapter, frame = ?ui.placed.layout.frame, "drawing");
+    let writer = Writer::spawn(
+        Encoder::new(output),
+        std::io::stdout(),
+        options.dump_frames.clone(),
+    )
+    .context("the writer thread")?;
     let mut stream = Stream {
-        encoder: Encoder::new(output),
+        writer,
+        output,
         pace: Pace::new(options.max_fps),
         stats: Stats::default(),
-        last_end: Instant::now(),
+        last_handoff: Instant::now(),
+        last_end: None,
         gap: EngineSplit::default(),
-        bytes: Vec::new(),
-        frame: Vec::new(),
+        spare: Vec::new(),
         adapter,
-        dump: options.dump_frames.clone(),
-        last_size: (0, 0),
     };
     // The links of the command line, in order, as the window carries out a
     // link it opens; one it cannot do ends the session before it shows
@@ -150,19 +151,20 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
             options,
         };
         let taking = Instant::now();
-        let ended = take_gestures(&mut viewer, &mut ui, &mut stream, guard.out(), &measured)?;
+        let ended = take_gestures(&mut viewer, &mut ui, &mut stream, &measured)?;
         stream.gap.gestures += taking.elapsed();
         if let Some(why) = ended {
             break why;
         }
-        refresh_credits(&mut viewer, &mut ui, &mut stream, guard.out(), &measured)?;
-        refresh_panel(&viewer, &mut ui, &mut stream, guard.out())?;
+        refresh_credits(&mut viewer, &mut ui, &mut stream, &measured)?;
+        refresh_panel(&viewer, &mut ui, &mut stream);
         if stream.pace.due(Instant::now()) {
             match viewer.turn() {
-                Some(picture) => stream.send(guard.out(), picture, &ui)?,
+                Some(picture) => stream.send(picture, &ui),
                 None => stream.gap.add_turn(viewer.split()),
             }
         }
+        stream.collect()?;
         if let Some(why) = viewer.ended() {
             break why;
         }
@@ -176,7 +178,10 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         crossterm::event::poll(sleep)?;
         stream.gap.poll += waiting.elapsed();
     };
-    tracing::info!(ended, frames = stream.pace.frames, "the session ends");
+    // The writer finishes the job it holds before anything else is written
+    // to the terminal.
+    stream.finish()?;
+    tracing::info!(ended, frames = stream.stats.frames, "the session ends");
     if stream.stats.frames > 0 {
         tracing::info!(adapter = %stream.adapter, "where the time went\n{}", stream.stats.report());
     }
@@ -190,19 +195,20 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
     // On the main screen, after the picture and after stderr is back (the
     // order of a failed start): where each frame's time went. On stderr,
     // never stdout, which stays free for what a script reads.
-    if let Some(report) = exit_report(&stream) {
+    // `--stats off` asks for no figures, here as on the screen.
+    if let Some(report) = exit_report(&stream, options.stats) {
         let _ = writeln!(std::io::stderr(), "{report}");
     }
     Ok(())
 }
 
 /// What is written on stderr when the session ends: the output and adapter,
-/// then the stages. Nothing when no frame was sent.
-fn exit_report(stream: &Stream) -> Option<String> {
-    (stream.stats.frames > 0).then(|| {
+/// then the stages. Nothing when no frame was sent, nor under `--stats off`.
+fn exit_report(stream: &Stream, asked: StatsMode) -> Option<String> {
+    (stream.stats.frames > 0 && asked != StatsMode::Off).then(|| {
         format!(
             "{} on {}: {}",
-            stream.encoder.output().name(),
+            stream.output.name(),
             stream.adapter,
             stream.stats.report()
         )
@@ -321,7 +327,6 @@ fn take_gestures(
     viewer: &mut OffscreenViewer,
     ui: &mut Ui,
     stream: &mut Stream,
-    out: &mut impl std::io::Write,
     measured: &Measured<'_>,
 ) -> anyhow::Result<Option<&'static str>> {
     while crossterm::event::poll(std::time::Duration::ZERO)? {
@@ -336,13 +341,13 @@ fn take_gestures(
             } else {
                 Gesture::NextPanel
             };
-            carry_out(viewer, ui, stream, out, close, measured)?;
+            carry_out(viewer, ui, stream, close, measured);
             continue;
         }
         if gesture == Gesture::Quit {
             return Ok(Some("the person quit"));
         }
-        carry_out(viewer, ui, stream, out, gesture, measured)?;
+        carry_out(viewer, ui, stream, gesture, measured);
     }
     Ok(None)
 }
@@ -355,10 +360,9 @@ fn carry_out(
     viewer: &mut OffscreenViewer,
     ui: &mut Ui,
     stream: &mut Stream,
-    out: &mut impl std::io::Write,
     gesture: Gesture,
     measured: &Measured<'_>,
-) -> anyhow::Result<()> {
+) {
     // Under the help page the globe is not touched, but a button let go is
     // always let go.
     if ui.help
@@ -367,7 +371,7 @@ fn carry_out(
             Gesture::Help | Gesture::Stats | Gesture::Resize(..) | Gesture::Release(_)
         )
     {
-        return Ok(());
+        return;
     }
     let layout = ui.placed.layout;
     let at = |cell: (u16, u16)| layout.pixel_of(cell.0, cell.1);
@@ -386,7 +390,7 @@ fn carry_out(
         Gesture::Key(key) => viewer.key(key),
         Gesture::Help => {
             ui.help = !ui.help;
-            stream.show(out, ui, !ui.help)?;
+            stream.show(ui, !ui.help);
         }
         Gesture::Layers | Gesture::NextPanel => {
             ui.panel = match ui.panel {
@@ -398,16 +402,16 @@ fn carry_out(
                 ui.layer = viewer.layer();
                 ui.cursor = ui.layer;
             }
-            relayout(viewer, ui, stream, out, measured)?;
+            relayout(viewer, ui, stream, measured);
         }
         Gesture::Panel(action) => {
             panel_key(viewer, ui, action);
-            relayout(viewer, ui, stream, out, measured)?;
+            relayout(viewer, ui, stream, measured);
         }
         Gesture::Stats => {
             ui.asked = ui.asked.next();
             place(viewer, ui, measured);
-            stream.show(out, ui, false)?;
+            stream.show(ui, false);
         }
         Gesture::Resize(cols, rows) => {
             let size = TerminalSize {
@@ -417,11 +421,10 @@ fn carry_out(
             };
             ui.place(measured, size);
             viewer.resize(ui.placed.layout.frame);
-            stream.show(out, ui, false)?;
+            stream.show(ui, false);
         }
         Gesture::Quit => {}
     }
-    Ok(())
 }
 
 /// What a key does in the layers panel: the cursor moves, or a layer is
@@ -456,30 +459,24 @@ fn relayout(
     viewer: &mut OffscreenViewer,
     ui: &mut Ui,
     stream: &mut Stream,
-    out: &mut impl std::io::Write,
     measured: &Measured<'_>,
-) -> anyhow::Result<()> {
+) {
     let before = ui.placed.layout.frame;
     ui.place(measured, measure(measured.answers));
     if ui.placed.layout.frame != before {
         viewer.resize(ui.placed.layout.frame);
     }
-    stream.show(out, ui, false)
+    stream.show(ui, false);
 }
 
 /// The layer drawn, when the panel shows it: a layer chosen by a link or
 /// the `i` key moves the mark.
-fn refresh_panel(
-    viewer: &OffscreenViewer,
-    ui: &mut Ui,
-    stream: &mut Stream,
-    out: &mut impl std::io::Write,
-) -> anyhow::Result<()> {
+fn refresh_panel(viewer: &OffscreenViewer, ui: &mut Ui, stream: &mut Stream) {
     if ui.panel.is_none() || viewer.layer() == ui.layer {
-        return Ok(());
+        return;
     }
     ui.layer = viewer.layer();
-    stream.show(out, ui, false)
+    stream.show(ui, false);
 }
 
 /// The layout for the stats now asked, on the terminal as it is.
@@ -495,7 +492,6 @@ fn refresh_credits(
     viewer: &mut OffscreenViewer,
     ui: &mut Ui,
     stream: &mut Stream,
-    out: &mut impl std::io::Write,
     measured: &Measured<'_>,
 ) -> anyhow::Result<()> {
     let credits = viewer.credits();
@@ -508,7 +504,8 @@ fn refresh_credits(
     if ui.placed.layout.frame != before {
         viewer.resize(ui.placed.layout.frame);
     }
-    stream.show(out, ui, false)
+    stream.show(ui, false);
+    Ok(())
 }
 
 /// The action a link names, for a message or the log: never its query.
@@ -518,24 +515,23 @@ fn link_action(link: &str) -> String {
     rest.split(['?', '/']).next().unwrap_or("").to_owned()
 }
 
-/// Frames on their way to the terminal.
+/// Frames on their way to the terminal: handed to the writer thread, which
+/// encodes and writes them, and counted when it reports them back.
 struct Stream {
-    encoder: Encoder,
+    writer: Writer,
+    output: Output,
     pace: Pace,
     /// Where each frame's time went, over the last frames.
     stats: Stats,
-    /// When the last frame's write ended (the session's start before any).
-    last_end: Instant,
+    /// When the last frame was handed over (the session's start before any).
+    last_handoff: Instant,
+    /// When the last frame's write ended.
+    last_end: Option<Instant>,
     /// What the engine has spent since the last frame, turn by turn.
     gap: EngineSplit,
-    /// The bytes of a frame, reused.
-    bytes: Vec<u8>,
-    /// The frame, made opaque, reused.
-    frame: Vec<u8>,
+    /// Frame buffers the writer gave back.
+    spare: Vec<Vec<u8>>,
     adapter: String,
-    dump: Option<PathBuf>,
-    /// The size of `frame`.
-    last_size: (u32, u32),
 }
 
 impl Stream {
@@ -543,7 +539,7 @@ impl Stream {
     fn status_text(&self) -> String {
         format!(
             "{} · {} · ? help · q quits",
-            self.encoder.output().name(),
+            self.output.name(),
             self.stats.status()
         )
     }
@@ -556,138 +552,110 @@ impl Stream {
         }
     }
 
+    /// A job with the screen as `ui` says it, and no frame.
+    fn job(&self, ui: &Ui, help_was_up: bool) -> Job {
+        Job {
+            rgba: None,
+            size: (0, 0),
+            placed: ui.placed,
+            credits: ui.credits.clone(),
+            picker: ui.panel.map(|Panel::Layers| Picked {
+                layers: ui.layers.clone(),
+                current: ui.layer,
+                cursor: ui.cursor,
+            }),
+            status: self.status_text(),
+            report: self.report(ui),
+            help: ui.help,
+            help_was_up,
+            redraw: false,
+            engine: std::time::Duration::ZERO,
+            split: EngineSplit::default(),
+            handed: Instant::now(),
+        }
+    }
+
     /// The screen as `ui` says it, at once: the rows under the picture
     /// erased and drawn again, the help page if it is up, else the last
     /// frame written again (rescaled when the picture's size changed, until
-    /// the engine's next one arrives). One synchronized update.
-    fn show(
-        &mut self,
-        out: &mut impl std::io::Write,
-        ui: &Ui,
-        help_was_up: bool,
-    ) -> anyhow::Result<()> {
-        let placed = &ui.placed;
-        self.bytes.clear();
-        self.bytes.extend_from_slice(BEGIN_FRAME);
-        if ui.help {
-            chrome::draw_help(&mut self.bytes, placed, self.encoder.output(), &ui.credits);
-        } else if self.last_size != (0, 0) {
-            // The last frame, at the size the picture is now: the engine's
-            // own when it has that size, else that frame rescaled, shown
-            // until the engine's arrives — a picture is never replaced by a
-            // blank.
-            let pixels = if self.last_size == placed.layout.frame {
-                None
-            } else {
-                Some(chrome::rescaled(
-                    &self.frame,
-                    self.last_size,
-                    placed.layout.frame,
-                ))
-            };
-            let frame = Frame {
-                rgba: pixels.as_deref().unwrap_or(&self.frame),
-                size: placed.layout.frame,
-            };
-            let span = Span {
-                cols: placed.layout.cols,
-                rows: placed.layout.rows,
-            };
-            self.encoder.encode(frame, span, &mut self.bytes)?;
-        } else if help_was_up {
-            chrome::blank_picture(&mut self.bytes, placed);
+    /// the engine's next one arrives). One synchronized update, on the
+    /// writer thread, which owns the last frame.
+    fn show(&mut self, ui: &Ui, help_was_up: bool) {
+        let job = Job {
+            redraw: true,
+            ..self.job(ui, help_was_up)
+        };
+        self.hand_over(job);
+    }
+
+    /// Hands a finished frame to the writer: never waits for the terminal.
+    /// Under the help page the frame is only kept, to be drawn when the page
+    /// goes.
+    fn send(&mut self, picture: offscreen::Picture<'_>, ui: &Ui) {
+        let ready = Instant::now();
+        let mut rgba = self.spare.pop().unwrap_or_default();
+        opaque(picture.pixels, &mut rgba);
+        let mut job = self.job(ui, false);
+        job.rgba = Some(rgba);
+        job.size = picture.size;
+        if !ui.help {
+            self.gap.add_turn(picture.split);
+            // The picture was ready when this call began.
+            job.engine = ready.saturating_duration_since(self.last_handoff);
+            job.split = std::mem::take(&mut self.gap);
         }
-        let (line, report) = (self.status_text(), self.report(ui));
-        chrome::draw_credits(&mut self.bytes, placed, &ui.credits);
-        if let Some(Panel::Layers) = ui.panel {
-            chrome::draw_picker(
-                &mut self.bytes,
-                placed,
-                &chrome::Picker {
-                    layers: &ui.layers,
-                    current: ui.layer,
-                    cursor: ui.cursor,
-                },
-            );
+        job.handed = Instant::now();
+        self.last_handoff = job.handed;
+        self.pace.note(job.handed);
+        self.hand_over(job);
+    }
+
+    fn hand_over(&mut self, job: Job) {
+        if let Some(buffer) = self.writer.hand_over(job) {
+            self.stats.dropped += 1;
+            self.keep(buffer);
         }
-        chrome::draw_status(&mut self.bytes, placed, &line, &report);
-        self.bytes.extend_from_slice(END_FRAME);
-        out.write_all(&self.bytes)?;
-        out.flush()?;
+    }
+
+    fn keep(&mut self, buffer: Vec<u8>) {
+        if self.spare.len() < 3 {
+            self.spare.push(buffer);
+        }
+    }
+
+    /// Takes in what the writer has finished; its failure is the session's.
+    fn collect(&mut self) -> anyhow::Result<()> {
+        let done = self.writer.written().map_err(anyhow::Error::msg)?;
+        self.note(done);
         Ok(())
     }
 
-    /// Sends a finished frame over the last one, with the status line, as
-    /// one synchronized update. Under the help page the frame is only kept,
-    /// to be drawn when the page goes.
-    fn send(
-        &mut self,
-        out: &mut impl std::io::Write,
-        picture: offscreen::Picture<'_>,
-        ui: &Ui,
-    ) -> anyhow::Result<()> {
-        let layout = &ui.placed.layout;
-        if ui.help {
-            opaque(picture.pixels, &mut self.frame);
-            self.last_size = picture.size;
-            return Ok(());
+    fn note(&mut self, done: Vec<Done>) {
+        for frame in done {
+            let interval = self
+                .last_end
+                .map(|end| frame.ended.saturating_duration_since(end));
+            self.last_end = Some(frame.ended);
+            self.stats.note(FrameTimes {
+                engine: frame.engine,
+                encode: frame.encode,
+                compress: frame.compress,
+                base64: frame.base64,
+                write: frame.write,
+                queued: frame.queued,
+                bytes: frame.bytes,
+                size: frame.size,
+                interval,
+                split: frame.split,
+            });
+            self.keep(frame.buffer);
         }
-        let began = Instant::now();
-        self.gap.add_turn(picture.split);
-        opaque(picture.pixels, &mut self.frame);
-        self.last_size = picture.size;
-        let frame = Frame {
-            rgba: &self.frame,
-            size: picture.size,
-        };
-        self.bytes.clear();
-        self.bytes.extend_from_slice(BEGIN_FRAME);
-        let span = Span {
-            cols: layout.cols,
-            rows: layout.rows,
-        };
-        self.encoder.encode(frame, span, &mut self.bytes)?;
-        let (line, report) = (self.status_text(), self.report(ui));
-        chrome::draw_credits(&mut self.bytes, &ui.placed, &ui.credits);
-        chrome::draw_status(&mut self.bytes, &ui.placed, &line, &report);
-        self.bytes.extend_from_slice(END_FRAME);
-        let encoded = Instant::now();
-        out.write_all(&self.bytes)?;
-        out.flush()?;
-        let written = Instant::now();
-        let stages = self.encoder.stages();
-        let times = FrameTimes {
-            // The picture was ready when this call began.
-            engine: began.saturating_duration_since(self.last_end),
-            encode: encoded - began,
-            compress: stages.compress,
-            base64: stages.base64,
-            write: written - encoded,
-            bytes: self.bytes.len(),
-            size: frame.size,
-            interval: (self.pace.frames > 0).then(|| written - self.last_end),
-            split: std::mem::take(&mut self.gap),
-        };
-        self.last_end = written;
-        self.pace.note(written);
-        self.stats.note(times);
-        tracing::info!(
-            target: "tuile_terminal::frame",
-            n = self.pace.frames,
-            output = self.encoder.output().name(),
-            width = frame.size.0,
-            height = frame.size.1,
-            bytes = times.bytes,
-            engine_ms = times.engine.as_secs_f64() * 1e3,
-            encode_ms = times.encode.as_secs_f64() * 1e3,
-            zlib_ms = times.compress.as_secs_f64() * 1e3,
-            base64_ms = times.base64.as_secs_f64() * 1e3,
-            write_ms = times.write.as_secs_f64() * 1e3,
-            "frame sent"
-        );
-        if let Some(dir) = &self.dump {
-            dump(dir, self.pace.frames, frame)?;
-        }
+    }
+
+    /// Ends the writer after the job it holds.
+    fn finish(&mut self) -> anyhow::Result<()> {
+        let done = self.writer.finish().map_err(anyhow::Error::msg)?;
+        self.note(done);
         Ok(())
     }
 }
@@ -699,13 +667,6 @@ fn opaque(pixels: &[u8], into: &mut Vec<u8>) {
     for alpha in into.iter_mut().skip(3).step_by(4) {
         *alpha = u8::MAX;
     }
-}
-
-fn dump(dir: &Path, n: u64, frame: Frame<'_>) -> anyhow::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let png = crate::encode::png_of(frame)?;
-    std::fs::write(dir.join(format!("engine-{n:05}.png")), png)?;
-    Ok(())
 }
 
 /// Writes a status line on its own, outside a frame.
@@ -724,16 +685,16 @@ mod tests {
 
     fn stream() -> Stream {
         Stream {
-            encoder: Encoder::new(Output::ApcGraphics),
+            writer: Writer::spawn(Encoder::new(Output::ApcGraphics), Vec::new(), None)
+                .expect("thread"),
+            output: Output::ApcGraphics,
             pace: Pace::new(None),
             stats: Stats::default(),
-            last_end: Instant::now(),
+            last_handoff: Instant::now(),
+            last_end: None,
             gap: EngineSplit::default(),
-            bytes: Vec::new(),
-            frame: Vec::new(),
+            spare: Vec::new(),
             adapter: "a test adapter".to_owned(),
-            dump: None,
-            last_size: (0, 0),
         }
     }
 
@@ -743,12 +704,17 @@ mod tests {
     #[test]
     fn the_exit_report_names_the_output_and_the_stages() {
         let mut stream = stream();
-        assert_eq!(exit_report(&stream), None);
+        assert_eq!(exit_report(&stream, StatsMode::Compact), None);
         stream.stats.note(FrameTimes {
             size: (640, 480),
             ..FrameTimes::default()
         });
-        let report = exit_report(&stream).expect("a report");
+        assert_eq!(
+            exit_report(&stream, StatsMode::Off),
+            None,
+            "--stats off asks for no figures"
+        );
+        let report = exit_report(&stream, StatsMode::Compact).expect("a report");
         assert!(
             report.starts_with("APC graphics on a test adapter: "),
             "{report}"
