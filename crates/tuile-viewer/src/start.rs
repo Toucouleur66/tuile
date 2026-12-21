@@ -448,6 +448,20 @@ const FLAGS: [Flag; 5] = [
     },
 ];
 
+/// The start view's numbers whose bounds a scene's eye is held to as well
+/// (`crate::scene`), by their place in [`FLAGS`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Bounded {
+    Altitude = 2,
+    Pitch = 4,
+}
+
+/// The bounds of `number`'s flag, inclusive.
+pub(crate) fn bounds(number: Bounded) -> (f64, f64) {
+    let flag = &FLAGS[number as usize];
+    (flag.min, flag.max)
+}
+
 impl Flag {
     /// One value for this flag: a finite number inside the bounds, or the
     /// sentence that says what was wrong with it.
@@ -831,6 +845,15 @@ fn addresses(
 
 #[cfg(test)]
 mod tests {
+    /// The numbers a scene's eye is held to are the flags they name.
+    #[test]
+    fn a_scenes_eye_is_held_to_the_flags_bounds() {
+        assert_eq!(FLAGS[Bounded::Altitude as usize].name, "--altitude");
+        assert_eq!(FLAGS[Bounded::Pitch as usize].name, "--pitch");
+        assert_eq!(bounds(Bounded::Altitude), (1.0, 1.0e8));
+        assert_eq!(bounds(Bounded::Pitch), (0.0, 90.0));
+    }
+
     use super::*;
     use tuile_core::geo::ecef_to_geodetic;
 
