@@ -1,0 +1,175 @@
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- Copyright (c) lapoule.dev -->
+
+# tuile-scene
+
+The model of the scene document: its data, its refusals and its two
+notations, for the parts that say **when it is, what shines, what the air
+does and how the picture is recorded** — `time.at`, `sky`, `atmosphere` and
+`look`. The language and its reasons are in
+`docs/explorations/scene-language-design.md`; this crate is the first of
+its code.
+
+Pure data. No renderer, no runtime, no I/O: it reads text, refuses or
+accepts it, digests it and compiles it into values an engine reads. It is
+not wired to any renderer yet.
+
+```rust
+let yaml = "\
+scene: 0
+time:
+  at: \"2026-06-21T13:05:00Z\"
+sky:
+  sun: real
+  stars: on
+atmosphere:
+  use: clear
+  clarity: { keys: [[0, 0.2], [3600, 0.9]] }   # haze lifting through an hour
+look:
+  exposure_ev: auto
+  contrast: 1.05
+";
+let document = tuile_scene::from_yaml(yaml)?;
+
+// One scene, one digest, whichever notation it is written in.
+let json = document.to_canonical_json();
+assert_eq!(tuile_scene::from_json(&json)?.digest(), document.digest());
+
+// Every default filled, then read as the engine's own types for an instant.
+let scene = document.compile();
+let air = tuile_scene::engine::air_at(&scene, 1800.0, 0.0);
+assert!(air.params.is_some());
+assert!(air.not_taken.is_empty());
+# Ok::<(), tuile_scene::SceneError>(())
+```
+
+## The document
+
+```yaml
+scene: 0                              # the language's version; required
+time:
+  at: "2026-06-21T13:05:00Z"          # or `now`, the default
+sky:
+  sun: real                           # or off, or { azimuth_deg: 250, elevation_deg: 8 }
+  moon: real                          # or off
+  stars: on                           # or off
+  bodies: [ … ]                       # the author's: constant, or a module
+  backdrop: { module: … }             # the author's, in place of the stars
+atmosphere:                           # or `off`
+  use: clear                          # a shipped preset: clear, hazy
+  clarity: 0.8                        # 1 after rain, 0 a hazy afternoon
+  haze: { density: 0.3, top_m: 1800 }
+  refraction: on
+  aerial_perspective: on
+  towns: { glow: 1.0 }
+  medium: { module: … }               # the author's composition
+  air: { module: … }                  # the author's whole air
+look:
+  exposure_ev: auto                   # or stops, or { keys: … }
+  contrast: 1.05
+  saturation: 0.95
+  white_balance: daylight             # or three linear gains
+  ground: lit                         # or flat
+```
+
+Every number of the sky, the atmosphere and the look is an **expression**:
+a constant, or `{ keys: [[time, value], …] }`. Times strictly increase; the
+value moves linearly between keys (an angle the short way round) and holds
+before the first and after the last. Keys of the sky and the atmosphere are
+read in scene seconds after `time.at`; keys of the look in shown seconds
+after the first picture. Every other operator of the design is known by name
+and refused as not in this version; the algebra lands in [`expr::Expr`],
+which is `non_exhaustive` for that.
+
+A **module** is declared, never run: `{ module: { from: { url }, digest:
+"sha256:…", implements: <interface>, params: { name: type } }, with: { name:
+value } }`. The model checks the digest's form, that the interface is the one
+the place takes (`body`, `backdrop`, `medium`, `air`), and that every
+argument names a declared parameter of its type.
+
+## Two notations, one tree
+
+JSON is read whole; YAML through the strict profile of the design
+([`read`]): the core schema of YAML 1.2 (`on`, `off`, `yes`, `no` are
+strings), no anchors, aliases, merge keys or tags, one document, no
+infinity or NaN. A duplicate key is refused in both. Both readers give the
+same tree, which one hand-written reader turns into the model, so the two
+notations cannot drift apart.
+
+The **canonical form** is RFC 8785 (JSON Canonicalization Scheme) of the
+model, and the **digest** SHA-256 of it, written `sha256:<64 hex>` — the form
+the language already uses to name an import or a module. Comments, key order,
+notation and the spelling of a number leave it unchanged. JSON numbers are
+read correctly rounded (serde_json's `float_roundtrip`), like Rust's own
+parser on the YAML side, so a number has one double in both notations.
+
+The **JSON Schema** (draft-07) is emitted from the types
+([`schema::json_schema`]) and committed as `schema/scene.schema.json`; a
+test holds the two equal. The schema gives the shape; the ranges, the order
+of key times and the conflicts between keys are the model's refusals.
+
+## Refusals
+
+Every refusal is a [`SceneError`]: a [`Path`] (a JSON Pointer such as
+`/sky/bodies/0/with/period`) and a typed [`ErrorKind`]. A
+key, operator or form that the design has and this version does not read is
+refused as [`ErrorKind::NotInThisVersion`] or
+[`ErrorKind::OperatorNotInThisVersion`], never as a typo and never misread.
+The first refusal is reported, not all of them.
+
+Ranges come from the engine: the numbers it tunes are refused outside the
+ranges of `tuile_atmosphere::tuning` (`KNOBS`), read from it, not copied.
+Numbers it does not tune are refused only where they stop being physical (a
+length at most zero, a negative radiance).
+
+## Defaults and the engine
+
+[`compile()`] fills every default. Each is the engine's current value: the
+medium's from `tuile_atmosphere::params`, the white balance from
+`SkyLook::default`, the presets' turbidities and the look's contrast and
+saturation written once here with a test that holds them equal to the
+engine's. Where the engine has no value, the compiled scene keeps `None`
+and says so. Overrides apply in the calibration's order: defaults, preset,
+then `clarity` (which maps 1 to the clear preset's turbidity and 0 to the
+hazy one's, linearly).
+
+`atmosphere.physical`, the calibrated defaults' own numbers (the medium's
+profiles and coefficients, the planet's), is refused as not in this
+version. It comes back with the atmosphere crate's own types for those
+numbers, so that the defaults file and the scene read one definition.
+
+[`engine::air_at`] reads a compiled scene at an instant as the engine's own
+types — `AtmosphereParams` for the medium, `LookTuning` and a white balance
+for the look — and lists in `not_taken` every node the engine on this commit
+cannot take: a haze, the towns' glow, refraction on, aerial
+perspective off, a brought medium or air, flat ground.
+
+**Not mapped yet** (the next lot): the sky. The engine computes the Sun and
+the Moon from the date inside its renderers and has no input for a Sun set
+by hand, the Moon or stars switched off, a body of the author's or a
+backdrop; `ResolvedSky` carries them for when it does. Nor `look.ground:
+flat`, which belongs to the renderers' lighting, not to the atmosphere crate.
+
+## Not in this version
+
+`time.pace` and `chapters`; `needs`, `define`, `import`, `ground`, `layers`
+and `camera`; every operator but `keys`; the domains of section 4 beyond
+constant and time (the validator of domains has nothing to refuse until an
+operator reads something else); the `[sun]`, `[moon]`, `[look]` and
+`[camera]` keys of the calibrated defaults' schema that section 6.5 of the
+calibration places in `sky` and `look`; running a module.
+
+## Dependencies
+
+- `tuile-atmosphere`, for the engine's defaults, ranges, RFC 3339 reader and
+  parameter types. Wasm-clean; its GPU side is a feature not enabled here.
+- `yaml-rust2` 0.13, without default features: the YAML 1.2 event parser the
+  profile is built on. It is pre-1.0, which the wasm rule of the workspace
+  asks to justify: it is the maintained continuation of the oldest pure-Rust
+  YAML parser, passes the YAML test suite, has no unsafe parser and no
+  dependency on a platform, and only its event interface is used, so a
+  replacement touches one module (`read`).
+- `schemars` 1, for the emitted schema; `sha2`, for the digest;
+  `serde_json` with `float_roundtrip`. That feature unifies across the
+  workspace: every crate that reads JSON floats reads them correctly
+  rounded, at some cost in parsing speed.

@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! A document compiled: every default filled, every choice made, ready for
+//! an engine to read.
+//!
+//! Every default is the engine's current value, read from the engine where
+//! it is a public constant (`tuile_atmosphere::params`, `SkyLook::default`)
+//! and otherwise written once here with a test that ties it to the engine
+//! (the presets' turbidities, the look's contrast and saturation). Where
+//! the engine has no value — the haze, the towns' glow, the refraction's
+//! numbers on this commit — the compiled value says so ([`None`]) rather
+//! than inventing one.
+//!
+//! Order of overrides, last wins (the calibration's §6.4): the defaults,
+//! then the preset (`use`), then the plain numbers (`clarity`).
+
+use tuile_atmosphere::params;
+use tuile_atmosphere::SkyLook;
+
+use crate::atmosphere::{Air, Atmosphere, Haze, Preset, Towns};
+use crate::brought::Brought;
+use crate::document::{At, Document};
+use crate::expr::Expr;
+use crate::look::{Exposure, GroundLight, WhiteBalance};
+use crate::sky::{Body, Direction, Ephemeris, Sun, Switch};
+
+/// The turbidity of `AtmosphereParams::clear` (`tuile-atmosphere`,
+/// `params.rs`): after rain. The engine has no constant for it; a test holds
+/// the two equal.
+pub const CLEAR_PRESET_TURBIDITY: f64 = 1.3;
+/// The turbidity of `AtmosphereParams::hazy` (`params.rs`): a hazy summer's
+/// day. A test holds it equal to the engine's.
+pub const HAZY_PRESET_TURBIDITY: f64 = 4.0;
+/// The look's contrast and saturation by default: the engine's tuning
+/// defaults (`tuning.rs`, `LOOK_CONTRAST` and `LOOK_SATURATION`, "1.0").
+pub const DEFAULT_CONTRAST: f64 = 1.0;
+pub const DEFAULT_SATURATION: f64 = 1.0;
+
+/// A compiled scene.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedScene {
+    /// The scene's date at the first picture.
+    pub at: At,
+    pub sky: ResolvedSky,
+    pub atmosphere: ResolvedAtmosphere,
+    pub look: ResolvedLook,
+}
+
+/// The Sun as compiled.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolvedSun {
+    Real,
+    Off,
+    Fixed(Direction),
+}
+
+/// The sky, every choice made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedSky {
+    pub sun: ResolvedSun,
+    pub moon: Ephemeris,
+    pub stars: Switch,
+    pub bodies: Vec<Body>,
+    pub backdrop: Option<Brought>,
+}
+
+/// The shipped medium, every number filled: `[medium.*]` of the calibrated
+/// defaults' schema. A document sets only the aerosols' amount, through its
+/// preset and `clarity`; the rest are the engine's defaults.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedMedium {
+    pub rayleigh_scattering_per_m: Expr<[f64; 3]>,
+    pub rayleigh_scale_height_m: Expr<f64>,
+    /// The aerosols' amount as a turbidity, the engine's unit for it
+    /// (`AtmosphereParams::with_turbidity`).
+    pub aerosol_turbidity: Expr<f64>,
+    pub aerosol_scale_height_m: Expr<f64>,
+    pub aerosol_single_scattering_albedo: Expr<f64>,
+    pub aerosol_anisotropy: Expr<f64>,
+    pub ozone_absorption_per_m: Expr<[f64; 3]>,
+    pub ozone_centre_m: Expr<f64>,
+    pub ozone_half_width_m: Expr<f64>,
+}
+
+/// What the air is made of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Composition {
+    /// The engine's model, with these numbers.
+    Shipped(Box<ResolvedMedium>),
+    /// The author's composition (`atmosphere.medium`).
+    BroughtMedium(Brought),
+    /// The author's whole air (`atmosphere.air`).
+    BroughtAir(Brought),
+}
+
+/// An air, every choice made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedAir {
+    /// The preset the numbers started from, if one was named.
+    pub preset: Option<Preset>,
+    pub composition: Composition,
+    /// `[planet]`.
+    pub thickness_m: Expr<f64>,
+    pub ground_albedo: Expr<f64>,
+    /// `off` by default: the engine on this commit does not refract
+    /// (`tuile-atmosphere`, `sun.rs`: "Not modelled: refraction").
+    pub refraction: Switch,
+    /// `on` by default: the engine fades and tints distant ground
+    /// (`aerial.rs`).
+    pub aerial_perspective: Switch,
+    /// As written; the engine has no layer of haze with a top.
+    pub haze: Option<Haze>,
+    /// As written; `None` is the engine's own night lights.
+    pub towns: Option<Towns>,
+}
+
+/// The atmosphere, compiled.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolvedAtmosphere {
+    Off,
+    Air(Box<ResolvedAir>),
+}
+
+/// The exposure, compiled.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolvedExposure {
+    /// The engine's own.
+    Auto,
+    /// Stops of the look's, on the shown clock.
+    Stops(Expr<f64>),
+}
+
+/// The look, every default filled. Its expressions read the shown clock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedLook {
+    pub exposure: ResolvedExposure,
+    pub contrast: Expr<f64>,
+    pub saturation: Expr<f64>,
+    /// Linear gains; daylight is the engine's default
+    /// (`SkyLook::default().white_balance`).
+    pub white_balance: [f64; 3],
+    pub ground: GroundLight,
+}
+
+/// Compile a document. The document is taken as valid: one read by
+/// [`crate::from_json`], [`crate::from_yaml`] or [`Document::from_value`],
+/// or built in code and passed through [`Document::validate`].
+pub fn compile(document: &Document) -> ResolvedScene {
+    let at = document
+        .time
+        .as_ref()
+        .and_then(|t| t.at.clone())
+        .unwrap_or(At::Now);
+    ResolvedScene {
+        at,
+        sky: resolve_sky(document),
+        atmosphere: match &document.atmosphere {
+            Some(Atmosphere::Off(_)) => ResolvedAtmosphere::Off,
+            Some(Atmosphere::Air(air)) => ResolvedAtmosphere::Air(Box::new(resolve_air(air))),
+            None => ResolvedAtmosphere::Air(Box::new(resolve_air(&Air::default()))),
+        },
+        look: resolve_look(document),
+    }
+}
+
+fn resolve_sky(document: &Document) -> ResolvedSky {
+    let sky = document.sky.clone().unwrap_or_default();
+    let sun = match &sky.sun {
+        None | Some(Sun::Ephemeris(Ephemeris::Real)) => ResolvedSun::Real,
+        Some(Sun::Ephemeris(Ephemeris::Off)) => ResolvedSun::Off,
+        Some(Sun::Fixed(direction)) => ResolvedSun::Fixed(direction.clone()),
+    };
+    // A document that sets the Sun by hand keeps a Moon only if it sets
+    // that too (section 7).
+    let moon = sky.moon.unwrap_or(match sun {
+        ResolvedSun::Real => Ephemeris::Real,
+        ResolvedSun::Off | ResolvedSun::Fixed(_) => Ephemeris::Off,
+    });
+    // A backdrop replaces the stars.
+    let stars = sky.stars.unwrap_or(if sky.backdrop.is_some() {
+        Switch::Off
+    } else {
+        Switch::On
+    });
+    ResolvedSky {
+        sun,
+        moon,
+        stars,
+        bodies: sky.bodies,
+        backdrop: sky.backdrop,
+    }
+}
+
+/// The turbidity for a clarity: 1 is the clear preset's, 0 the hazy one's,
+/// linear between — so keys of clarity are keys of turbidity, exactly.
+fn turbidity_of_clarity(clarity: f64) -> f64 {
+    clarity * CLEAR_PRESET_TURBIDITY + (1.0 - clarity) * HAZY_PRESET_TURBIDITY
+}
+
+fn resolve_medium(air: &Air) -> ResolvedMedium {
+    let preset_turbidity = match air.preset {
+        None => params::CLEAR_TURBIDITY,
+        Some(Preset::Clear) => CLEAR_PRESET_TURBIDITY,
+        Some(Preset::Hazy) => HAZY_PRESET_TURBIDITY,
+    };
+    let aerosol_turbidity = match &air.clarity {
+        Some(clarity) => clarity.map_numbers(&turbidity_of_clarity),
+        None => Expr::constant(preset_turbidity),
+    };
+    ResolvedMedium {
+        rayleigh_scattering_per_m: Expr::constant(params::RAYLEIGH_SCATTERING),
+        rayleigh_scale_height_m: Expr::constant(params::RAYLEIGH_SCALE_HEIGHT),
+        aerosol_turbidity,
+        aerosol_scale_height_m: Expr::constant(params::MIE_SCALE_HEIGHT),
+        aerosol_single_scattering_albedo: Expr::constant(params::MIE_SINGLE_SCATTERING_ALBEDO),
+        aerosol_anisotropy: Expr::constant(params::MIE_ANISOTROPY),
+        ozone_absorption_per_m: Expr::constant(params::OZONE_ABSORPTION),
+        ozone_centre_m: Expr::constant(params::OZONE_CENTRE),
+        ozone_half_width_m: Expr::constant(params::OZONE_HALF_WIDTH),
+    }
+}
+
+/// Compile an air.
+pub(crate) fn resolve_air(air: &Air) -> ResolvedAir {
+    let composition = match (&air.air, &air.medium) {
+        (Some(whole), _) => Composition::BroughtAir(whole.clone()),
+        (None, Some(medium)) => Composition::BroughtMedium(medium.clone()),
+        (None, None) => Composition::Shipped(Box::new(resolve_medium(air))),
+    };
+    ResolvedAir {
+        preset: air.preset,
+        composition,
+        thickness_m: Expr::constant(params::ATMOSPHERE_THICKNESS),
+        ground_albedo: Expr::constant(params::GROUND_ALBEDO),
+        refraction: air.refraction.unwrap_or(Switch::Off),
+        aerial_perspective: air.aerial_perspective.unwrap_or(Switch::On),
+        haze: air.haze.clone(),
+        towns: air.towns.clone(),
+    }
+}
+
+fn resolve_look(document: &Document) -> ResolvedLook {
+    let look = document.look.clone().unwrap_or_default();
+    let daylight = SkyLook::default().white_balance.map(f64::from);
+    ResolvedLook {
+        exposure: match look.exposure_ev {
+            None | Some(Exposure::Auto(_)) => ResolvedExposure::Auto,
+            Some(Exposure::Stops(stops)) => ResolvedExposure::Stops(stops),
+        },
+        contrast: look
+            .contrast
+            .unwrap_or_else(|| Expr::constant(DEFAULT_CONTRAST)),
+        saturation: look
+            .saturation
+            .unwrap_or_else(|| Expr::constant(DEFAULT_SATURATION)),
+        white_balance: match look.white_balance {
+            None | Some(WhiteBalance::Daylight(_)) => daylight,
+            Some(WhiteBalance::Gains(gains)) => gains,
+        },
+        ground: look.ground.unwrap_or(GroundLight::Lit),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tuile_atmosphere::tuning;
+    use tuile_atmosphere::AtmosphereParams;
+
+    #[test]
+    fn the_presets_are_the_engines() {
+        // Bit for bit: what the engine's constructors make is what the
+        // preset's turbidity makes from the defaults.
+        assert_eq!(
+            AtmosphereParams::default().with_turbidity(CLEAR_PRESET_TURBIDITY),
+            AtmosphereParams::clear()
+        );
+        assert_eq!(
+            AtmosphereParams::default().with_turbidity(HAZY_PRESET_TURBIDITY),
+            AtmosphereParams::hazy()
+        );
+    }
+
+    #[test]
+    fn the_looks_defaults_are_the_engines_tuning_defaults() {
+        assert_eq!(
+            tuning::LOOK_CONTRAST.default.parse::<f64>(),
+            Ok(DEFAULT_CONTRAST)
+        );
+        assert_eq!(
+            tuning::LOOK_SATURATION.default.parse::<f64>(),
+            Ok(DEFAULT_SATURATION)
+        );
+    }
+
+    #[test]
+    fn clarity_runs_from_the_hazy_preset_to_the_clear_one() {
+        assert_eq!(turbidity_of_clarity(1.0), CLEAR_PRESET_TURBIDITY);
+        assert_eq!(turbidity_of_clarity(0.0), HAZY_PRESET_TURBIDITY);
+    }
+}

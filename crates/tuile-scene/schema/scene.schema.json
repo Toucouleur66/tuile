@@ -1,0 +1,725 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "Air": {
+      "additionalProperties": false,
+      "description": "An air.",
+      "properties": {
+        "aerial_perspective": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Switch"
+            }
+          ],
+          "description": "Whether distance fades and tints the ground."
+        },
+        "air": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Brought"
+            }
+          ],
+          "description": "The author's own air, whole, given by a module implementing `air`."
+        },
+        "clarity": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "1: after rain; 0: a hazy summer afternoon. The aerosols' amount, in\nwords an author tunes."
+        },
+        "haze": {
+          "$ref": "#/definitions/Haze"
+        },
+        "medium": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Brought"
+            }
+          ],
+          "description": "The author's own composition of the air, given by a module\nimplementing `medium`."
+        },
+        "refraction": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Switch"
+            }
+          ],
+          "description": "Whether the air lifts what is near the horizon."
+        },
+        "towns": {
+          "$ref": "#/definitions/Towns"
+        },
+        "use": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Preset"
+            }
+          ],
+          "description": "A shipped atmosphere the rest overrides."
+        }
+      },
+      "type": "object"
+    },
+    "Arg": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/definitions/Colour"
+        }
+      ],
+      "description": "An argument given to a module's parameter: a literal of its type."
+    },
+    "At": {
+      "description": "`now`, or an RFC 3339 instant: `2026-06-21T13:05:00Z`, `2026-06-21T15:05+02:00`.",
+      "type": "string"
+    },
+    "Atmosphere": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Off"
+            }
+          ],
+          "description": "No air: a globe in space light."
+        },
+        {
+          "$ref": "#/definitions/Air"
+        }
+      ],
+      "description": "`atmosphere`: `off`, or an air."
+    },
+    "Auto": {
+      "description": "The word `auto`.",
+      "enum": [
+        "auto"
+      ],
+      "type": "string"
+    },
+    "Body": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ConstantBody"
+        },
+        {
+          "$ref": "#/definitions/BroughtBody"
+        }
+      ],
+      "description": "A body beyond the Sun, the Moon and the stars."
+    },
+    "Brought": {
+      "additionalProperties": false,
+      "description": "Something an author brings in place of a shipped part: a module and\nthe arguments it is called with.",
+      "properties": {
+        "module": {
+          "$ref": "#/definitions/Module"
+        },
+        "with": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Arg"
+          },
+          "description": "Arguments, by parameter name; each names a declared parameter.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "module"
+      ],
+      "type": "object"
+    },
+    "BroughtBody": {
+      "additionalProperties": false,
+      "description": "A body of the author's given by a module implementing `body`.",
+      "properties": {
+        "module": {
+          "$ref": "#/definitions/Module"
+        },
+        "name": {
+          "type": "string"
+        },
+        "with": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Arg"
+          },
+          "description": "Arguments, by parameter name; each names a declared parameter.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "module"
+      ],
+      "type": "object"
+    },
+    "Colour": {
+      "anyOf": [
+        {
+          "description": "`#rrggbb`, sRGB.",
+          "type": "string"
+        },
+        {
+          "description": "`[r, g, b, a]`, linear; each channel at least zero, alpha at most one.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        }
+      ],
+      "description": "A colour (section 4, \"Values\"): a hex string is sRGB, as every design\ntool writes it; four numbers are linear red, green, blue and alpha."
+    },
+    "ConstantBody": {
+      "additionalProperties": false,
+      "description": "A body of the author's that answers where it is, how large and how\nbright, and never moves with the date unless its expressions do.",
+      "properties": {
+        "colour": {
+          "$ref": "#/definitions/Colour"
+        },
+        "direction": {
+          "$ref": "#/definitions/Direction"
+        },
+        "name": {
+          "type": "string"
+        },
+        "radiance": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "Its brightness, at least zero. The design gives it no unit yet."
+        },
+        "size_deg": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "Its apparent diameter, in degrees: more than zero, at most 180."
+        }
+      },
+      "required": [
+        "name",
+        "direction",
+        "radiance",
+        "colour",
+        "size_deg"
+      ],
+      "type": "object"
+    },
+    "Daylight": {
+      "description": "The word `daylight`.",
+      "enum": [
+        "daylight"
+      ],
+      "type": "string"
+    },
+    "Degrees": {
+      "description": "An angle in degrees: any finite number, read modulo a turn, interpolated\nthe short way round.",
+      "format": "double",
+      "type": "number"
+    },
+    "Direction": {
+      "additionalProperties": false,
+      "description": "A true direction in the sky, each angle an expression of scene time.",
+      "properties": {
+        "azimuth_deg": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprAngle"
+            }
+          ],
+          "description": "Degrees clockwise from true north."
+        },
+        "elevation_deg": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "Degrees above the true horizon, -90 to 90."
+        }
+      },
+      "required": [
+        "azimuth_deg",
+        "elevation_deg"
+      ],
+      "type": "object"
+    },
+    "Ephemeris": {
+      "description": "`real` or `off`.",
+      "oneOf": [
+        {
+          "const": "real",
+          "description": "Where the body stands at the scene's date, by the engine's\nephemerides.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No such body in the sky.",
+          "type": "string"
+        }
+      ]
+    },
+    "Exposure": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Auto"
+            }
+          ],
+          "description": "The engine's own: its default stops and its camera's response to\nthe light."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "The look's stops, before the camera's response to the light (see\nthe crate's README: the design reads a number as a fixed exposure,\nthe engine as stops added to its own)."
+        }
+      ],
+      "description": "The exposure: the engine's own, or stops of the look's."
+    },
+    "ExprAngle": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Degrees"
+            }
+          ],
+          "description": "A literal."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeysAngle"
+            }
+          ],
+          "description": "`{ keys: [[time, value], …] }`."
+        }
+      ],
+      "description": "A property's value: a constant, or a function of the part's clock."
+    },
+    "ExprNumber": {
+      "anyOf": [
+        {
+          "description": "A literal.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeysNumber"
+            }
+          ],
+          "description": "`{ keys: [[time, value], …] }`."
+        }
+      ],
+      "description": "A property's value: a constant, or a function of the part's clock."
+    },
+    "GroundLight": {
+      "description": "How the ground is lit.",
+      "oneOf": [
+        {
+          "const": "lit",
+          "description": "Lit by the sun and the sky.",
+          "type": "string"
+        },
+        {
+          "const": "flat",
+          "description": "Flat, as the pictures are.",
+          "type": "string"
+        }
+      ]
+    },
+    "Haze": {
+      "additionalProperties": false,
+      "description": "A layer of haze and where it ends.",
+      "properties": {
+        "density": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "How thick, at least zero. The design gives it no unit yet."
+        },
+        "top_m": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "The height its top stands at, in metres."
+        }
+      },
+      "required": [
+        "density",
+        "top_m"
+      ],
+      "type": "object"
+    },
+    "Interface": {
+      "description": "The language's extension interfaces (section 5b, \"The extension\ninterfaces\").",
+      "enum": [
+        "scalar-signal",
+        "pose-signal",
+        "constraint",
+        "layer",
+        "surface",
+        "medium",
+        "air",
+        "body",
+        "backdrop",
+        "format",
+        "provider",
+        "scale"
+      ],
+      "type": "string"
+    },
+    "KeysAngle": {
+      "additionalProperties": false,
+      "description": "The `keys` operator: `[time, value]` pairs, times strictly increasing,\nat least one.",
+      "properties": {
+        "keys": {
+          "description": "`[time, value]` pairs: seconds on the part's clock, then the value.",
+          "items": {
+            "items": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "$ref": "#/definitions/Degrees"
+              }
+            ],
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "type": "object"
+    },
+    "KeysNumber": {
+      "additionalProperties": false,
+      "description": "The `keys` operator: `[time, value]` pairs, times strictly increasing,\nat least one.",
+      "properties": {
+        "keys": {
+          "description": "`[time, value]` pairs: seconds on the part's clock, then the value.",
+          "items": {
+            "items": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              }
+            ],
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "type": "object"
+    },
+    "Look": {
+      "additionalProperties": false,
+      "description": "`look`.",
+      "properties": {
+        "contrast": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "A power on the picture's luminance about middle grey."
+        },
+        "exposure_ev": {
+          "$ref": "#/definitions/Exposure"
+        },
+        "ground": {
+          "$ref": "#/definitions/GroundLight"
+        },
+        "saturation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "The picture's saturation."
+        },
+        "white_balance": {
+          "$ref": "#/definitions/WhiteBalance"
+        }
+      },
+      "type": "object"
+    },
+    "Module": {
+      "additionalProperties": false,
+      "description": "A module: sandboxed code that implements one extension interface,\nnamed by its digest.",
+      "properties": {
+        "digest": {
+          "description": "`sha256:` and 64 lowercase hexadecimal digits: the module's bytes.",
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/definitions/ModuleSource"
+        },
+        "implements": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Interface"
+            }
+          ],
+          "description": "The interface it implements, which must be the one its place takes."
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/definitions/ParamType"
+          },
+          "description": "The parameters it takes, by name.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "from",
+        "digest",
+        "implements"
+      ],
+      "type": "object"
+    },
+    "ModuleSource": {
+      "additionalProperties": false,
+      "description": "Where a module's bytes come from.",
+      "properties": {
+        "url": {
+          "description": "The address the module is fetched from. Its content is pinned by the\ndeclaration's digest, so the address may change and the scene not.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "Off": {
+      "description": "The word `off`.",
+      "enum": [
+        "off"
+      ],
+      "type": "string"
+    },
+    "ParamType": {
+      "description": "The type of a module's parameter: the language's value types (section\n4, \"Values\").",
+      "enum": [
+        "number",
+        "angle",
+        "point",
+        "pose",
+        "colour",
+        "text",
+        "bool"
+      ],
+      "type": "string"
+    },
+    "Preset": {
+      "description": "A shipped atmosphere, by name: a partial overlay of the defaults, as\nthe calibration file's `[[preset]]` entries are.",
+      "oneOf": [
+        {
+          "const": "clear",
+          "description": "After rain, all but free of aerosols: the engine's\n`AtmosphereParams::clear`.",
+          "type": "string"
+        },
+        {
+          "const": "hazy",
+          "description": "A hazy summer's day: the engine's `AtmosphereParams::hazy`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Sky": {
+      "additionalProperties": false,
+      "description": "`sky`.",
+      "properties": {
+        "backdrop": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Brought"
+            }
+          ],
+          "description": "What arrives from beyond the air where no body is, brought by the\nauthor in place of the stars."
+        },
+        "bodies": {
+          "description": "Bodies the author adds, each under its own name.",
+          "items": {
+            "$ref": "#/definitions/Body"
+          },
+          "type": "array"
+        },
+        "moon": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Ephemeris"
+            }
+          ],
+          "description": "The Moon: `real` by default when the Sun is real; `off` by default\nwhen the Sun is set by hand or off — a document that sets the Sun by\nhand keeps a Moon only if it sets that too."
+        },
+        "stars": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Switch"
+            }
+          ],
+          "description": "The shipped star catalogue: `on` by default, `off` by default when a\nbackdrop replaces it."
+        },
+        "sun": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Sun"
+            }
+          ],
+          "description": "The Sun: `real` by default."
+        }
+      },
+      "type": "object"
+    },
+    "Sun": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Ephemeris"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Direction"
+            }
+          ],
+          "description": "Set by hand: a direction that does not follow the date."
+        }
+      ],
+      "description": "The Sun: real, off, or set by hand."
+    },
+    "Switch": {
+      "description": "`on` or `off`. Written as the words: the profile reads `on` and `off`\nas strings, never as booleans.",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "Time": {
+      "additionalProperties": false,
+      "description": "`time`: the scene's clock. This version reads its date, `at`.",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/At"
+            }
+          ],
+          "description": "The scene's date at the first picture; `now` by default."
+        }
+      },
+      "type": "object"
+    },
+    "Towns": {
+      "additionalProperties": false,
+      "description": "The lights of towns at night.",
+      "properties": {
+        "glow": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "How bright, at least zero."
+        }
+      },
+      "required": [
+        "glow"
+      ],
+      "type": "object"
+    },
+    "WhiteBalance": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Daylight"
+            }
+          ],
+          "description": "No correction of the look's: the engine's default, gains of one."
+        },
+        {
+          "description": "Linear gains, red, green, blue, each more than zero.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      ],
+      "description": "The white balance, under the camera's own adaptation to the light."
+    }
+  },
+  "description": "A scene document: the root, with the parts this version reads.\n\nRead it from either notation ([`crate::from_json`], [`crate::from_yaml`])\nor from a tree ([`Document::from_value`]); every refusal is a\n[`SceneError`] naming its node.",
+  "properties": {
+    "atmosphere": {
+      "$ref": "#/definitions/Atmosphere"
+    },
+    "look": {
+      "$ref": "#/definitions/Look"
+    },
+    "scene": {
+      "description": "The language's version: 0.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sky": {
+      "$ref": "#/definitions/Sky"
+    },
+    "time": {
+      "$ref": "#/definitions/Time"
+    }
+  },
+  "required": [
+    "scene"
+  ],
+  "title": "Document",
+  "type": "object"
+}

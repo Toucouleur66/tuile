@@ -1,0 +1,41 @@
+[package]
+name = "tuile-scene"
+description = "The scene document's model: sky, atmosphere, look and time, read from JSON or a strict YAML profile, validated, digested and compiled — renderer-agnostic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+# `float_roundtrip`: a number read from JSON is the correctly rounded double
+# of its text, as Rust's own `str::parse` gives it on the YAML side. Without
+# it, serde_json's fast path may land one unit in the last place away, and
+# the same document written in the two notations would have two digests.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror = { workspace = true }
+# The atmosphere the engine draws today: its defaults (`params`), the ranges
+# its tuning refuses values outside of (`tuning`), its RFC 3339 reader
+# (`clock`) and the parameters a compiled scene is mapped to (`engine`).
+# Wasm-clean, no renderer: its GPU side is behind a feature not enabled here.
+tuile-atmosphere = { version = "0.19.0", path = "../tuile-atmosphere" }
+# The YAML 1.2 event parser the strict profile is read through (`read`).
+# Pure Rust, no unsafe in its parser, builds for wasm32. Pre-1.0: see the
+# crate's README, "Dependencies".
+yaml-rust2 = { version = "0.13.2", default-features = false }
+# The emitted JSON Schema of the document (`schema`), generated from the
+# types, never written by hand.
+schemars = "1.2.3"
+# The document's digest: SHA-256 of its canonical JSON (`write`).
+sha2 = "0.11"
+
+[dev-dependencies]
+proptest = { workspace = true }
