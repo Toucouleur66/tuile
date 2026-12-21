@@ -150,14 +150,18 @@ async fn what_the_next_frames_need_is_made_before_they_need_it() {
 /// with a vertex at a point came to decide it: every edge of this film is
 /// between a tile of its own terrain and one cut out of its parent's, and
 /// the shared edges are now where the tile of its own terrain puts them,
-/// the six settings still alike.
+/// the six settings still alike. Recorded again when every render came to
+/// smooth its ground by default (the order here is the default one, so its
+/// triangles are cut in four, new vertices on the ground their edges mean),
+/// in the window where a shared point also came to carry no lift and a
+/// stand-in to draw only what is missing; the six settings still alike.
 const BEFORE_READING_AHEAD: &[u64] = &[
-    0x90678bd4ca05cef8,
-    0x502788c812b769e4,
-    0xd40409b0b879f2e3,
-    0x8534ec285c592f73,
-    0xa350360be29a57ca,
-    0xc8efd7f82f0bb579,
+    0x81ec5679b4748fd0,
+    0x112d5eaedf3075c9,
+    0xaa318c97405f6e4e,
+    0x28f68ddf3e8a9cd2,
+    0x59277a80e943eae9,
+    0x981445305fa61460,
 ];
 
 fn adapter_name() -> String {
