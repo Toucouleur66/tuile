@@ -156,10 +156,6 @@ struct StartRun {
     /// The classes with no load out of every need left to give its slot
     /// to the present need (`Budget::exchange_load`), this step.
     no_exchange: PerClass<bool>,
-    /// Whether one of the present need's loads is in flight
-    /// (`Budget::present_in_flight`) or waits to start, in any class: the
-    /// preloads no pose asks for then start nothing (`Budget::start_one`).
-    present_busy: bool,
 }
 
 /// What became of work given to `Budget::start_one` or
@@ -1526,16 +1522,6 @@ impl Budget {
 /// blocker, a drawn tile's drape) may take the slot of.
 fn predicted(w: &Want) -> bool {
     w.urgency == Urgency::Candidate && w.q.use_kind == Some(crate::UseKind::Predicted)
-}
-
-/// Whether `w` is a candidate a pose asks for — the forecast's or an exact
-/// path's: the need of a frame to come, not of the reachable floor.
-fn of_a_pose(w: &Want) -> bool {
-    w.urgency == Urgency::Candidate
-        && matches!(
-            w.q.use_kind,
-            Some(crate::UseKind::Predicted | crate::UseKind::Exact)
-        )
 }
 
 /// The anticipation's load score, coarse first: the level's place in the

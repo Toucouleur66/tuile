@@ -173,39 +173,3 @@ fn predicted_candidates_are_preloaded_with_their_drapes() {
         candidate_meshes
     );
 }
-
-/// The present need's loads before the preloads no pose asks for: while a
-/// drawn tile's load is in flight or waits to start, the reachable floor's
-/// candidates start nothing — no mesh, no drape — whatever slots and room
-/// are free. No load completes here, so the drawn tiles' stay in flight.
-#[test]
-fn the_reachable_floor_waits_for_the_present_needs_loads() {
-    let mut r = Rig::interactive();
-    let drawn = drawn_around(4_100, 2_900);
-    let reachable = PoseUse {
-        kind: UseKind::Reachable,
-        p: u16::try_from(CERTAIN).unwrap_or(u16::MAX),
-        due: Micros::from_millis(500),
-    };
-    let need = still_view(&drawn, reachable);
-    let mut started = BTreeSet::new();
-    for _ in 0..8 {
-        let d = r.step(&need);
-        started.extend(d.start.iter().map(|s| s.resource));
-    }
-    assert!(
-        drawn
-            .iter()
-            .all(|d| started.contains(&ResourceId::Mesh(*d))),
-        "the fixture is wrong: a drawn mesh was not started"
-    );
-    let early: Vec<ResourceId> = started
-        .iter()
-        .copied()
-        .filter(|s| need.candidates.iter().any(|(id, _)| *id == s.tile()))
-        .collect();
-    assert!(
-        early.is_empty(),
-        "the reachable floor started beside the present need's loads: {early:?}"
-    );
-}
