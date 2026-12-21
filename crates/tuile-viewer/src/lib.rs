@@ -5,6 +5,9 @@
 
 mod app;
 mod backdrop;
+// The page's catalogue is not wired yet: native only for now.
+#[cfg(not(target_arch = "wasm32"))]
+mod catalogue;
 #[cfg(not(target_arch = "wasm32"))]
 mod config_file;
 mod desktop;

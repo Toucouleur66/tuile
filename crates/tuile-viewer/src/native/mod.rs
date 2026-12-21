@@ -11,6 +11,7 @@ pub mod android;
 // the host.
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android_signals;
+pub(crate) mod catalogued;
 pub(crate) mod configured;
 pub(crate) mod launch;
 pub(crate) mod limits;
@@ -198,7 +199,9 @@ pub fn main(embedder: impl ViewerHost) -> ! {
         _ => start::Addresses::default(),
     };
     let embedder = configured::Configured::wrap(Arc::new(embedder), configured);
+    let catalogue = addresses.catalogue.clone();
     let embedder = open::Addressed::wrap(embedder, addresses);
+    let embedder = catalogued::Catalogued::wrap(embedder, catalogue.as_deref());
     embed::adopt(embedder.identity(), embedder.imagery());
     journal::open();
     if let Err(error) = session(embedder, invocation, taken) {

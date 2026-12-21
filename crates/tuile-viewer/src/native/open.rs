@@ -187,6 +187,7 @@ mod tests {
             Addresses {
                 terrain: Some(url.clone()),
                 imagery: None,
+                catalogue: None,
             },
         );
         assert_eq!(terrain_only.terrain().asset, URL_TERRAIN);
@@ -197,6 +198,7 @@ mod tests {
             Addresses {
                 terrain: Some(url),
                 imagery: Some(template()),
+                catalogue: None,
             },
         );
         let layers = both.imagery();

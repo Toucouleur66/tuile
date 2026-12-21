@@ -106,6 +106,9 @@ SOURCES BY ADDRESS (no catalog, no token; each replaces the host's own):
                                  the default) or geographic (2 tiles at level 0)
     --imagery-max-level <n>      the deepest level the template serves; deeper,
                                  its tiles are stretched
+    --catalogue <url|path>       a catalogue of map sources: its imagery layers are
+                                 listed beside the host's, greyed with the reason
+                                 when one cannot be drawn yet
 
 3D TILES OVER THE GLOBE:
     --tileset <asset>[,<asset>…] the host's 3D Tiles tilesets, by asset number,
@@ -357,6 +360,9 @@ pub(crate) struct Addresses {
     pub terrain: Option<url::Url>,
     /// `--imagery-template` and the two flags that describe its grid.
     pub imagery: Option<Template>,
+    /// `--catalogue`: a catalogue of map sources, by URL or path, whose
+    /// layers are listed beside the host's (`crate::catalogue`).
+    pub catalogue: Option<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -565,6 +571,7 @@ where
         ("--lighting", None),
         ("--tileset-filter", None),
         ("--scene", None),
+        ("--catalogue", None),
     ];
     let mut compression: Option<tuile_wgpu::ImageryCompression> = None;
     let mut seen = [false; FLAGS.len()];
@@ -651,7 +658,7 @@ where
     if here && (seen[0] || seen[1]) {
         return Err("--here and --lon/--lat both say where to start; give one".to_owned());
     }
-    let [(_, terrain), (_, template), (_, scheme), (_, max_level), (_, time), (_, offset), (_, rate), (_, ceiling), (_, record), (_, record_fps), (_, record_scale), (_, record_codec), (_, replay), (_, replay_period), (_, config), (_, tileset), (_, encode_level), (_, lighting), (_, tileset_filter), (_, scene)] =
+    let [(_, terrain), (_, template), (_, scheme), (_, max_level), (_, time), (_, offset), (_, rate), (_, ceiling), (_, record), (_, record_fps), (_, record_scale), (_, record_codec), (_, replay), (_, replay_period), (_, config), (_, tileset), (_, encode_level), (_, lighting), (_, tileset_filter), (_, scene), (_, catalogue)] =
         texts;
     let tileset_filter = tileset_filter
         .map(|text| tileset_filter_named(&text))
@@ -671,7 +678,8 @@ where
         offset.as_deref(),
         rate.as_deref(),
     )?;
-    let addresses = addresses(terrain, template, scheme, max_level)?;
+    let mut addresses = addresses(terrain, template, scheme, max_level)?;
+    addresses.catalogue = catalogue;
     // The template is the only layer: there is no other for `--imagery` to
     // name.
     if addresses.imagery.is_some() && imagery.is_some() {
@@ -856,7 +864,11 @@ fn addresses(
         }
         None => None,
     };
-    Ok(Addresses { terrain, imagery })
+    Ok(Addresses {
+        terrain,
+        imagery,
+        catalogue: None,
+    })
 }
 
 #[cfg(test)]
