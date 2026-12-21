@@ -30,6 +30,10 @@ impl Fetchers for Files {
     fn credential(&self, _name: &str) -> Option<String> {
         None
     }
+
+    fn connector(&self, _name: &str, _token: String) -> Option<Arc<dyn Sources>> {
+        None
+    }
 }
 
 /// A 256-pixel PNG of one colour.
@@ -167,7 +171,7 @@ attribution = "Mesh"
 /// The session of a viewer given only the catalogue: no host, no server.
 fn session(catalogue: Catalogue) -> CatalogueSources {
     CatalogueSources {
-        inner: None,
+        inner: Err("no host".to_owned()),
         catalogue,
         base: None,
         fetchers: Arc::new(Files),

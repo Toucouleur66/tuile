@@ -144,6 +144,8 @@ pub(crate) struct RawPermissions {
     pub may_mix_with_others: Option<String>,
     #[serde(default)]
     pub may_use_commercially: Option<String>,
+    #[serde(default)]
+    pub may_prefetch: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

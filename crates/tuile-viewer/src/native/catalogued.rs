@@ -18,7 +18,8 @@ use tuile_catalogue::Catalogue;
 use tuile_core::fetch::{Credential, TileFetcher};
 use tuile_native_fetchers::NativeHttp;
 
-use crate::catalogue::{CatalogueSources, Fetchers};
+use crate::built_in_sources::{with_built_in, BuiltIn};
+use crate::catalogue::{CatalogueSources, Fetchers, HostToken, Provided};
 use crate::embed::{Identity, ImageryChoice, Sources, TerrainChoice, ViewerHost};
 
 pub(crate) struct Catalogued {
@@ -27,19 +28,24 @@ pub(crate) struct Catalogued {
 }
 
 impl Catalogued {
-    /// `inner` with the catalogue at `at` beside it; `inner` itself when
-    /// none is named, or when it cannot be read (said on stderr: a host's
-    /// own layers are still a globe).
-    pub(crate) fn wrap(inner: Arc<dyn ViewerHost>, at: Option<&str>) -> Arc<dyn ViewerHost> {
-        let Some(at) = at else {
-            return inner;
-        };
-        match read(at) {
-            Ok(catalogue) => Arc::new(Self { inner, catalogue }),
-            Err(why) => {
-                eprintln!("the catalogue {at}: {why}");
-                inner
-            }
+    /// `inner` with the catalogue at `at` laid over the built-in sources
+    /// beside it ([`crate::built_in_sources`]); `inner` itself when there
+    /// is neither. A catalogue that cannot be read is said on stderr and
+    /// left out: the built-in sources and the host's own layers are still a
+    /// globe.
+    pub(crate) fn wrap(
+        inner: Arc<dyn ViewerHost>,
+        at: Option<&str>,
+        built_in: BuiltIn,
+    ) -> Arc<dyn ViewerHost> {
+        let given = at.and_then(|at| {
+            read(at)
+                .map_err(|why| eprintln!("the catalogue {at}: {why}"))
+                .ok()
+        });
+        match with_built_in(given, built_in) {
+            Some(catalogue) => Arc::new(Self { inner, catalogue }),
+            None => inner,
         }
     }
 }
@@ -83,30 +89,77 @@ fn fetch(url: url::Url) -> Result<Vec<u8>, String> {
     })
 }
 
-/// A credential, by its name: the environment variable of that name. Not
-/// the host's own token, which is read under the host's name and answers
-/// for the host's sources only.
-fn provided(name: &str) -> Option<String> {
+/// A credential, by its name: the environment variable of that name — or,
+/// for the very name the host reads its own token under, wherever the host
+/// looks for it (its configuration file, the system's secure storage, its
+/// token file). The host's token is never handed to an entry naming any
+/// other name.
+pub(crate) fn provided(name: &str, host: &Identity) -> Option<String> {
     use crate::host::Host as _;
-    crate::host::Machine
+    let from_environment = crate::host::Machine
         .var(name)
         .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty());
+    from_environment.or_else(|| {
+        let host = &host.credential_variable;
+        (!host.is_empty() && host == name)
+            .then(|| crate::host::token(&crate::host::Machine, name).ok())
+            .flatten()
+            .map(|(token, _)| token)
+    })
 }
 
-struct NativeFetchers(Arc<NativeHttp>);
+/// Whether the host has its own credential, the one the asset service
+/// answers to: looked up where the host looks, its value never read out.
+fn host_token(identity: &Identity) -> HostToken {
+    if identity.credential_variable.is_empty() {
+        return HostToken::Missing("an asset service".to_owned());
+    }
+    match crate::host::token(&crate::host::Machine, &identity.credential_variable) {
+        Ok(_) => HostToken::Provided,
+        Err(_) => HostToken::Missing(identity.credential_variable.clone()),
+    }
+}
+
+/// The API address a connector is asked at: the one the host's
+/// configuration file set, when the host reads its token under the
+/// connector's name; the service's own otherwise.
+pub(crate) fn api_for(host: &Identity) -> Option<url::Url> {
+    (host.credential_variable == tuile_cesium_ion::TOKEN_VARIABLE)
+        .then(|| crate::import::current_api(&host.config_section, &crate::host::Machine))
+        .flatten()
+}
+
+struct NativeFetchers {
+    http: Arc<NativeHttp>,
+    host: Identity,
+}
 
 impl Fetchers for NativeFetchers {
     fn plain(&self) -> Arc<dyn TileFetcher> {
-        Arc::clone(&self.0) as Arc<dyn TileFetcher>
+        Arc::clone(&self.http) as Arc<dyn TileFetcher>
     }
 
     fn with(&self, credential: Credential) -> Arc<dyn TileFetcher> {
-        Arc::new(self.0.with_credential(credential))
+        Arc::new(self.http.with_credential(credential))
     }
 
     fn credential(&self, name: &str) -> Option<String> {
-        provided(name)
+        provided(name, &self.host)
+    }
+
+    fn connector(&self, name: &str, token: String) -> Option<Arc<dyn Sources>> {
+        (name == tuile_cesium_ion::CONNECTOR).then(|| {
+            let sources = tuile_cesium_ion::IonSources::new(
+                Arc::clone(&self.http),
+                Arc::clone(&self.http),
+                token,
+            );
+            Arc::new(match api_for(&self.host) {
+                Some(api) => sources.with_api_base(api),
+                None => sources,
+            }) as Arc<dyn Sources>
+        })
     }
 }
 
@@ -122,25 +175,43 @@ impl ViewerHost for Catalogued {
 
     fn imagery(&self) -> Vec<ImageryChoice> {
         let mut layers = self.inner.imagery();
-        layers.extend(crate::catalogue::layers(&self.catalogue, &|name| {
-            provided(name).is_some()
-        }));
+        layers.extend(crate::catalogue::layers(
+            &self.catalogue,
+            &Provided {
+                named: &|name| provided(name, &self.inner.identity()).is_some(),
+                host: host_token(&self.inner.identity()),
+            },
+        ));
         layers
     }
 
     fn tilesets(&self) -> Vec<crate::embed::TilesetChoice> {
-        self.inner.tilesets()
+        let mut tilesets = self.inner.tilesets();
+        tilesets.extend(crate::catalogue::tilesets(
+            &self.catalogue,
+            &Provided {
+                named: &|name| provided(name, &self.inner.identity()).is_some(),
+                host: host_token(&self.inner.identity()),
+            },
+        ));
+        tilesets
     }
 
     async fn connect(&self) -> Result<Arc<dyn Sources>, String> {
         let base = self.inner.imagery().first().map(|layer| layer.asset);
-        let inner = self.inner.connect().await.ok();
+        // The host's failure is kept, not dropped: the catalogue's entries
+        // still draw without the host, and asking the host for its own
+        // terrain or layer answers with the host's reason.
+        let inner = self.inner.connect().await;
         let http = Arc::new(NativeHttp::shared().await.map_err(|e| e.to_string())?);
         Ok(Arc::new(CatalogueSources {
             inner,
             catalogue: self.catalogue.clone(),
             base,
-            fetchers: Arc::new(NativeFetchers(http)),
+            fetchers: Arc::new(NativeFetchers {
+                http,
+                host: self.inner.identity(),
+            }),
         }))
     }
 }

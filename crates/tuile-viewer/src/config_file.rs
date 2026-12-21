@@ -52,6 +52,10 @@
 //! quality = 95                          # optional: the JPEG's, 1 to 100 (default 95)
 //! layers = ["shapes"]                   # optional: drawn over the globe: shapes, hud,
 //!                                       # controls (default none: the globe only)
+//!
+//! [sources]                             # optional: the map sources listed
+//! built_in = "off"                      # optional: leave the built-in sources out
+//!                                       # (default on)
 //! ```
 //!
 //! A template layer answers 404 for a tile it does not have: an absence,
@@ -142,6 +146,8 @@ pub(crate) struct Settings {
     pub telemetry: Option<TelemetrySettings>,
     /// Where snapshots go and how they are made (`[snapshot]`).
     pub snapshot: Option<crate::photo::SnapshotSettings>,
+    /// Whether the built-in map sources are listed (`[sources] built_in`).
+    pub built_in_sources: crate::built_in_sources::BuiltIn,
 }
 
 // A layer from a tile server, its token's issuer and how the issuer's
@@ -291,12 +297,17 @@ pub(crate) fn parse(file: &str, text: &str, section: &str) -> Result<ConfigFile,
                 return Err(fail(key, "must be a table: [snapshot]"));
             };
             settings.snapshot = Some(read_snapshot(snapshot).map_err(|(k, why)| fail(&k, &why))?);
+        } else if key == "sources" {
+            let Value::Table(sources) = value else {
+                return Err(fail(key, "must be a table: [sources]"));
+            };
+            settings.built_in_sources = read_sources(sources).map_err(|(k, why)| fail(&k, &why))?;
         } else {
             return Err(fail(
                 key,
                 &format!(
-                    "unknown section; this file knows [{section}], [start], [telemetry] \
-                     and [snapshot]"
+                    "unknown section; this file knows [{section}], [start], [telemetry], \
+                     [snapshot] and [sources]"
                 ),
             ));
         }
@@ -734,6 +745,24 @@ fn read_start(start: &Table) -> Result<Vec<(String, f64)>, Problem> {
     Ok(out)
 }
 
+/// `[sources]`: `built_in = "on"` (the default) or `"off"`.
+fn read_sources(table: &Table) -> Result<crate::built_in_sources::BuiltIn, (String, String)> {
+    let mut built_in = crate::built_in_sources::BuiltIn::default();
+    for (key, value) in table {
+        let at = format!("sources.{key}");
+        match key.as_str() {
+            "built_in" => {
+                built_in = value
+                    .as_str()
+                    .and_then(crate::built_in_sources::BuiltIn::parse)
+                    .ok_or_else(|| (at, "must be \"on\" or \"off\"".to_owned()))?;
+            }
+            _ => return Err((at, "unknown key; [sources] knows built_in".to_owned())),
+        }
+    }
+    Ok(built_in)
+}
+
 fn asset(value: &Value) -> Result<i64, String> {
     match value {
         Value::Integer(n) if *n > 0 => Ok(*n),
@@ -884,6 +913,14 @@ pub(crate) fn settings_text(section: &str, settings: &Settings) -> String {
             );
         }
         root.insert("snapshot".into(), Value::Table(table));
+    }
+    if settings.built_in_sources != crate::built_in_sources::BuiltIn::default() {
+        let mut table = Table::new();
+        table.insert(
+            "built_in".into(),
+            Value::String(settings.built_in_sources.word().into()),
+        );
+        root.insert("sources".into(), Value::Table(table));
     }
     toml::to_string(&root).unwrap_or_default()
 }
@@ -1353,6 +1390,21 @@ mod tests {
         assert!(!kept.contains(FAKE), "the token was written back: {kept}");
         let again = read(&kept).expect("the kept settings read back");
         assert_eq!(again.settings, file.settings);
+    }
+
+    /// The built-in sources are on unless the file turns them off; off is
+    /// kept, and a word other than on or off names its key.
+    #[test]
+    fn the_built_in_sources_are_turned_off_by_the_file() {
+        use crate::built_in_sources::BuiltIn;
+        assert_eq!(Settings::default().built_in_sources, BuiltIn::On);
+        let file = read("[sources]\nbuilt_in = \"off\"\n").expect("a sources file");
+        assert_eq!(file.settings.built_in_sources, BuiltIn::Off);
+        let kept = settings_text("ion", &file.settings);
+        let again = read(&kept).expect("the kept settings read back");
+        assert_eq!(again.settings.built_in_sources, BuiltIn::Off);
+        let wrong = read("[sources]\nbuilt_in = \"no\"\n").expect_err("refused");
+        assert!(wrong.to_string().contains("sources.built_in"), "{wrong}");
     }
 
     #[test]

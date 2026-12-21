@@ -13,7 +13,7 @@
 //! | `description` | text for a reader (STAC `description`) |
 //! | `fallback` | a raster layer: the id of the source drawn where it has nothing, shallower than its first level or outside its box; the host's base layer when absent |
 //! | `content` | a tileset: its 3D Tiles content formats (`b3dm`, `i3dm`, `pnts`, `cmpt`, `glb`, `gltf`), so a host lists one it cannot draw as not yet drawable |
-//! | `in_account` | an `asset-service` entry: `false` when the asset is not yet added to the account the credential belongs to |
+//! | `in_account` | an `asset-service` or `connector` entry: `false` when the asset is not yet added to the account the credential belongs to |
 //! | `[source.date]` | the vintages it serves, how one is asked for (`asked_by`: `param`, `layers`, `time`) and the pick rule: see [`crate::date`] |
 //! | `footprints` | a raster layer: the id of its capture footprints |
 //! | `template`, `axis_order`, `url`, `date_property`, `resolution_property` | a `footprints` source's: a `feature-service` request with one `{bbox}` (`axis_order`: `east-north`, default, or `north-east`), or a `geojson` document's `url`; the feature properties holding the capture date and the ground sample distance in metres |
@@ -28,7 +28,7 @@
 //! | `vertical_datum` | a terrain's: `ellipsoid` (WGS 84 ellipsoidal heights) or `EPSG:<code>` of a vertical reference; required, never guessed |
 //! | `zoom`, `bbox` | the levels served, `[min, max]`; the area covered, `[west, south, east, north]` in degrees (west past east crosses the antimeridian) |
 //! | `licence`, `attribution` | SPDX identifier where one exists; the credit kept on screen |
-//! | `permissions` | `may_store`, `may_derive`, `may_mix_with_others`, `may_use_commercially`: `yes`, `no` or `unknown` (the default) |
+//! | `permissions` | `may_store` (kept beyond the response's own cache headers: on disk, offline, in bulk), `may_derive`, `may_mix_with_others`, `may_use_commercially`, `may_prefetch` (asked a little ahead of the view, held in memory and on the GPU for the session, within the budget): `yes`, `no` or `unknown` (the default) |
 //! | `credential` | `name` of the secret the host resolves, and the `header` it goes in (`Authorization` by default) or, for a source that takes its key in no header, the `query` parameter added at the request; never a value |
 //! | `docs` | the provider's documentation |
 //! | `accuracy` | `gsd` (m), `positional` and `vertical` (`measure`: `rmse`, `ce90`/`le90`, `std-dev`; `value_m`), `surface` (`dtm`, `dsm`), `processing:level`, `processing:lineage`, and `documented_by` |
@@ -296,10 +296,12 @@ pub enum Permission {
     Unknown,
 }
 
-/// The four permissions a host acts on.
+/// The permissions a host acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Permissions {
-    /// Its tiles may be kept: a cache, a store for offline use.
+    /// Its tiles may be kept beyond what each response's own cache headers
+    /// allow: a store on disk, a download for offline use, a bulk copy.
+    /// `No` keeps a tile no longer than its response says.
     pub may_store: Permission,
     /// A derived product may be made: a mosaic, a recolouring.
     pub may_derive: Permission,
@@ -307,6 +309,12 @@ pub struct Permissions {
     pub may_mix_with_others: Permission,
     /// It may be used commercially; `No` for an evaluation or a trial.
     pub may_use_commercially: Permission,
+    /// Its tiles may be asked for a little ahead of need: the look-ahead
+    /// around the view and where it is going, held in memory and on the GPU
+    /// for the running session, within the graphics budget — never a bulk
+    /// download, which [`Permissions::may_store`] governs. `No` loads a
+    /// tile only when it is drawn.
+    pub may_prefetch: Permission,
 }
 
 /// A credential, by the name of the secret the host resolves.
@@ -471,10 +479,10 @@ impl Source {
             })
             .transpose()?;
         let content = read_content(kind, raw.content.clone())?;
-        if raw.in_account.is_some() && reader.level() != Level::AssetService {
+        if raw.in_account.is_some() && reader.level() == Level::Generic {
             return Err(Fault::at(
                 "in_account",
-                "only an asset of the asset service is added to an account",
+                "only an asset of an asset service or a connector is added to an account",
             ));
         }
         if let Some(footprints) = &raw.footprints {
@@ -1197,6 +1205,7 @@ fn read_permissions(raw: Option<RawPermissions>) -> Result<Permissions, Fault> {
             "permissions.may_use_commercially",
             raw.may_use_commercially,
         )?,
+        may_prefetch: read_permission("permissions.may_prefetch", raw.may_prefetch)?,
     })
 }
 
