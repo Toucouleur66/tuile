@@ -199,7 +199,10 @@ impl ViewerHost for Catalogued {
 
     async fn connect(&self) -> Result<Arc<dyn Sources>, String> {
         let base = self.inner.imagery().first().map(|layer| layer.asset);
-        let inner = self.inner.connect().await.ok();
+        // The host's failure is kept, not dropped: the catalogue's entries
+        // still draw without the host, and asking the host for its own
+        // terrain or layer answers with the host's reason.
+        let inner = self.inner.connect().await;
         let http = Arc::new(NativeHttp::shared().await.map_err(|e| e.to_string())?);
         Ok(Arc::new(CatalogueSources {
             inner,

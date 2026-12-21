@@ -217,7 +217,9 @@ pub(crate) trait Fetchers: Send + Sync {
 /// The host's sources, and the catalogue's layers by their numbers: see the
 /// module.
 pub(crate) struct CatalogueSources {
-    pub(crate) inner: Option<Arc<dyn Sources>>,
+    /// The host's sources, or why the host could not connect: that reason
+    /// is what asking the host for anything answers.
+    pub(crate) inner: Result<Arc<dyn Sources>, String>,
     pub(crate) catalogue: Catalogue,
     /// The host's first layer: what a layer that does not cover the world
     /// is drawn over when its entry names no fallback.
@@ -227,9 +229,7 @@ pub(crate) struct CatalogueSources {
 
 impl CatalogueSources {
     fn inner(&self) -> Result<&Arc<dyn Sources>, String> {
-        self.inner
-            .as_ref()
-            .ok_or_else(|| "this application has no sources but the catalogue's".to_owned())
+        self.inner.as_ref().map_err(Clone::clone)
     }
 
     fn entry_of(&self, asset: i64) -> Option<&Source> {
@@ -416,8 +416,8 @@ impl CatalogueSources {
     /// Whether the asset service can be asked: the host connected.
     fn host_token(&self) -> HostToken {
         match self.inner {
-            Some(_) => HostToken::Provided,
-            None => HostToken::Missing("the host's credential".to_owned()),
+            Ok(_) => HostToken::Provided,
+            Err(_) => HostToken::Missing("the host's credential".to_owned()),
         }
     }
 

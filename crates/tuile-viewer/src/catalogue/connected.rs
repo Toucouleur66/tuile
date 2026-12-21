@@ -183,7 +183,7 @@ impl Fetchers for Connected {
 fn a_connector_entry_is_answered_by_its_connector() {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let sources = CatalogueSources {
-        inner: None,
+        inner: Err("no host".to_owned()),
         catalogue: catalogue(),
         base: None,
         fetchers: Arc::new(Connected {
