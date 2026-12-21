@@ -13,7 +13,9 @@
 //! Where the bytes come from, and the HTTP that carries them, are the host's:
 //! `tuile-server` reads a file, a bucket serves an object.
 
+pub mod admin;
 pub mod catalogue;
 pub mod etag;
 
+pub use admin::{AdminError, CatalogueAdmin, CatalogueStorage, StorageError};
 pub use catalogue::{CatalogueRead, Conditional, Held, ReadError, Snapshot};

@@ -17,10 +17,14 @@ workspace = true
 [dependencies]
 async-trait = { workspace = true }
 bytes = { workspace = true }
-tokio = { workspace = true, features = ["fs"] }
+# The same object store the source-tile store keeps its manifests in, and its
+# conditional write.
+object_store = { version = "0.14.2", default-features = false }
+tokio = { workspace = true, features = ["fs", "sync"] }
 tuile-catalogue = { version = "0.19.0", path = "../tuile-catalogue" }
 tuile-datasets = { version = "0.19.0", path = "../tuile-datasets" }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["fs", "rt", "macros"] }
+tokio = { workspace = true, features = ["fs", "sync", "rt", "macros"] }
