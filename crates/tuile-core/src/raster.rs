@@ -137,6 +137,8 @@ impl GeoRect {
     }
 }
 
+pub use crate::template::{LevelFormat, TileTemplate};
+
 /// The latitude Web Mercator stops at, `2·atan(e^π) − π/2` — the one that
 /// makes the projected world square.
 ///
@@ -231,6 +233,24 @@ impl TilingScheme {
             minimum_level: 0,
             maximum_level: 19,
         }
+    }
+
+    /// The same grid, its tiles `pixels` wide: 512 for a server that cuts
+    /// its tiles so. The level a drape picks follows the texels a tile
+    /// carries, so a 512-pixel tile is chosen one level shallower than a
+    /// 256-pixel one for the same sharpness.
+    #[must_use]
+    pub fn with_tile_size(mut self, pixels: u32) -> Self {
+        self.tile_size = pixels.max(1);
+        self
+    }
+
+    /// The same grid, served from level `shallowest` to level `deepest`.
+    #[must_use]
+    pub fn with_levels(mut self, shallowest: u32, deepest: u32) -> Self {
+        self.minimum_level = shallowest.min(deepest);
+        self.maximum_level = deepest;
+        self
     }
 
     /// How many tiles span the world at `level`, as `(columns, rows)`.
@@ -1630,24 +1650,12 @@ pub fn template_namespace(template: &str) -> String {
     format!("imagery-template-{}", address_key(template))
 }
 
-/// A template's tiles are found by `{z}`, `{x}` and `{y}`: all three, and
-/// an absolute URL once they are filled in — or the sentence that says
-/// which is missing, `what` naming the template.
+/// A template's tiles are found by a level, a column and a row — `{z}`,
+/// `{x}` and `{y}`, or any word [`TileTemplate`] reads as one of them — every
+/// word filled in, and an absolute URL once they are: or the sentence that
+/// says what is missing, `what` naming the template.
 pub fn check_template(what: &str, template: &str) -> Result<(), String> {
-    for name in ["{z}", "{x}", "{y}"] {
-        if !template.contains(name) {
-            return Err(format!(
-                "{what} {template:?} names no {name}: a template names {{z}}, {{x}} and {{y}}"
-            ));
-        }
-    }
-    let probe = template
-        .replace("{z}", "0")
-        .replace("{x}", "0")
-        .replace("{y}", "0");
-    url::Url::parse(probe.trim())
-        .map(|_| ())
-        .map_err(|e| format!("{what} {probe:?} is not a URL: {e}"))
+    TileTemplate::parse(template).check(what)
 }
 
 /// The grid a template's tiles are cut on — web-mercator unless
@@ -1664,35 +1672,36 @@ pub fn template_tiling(geographic: bool, max_level: Option<u32>) -> TilingScheme
     scheme
 }
 
-/// URL-template imagery provider: expands `{z}/{x}/{y}` against any
-/// [`TileFetcher`] and decodes JPEG/PNG. `tuile-cesium-ion`'s
+/// URL-template imagery provider: expands a [`TileTemplate`] against any
+/// [`TileFetcher`] and decodes JPEG/PNG/WebP. `tuile-cesium-ion`'s
 /// `ImageryEndpoint::tile_url` produces exactly such URLs.
 pub struct TemplateProvider<F> {
-    template: String,
+    template: TileTemplate,
     fetcher: Arc<F>,
     scheme: TilingScheme,
 }
 
 impl<F: TileFetcher> TemplateProvider<F> {
+    /// The template `template`, read as [`TileTemplate::parse`] reads it.
     pub fn new(template: impl Into<String>, fetcher: Arc<F>, scheme: TilingScheme) -> Self {
+        Self::from_template(TileTemplate::parse(&template.into()), fetcher, scheme)
+    }
+
+    /// A template already read and filled in: its level format, its
+    /// subdomains, its named parameters.
+    pub fn from_template(template: TileTemplate, fetcher: Arc<F>, scheme: TilingScheme) -> Self {
         Self {
-            template: template.into(),
+            template,
             fetcher,
             scheme,
         }
     }
 
-    /// The URL a tile is fetched from: `{z}`, `{x}` and `{y}` replaced by the
-    /// coord's level, column and row, wherever they sit — in the path, or in
-    /// the query string of a key-value tile service.
+    /// The URL a tile is fetched from: the template's words filled in for
+    /// the coord, wherever they sit — in the path, or in the query string of
+    /// a key-value tile service.
     pub fn tile_url(&self, c: ImageryCoord) -> Result<Url, RasterError> {
-        Ok(Url::parse(
-            &self
-                .template
-                .replace("{z}", &c.level.to_string())
-                .replace("{x}", &c.x.to_string())
-                .replace("{y}", &c.y.to_string()),
-        )?)
+        Ok(Url::parse(&self.template.url(c, &self.scheme))?)
     }
 }
 
@@ -3415,6 +3424,110 @@ mod tests {
         assert_eq!(
             url.as_str(),
             "https://tiles.example/wmts?LAYER=a&TILEMATRIX=19&TILEROW=193067&TILECOL=263008&FORMAT=image/jpeg"
+        );
+    }
+
+    /// A filled-in template — its level written in two digits, the row from
+    /// the south edge — is what the provider fetches, on a grid of 512-pixel
+    /// tiles from level 2.
+    #[test]
+    fn a_provider_fetches_what_its_filled_template_names() {
+        let scheme = TilingScheme::web_mercator()
+            .with_tile_size(512)
+            .with_levels(2, 14);
+        assert_eq!(
+            (scheme.tile_size, scheme.minimum_level, scheme.maximum_level),
+            (512, 2, 14)
+        );
+        let template = TileTemplate::parse("https://tiles.example/{Layer}/{z}/{x}/{-y}.webp")
+            .with_level_format(LevelFormat::ZeroPadded { digits: 2 })
+            .with_param("Layer", "relief");
+        let provider =
+            TemplateProvider::from_template(template, Arc::new(crate::fetch::FsFetcher), scheme);
+        assert_eq!(provider.tiling_scheme().tile_size, 512);
+        let url = provider
+            .tile_url(ImageryCoord {
+                level: 3,
+                x: 2,
+                y: 1,
+            })
+            .expect("a well-formed url");
+        assert_eq!(url.as_str(), "https://tiles.example/relief/03/2/6.webp");
+    }
+
+    /// A fake key-value tile service: it answers a tile, a PNG made here,
+    /// only to a request that names its layer, style, format, matrix set and
+    /// a level, row and column inside its grid, and records what it was asked.
+    struct KeyValueService {
+        asked: std::sync::Mutex<Vec<Url>>,
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    impl crate::fetch::TileFetcher for KeyValueService {
+        async fn fetch(&self, url: &Url) -> Result<Bytes, FetchError> {
+            self.asked.lock().unwrap().push(url.clone());
+            let query: std::collections::HashMap<String, String> = url
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            let number = |key: &str| query.get(key).and_then(|v| v.parse::<u64>().ok());
+            let well_asked = query.get("LAYER").map(String::as_str) == Some("ORTHO.2021")
+                && query.get("STYLE").map(String::as_str) == Some("normal")
+                && query.get("FORMAT").map(String::as_str) == Some("image/png")
+                && query.get("TILEMATRIXSET").map(String::as_str) == Some("PM")
+                && matches!(
+                    (number("TILEMATRIX"), number("TILEROW"), number("TILECOL")),
+                    (Some(z), Some(row), Some(col)) if row < 1 << z && col < 1 << z
+                );
+            if !well_asked {
+                return Err(FetchError::NotFound(url.clone()));
+            }
+            let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([30, 60, 90, 255]));
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png)
+                .expect("encode");
+            Ok(Bytes::from(png.into_inner()))
+        }
+    }
+
+    /// A tile service addressed by key-value parameters — its layer, style
+    /// and format named, a matrix set, the level, row and column under the
+    /// service's own words — is read through a template, and a tile comes
+    /// back from a server that checks every parameter.
+    #[test]
+    fn a_key_value_tile_service_is_read_through_its_template() {
+        let service = Arc::new(KeyValueService {
+            asked: std::sync::Mutex::new(Vec::new()),
+        });
+        let template = TileTemplate::parse(
+            "https://tiles.example/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER={Layer}\
+             &STYLE={Style}&TILEMATRIXSET=PM&TILEMATRIX={TileMatrix}&TILEROW={TileRow}\
+             &TILECOL={TileCol}&FORMAT=image/png",
+        )
+        .with_param("Layer", "ORTHO.2021")
+        .with_param("Style", "normal");
+        assert_eq!(template.check("the template"), Ok(()));
+        let provider = TemplateProvider::from_template(
+            template,
+            service.clone(),
+            TilingScheme::web_mercator().with_levels(6, 19),
+        );
+        let at = ImageryCoord {
+            level: 12,
+            x: 2_100,
+            y: 1_460,
+        };
+        let tile = futures_executor::block_on(provider.fetch_tile(at)).expect("a tile");
+        assert_eq!((tile.value.width, tile.value.height), (4, 4));
+        let asked = service.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert!(
+            asked[0]
+                .as_str()
+                .contains("TILEMATRIX=12&TILEROW=1460&TILECOL=2100"),
+            "{}",
+            asked[0]
         );
     }
 
