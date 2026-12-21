@@ -11002,6 +11002,7 @@ dependencies = [
  "tuile-native-fetchers",
  "tuile-overlay",
  "tuile-planetary",
+ "tuile-scene",
  "tuile-sea",
  "tuile-storage-foyer",
  "tuile-tape",

@@ -25,6 +25,7 @@ mod open;
 mod profile;
 mod recording;
 mod renew;
+pub mod scene;
 #[cfg(not(target_arch = "wasm32"))]
 mod secrets;
 mod session;
