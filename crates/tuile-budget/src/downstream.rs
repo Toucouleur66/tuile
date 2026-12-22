@@ -291,16 +291,21 @@ struct Support {
 
 /// What work ahead of the view — a load, a preload's delivery — waits on
 /// beside its own turn: its class's room and slots, its origin, where it
-/// reads from, and whether it is a preload
-/// ([`super::engine::is_preload`]). The work of one lane goes on the same
-/// terms, so the first one refused closes its lane for the step
-/// (`Budget::start_ahead`, `Budget::deliver_ahead`).
+/// reads from, whether it is a preload ([`super::engine::is_preload`]) and,
+/// for a load, whether a pose asks for it (`engine::of_a_pose`). The work
+/// of one lane goes on the same terms, so the first one refused closes its
+/// lane for the step (`Budget::start_ahead`, `Budget::deliver_ahead`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Lane {
     pub class: Class,
     pub origin: Origin,
     pub read: Read,
     pub preload: bool,
+    /// A load a pose asks for — the forecast's, an exact path's: while a
+    /// load of the present need waits to start, the preloads no pose
+    /// asks for start nothing and these still do (`Budget::start_one`), so
+    /// they keep lanes of their own. Never set on a delivery.
+    pub pose: bool,
 }
 
 /// Where a lane's work reads from.

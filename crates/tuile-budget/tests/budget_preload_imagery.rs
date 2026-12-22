@@ -173,3 +173,79 @@ fn predicted_candidates_are_preloaded_with_their_drapes() {
         candidate_meshes
     );
 }
+
+/// The present need's loads before the preloads no pose asks for: while a
+/// drawn tile's load is in flight or waits to start, the reachable floor's
+/// candidates start nothing — no mesh, no drape — whatever slots and room
+/// are free. No load completes here, so the drawn tiles' stay in flight.
+#[test]
+fn the_reachable_floor_waits_for_the_present_needs_loads() {
+    let mut r = Rig::interactive();
+    let drawn = drawn_around(4_100, 2_900);
+    let reachable = PoseUse {
+        kind: UseKind::Reachable,
+        p: u16::try_from(CERTAIN).unwrap_or(u16::MAX),
+        due: Micros::from_millis(500),
+    };
+    let need = still_view(&drawn, reachable);
+    let mut started = BTreeSet::new();
+    for _ in 0..8 {
+        let d = r.step(&need);
+        started.extend(d.start.iter().map(|s| s.resource));
+    }
+    assert!(
+        drawn
+            .iter()
+            .all(|d| started.contains(&ResourceId::Mesh(*d))),
+        "the fixture is wrong: a drawn mesh was not started"
+    );
+    let early: Vec<ResourceId> = started
+        .iter()
+        .copied()
+        .filter(|s| need.candidates.iter().any(|(id, _)| *id == s.tile()))
+        .collect();
+    assert!(
+        early.is_empty(),
+        "the reachable floor started beside the present need's loads: {early:?}"
+    );
+}
+
+/// A load of the present need in flight holds its own slot and wants no
+/// other: once every load the view draws is in flight and none waits to
+/// start, the reachable floor's candidates take the slots left free. One
+/// drawn tile and no chain above it, so its two loads start at once and
+/// leave their classes' slots free. No load completes here.
+///
+/// Red where any present load in flight shuts the gate: the slots stay
+/// idle for as long as the drawn tile's loads are in flight, and the
+/// anticipation falls behind the view (the rotation and back-and-forth
+/// scenarios of `budget_sim` refetch what it would have held).
+#[test]
+fn a_present_load_in_flight_leaves_the_free_slots_to_the_reachable_floor() {
+    let mut r = Rig::interactive();
+    let drawn = vec![t(13, 4_100, 2_900)];
+    let reachable = PoseUse {
+        kind: UseKind::Reachable,
+        p: u16::try_from(CERTAIN).unwrap_or(u16::MAX),
+        due: Micros::from_millis(500),
+    };
+    let mut need = still_view(&drawn, reachable);
+    need.ancestors.clear();
+    let mut started = BTreeSet::new();
+    for _ in 0..8 {
+        let d = r.step(&need);
+        started.extend(d.start.iter().map(|s| s.resource));
+    }
+    assert!(
+        started.contains(&ResourceId::Mesh(drawn[0])) && started.contains(&dr(drawn[0], 13)),
+        "the fixture is wrong: the drawn tile's loads did not start"
+    );
+    let early = started
+        .iter()
+        .filter(|s| need.candidates.iter().any(|(id, _)| *id == s.tile()))
+        .count();
+    assert!(
+        early > 0,
+        "the reachable floor started nothing beside the present need's loads in flight"
+    );
+}

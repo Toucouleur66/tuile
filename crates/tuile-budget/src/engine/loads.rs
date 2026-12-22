@@ -21,7 +21,9 @@ use crate::types::{
 };
 use crate::{Budget, THRASH_WINDOW};
 
-use super::{backoff, is_preload, predicted, release, Eff, EnvUse, Job, StartRun, Tried, Want};
+use super::{
+    backoff, is_preload, of_a_pose, predicted, release, Eff, EnvUse, Job, StartRun, Tried, Want,
+};
 
 impl Budget {
     /// What a new epoch left of the old content, let go: the drape loads
@@ -587,7 +589,8 @@ impl Budget {
     /// order of their keys across the lanes, for as long as the `places`
     /// and the lanes last. A lane whose first load is refused on the lane's
     /// terms — no room in the decoded tier for a preload's copy, no slot,
-    /// no local read left, an origin held back — is left for the step: the
+    /// no local read left, an origin held back, a preload no pose asks for
+    /// while a load of the present need waits — is left for the step: the
     /// loads behind it would be refused the same, and are not looked at.
     /// So a step looks at what it starts and at one load a lane, however
     /// many wait: a still view whose preloads find no room spends a look a
@@ -695,12 +698,41 @@ impl Budget {
         // A sea is no speculation: its quota and its envelope are the
         // preloads', and it fits or waits when it is delivered.
         let preload = is_preload(w.urgency, *r) && !class.is_optional();
+        // What a pose needs before what none needs yet, on the loads too:
+        // while one of the present need's loads waits to start, in any
+        // class, the preloads no pose asks for — the
+        // reachable floor, an ancestor's drapes, a refresh — start nothing,
+        // not from the network, not from the store. The order alone does
+        // not hold it: a preload started on a free slot keeps it when the
+        // present need asks for it a step later. A load of the present
+        // need in flight holds its own slot: it wants no other, and keeps
+        // none from anticipation. A pose's own candidates
+        // (the forecast's, an exact path's) are the need of a frame to
+        // come: they take the slots the present need leaves, and a
+        // forecast's gives its slot back to it (`preempt_preload`). The
+        // present need's loads start first (`start`), so each is seen
+        // before the first preload. The refusal is the lane's: a pose's
+        // loads have lanes of their own (`Lane::pose`), so every load of
+        // this one waits the same, and is not looked at this step.
+        if preload && !eff.batch && run.present_busy && !of_a_pose(w) {
+            if key.tier == Tier::Stored {
+                run.skipped_stored += 1;
+            }
+            return Tried::Lane;
+        }
         // What the GPU and the decoded tier will hold of it.
         let size = self.ahead_size(class);
         // A network load wanted at all — a preload too — first takes the
         // slot of a load out of every need that would land after it: worth
         // less than any want.
         let network = !matches!(key.tier, Tier::Stored | Tier::Derived);
+        // A load of the present need refused its start below waits:
+        // anticipation's no pose asks for waits behind it for the rest of
+        // the step (`StartRun::present_busy`). One its origin holds back
+        // waits on the origin, not on a slot or room: it keeps nothing
+        // from anticipation.
+        let held = network && self.origin_holds_back(*r, class, now);
+        let waits = !eff.batch && w.urgency <= Urgency::Drape && !held;
         if network && !eff.batch && self.in_flight[class] >= eff.quota[class] {
             self.exchange_load(now, class, wants, run, d, st);
         }
@@ -717,6 +749,7 @@ impl Budget {
         };
         if !preload && !eff.batch && !self.present_has_decoded_room(eff, w, copy, wants, run, d, st)
         {
+            run.present_busy |= waits;
             return Tried::Own;
         }
         let source = match key.tier {
@@ -731,9 +764,11 @@ impl Budget {
             Source::Derived => false,
         };
         if held_back {
+            run.present_busy |= waits;
             return Tried::Lane;
         }
         if source == Source::Derived && self.in_flight[class] >= eff.quota[class] {
+            run.present_busy |= waits;
             // Its class's slots taken: it takes none of another's.
             return Tried::Lane;
         }
@@ -742,6 +777,7 @@ impl Budget {
             // takes a prediction's slot.
             if self.in_flight[class] >= eff.quota[class] {
                 if let Some(refused) = self.preempt_preload(w, class, key_now, wants, d, st) {
+                    run.present_busy |= waits;
                     return refused;
                 }
             }

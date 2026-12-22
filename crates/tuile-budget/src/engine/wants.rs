@@ -21,7 +21,7 @@ use crate::types::{sat_u32, Class, LayerId, Micros, Policy, Pressure, ResourceId
 use crate::view::Protection;
 use crate::Budget;
 
-use super::{coarse_first, is_preload, layers, Job, Want};
+use super::{coarse_first, is_preload, layers, of_a_pose, Job, Want};
 
 /// What a tile's wants read besides its need, its levels and its items
 /// (`Budget::tile_wants`): what re-reads it when that moves.
@@ -532,6 +532,7 @@ impl Budget {
                 origin: Origin::of(r, class),
                 read,
                 preload,
+                pose: job == Job::Load && of_a_pose(&Want { urgency, ..*w }),
             },
             turn,
             key,
