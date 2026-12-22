@@ -11,7 +11,10 @@
 //! - `decide/motion`: the soak's tour, the step's `decide` alone timed;
 //! - `decide/pressure`: the tour's orbit, looped, under memory pressure
 //!   (`soak::pressure_profile`: over target on nearly every step, so the
-//!   eviction order is walked every step), `decide` alone timed.
+//!   eviction order is walked every step), `decide` alone timed. Its
+//!   budget went from 384 to 352 MiB after #705, to keep it over its
+//!   target (`soak::pressure_profile`): its numbers from before that
+//!   change do not compare with those after.
 //!
 //! - `diff/still`, `diff/motion`: the host's side of a delta step, the
 //!   `NeedDelta::diff` the runtime (`tuile-core`'s `runtime.rs`) computes

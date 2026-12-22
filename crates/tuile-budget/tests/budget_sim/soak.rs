@@ -10,12 +10,20 @@ use super::server::{Profile, Sim};
 use super::world::{Camera, SIDE};
 
 /// The memory-pressure scenario (O1's baseline for the eviction index,
-/// O1.2): the desktop on 384 MiB of its 2 GiB, the LOD relaxation capped at
+/// O1.2): the desktop on 352 MiB of its 2 GiB, the LOD relaxation capped at
 /// none (`relax.max_scale` 1000), so the view keeps its tiles instead of
 /// shedding them, and the tour's resident set stays over its target: the
 /// sweep builds and sorts the eviction order on nearly every step, and
 /// deliveries make room. Retargeting alone, the relaxation shrinks the view
 /// to a few dozen tiles and the scenario measures nothing.
+///
+/// 352 MiB since the present need's waiting loads hold back the preloads no
+/// pose asks for (#705): the view's tiles then come in sooner, and on
+/// 384 MiB the tour fell under its target on 12 % of its steps (2 644 of
+/// 3 000 over it), the eviction order unwalked there. 352 is the largest
+/// budget, in steps of 16 MiB, that holds it over its target on at least
+/// 93 % of its steps, the margin O1's baseline had over the 90 % its test
+/// asks (2 879 of 3 000, 96 %): 368 MiB gave 2 687 (89.6 %).
 pub fn pressure_profile() -> Profile {
     let mut p = Profile::desktop();
     p.name = "desktop-pressure";
@@ -24,7 +32,7 @@ pub fn pressure_profile() -> Profile {
 }
 
 /// [`pressure_profile`]'s whole budget, in MiB.
-pub const PRESSURE_MIB: u64 = 384;
+pub const PRESSURE_MIB: u64 = 352;
 
 /// Puts a simulation on [`pressure_profile`] under its memory pressure: its
 /// budget retargeted to [`PRESSURE_MIB`].
@@ -45,9 +53,9 @@ pub fn pressure_tour(t: f64) -> Camera {
 /// retarget as the GPU limits do: the copies an eviction demotes to are
 /// bounded by a tier sized to the device the budget runs on (a quarter of
 /// it, as `BudgetConfig::interactive` configures the tier), not to the one
-/// configured. Before that, a 384 MiB budget kept the configured 512 MiB of
-/// demoted copies, every one a tracked resource, and the tracked state broke
-/// I7 at t ≈ 105 s (1 968 tracked, bound 1 284).
+/// configured. Before that, a budget of 384 MiB (the scenario's then) kept
+/// the configured 512 MiB of demoted copies, every one a tracked resource,
+/// and the tracked state broke I7 at t ≈ 105 s (1 968 tracked, bound 1 284).
 #[test]
 #[cfg_attr(
     debug_assertions,
