@@ -27,6 +27,7 @@ pub mod stars;
 pub mod sun;
 pub mod towns;
 pub mod tuning;
+pub mod veil;
 
 pub use aerial::{AerialAir, AerialPerspective, WGSL};
 pub use clock::{ClockSettings, Event, SceneClock, Start};

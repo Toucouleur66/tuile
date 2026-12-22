@@ -213,8 +213,13 @@ pub struct Look {
     /// ([`tuile_atmosphere::tuning`]). Not read without one.
     pub camera: CameraResponse,
     /// How many times the light of ground of a tenth's reflectance under
-    /// it the air's veil may reach, under [`Look::atmosphere`]: a soft cap.
+    /// it the air's veil may reach, under [`Look::atmosphere`]: a soft cap
+    /// where the ground is seen; 0, the default, none
+    /// ([`tuile_atmosphere::veil`]).
     pub veil_bound: f32,
+    /// The power of the share of that bound let go as the air hides the
+    /// ground ([`tuile_atmosphere::tuning::VEIL_RELEASE`]).
+    pub veil_release: f32,
     /// Steps of the march through the air between the eye and the ground,
     /// under [`Look::atmosphere`]: below 10 km, and from above it.
     pub march_steps: [u32; 2],
@@ -248,6 +253,7 @@ impl Default for Look {
             penumbra_scale: 1.0,
             camera: CameraResponse::TODAY,
             veil_bound: tuile_atmosphere::tuning::DEFAULT_VEIL_BOUND,
+            veil_release: tuile_atmosphere::tuning::DEFAULT_VEIL_RELEASE,
             march_steps: tuile_atmosphere::tuning::DEFAULT_MARCH_STEPS,
             highlight_knee: tuile_atmosphere::tuning::DEFAULT_HIGHLIGHT_KNEE,
             towns: tuile_atmosphere::TownLook::default(),
@@ -298,6 +304,7 @@ impl Look {
         Self {
             camera: air.camera,
             veil_bound: air.veil_bound,
+            veil_release: air.veil_release,
             march_steps: air.march_steps,
             highlight_knee: air.highlight_knee,
             atmosphere: self.atmosphere.map(|_| air.params),

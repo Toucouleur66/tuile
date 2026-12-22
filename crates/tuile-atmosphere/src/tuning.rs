@@ -168,10 +168,17 @@ pub const METER_FLOOR: Knob = knob(
 );
 pub const VEIL_BOUND: Knob = knob(
     "TUILE_AIR_VEIL_BOUND",
-    "6.0",
-    (1.0, 100.0),
+    "0.0",
+    (0.0, 100.0),
     1,
-    "how many times the light of ground of 0.1 reflectance under it the air's veil may reach (a soft cap)",
+    "how many times the light of ground of 0.1 reflectance under it the air's veil over the ground may reach, softly, where the ground is seen (crate::veil); 0: no bound, the air's whole veil",
+);
+pub const VEIL_RELEASE: Knob = knob(
+    "TUILE_AIR_VEIL_RELEASE",
+    "1.0",
+    (0.01, 100.0),
+    1,
+    "the power p of the share of the veil's bound let go, 1 - T^p, T what the air lets through of the ground (crate::veil); 1: the share the air hides",
 );
 pub const MARCH_STEPS: Knob = knob(
     "TUILE_AIR_MARCH_STEPS",
@@ -259,7 +266,7 @@ pub const LOOK_HIGHLIGHT_KNEE: Knob = knob(
 );
 
 /// Every tuning value, in the order they are documented.
-pub const KNOBS: [Knob; 28] = [
+pub const KNOBS: [Knob; 29] = [
     TURBIDITY,
     AOD_550,
     MIE_SCALE_HEIGHT,
@@ -275,6 +282,7 @@ pub const KNOBS: [Knob; 28] = [
     METER_REFLECTANCE,
     METER_FLOOR,
     VEIL_BOUND,
+    VEIL_RELEASE,
     MARCH_STEPS,
     MARCH_STEPS_HIGH,
     REFLECTANCE,
@@ -334,6 +342,8 @@ pub struct AirTuning {
     pub camera: CameraResponse,
     /// [`VEIL_BOUND`].
     pub veil_bound: f32,
+    /// [`VEIL_RELEASE`].
+    pub veil_release: f32,
     /// [`MARCH_STEPS`] and [`MARCH_STEPS_HIGH`].
     pub march_steps: [u32; 2],
     /// [`LOOK_HIGHLIGHT_KNEE`].
@@ -343,9 +353,13 @@ pub struct AirTuning {
     pub look: LookTuning,
 }
 
-/// The veil's bound, today's: `resolve.wgsl`'s constant before it was a
-/// uniform.
-pub const DEFAULT_VEIL_BOUND: f32 = 6.0;
+/// The veil's bound: none. Fitted with the release (`crate::veil`) against
+/// Koschmieder's contrast transmittance and the edges a bound adds at
+/// depth steps, the bound goes to nought: the air's whole veil.
+pub const DEFAULT_VEIL_BOUND: f32 = 0.0;
+/// The power of the bound's release: the share the air hides. Not
+/// identified by the fit (with no bound it changes nothing).
+pub const DEFAULT_VEIL_RELEASE: f32 = 1.0;
 /// The march's steps, today's: `hillaire.wgsl`'s constants.
 pub const DEFAULT_MARCH_STEPS: [u32; 2] = [12, 24];
 /// The knee, today's: `present.wgsl`'s constant.
@@ -358,6 +372,7 @@ impl Default for AirTuning {
             params: AtmosphereParams::default(),
             camera: CameraResponse::default(),
             veil_bound: DEFAULT_VEIL_BOUND,
+            veil_release: DEFAULT_VEIL_RELEASE,
             march_steps: DEFAULT_MARCH_STEPS,
             highlight_knee: DEFAULT_HIGHLIGHT_KNEE,
             viewer: AerialAir::default(),
@@ -466,6 +481,7 @@ impl AirTuning {
             params: p,
             camera,
             veil_bound: f(one(&VEIL_BOUND)?, DEFAULT_VEIL_BOUND),
+            veil_release: f(one(&VEIL_RELEASE)?, DEFAULT_VEIL_RELEASE),
             march_steps: [
                 steps(&MARCH_STEPS, DEFAULT_MARCH_STEPS[0])?,
                 steps(&MARCH_STEPS_HIGH, DEFAULT_MARCH_STEPS[1])?,
@@ -631,7 +647,9 @@ mod tests {
             ("TUILE_AIR_GROUND_ALBEDO", "1.5"),
             ("TUILE_AIR_EXPOSURE_FOLLOWS", "1"),
             ("TUILE_AIR_METER_REFLECTANCE", "0"),
-            ("TUILE_AIR_VEIL_BOUND", "0.5"),
+            ("TUILE_AIR_VEIL_BOUND", "-1"),
+            ("TUILE_AIR_VEIL_BOUND", "101"),
+            ("TUILE_AIR_VEIL_RELEASE", "0"),
             ("TUILE_AIR_MARCH_STEPS", "12.5"),
             ("TUILE_AIR_MARCH_STEPS", "2"),
             ("TUILE_AIR_VIEWER_STRENGTH", "-1"),

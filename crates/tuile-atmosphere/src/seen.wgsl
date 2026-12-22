@@ -495,18 +495,15 @@ fn through_the_air(
     var radiance = radiance_in;
     var veil = veil_in;
     {
-        // The veil bounded: never more than a few times the light of the
-        // ground under it, on ground of a tenth's reflectance. By day the
-        // air seldom reaches it; at twilight the air, still lit by the sky
-        // high above, would otherwise lay a uniform grey over ground lit by
-        // little — and the relief would go. A soft bound: the veil it
-        // leaves keeps its colour and its gradient with distance.
-        let luma = REC709_LUMA;
+        // The veil over the ground: the air's whole veil by default, or
+        // bounded where the ground is seen and let go as the air hides it
+        // (`veil_over_ground`, the CPU's `tuile_atmosphere::veil`).
         let lit = ground_light_of(lights, up, ambient, 1.0);
         let texel = 0.1 * atmosphere.illuminance.y / (ATMOSPHERE_PI * max(atmosphere.ground.y, 1e-30));
-        let cap = atmosphere.tuning.x * texel * dot(lit, luma);
-        let v = dot(veil, luma);
-        veil /= sqrt(1.0 + (v / max(cap, 1e-30)) * (v / max(cap, 1e-30)));
+        veil = veil_over_ground(
+            veil, dot(through, REC709_LUMA), texel * dot(lit, REC709_LUMA),
+            atmosphere.tuning.x, atmosphere.bodies.w,
+        );
     }
     radiance = radiance * through
         + veil

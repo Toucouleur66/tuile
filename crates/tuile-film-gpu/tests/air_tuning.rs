@@ -146,8 +146,13 @@ fn todays_air_is_todays_uniforms() {
     let (a, f, look) = uniforms(&AirTuning::default());
     assert_eq!(
         a.tuning,
-        [6.0, 12.0, 24.0, 1.0],
-        "the air's gain is neutral (2^0), not zero"
+        [
+            tuile_atmosphere::tuning::DEFAULT_VEIL_BOUND,
+            tuile_atmosphere::tuning::DEFAULT_MARCH_STEPS[0] as f32,
+            tuile_atmosphere::tuning::DEFAULT_MARCH_STEPS[1] as f32,
+            1.0
+        ],
+        "today's veil bound and march steps; the air's gain is neutral (2^0), not zero"
     );
     assert_eq!(f.white_balance[3], 0.5);
     assert_eq!(look.atmosphere, Some(AtmosphereParams::default()));
