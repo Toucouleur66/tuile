@@ -54,6 +54,8 @@ pub enum Gesture {
     Layers,
     /// Shows the 3D Tiles panel, or closes it.
     Tilesets,
+    /// Shows the budget panel, or its next view.
+    Budget,
     /// The next panel, or none after the last.
     NextPanel,
     /// A key of the panel that is open.
@@ -167,10 +169,16 @@ pub(crate) const BINDINGS: &[Binding] = &[
         gesture: Gesture::Tilesets,
     },
     Binding {
+        keys: &[ch('b'), ch('B')],
+        label: "b",
+        what: "the budget as text: its views (classes, levels, loads, compression), b again for the next",
+        gesture: Gesture::Budget,
+    },
+    Binding {
         keys: &[plain(KeyCode::Tab)],
         label: "Tab",
         what:
-            "the next panel (layers, 3D Tiles, then none): one panel at a time, under the picture",
+            "the next panel (layers, 3D Tiles, budget, then none): one panel at a time, under the picture",
         gesture: Gesture::NextPanel,
     },
     Binding {
@@ -507,6 +515,7 @@ mod tests {
         assert_eq!(key(KeyCode::Char('i')), Some(Gesture::Key('i')));
         assert_eq!(key(KeyCode::Char('a')), Some(Gesture::Layers));
         assert_eq!(key(KeyCode::Char('g')), Some(Gesture::Tilesets));
+        assert_eq!(key(KeyCode::Char('b')), Some(Gesture::Budget));
         assert_eq!(key(KeyCode::Tab), Some(Gesture::NextPanel));
         // In a panel, the digits and the arrows are the panel's.
         let panel = |code| from_key_in(&KeyEvent::new(code, KeyModifiers::NONE), true);

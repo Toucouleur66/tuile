@@ -74,7 +74,8 @@ printed. A relief served on this machine (below) needs none.
 | `i` | next imagery layer (the window's `I`) |
 | `a` | the imagery layers panel: Up/Down, Enter or 1-9 choose, `a`/Tab/Esc close |
 | `g` | the 3D Tiles panel: Up/Down, Enter or 1-9 switch a tileset on or off (`*` = on), `g`/Tab/Esc close |
-| Tab | the next panel: layers, 3D Tiles, none |
+| `b` | the budget as text: classes against their targets and limits, the levels, the loads and drawn tiles, the compression; `b` again or 1-4 pick the view, Up/Down scroll, Esc closes |
+| Tab | the next panel: layers, 3D Tiles, budget, none |
 | `m` | the status line: off, compact, full (every stage's p50 and p95); `--stats` sets it at the start |
 | `q`, Esc, Ctrl-C | quit (Esc closes the help first) |
 
@@ -93,6 +94,16 @@ credits rows once its tiles are drawn. In the graphics budget, 3D Tiles share
 the ground's pool: they hold nothing until used, may take up to 35 % of the
 ground's share, and the terrain and imagery floors hold only when the pool is
 contested (`tuile-budget`, `Config::interactive`).
+
+## Budget
+
+`b` shows the graphics budget as text rows under the picture, from the same
+published signals as the window's budget board (`tuile_core::metrics::budget()`;
+the numbers and the judgements, ok / watch / ALERT, are the board's own
+functions in `tuile_ui::budget_text`). The rows are redrawn alone, in one
+synchronized update, when the signals moved and at most every half second: the
+picture is not sent again for them. The legends are in the help (`?`). On exit,
+stderr gets one budget summary line after the stats.
 
 ## Links
 

@@ -386,6 +386,7 @@ fn the_layers_panel_opens_and_closes_leaving_the_screen_as_before() {
             items: &layers,
             marked: &[1],
             cursor: 2,
+            numbered: true,
         },
     );
     draw_status(&mut bytes, &open, "cells · 30 fps", REPORT);
@@ -447,6 +448,7 @@ fn a_short_terminal_scrolls_the_layers_panel() {
             items: &layers,
             marked: &[0],
             cursor: 2,
+            numbered: true,
         },
     );
     let mut screen = Replay::new(80, 6, (1, 2));
@@ -486,6 +488,7 @@ fn the_tilesets_panel_marks_every_tileset_that_is_on() {
             items: &tilesets,
             marked: &[0, 2],
             cursor: 1,
+            numbered: true,
         },
     );
     draw_status(&mut bytes, &open, "cells · 30 fps", REPORT);
@@ -496,4 +499,58 @@ fn the_tilesets_panel_marks_every_tileset_that_is_on() {
     assert!(text.contains("* 1 Fake mesh"), "{text}");
     assert!(text.contains("  2 Fake city"), "off, unmarked: {text}");
     assert!(text.contains("* 3 Fake coast"), "{text}");
+}
+
+/// **The budget panel**: text rows under the picture, scrolled from a top
+/// line, with no choices numbered; the picture keeps its ground and the
+/// status line stays below them.
+#[test]
+fn the_budget_panel_shows_its_lines_under_the_picture() {
+    let lines: Vec<(String, String)> = [
+        "pressure normal · thermal 0 · SSE scale 1.00",
+        "terrain  ####|.....! 12.0/20.0 MiB ok",
+        "imagery  #####|....! 40.0/30.0 MiB ALERT",
+    ]
+    .iter()
+    .map(|l| ((*l).to_owned(), String::new()))
+    .collect();
+    let (closed, mut encoder, mut screen) = session(80, 30, StatsMode::Compact);
+    let rgba = frame(&closed);
+    screen.feed(&picture(&mut encoder, &closed, &rgba));
+    let wanted = tuile_terminal::chrome::picker_rows(lines.len());
+    let open = Placed::with_panel(
+        CELLS,
+        terminal(80, 30),
+        None,
+        StatsMode::Compact,
+        "",
+        wanted,
+    );
+    let shown = rescaled(&rgba, closed.layout.frame, open.layout.frame);
+    let mut bytes = Vec::new();
+    encoded_frame(&mut encoder, &open, &shown, &mut bytes);
+    draw_picker(
+        &mut bytes,
+        &open,
+        &Picker {
+            title: "budget · classes (1 of 4)",
+            items: &lines,
+            marked: &[],
+            cursor: 0,
+            numbered: false,
+        },
+    );
+    draw_status(&mut bytes, &open, "cells · 30 fps", REPORT);
+    screen.feed(&bytes);
+    assert_every_picture_row_has_ground(&screen, &open);
+    let text = screen.text();
+    assert!(text.contains("budget · classes (1 of 4)"), "{text}");
+    assert!(
+        text.contains("imagery  #####|....! 40.0/30.0 MiB ALERT"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("1 terrain"),
+        "text lines are not numbered: {text}"
+    );
 }

@@ -40,6 +40,8 @@ pub struct Picked {
     /// The lines marked: the layer drawn, the tilesets on.
     pub marked: Vec<usize>,
     pub cursor: usize,
+    /// Whether the lines are choices, else text (see `chrome::Picker`).
+    pub numbered: bool,
 }
 
 /// What the terminal is to show next: a finished frame, a redraw of the screen
@@ -61,6 +63,8 @@ pub struct Job {
     pub help_was_up: bool,
     /// Draw the screen even with no new frame.
     pub redraw: bool,
+    /// Draw the panel's rows alone, with nothing of the picture.
+    pub panel_only: bool,
     /// How long the engine took to bring this frame up, from the last hand-over.
     pub engine: Duration,
     pub split: EngineSplit,
@@ -109,6 +113,8 @@ impl Slot {
         let mut dropped = None;
         if let Some(mut old) = state.job.take() {
             job.redraw |= old.redraw;
+            // Rows alone only when nothing else is waiting to be drawn.
+            job.panel_only &= old.panel_only;
             job.help_was_up |= old.help_was_up;
             if job.rgba.is_none() && old.rgba.is_some() {
                 job.rgba = old.rgba.take();
@@ -268,7 +274,11 @@ impl<W: Write> Written<W> {
         self.bytes.clear();
         self.bytes.extend_from_slice(BEGIN_FRAME);
         let mut encoded_size = self.last_size;
-        if job.help {
+        // The panel's rows alone: nothing of the picture, the credits or
+        // the help is written.
+        let panel_only = job.panel_only && !job.help && !new_frame;
+        if panel_only {
+        } else if job.help {
             chrome::draw_help(&mut self.bytes, placed, self.encoder.output(), &job.credits);
         } else if self.last_size != (0, 0) {
             // A new frame goes as it is; a redraw shows the last one at the
@@ -295,7 +305,9 @@ impl<W: Write> Written<W> {
         } else if job.help_was_up {
             chrome::blank_picture(&mut self.bytes, placed);
         }
-        chrome::draw_credits(&mut self.bytes, placed, &job.credits);
+        if !panel_only {
+            chrome::draw_credits(&mut self.bytes, placed, &job.credits);
+        }
         if let Some(picked) = &job.picker {
             chrome::draw_picker(
                 &mut self.bytes,
@@ -305,10 +317,13 @@ impl<W: Write> Written<W> {
                     items: &picked.items,
                     marked: &picked.marked,
                     cursor: picked.cursor,
+                    numbered: picked.numbered,
                 },
             );
         }
-        chrome::draw_status(&mut self.bytes, placed, &job.status, &job.report);
+        if !panel_only {
+            chrome::draw_status(&mut self.bytes, placed, &job.status, &job.report);
+        }
         self.bytes.extend_from_slice(END_FRAME);
         let encoded = Instant::now();
         self.out
@@ -399,6 +414,7 @@ mod tests {
             help: false,
             help_was_up: false,
             redraw: false,
+            panel_only: false,
             engine: Duration::from_millis(5),
             split: EngineSplit::default(),
             handed,
@@ -561,6 +577,7 @@ mod tests {
             ],
             marked: vec![0],
             cursor: 1,
+            numbered: true,
         });
         run_jobs(&sink, vec![job]);
         let text = sink.text();
@@ -568,6 +585,44 @@ mod tests {
             text.contains("Aerial layer") && text.contains("Streets layer"),
             "{text:?}"
         );
+    }
+
+    /// A panel's rows alone are written with nothing of the picture, the
+    /// credits or the status in them, and never lose a frame waiting.
+    #[test]
+    fn the_panel_rows_alone_carry_no_picture() {
+        let sink = Sink::default();
+        let now = Instant::now();
+        let mut rows = redraw(now);
+        rows.panel_only = true;
+        rows.placed = Placed::with_panel(
+            Output::ApcGraphics,
+            TerminalSize {
+                cols: 40,
+                rows: 20,
+                pixels: None,
+            },
+            None,
+            StatsMode::Compact,
+            "",
+            chrome::picker_rows(1),
+        );
+        rows.picker = Some(Picked {
+            title: "budget".to_owned(),
+            items: vec![("pressure normal".to_owned(), String::new())],
+            marked: Vec::new(),
+            cursor: 0,
+            numbered: false,
+        });
+        run_jobs(&sink, vec![frame(3, now), rows]);
+        let text = sink.text();
+        assert_eq!(
+            text.matches("a=T").count(),
+            1,
+            "only the frame's picture: {text:?}"
+        );
+        assert!(text.contains("pressure normal"), "{text:?}");
+        assert_eq!(text.matches("redrawn").count(), 0, "no status: {text:?}");
     }
 
     /// Under the help page a frame is kept and nothing is drawn.
