@@ -217,6 +217,13 @@ impl BudgetSample {
 /// The legend of every budget view, for the help.
 pub const BUDGET_LEGEND: [&str; 4] = tuile_ui::budget_text::LEGEND;
 
+/// The folder the window's snapshots go into by default (`Pictures/Tuile`
+/// in the home directory): where the terminal saves a capture when it is
+/// not told. `None` where there is no home.
+pub fn captures_folder() -> Option<std::path::PathBuf> {
+    crate::photo::folder(&crate::photo::SnapshotSettings::default())
+}
+
 /// What the command line asked: a start, or the usage.
 pub enum Asked {
     Start(Box<OffscreenStart>),

@@ -75,6 +75,7 @@ printed. A relief served on this machine (below) needs none.
 | `a` | the imagery layers panel: Up/Down, Enter or 1-9 choose, `a`/Tab/Esc close |
 | `g` | the 3D Tiles panel: Up/Down, Enter or 1-9 switch a tileset on or off (`*` = on), `g`/Tab/Esc close |
 | `b` | the budget as text: classes against their targets and limits, the levels, the loads and drawn tiles, the compression; `b` again or 1-4 pick the view, Up/Down scroll, Esc closes |
+| `x` | save the engine's frame as a PNG, at the frame's own size (`--captures <dir>`, default `Pictures/Tuile` as the window's snapshots); the path is on the status line for a few seconds |
 | Tab | the next panel: layers, 3D Tiles, budget, none |
 | `m` | the status line: off, compact, full (every stage's p50 and p95); `--stats` sets it at the start |
 | `q`, Esc, Ctrl-C | quit (Esc closes the help first) |

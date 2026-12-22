@@ -138,6 +138,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         gap: EngineSplit::default(),
         spare: Vec::new(),
         adapter,
+        captures: Captures::new(options.captures.clone()),
     };
     // The links of the command line, in order, as the window carries out a
     // link it opens; one it cannot do ends the session before it shows
@@ -162,6 +163,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         }
         refresh_credits(&mut viewer, &mut ui, &mut stream, &measured)?;
         refresh_panel(&mut viewer, &mut ui, &mut stream, &measured);
+        stream.noted(&ui);
         if stream.pace.due(Instant::now()) {
             match viewer.turn() {
                 Some(picture) => stream.send(picture, &ui),
@@ -607,6 +609,7 @@ fn carry_out(
             }
             relayout(viewer, ui, stream, measured);
         }
+        Gesture::Capture => stream.capture(ui),
         Gesture::Stats => {
             ui.asked = ui.asked.next();
             place(viewer, ui, measured);
@@ -825,11 +828,50 @@ struct Stream {
     /// Frame buffers the writer gave back.
     spare: Vec<Vec<u8>>,
     adapter: String,
+    captures: Captures,
+}
+
+/// The frames saved as PNGs: where, how many, and what the status line says
+/// of the last for a few seconds.
+struct Captures {
+    dir: PathBuf,
+    taken: u32,
+    notice: Option<(String, Instant)>,
+}
+
+/// How long the status line keeps saying where a capture went.
+const NOTICE_FOR: Duration = Duration::from_secs(8);
+
+impl Captures {
+    fn new(dir: Option<PathBuf>) -> Self {
+        Self {
+            dir: dir
+                .or_else(offscreen::captures_folder)
+                .unwrap_or_else(std::env::temp_dir),
+            taken: 0,
+            notice: None,
+        }
+    }
+
+    /// The next file: the second it is asked at, and a number for those of
+    /// one second.
+    fn next_path(&mut self) -> PathBuf {
+        self.taken += 1;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.dir.join(format!("tuile-{secs}-{}.png", self.taken))
+    }
 }
 
 impl Stream {
     /// The status line's text.
     fn status_text(&self) -> String {
+        if let Some((notice, at)) = &self.captures.notice {
+            if at.elapsed() < NOTICE_FOR {
+                return notice.clone();
+            }
+        }
         format!(
             "{} · {} · ? help · q quits",
             self.output.name(),
@@ -865,10 +907,40 @@ impl Stream {
             help_was_up,
             redraw: false,
             panel_only: false,
+            capture: None,
             engine: std::time::Duration::ZERO,
             split: EngineSplit::default(),
             handed: Instant::now(),
         }
+    }
+
+    /// Asks the writer to save the frame it holds as a PNG: the engine's
+    /// pixels at their own size. What came of it is read by [`Self::noted`].
+    fn capture(&mut self, ui: &Ui) {
+        let path = self.captures.next_path();
+        let job = Job {
+            capture: Some(path),
+            ..self.job(ui, false)
+        };
+        self.hand_over(job);
+    }
+
+    /// The captures the writer has saved or failed, said on the status line
+    /// at once.
+    fn noted(&mut self, ui: &Ui) {
+        let outcomes = self.writer.captured();
+        if outcomes.is_empty() {
+            return;
+        }
+        for outcome in outcomes {
+            let line = match outcome {
+                Ok(path) => format!("saved {}", path.display()),
+                Err(why) => format!("capture failed: {why}"),
+            };
+            tracing::info!("{line}");
+            self.captures.notice = Some((line, Instant::now()));
+        }
+        self.show(ui, false);
     }
 
     /// The panel's rows alone, written again on the writer thread: one
@@ -1005,6 +1077,7 @@ mod tests {
             gap: EngineSplit::default(),
             spare: Vec::new(),
             adapter: "a test adapter".to_owned(),
+            captures: Captures::new(None),
         }
     }
 

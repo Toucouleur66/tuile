@@ -35,6 +35,9 @@ pub struct Options {
     pub log: Option<PathBuf>,
     /// Every frame sent, also written there as a PNG.
     pub dump_frames: Option<PathBuf>,
+    /// Where the x key saves the engine's frame; None: the window's own
+    /// snapshots folder.
+    pub captures: Option<PathBuf>,
     /// The status line at the start: off, compact or full.
     pub stats: StatsMode,
     /// The `tuile://` links on the command line, in order: actions carried
@@ -55,6 +58,7 @@ impl Default for Options {
             patience: crate::probe::PATIENCE,
             log: None,
             dump_frames: None,
+            captures: None,
             stats: StatsMode::Compact,
             links: Vec::new(),
             help: false,
@@ -96,6 +100,9 @@ TERMINAL FLAGS:
                           m key cycles it. Full adds every stage's p50 and p95.
     --log <file>          The engine's log (default: none).
     --dump-frames <dir>   Every frame sent, also as a PNG.
+    --captures <dir>      Where the x key saves the engine's frame as a PNG, at its
+                          full size (default: Pictures/Tuile, as the window's
+                          snapshots).
 
 LINKS:
     Any argument that is a tuile:// link (the one the window's \"view url\"
@@ -161,6 +168,7 @@ pub fn split(args: &[String]) -> Result<(Options, Vec<String>), String> {
             "--stats" => options.stats = StatsMode::named(&value(arg)?)?,
             "--log" => options.log = Some(value(arg)?.into()),
             "--dump-frames" => options.dump_frames = Some(value(arg)?.into()),
+            "--captures" => options.captures = Some(value(arg)?.into()),
             "-h" | "--help" => options.help = true,
             link if is_link(link) => options.links.push(arg.clone()),
             _ => rest.push(arg.clone()),
