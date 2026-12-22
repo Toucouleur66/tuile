@@ -7,7 +7,7 @@
 
 use tuile_terminal::chrome::{
     draw_credits, draw_help, draw_picker, draw_status, rescaled, Picker, Placed, StatsMode,
-    REPORT_LINES,
+    LAYERS_TITLE, REPORT_LINES, TILESETS_TITLE,
 };
 use tuile_terminal::encode::{Encoder, Frame, Span};
 use tuile_terminal::output::{Colours, Output, TerminalSize};
@@ -382,8 +382,9 @@ fn the_layers_panel_opens_and_closes_leaving_the_screen_as_before() {
         &mut bytes,
         &open,
         &Picker {
-            layers: &layers,
-            current: 1,
+            title: LAYERS_TITLE,
+            items: &layers,
+            marked: &[1],
             cursor: 2,
         },
     );
@@ -442,12 +443,57 @@ fn a_short_terminal_scrolls_the_layers_panel() {
         &mut bytes,
         &tight,
         &Picker {
-            layers: &layers,
-            current: 0,
+            title: LAYERS_TITLE,
+            items: &layers,
+            marked: &[0],
             cursor: 2,
         },
     );
     let mut screen = Replay::new(80, 6, (1, 2));
     screen.feed(&bytes);
     assert!(screen.text().contains("Fake relief"), "{}", screen.text());
+}
+
+/// **The 3D Tiles panel**: several tilesets can be on at once, each marked;
+/// the panel is the same rows under the picture, which keeps its ground.
+#[test]
+fn the_tilesets_panel_marks_every_tileset_that_is_on() {
+    let tilesets = vec![
+        ("Fake mesh".to_owned(), "asset 7".to_owned()),
+        ("Fake city".to_owned(), "asset 8".to_owned()),
+        ("Fake coast".to_owned(), "asset 9".to_owned()),
+    ];
+    let (closed, mut encoder, mut screen) = session(80, 30, StatsMode::Compact);
+    let rgba = frame(&closed);
+    screen.feed(&picture(&mut encoder, &closed, &rgba));
+    let wanted = tuile_terminal::chrome::picker_rows(tilesets.len());
+    let open = Placed::with_panel(
+        CELLS,
+        terminal(80, 30),
+        None,
+        StatsMode::Compact,
+        "",
+        wanted,
+    );
+    let shown = rescaled(&rgba, closed.layout.frame, open.layout.frame);
+    let mut bytes = Vec::new();
+    encoded_frame(&mut encoder, &open, &shown, &mut bytes);
+    draw_picker(
+        &mut bytes,
+        &open,
+        &Picker {
+            title: TILESETS_TITLE,
+            items: &tilesets,
+            marked: &[0, 2],
+            cursor: 1,
+        },
+    );
+    draw_status(&mut bytes, &open, "cells · 30 fps", REPORT);
+    screen.feed(&bytes);
+    assert_every_picture_row_has_ground(&screen, &open);
+    let text = screen.text();
+    assert!(text.contains("3D Tiles"), "{text}");
+    assert!(text.contains("* 1 Fake mesh"), "{text}");
+    assert!(text.contains("  2 Fake city"), "off, unmarked: {text}");
+    assert!(text.contains("* 3 Fake coast"), "{text}");
 }

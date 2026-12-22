@@ -327,13 +327,22 @@ pub fn draw_credits(out: &mut Vec<u8>, placed: &Placed, credits: &str) {
     }
 }
 
-/// The imagery layers as the picker lists them.
+/// The title of the imagery layers panel.
+pub const LAYERS_TITLE: &str = "imagery layer: Up Down, 1-9 or Enter choose, a, Tab or Esc close";
+
+/// The title of the 3D Tiles panel.
+pub const TILESETS_TITLE: &str =
+    "3D Tiles (* = on): Up Down, 1-9 or Enter switch, g, Tab or Esc close";
+
+/// A list a panel shows: the imagery layers, or the 3D Tiles tilesets.
 #[derive(Debug, Clone, Copy)]
 pub struct Picker<'a> {
-    /// Each layer's name and attribution.
-    pub layers: &'a [(String, String)],
-    /// The layer drawn.
-    pub current: usize,
+    /// What the first row says, and the keys.
+    pub title: &'a str,
+    /// Each line's name and what is said of it.
+    pub items: &'a [(String, String)],
+    /// The lines marked: the layer drawn, the tilesets on.
+    pub marked: &'a [usize],
     /// The line under the cursor.
     pub cursor: usize,
 }
@@ -354,18 +363,15 @@ pub fn picker_lines(picker: &Picker<'_>, cols: u16, rows: u16) -> Vec<(String, b
     let room = rows - 1;
     let first = (picker.cursor + 1)
         .saturating_sub(room)
-        .min(picker.layers.len().saturating_sub(room));
-    let more = if picker.layers.len() > room {
-        format!(" ({} of {})", picker.cursor + 1, picker.layers.len())
+        .min(picker.items.len().saturating_sub(room));
+    let more = if picker.items.len() > room {
+        format!(" ({} of {})", picker.cursor + 1, picker.items.len())
     } else {
         String::new()
     };
-    let mut lines = vec![(
-        format!("imagery layer: Up Down, 1-9 or Enter choose, a, Tab or Esc close{more}"),
-        false,
-    )];
-    for (n, (name, attribution)) in picker.layers.iter().enumerate().skip(first).take(room) {
-        let mark = if n == picker.current { '*' } else { ' ' };
+    let mut lines = vec![(format!("{}{more}", picker.title), false)];
+    for (n, (name, attribution)) in picker.items.iter().enumerate().skip(first).take(room) {
+        let mark = if picker.marked.contains(&n) { '*' } else { ' ' };
         let text = format!("{mark} {} {name} · {attribution}", n + 1);
         lines.push((
             text.chars()
@@ -524,8 +530,9 @@ mod tests {
     fn the_picker_marks_the_current_layer_and_highlights_the_cursor() {
         let layers = layers(3);
         let picker = Picker {
-            layers: &layers,
-            current: 1,
+            title: LAYERS_TITLE,
+            items: &layers,
+            marked: &[1],
             cursor: 2,
         };
         let lines = picker_lines(&picker, 80, 4);
@@ -542,8 +549,9 @@ mod tests {
         let layers = layers(10);
         for cursor in 0..10 {
             let picker = Picker {
-                layers: &layers,
-                current: 0,
+                title: LAYERS_TITLE,
+                items: &layers,
+                marked: &[0],
                 cursor,
             };
             let lines = picker_lines(&picker, 80, 4);

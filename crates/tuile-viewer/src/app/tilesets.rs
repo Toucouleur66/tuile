@@ -116,6 +116,16 @@ pub(crate) fn offered_and(
 }
 
 impl App {
+    /// The session's tilesets: asset number, name, and whether on.
+    #[cfg(feature = "offscreen")]
+    pub(crate) fn tileset_list(&self) -> Vec<(i64, String, bool)> {
+        self.tilesets
+            .slots
+            .iter()
+            .map(|slot| (slot.asset, slot.name.clone(), slot.on))
+            .collect()
+    }
+
     /// Draws the tileset `asset` over the globe, or stops drawing it.
     pub(super) fn switch_tileset(&mut self, asset: i64, on: bool) {
         let Some(slot) = self

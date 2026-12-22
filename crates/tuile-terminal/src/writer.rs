@@ -30,12 +30,15 @@ use crate::stats::EngineSplit;
 const BEGIN_FRAME: &[u8] = b"\x1b[?2026h";
 const END_FRAME: &[u8] = b"\x1b[?2026l";
 
-/// The layers panel's content, owned: it goes to the writer thread.
+/// A panel's content, owned: it goes to the writer thread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picked {
-    /// Each layer's name and attribution.
-    pub layers: Vec<(String, String)>,
-    pub current: usize,
+    /// What the first row says.
+    pub title: String,
+    /// Each line's name and what is said of it.
+    pub items: Vec<(String, String)>,
+    /// The lines marked: the layer drawn, the tilesets on.
+    pub marked: Vec<usize>,
     pub cursor: usize,
 }
 
@@ -298,8 +301,9 @@ impl<W: Write> Written<W> {
                 &mut self.bytes,
                 placed,
                 &chrome::Picker {
-                    layers: &picked.layers,
-                    current: picked.current,
+                    title: &picked.title,
+                    items: &picked.items,
+                    marked: &picked.marked,
                     cursor: picked.cursor,
                 },
             );
@@ -550,11 +554,12 @@ mod tests {
             chrome::picker_rows(2),
         );
         job.picker = Some(Picked {
-            layers: vec![
+            title: chrome::LAYERS_TITLE.to_owned(),
+            items: vec![
                 ("Aerial layer".to_owned(), "someone".to_owned()),
                 ("Streets layer".to_owned(), "someone else".to_owned()),
             ],
-            current: 0,
+            marked: vec![0],
             cursor: 1,
         });
         run_jobs(&sink, vec![job]);

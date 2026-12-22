@@ -72,13 +72,27 @@ printed. A relief served on this machine (below) needs none.
 | `n` | north up |
 | `?`, `h` | the help: every key and mouse gesture, the output in use (Esc or the key again closes it) |
 | `i` | next imagery layer (the window's `I`) |
-| `a`, Tab | the imagery layers panel: Up/Down, Enter or 1-9 choose, `a`/Tab/Esc close |
+| `a` | the imagery layers panel: Up/Down, Enter or 1-9 choose, `a`/Tab/Esc close |
+| `g` | the 3D Tiles panel: Up/Down, Enter or 1-9 switch a tileset on or off (`*` = on), `g`/Tab/Esc close |
+| Tab | the next panel: layers, 3D Tiles, none |
 | `m` | the status line: off, compact, full (every stage's p50 and p95); `--stats` sets it at the start |
 | `q`, Esc, Ctrl-C | quit (Esc closes the help first) |
 
 This table is the one the program maps its keys by (`input.rs`, `BINDINGS`): the
 help and `--help` are written from it, and a test holds the mapping and the help
 together.
+
+## 3D Tiles
+
+The tilesets the host offers are listed by the `g` panel, each switched through
+the shared `tileset?asset=<n>&show=on|off` link (so a link on the command line
+does the same). The ones on at the start are those the settings or
+`TUILE_TILESETS` ask for, else those the person left on in the window; the
+terminal reads that choice and never writes it. A tileset's credits join the
+credits rows once its tiles are drawn. In the graphics budget, 3D Tiles share
+the ground's pool: they hold nothing until used, may take up to 35 % of the
+ground's share, and the terrain and imagery floors hold only when the pool is
+contested (`tuile-budget`, `Config::interactive`).
 
 ## Links
 

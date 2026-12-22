@@ -52,6 +52,8 @@ pub enum Gesture {
     Stats,
     /// Shows the imagery layer picker, or closes it.
     Layers,
+    /// Shows the 3D Tiles panel, or closes it.
+    Tilesets,
     /// The next panel, or none after the last.
     NextPanel,
     /// A key of the panel that is open.
@@ -159,9 +161,16 @@ pub(crate) const BINDINGS: &[Binding] = &[
         gesture: Gesture::Layers,
     },
     Binding {
+        keys: &[ch('g'), ch('G')],
+        label: "g",
+        what: "3D Tiles: the panel that lists the tilesets and switches each on or off",
+        gesture: Gesture::Tilesets,
+    },
+    Binding {
         keys: &[plain(KeyCode::Tab)],
         label: "Tab",
-        what: "the next panel (layers, then none): one panel at a time, under the picture",
+        what:
+            "the next panel (layers, 3D Tiles, then none): one panel at a time, under the picture",
         gesture: Gesture::NextPanel,
     },
     Binding {
@@ -497,6 +506,7 @@ mod tests {
         assert_eq!(key(KeyCode::Char('m')), Some(Gesture::Stats));
         assert_eq!(key(KeyCode::Char('i')), Some(Gesture::Key('i')));
         assert_eq!(key(KeyCode::Char('a')), Some(Gesture::Layers));
+        assert_eq!(key(KeyCode::Char('g')), Some(Gesture::Tilesets));
         assert_eq!(key(KeyCode::Tab), Some(Gesture::NextPanel));
         // In a panel, the digits and the arrows are the panel's.
         let panel = |code| from_key_in(&KeyEvent::new(code, KeyModifiers::NONE), true);
@@ -514,6 +524,7 @@ mod tests {
             Some(Gesture::Panel(PanelAction::Apply))
         );
         assert_eq!(panel(KeyCode::Char('a')), Some(Gesture::Layers));
+        assert_eq!(panel(KeyCode::Char('g')), Some(Gesture::Tilesets));
         assert_eq!(key(KeyCode::Esc), Some(Gesture::Quit));
         assert_eq!(
             from_key(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
