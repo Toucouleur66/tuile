@@ -17,7 +17,9 @@ use super::server::{Profile, Sim};
 /// printed, `--nocapture`): the test holds the scenario to what it claims —
 /// over its target on at least 90 % of its steps (the eviction order
 /// walked), evicting on at least 10 %, the view not relaxed — so that
-/// the bench's `decide/pressure` measures what it names.
+/// the bench's `decide/pressure` measures what it names. On 352 MiB: over
+/// its target on 2 811 of 3 000 steps (93.7 %), evicting on 701, 137 drawn
+/// on average.
 #[test]
 #[cfg_attr(
     debug_assertions,
