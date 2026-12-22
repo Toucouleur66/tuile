@@ -49,23 +49,49 @@ fn same<T: Bits + std::fmt::Debug>(name: &str, built: T, today: T) {
     );
 }
 
-/// The medium and the planet as `params.rs` and `refraction.rs` wrote them.
-fn medium(prefix: &str, m: [(&str, Vec<u64>); 13]) {
-    let today: [(&str, Vec<u64>); 13] = [
-        ("rayleigh scattering", [5.802e-6, 13.558e-6, 33.1e-6].bits()),
-        ("rayleigh scale height", 8_000.0f64.bits()),
-        ("aerosol turbidity", 2.0f64.bits()),
+/// The molecules derived (Bodhaine et al. 1999's cross-section, 415 ppm
+/// CO₂, over the U.S. Standard Atmosphere 1976's column), at the model's
+/// three wavelengths.
+const DERIVED_RAYLEIGH: [f64; 3] = [
+    4.848246566425812e-6,
+    1.148872132165559e-5,
+    2.871394074125588e-5,
+];
+/// The standard atmosphere's column from 0 to 86 km held by an exponential.
+const DERIVED_RAYLEIGH_SCALE_HEIGHT: f64 = 8453.986219618873;
+/// Ozone: Serdyuchenko et al.'s cross-sections at 223 K, the channels'
+/// ratios to the green, the green kept.
+const DERIVED_OZONE: [f64; 3] = [7.592101418462987e-7, 1.881e-6, 7.312499732432274e-8];
+/// The aerosols the sky scans of 2013 support (H6 at 8°, 800 evaluations,
+/// the two days' mean): depth 0.08458 in the green as a turbidity over the
+/// derived molecules, and the anisotropy.
+const FITTED_TURBIDITY: f64 = 1.8708709106343004;
+const FITTED_ANISOTROPY: f64 = 0.5739159591621354;
+
+/// The default medium and planet: derived and fitted where the calibration
+/// moved them, as `params.rs` and `refraction.rs` wrote them elsewhere.
+fn calibrated() -> [(&'static str, Vec<u64>); 13] {
+    [
+        ("rayleigh scattering", DERIVED_RAYLEIGH.bits()),
+        (
+            "rayleigh scale height",
+            DERIVED_RAYLEIGH_SCALE_HEIGHT.bits(),
+        ),
+        ("aerosol turbidity", FITTED_TURBIDITY.bits()),
         ("aerosol scale height", 1_200.0f64.bits()),
         ("aerosol albedo", (3.996f64 / 4.440).bits()),
-        ("aerosol anisotropy", 0.8f64.bits()),
-        ("ozone absorption", [0.650e-6, 1.881e-6, 0.085e-6].bits()),
+        ("aerosol anisotropy", FITTED_ANISOTROPY.bits()),
+        ("ozone absorption", DERIVED_OZONE.bits()),
         ("ozone centre", 25_000.0f64.bits()),
         ("ozone half width", 15_000.0f64.bits()),
         ("refractivity", 2.87e-4f64.bits()),
         ("refractivity scale height", 9_600.0f64.bits()),
         ("thickness", 100_000.0f64.bits()),
         ("ground albedo", 0.3f64.bits()),
-    ];
+    ]
+}
+
+fn medium(prefix: &str, m: [(&str, Vec<u64>); 13], today: [(&str, Vec<u64>); 13]) {
     for ((name, built), (today_name, bits)) in m.into_iter().zip(today) {
         assert_eq!(name, today_name);
         assert_eq!(built, bits, "{prefix} {name}");
@@ -106,30 +132,27 @@ fn the_default_medium_is_todays_to_the_bit() {
             ("thickness", d::PLANET_THICKNESS_M.bits()),
             ("ground albedo", d::PLANET_GROUND_ALBEDO.bits()),
         ],
+        calibrated(),
     );
     // And the modules' names for them, which a host reads.
     same(
         "RAYLEIGH_SCATTERING",
         params::RAYLEIGH_SCATTERING,
-        [5.802e-6, 13.558e-6, 33.1e-6],
+        DERIVED_RAYLEIGH,
     );
     same(
         "RAYLEIGH_SCALE_HEIGHT",
         params::RAYLEIGH_SCALE_HEIGHT,
-        8_000.0,
+        DERIVED_RAYLEIGH_SCALE_HEIGHT,
     );
     same("MIE_SCALE_HEIGHT", params::MIE_SCALE_HEIGHT, 1_200.0);
-    same("MIE_ANISOTROPY", params::MIE_ANISOTROPY, 0.8);
+    same("MIE_ANISOTROPY", params::MIE_ANISOTROPY, FITTED_ANISOTROPY);
     same(
         "MIE_SINGLE_SCATTERING_ALBEDO",
         params::MIE_SINGLE_SCATTERING_ALBEDO,
         3.996 / 4.440,
     );
-    same(
-        "OZONE_ABSORPTION",
-        params::OZONE_ABSORPTION,
-        [0.650e-6, 1.881e-6, 0.085e-6],
-    );
+    same("OZONE_ABSORPTION", params::OZONE_ABSORPTION, DERIVED_OZONE);
     same("OZONE_CENTRE", params::OZONE_CENTRE, 25_000.0);
     same("OZONE_HALF_WIDTH", params::OZONE_HALF_WIDTH, 15_000.0);
     same(
@@ -138,7 +161,7 @@ fn the_default_medium_is_todays_to_the_bit() {
         100_000.0,
     );
     same("GROUND_ALBEDO", params::GROUND_ALBEDO, 0.3);
-    same("CLEAR_TURBIDITY", params::CLEAR_TURBIDITY, 2.0);
+    same("CLEAR_TURBIDITY", params::CLEAR_TURBIDITY, FITTED_TURBIDITY);
     same("AIR_REFRACTIVITY", refraction::AIR_REFRACTIVITY, 2.87e-4);
     same(
         "AIR_REFRACTIVITY_SCALE_HEIGHT",
@@ -163,73 +186,38 @@ fn the_presets_are_todays_to_the_bit() {
 }
 
 #[test]
-fn the_reference_atmosphere_is_todays_and_the_baked_tables_are_its() {
-    medium(
-        "reference",
-        [
-            (
-                "rayleigh scattering",
-                d::REFERENCE_MEDIUM_RAYLEIGH_SCATTERING_PER_M.bits(),
-            ),
-            (
-                "rayleigh scale height",
-                d::REFERENCE_MEDIUM_RAYLEIGH_SCALE_HEIGHT_M.bits(),
-            ),
-            (
-                "aerosol turbidity",
-                d::REFERENCE_MEDIUM_AEROSOL_TURBIDITY.bits(),
-            ),
-            (
-                "aerosol scale height",
-                d::REFERENCE_MEDIUM_AEROSOL_SCALE_HEIGHT_M.bits(),
-            ),
-            (
-                "aerosol albedo",
-                d::REFERENCE_MEDIUM_AEROSOL_SINGLE_SCATTERING_ALBEDO.bits(),
-            ),
-            (
-                "aerosol anisotropy",
-                d::REFERENCE_MEDIUM_AEROSOL_ANISOTROPY.bits(),
-            ),
-            (
-                "ozone absorption",
-                d::REFERENCE_MEDIUM_OZONE_ABSORPTION_PER_M.bits(),
-            ),
-            ("ozone centre", d::REFERENCE_MEDIUM_OZONE_CENTRE_M.bits()),
-            (
-                "ozone half width",
-                d::REFERENCE_MEDIUM_OZONE_HALF_WIDTH_M.bits(),
-            ),
-            (
-                "refractivity",
-                d::REFERENCE_MEDIUM_REFRACTION_REFRACTIVITY.bits(),
-            ),
-            (
-                "refractivity scale height",
-                d::REFERENCE_MEDIUM_REFRACTION_SCALE_HEIGHT_M.bits(),
-            ),
-            ("thickness", d::REFERENCE_PLANET_THICKNESS_M.bits()),
-            ("ground albedo", d::REFERENCE_PLANET_GROUND_ALBEDO.bits()),
-        ],
-    );
+fn the_renderers_units_are_the_default_airs_and_the_baked_tables_are_its() {
     // The renderer's units are calibrated against the baked tables'
-    // atmosphere: it is the reference's.
-    let baked = *LutAtmosphere::today().params();
-    let mut reference = AtmosphereParams::default();
-    reference.rayleigh_scattering = d::REFERENCE_MEDIUM_RAYLEIGH_SCATTERING_PER_M;
-    reference.rayleigh_scale_height = d::REFERENCE_MEDIUM_RAYLEIGH_SCALE_HEIGHT_M;
-    reference.mie_scale_height = d::REFERENCE_MEDIUM_AEROSOL_SCALE_HEIGHT_M;
-    reference.mie_anisotropy = d::REFERENCE_MEDIUM_AEROSOL_ANISOTROPY;
-    reference.mie_albedo = d::REFERENCE_MEDIUM_AEROSOL_SINGLE_SCATTERING_ALBEDO;
-    reference.ozone_absorption = d::REFERENCE_MEDIUM_OZONE_ABSORPTION_PER_M;
-    reference.ozone_centre = d::REFERENCE_MEDIUM_OZONE_CENTRE_M;
-    reference.ozone_half_width = d::REFERENCE_MEDIUM_OZONE_HALF_WIDTH_M;
-    reference.thickness = d::REFERENCE_PLANET_THICKNESS_M;
-    reference.ground_albedo = d::REFERENCE_PLANET_GROUND_ALBEDO;
-    reference.refractivity = d::REFERENCE_MEDIUM_REFRACTION_REFRACTIVITY;
-    reference.refractivity_scale_height = d::REFERENCE_MEDIUM_REFRACTION_SCALE_HEIGHT_M;
-    let reference = reference.with_turbidity(d::REFERENCE_MEDIUM_AEROSOL_TURBIDITY);
-    assert_eq!(baked, reference);
+    // atmosphere (`frame_light::reference_physical`): it is the default air,
+    // the calibration's, and moves with it — no reference air apart. The
+    // tables read are the default air's as the model computes them, to the
+    // 32-bit float they are stored in.
+    let read = LutAtmosphere::today();
+    let made = LutAtmosphere::new(AtmosphereParams::default());
+    for (name, a, b) in [
+        (
+            "transmittance",
+            read.transmittance_table(),
+            made.transmittance_table(),
+        ),
+        (
+            "irradiance",
+            read.irradiance_table(),
+            made.irradiance_table(),
+        ),
+    ] {
+        assert_eq!(a.len(), b.len(), "{name}");
+        for (i, (a, b)) in a.iter().zip(b).enumerate() {
+            for c in 0..3 {
+                assert!(
+                    (a[c] - b[c]).abs() <= 3e-7 * b[c].abs() + 1e-30,
+                    "{name} texel {i} channel {c}: baked {} for the default air's {}",
+                    a[c],
+                    b[c]
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -255,8 +243,14 @@ fn the_sun_and_the_moon_are_todays_to_the_bit() {
     same("sun V-R", d::SUN_COLOUR_V_R, 0.36);
     same("full Moon", d::MOON_FULL_MOON_MAGNITUDE, -12.73);
     same("sun magnitude", d::MOON_SUN_MAGNITUDE, -26.74);
-    same("phase linear", d::MOON_PHASE_LAW_LINEAR_PER_DEG, 0.026);
-    same("phase quartic", d::MOON_PHASE_LAW_QUARTIC_PER_DEG4, 4e-9);
+    // The phase law fitted against ROLO 311g at 553.8 nm (Kieffer & Stone
+    // 2005), its quartic held at nought or above.
+    same(
+        "phase linear",
+        d::MOON_PHASE_LAW_LINEAR_PER_DEG,
+        0.03342498269783866,
+    );
+    same("phase quartic", d::MOON_PHASE_LAW_QUARTIC_PER_DEG4, 0.0);
     same("Moon B-V", d::MOON_COLOUR_B_V, 0.92);
     same("Moon V-R", d::MOON_COLOUR_V_R, 0.48);
     same("Earth albedo", d::MOON_EARTH_GEOMETRIC_ALBEDO, 0.434);
@@ -288,12 +282,12 @@ fn the_viewer_is_todays_to_the_bit() {
     same(
         "RAYLEIGH_SCATTERING f32",
         aerial::RAYLEIGH_SCATTERING,
-        [5.802e-6f32, 13.558e-6, 33.100e-6],
+        DERIVED_RAYLEIGH.map(|v| v as f32),
     );
     same(
         "RAYLEIGH_SCALE_HEIGHT f32",
         aerial::RAYLEIGH_SCALE_HEIGHT,
-        8_000.0f32,
+        DERIVED_RAYLEIGH_SCALE_HEIGHT as f32,
     );
     same("MIE_SCATTERING f32", aerial::MIE_SCATTERING, 21.0e-6f32);
     same("MIE_SCALE_HEIGHT f32", aerial::MIE_SCALE_HEIGHT, 1_200.0f32);
