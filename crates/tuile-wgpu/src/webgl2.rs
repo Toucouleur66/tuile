@@ -82,7 +82,7 @@ fn every_viewer_shader_runs_on_webgl2() {
     ] {
         webgl2(
             &format!("ground ({slots} slots)"),
-            &crate::renderer::ground_wgsl(slots, true, false),
+            &crate::renderer::ground_wgsl(slots, true, crate::context::SunMaps::Unbound),
         );
     }
     webgl2("overlay", include_str!("overlay.wgsl"));
@@ -168,7 +168,7 @@ fn the_ground_fits_webgl2_texture_units() {
     // WebGL2 has no unit to spare for the sun's map: its ground is built
     // without it.
     assert!(!crate::context::shadow_unit(WEBGL2_TEXTURE_UNITS, slots));
-    let glsl = webgl2("ground", &crate::renderer::ground_wgsl(slots, true, false));
+    let glsl = webgl2("ground", &crate::renderer::ground_wgsl(slots, true, crate::context::SunMaps::Unbound));
     let samplers = fragment_samplers(&glsl);
     assert!(
         samplers <= WEBGL2_TEXTURE_UNITS,
@@ -210,11 +210,11 @@ fn the_suns_map_takes_a_spare_unit_never_an_imagery_slot() {
     assert!(crate::context::shadow_unit(units, slots));
     let without = fragment_samplers(&webgl2(
         "ground, no map",
-        &crate::renderer::ground_wgsl(slots, true, false),
+        &crate::renderer::ground_wgsl(slots, true, crate::context::SunMaps::Unbound),
     ));
     let with = fragment_samplers(&webgl2(
         "ground, the map",
-        &crate::renderer::ground_wgsl(slots, true, true),
+        &crate::renderer::ground_wgsl(slots, true, crate::context::SunMaps::Compared),
     ));
     assert_eq!(
         with,

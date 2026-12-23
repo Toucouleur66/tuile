@@ -128,9 +128,48 @@ pub fn shadow_unit(max_sampled_textures_per_stage: u32, imagery_slots: u32) -> b
         imagery_slots + tuile_core::raster::TILE_TEXTURES + tuile_atmosphere::gpu::GROUND_TEXTURES;
     max_sampled_textures_per_stage.saturating_sub(bound) >= SHADOW_TEXTURES
 }
-/// Where group 0 holds the sun's view (a uniform), then its map at the next
+
+/// How the ground's stage reads the sun's maps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SunMaps {
+    /// Not at all: the stage has no unit for them ([`shadow_unit`]).
+    Unbound,
+    /// Through the comparison alone: a shadow's edge is as crisp as its map.
+    /// OpenGL, where a texture read through a comparison cannot also be read
+    /// as plain depths.
+    Compared,
+    /// As depths too: how far a caster stands is known, and its shadow's
+    /// edge is as soft as the sun is wide there.
+    Read,
+}
+
+impl SunMaps {
+    pub(crate) fn of(device: &wgpu::Device, shadow_unit: bool) -> Self {
+        match (shadow_unit, on_opengl(device)) {
+            (false, _) => Self::Unbound,
+            (true, true) => Self::Compared,
+            (true, false) => Self::Read,
+        }
+    }
+
+    /// Whether the ground binds the maps.
+    pub(crate) fn bound(self) -> bool {
+        self != Self::Unbound
+    }
+}
+
+/// Whether the device draws through OpenGL.
+pub(crate) fn on_opengl(device: &wgpu::Device) -> bool {
+    device.adapter_info().backend == wgpu::Backend::Gl
+}
+
+/// Where group 0 holds the sun's views (a uniform), then their maps at the next
 /// binding and the comparison sampler at the one after.
 pub(crate) const SUN_MAP_BINDING: u32 = 2;
+
+/// The one map a sun pass draws, in that pass's own group (`shader.wgsl`,
+/// `sun_pass`).
+pub(crate) const SUN_PASS_BINDING: u32 = 5;
 
 /// An imagery texture on the GPU, held by every tile that drapes it.
 ///
@@ -388,9 +427,9 @@ impl GpuContext {
             },
             count: None,
         };
-        // 0 the view, 1 the sea the frame states, 2 the sun's view, and,
-        // where the stage has a unit for it, 3 its map and 4 the comparison
-        // it is read through (`shader.wgsl`).
+        // 0 the view, 1 the sea the frame states, 2 the sun's views, and,
+        // where the stage has a unit for them, 3 their maps and 4 the
+        // comparison they are read through (`shader.wgsl`).
         let mut view_entries = vec![
             uniform_entry(0),
             uniform_entry(1),
@@ -403,7 +442,7 @@ impl GpuContext {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -421,10 +460,10 @@ impl GpuContext {
             entries: &view_entries,
         });
         // The sun's view alone, for the pass that draws its map: that pass
-        // cannot bind the map it is drawing into.
+        // cannot bind the maps it is drawing into.
         let sun_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tuile sun"),
-            entries: &[uniform_entry(SUN_MAP_BINDING)],
+            entries: &[uniform_entry(SUN_PASS_BINDING)],
         });
         let tile_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tuile tile"),
@@ -962,7 +1001,7 @@ mod tests {
     /// The assembled source for a given budget, which is what the backend
     /// actually compiles.
     fn ground(slots: u32) -> String {
-        crate::renderer::ground_wgsl(slots, true, true)
+        crate::renderer::ground_wgsl(slots, true, SunMaps::Read)
     }
 
     /// **The ground without the sea is the ground, but for `sea_here`
@@ -971,7 +1010,11 @@ mod tests {
     #[test]
     fn the_ground_without_the_sea_differs_by_one_line() {
         let wet = ground(tuile_core::raster::MIN_IMAGERY_SLOTS);
-        let dry = crate::renderer::ground_wgsl(tuile_core::raster::MIN_IMAGERY_SLOTS, false, true);
+        let dry = crate::renderer::ground_wgsl(
+            tuile_core::raster::MIN_IMAGERY_SLOTS,
+            false,
+            SunMaps::Read,
+        );
         let differing: Vec<(&str, &str)> = wet
             .lines()
             .zip(dry.lines())

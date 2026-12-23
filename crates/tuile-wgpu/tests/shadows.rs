@@ -12,7 +12,8 @@
 use glam::{DVec3, Mat4, Vec3};
 use tuile_core::content::{DecodedMesh, DecodedTexture, DecodedTileContent, MaterialDesc};
 use tuile_wgpu::{
-    prepare, GpuContext, ShadowFrame, SunView, TileRenderer, ViewUniform, DEPTH_FORMAT, SAMPLES,
+    prepare, GpuContext, ShadowFrame, ShadowMapSize, SunView, TileRenderer, ViewUniform,
+    DEPTH_FORMAT, SAMPLES,
 };
 
 const SIZE: u32 = 128;
@@ -126,6 +127,11 @@ const ALL_ROUND: [Vec3; 6] = [
 /// The side the tests hold the sun's map at.
 const SIDE: u32 = 1024;
 
+/// One map of the sun, `side` texels across.
+fn one_map(side: u32) -> ShadowMapSize {
+    ShadowMapSize { side, maps: 1 }
+}
+
 /// Renders `tile` once, with shadows of `strength` when `Some`, and reads
 /// the pixels back.
 fn render(
@@ -147,7 +153,7 @@ fn render_with(
 ) -> Vec<u8> {
     renderer.set_view(&gpu.queue, uniform);
     // The map is held while shadows are asked for, and let go of after.
-    renderer.hold_shadow_map(gpu, strength.map(|_| SIDE));
+    renderer.hold_shadow_map(gpu, strength.map(|_| one_map(SIDE)));
     // The sun's view is from the render origin, what the tile's positions
     // and the shader's `world` are from: here the scene's origin, not the
     // eye above it (the viewer draws from its eye, and fits from it).
@@ -158,14 +164,14 @@ fn render_with(
             [tile.bounding_sphere_from(ORIGIN)].into_iter(),
             &ALL_ROUND,
             1000.0,
-            renderer.shadow_side().expect("a map held"),
+            renderer.shadow_map_size().expect("a map held").side,
         )
         .expect("a sun view");
-        ShadowFrame { view, strength }
+        ShadowFrame::one(view, strength)
     });
     renderer.set_shadows(&gpu.queue, fit.as_ref());
-    if fit.is_some() {
-        renderer.render_shadows(gpu, [tile].into_iter());
+    if let Some(frame) = &fit {
+        renderer.render_shadows(gpu, frame, ORIGIN, [tile].into_iter());
     }
     let pixels = draw(gpu, renderer, tile);
     renderer.set_shadows(&gpu.queue, None);
@@ -390,33 +396,39 @@ fn the_suns_map_is_held_only_while_shadows_are_drawn_and_charged_for_it() {
     };
 
     // Off, as every renderer starts: no map, nothing charged.
-    assert_eq!(renderer.shadow_side(), None);
+    assert_eq!(renderer.shadow_map_size(), None);
     assert_eq!(renderer.shadow_map_bytes(), 0);
     assert_eq!(charge(&renderer), 0);
     if !renderer.shadows_available() {
         // No unit for the map: nothing is ever held.
-        renderer.hold_shadow_map(&gpu, Some(SIDE));
-        assert_eq!((renderer.shadow_side(), charge(&renderer)), (None, 0));
+        renderer.hold_shadow_map(&gpu, Some(one_map(SIDE)));
+        assert_eq!((renderer.shadow_map_size(), charge(&renderer)), (None, 0));
         return;
     }
 
     // On: the map's bytes, charged.
-    renderer.hold_shadow_map(&gpu, Some(SIDE));
+    renderer.hold_shadow_map(&gpu, Some(one_map(SIDE)));
     let bytes = u64::from(SIDE).pow(2) * tuile_wgpu::SHADOW_TEXEL_BYTES;
-    assert_eq!(renderer.shadow_side(), Some(SIDE));
+    assert_eq!(renderer.shadow_map_size(), Some(one_map(SIDE)));
     assert_eq!(renderer.shadow_map_bytes(), bytes);
     assert_eq!(charge(&renderer), bytes);
     // A step down: made again at the new side, the charge with it.
-    renderer.hold_shadow_map(&gpu, Some(SIDE / 2));
+    renderer.hold_shadow_map(&gpu, Some(one_map(SIDE / 2)));
     assert_eq!(renderer.shadow_map_bytes(), bytes / 4);
     assert_eq!(charge(&renderer), bytes / 4);
+    // Three maps: three times one.
+    let three = ShadowMapSize { side: SIDE, maps: 3 };
+    renderer.hold_shadow_map(&gpu, Some(three));
+    assert_eq!(renderer.shadow_map_size(), Some(three));
+    assert_eq!(renderer.shadow_map_bytes(), 3 * bytes);
+    assert_eq!(charge(&renderer), 3 * bytes);
     // A side past what the device binds is the device's.
     let most = gpu.device.limits().max_texture_dimension_2d;
-    renderer.hold_shadow_map(&gpu, Some(u32::MAX));
-    assert_eq!(renderer.shadow_side(), Some(most));
+    renderer.hold_shadow_map(&gpu, Some(one_map(u32::MAX)));
+    assert_eq!(renderer.shadow_map_size(), Some(one_map(most)));
     // Off again: let go of, released.
     renderer.hold_shadow_map(&gpu, None);
-    assert_eq!(renderer.shadow_side(), None);
+    assert_eq!(renderer.shadow_map_size(), None);
     assert_eq!(charge(&renderer), 0);
 }
 
