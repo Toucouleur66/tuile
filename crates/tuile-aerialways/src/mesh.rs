@@ -131,7 +131,8 @@ impl Meshes {
             mesh.colors.clear();
             mesh.normals.clear();
             mesh.indices.clear();
-            mesh.depth = OverlayDepth::Terrain;
+            // They stand in the scene, by day and by night.
+            mesh.depth = OverlayDepth::Scene;
         }
         self.ropes.blend = OverlayBlend::Translucent;
         self.ropes.shadow = if style.shadows {
