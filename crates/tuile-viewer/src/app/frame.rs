@@ -981,6 +981,17 @@ impl App {
                     .to_degrees(),
             ))
         });
+        // The shapes' view, before the sun's maps: those standing in the scene
+        // are drawn into them.
+        active.world_overlay.set_view(
+            &active.gpu.queue,
+            &super::world_overlay_view(
+                self.controller.camera,
+                active.world_overlay.origin(),
+                picture.aspect(),
+                clearance,
+            ),
+        );
         active
             .renderer
             .set_shadows(&active.gpu.queue, sun_fit.as_ref());
@@ -990,6 +1001,7 @@ impl App {
                 fit,
                 eye,
                 drawn.exact.iter().chain(drawn.fallback.iter()).copied(),
+                Some(&active.world_overlay),
             );
         } else {
             // No frame reads them from here on (`set_shadows` above): the
@@ -1017,15 +1029,6 @@ impl App {
         // that follows — the overlays' own depth — takes it mutably. The two
         // never run at once, which a cell says and the borrow checker cannot
         // see through two closures.
-        active.world_overlay.set_view(
-            &active.gpu.queue,
-            &super::world_overlay_view(
-                self.controller.camera,
-                active.world_overlay.origin(),
-                picture.aspect(),
-                clearance,
-            ),
-        );
         let world = std::cell::RefCell::new(&mut active.world_overlay);
         let world_gpu = &active.gpu;
         // The picture, inside whatever the window is: everything of the scene
@@ -1078,6 +1081,7 @@ impl App {
             // for `OverlaysOnly` is not here: it goes in the pass that
             // follows, which has a depth of its own.
             if layers.shapes {
+                world.borrow().render_in_scene(renderer, pass);
                 world.borrow().render(pass);
             }
         };

@@ -772,6 +772,28 @@ fn sea_here(uv: vec2f, world: vec3f, albedo: vec3f, pictured: bool, share: f32, 
     return vec4f(out.rgb, out.a * share);
 }
 
+// The brightness of what stands at `world`, `lambert` of the sun on it,
+// where no physical atmosphere is set.
+fn plain_light(world: vec3f, lambert: f32) -> f32 {
+    let ambient = view.params.x;
+    // The ground's own day and night (`DayNight`), stated where the sine of
+    // the twilight's depth (`sun_dir.w`) is above 0: read on the sun's
+    // elevation over the local vertical — the planet's under the eye, as the
+    // air reads it, never a facet's, so that a slope turned from a high sun
+    // is still in the day — from the night's brightness (x) to the day's
+    // (w), smoothly over the twilight. Drawn only where no physical
+    // atmosphere is set: with one, the air below lights the ground and this
+    // is never read.
+    let up = normalize(world - view.air.earth.xyz);
+    let elevation = dot(up, -view.sun_dir.xyz);
+    let twilight = view.sun_dir.w;
+    return select(
+        ambient + (1.0 - ambient) * lambert,
+        mix(ambient, view.params.w, smoothstep(-twilight, 0.0, elevation)),
+        twilight > 0.0,
+    );
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     if (cut_open(in.opening)) { discard; }
@@ -866,23 +888,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         sun_share = 1.0 - sun_map.shadow.x * (1.0 - sunlit(in.world, drawn));
         lambert *= sun_share;
     }
-    let ambient = view.params.x;
-    // The ground's own day and night (`DayNight`), stated where the sine of
-    // the twilight's depth (`sun_dir.w`) is above 0: read on the sun's
-    // elevation over the local vertical — the planet's under the eye, as the
-    // air reads it, never a facet's, so that a slope turned from a high sun
-    // is still in the day — from the night's brightness (x) to the day's
-    // (w), smoothly over the twilight. Drawn only where no physical
-    // atmosphere is set: with one, the air below lights the ground and this
-    // is never read.
-    let up = normalize(in.world - view.air.earth.xyz);
-    let elevation = dot(up, -view.sun_dir.xyz);
-    let twilight = view.sun_dir.w;
-    let light = select(
-        ambient + (1.0 - ambient) * lambert,
-        mix(ambient, view.params.w, smoothstep(-twilight, 0.0, elevation)),
-        twilight > 0.0,
-    );
+    let light = plain_light(in.world, lambert);
 
     let mode = view.params.y;
     // The uv a pixel spans: taken here, in uniform control flow, for the
@@ -1025,6 +1031,78 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     var seen = aerial_perspective(shown, in.world, in.height, view.air);
     if (outlines) { seen = outlined(seen, in.uv, uv_d); }
     return vec4f(seen, albedo.a);
+}
+
+// A host's shapes that stand in the scene (`OverlayDepth::Scene`): lit as
+// ground whose colour is its own, by the same sun, sky, night and air, and
+// shaded by the sun's maps. `WorldOverlayView`, in the tile's place.
+struct ShapeView {
+    view_proj: mat4x4f,
+    right: vec4f,
+    up: vec4f,
+    // The eye, the frame's render origin, from the shapes' packing origin.
+    eye: vec4f,
+}
+@group(1) @binding(0) var<uniform> shapes: ShapeView;
+
+struct ShapeOut {
+    @builtin(position) clip: vec4f,
+    @location(0) color: vec4f,
+    @location(1) normal: vec3f,
+    @location(2) world: vec3f,
+}
+
+@vertex
+fn vs_shape(
+    @location(0) position: vec3f,
+    @location(1) color: vec4f,
+    @location(2) normal: vec3f,
+    @location(3) flags: u32,
+) -> ShapeOut {
+    var out: ShapeOut;
+    out.clip = shapes.view_proj * vec4f(position, 1.0);
+    out.color = color;
+    out.normal = normal;
+    out.world = position - shapes.eye.xyz;
+    return out;
+}
+
+// The same, into the sun's map its pass is drawing.
+@vertex
+fn vs_shape_sun(@location(0) position: vec3f) -> @builtin(position) vec4f {
+    var clip = sun_pass * vec4f(position - shapes.eye.xyz, 1.0);
+    clip.z = max(clip.z, 0.0);
+    return clip;
+}
+
+@fragment
+fn fs_shape(in: ShapeOut) -> @location(0) vec4f {
+    if (in.color.a <= 0.0) { return vec4f(0.0); }
+    let base = in.color.rgb / in.color.a;
+    let to_eye = normalize(view.air.eye.xyz - in.world);
+    // A thing without a normal is thin and round: the side the eye sees.
+    var n = to_eye;
+    if (dot(in.normal, in.normal) > 0.0) { n = normalize(in.normal); }
+    if (dot(n, to_eye) < 0.0) { n = -n; }
+    var sun_share = 1.0;
+    if (sun_map.shadow.x > 0.0) {
+        sun_share = 1.0 - sun_map.shadow.x * (1.0 - sunlit(in.world, n));
+    }
+    if (atmosphere.shape.w == 0.0 || view.params.y == DIAGNOSTIC_UNLIT) {
+        let lambert = max(dot(n, -view.sun_dir.xyz), 0.0) * sun_share;
+        return vec4f(base * plain_light(in.world, lambert) * in.color.a, in.color.a);
+    }
+    let ground = in.world - atmosphere.eye.xyz;
+    let ambient = max(
+        atmosphere.ambient.xyz + atmosphere.sh_x.xyz * n.x + atmosphere.sh_y.xyz * n.y
+            + atmosphere.sh_z.xyz * n.z,
+        vec3f(0.0),
+    );
+    let air = air_seen(ground);
+    let seen = ground_seen_through(
+        base, ground, ground, n, ambient, sun_share, veil_graded(air.veil), air.through,
+    );
+    return vec4f(graded(seen) * in.color.a, in.color.a);
 }
 
 /// What the air between the eye and this fragment does to its colour.

@@ -232,6 +232,9 @@ pub struct TileRenderer {
     /// ([`crate::context::shadow_unit`]); `None` where it has not, and the
     /// ground is built without the binding.
     shadow_binding: Option<ShadowBinding>,
+    /// A host's shapes that stand in the scene, and in the sun's maps
+    /// ([`crate::WorldOverlayRenderer::render_in_scene`]).
+    shapes: crate::scene_shapes::ShapePipelines,
     line_buf: Option<(wgpu::Buffer, u32)>,
     /// Point clouds: their pipeline and the frame's size law
     /// ([`Self::set_points`]).
@@ -313,6 +316,22 @@ pub enum GroundPictures {
     /// the sky and the sun on its own facing whatever the look states of
     /// photographs.
     Reflectance,
+}
+
+/// How a map of the sun is drawn into: the nearest the sun, zero, wins, and
+/// is laid a little behind itself.
+pub(crate) fn sun_map_depth() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: SHADOW_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        stencil: Default::default(),
+        bias: wgpu::DepthBiasState {
+            constant: 2,
+            slope_scale: 2.0,
+            clamp: 0.0,
+        },
+    }
 }
 
 /// Where [`PhotoUniform`] starts in the sun's uniform.
@@ -436,6 +455,7 @@ impl TileRenderer {
         let direction = layout.direction;
         let samples = layout.samples;
         let points = crate::points::PointsPipeline::new(gpu, layout);
+        let target = layout;
         // Assembled, not one file: the two halves that are not about wgpu live
         // with the code they mirror — the air in `tuile-atmosphere`, the mosaic
         // rule beside the table it consumes in `tuile-core::raster`. What is
@@ -737,23 +757,22 @@ impl TileRenderer {
                     cull_mode: None,
                     ..Default::default()
                 },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: SHADOW_FORMAT,
-                    depth_write_enabled: Some(true),
-                    // Zero is nearest the sun.
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: Default::default(),
-                    bias: wgpu::DepthBiasState {
-                        constant: 2,
-                        slope_scale: 2.0,
-                        clamp: 0.0,
-                    },
-                }),
+                depth_stencil: Some(sun_map_depth()),
                 multisample: Default::default(),
                 fragment: None,
                 multiview_mask: None,
                 cache: None,
             });
+        // Without the sea's code: no shape is sea.
+        let shapes = crate::scene_shapes::ShapePipelines::new(
+            gpu,
+            &crate::scene_shapes::ShapeStage {
+                shader: &shader,
+                air: &ground_air_bgl,
+                target,
+                depth_format,
+            },
+        );
         // How the ground reads the maps, where its stage has the unit: the
         // maps themselves are made only when a host's shadows are drawn.
         let shadow_binding = gpu.shadow_unit.then(|| {
@@ -987,6 +1006,7 @@ impl TileRenderer {
             sun_passes,
             shadow_map: None,
             shadow_binding,
+            shapes,
             line_buf: None,
             points,
         }
@@ -1141,13 +1161,16 @@ impl TileRenderer {
     /// so that the frame's pass that follows reads them. Every tile the
     /// frame draws as ground belongs in `tiles`: what is not drawn here
     /// casts no shadow. A map is drawn from the tiles that can stand in it,
-    /// `origin` the frame's render origin.
+    /// `origin` the frame's render origin. `shapes` are the host's, their
+    /// view set for this frame already: the opaque ones that stand in the
+    /// scene stand in the maps too.
     pub fn render_shadows<'t>(
         &self,
         gpu: &GpuContext,
         frame: &ShadowFrame,
         origin: glam::DVec3,
         tiles: impl Iterator<Item = &'t PreparedTile> + Clone,
+        shapes: Option<&crate::WorldOverlayRenderer>,
     ) {
         let Some(held) = &self.shadow_map else {
             return;
@@ -1185,6 +1208,10 @@ impl TileRenderer {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
             }
+            if let Some(shapes) = shapes.filter(|shapes| shapes.has_in_scene()) {
+                pass.set_pipeline(&self.shapes.sun);
+                shapes.cast(&mut pass);
+            }
         }
         gpu.queue.submit([encoder.finish()]);
     }
@@ -1217,6 +1244,20 @@ impl TileRenderer {
             Some(dry) if !self.sea_set.load(std::sync::atomic::Ordering::Relaxed) => dry,
             _ => &self.ground,
         }
+    }
+
+    /// Binds what the shapes lit by the scene are drawn with: `view`, their
+    /// own view, in the tile's place.
+    pub(crate) fn begin_shapes(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        translucent: bool,
+        view: &wgpu::BindGroup,
+    ) {
+        pass.set_pipeline(self.shapes.lit(translucent));
+        pass.set_bind_group(0, &self.view_bg, &[]);
+        pass.set_bind_group(1, view, &[]);
+        pass.set_bind_group(3, &self.ground_air_bg, &[]);
     }
 
     pub fn has_wireframe(&self) -> bool {

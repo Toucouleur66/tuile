@@ -11,9 +11,10 @@
 
 use glam::{DVec3, Mat4, Vec3};
 use tuile_core::content::{DecodedMesh, DecodedTexture, DecodedTileContent, MaterialDesc};
+use tuile_overlay::{OverlayBlend, OverlayDepth, OverlayMesh};
 use tuile_wgpu::{
     prepare, GpuContext, ShadowFrame, ShadowMapSize, SunView, TileRenderer, ViewUniform,
-    DEPTH_FORMAT, SAMPLES,
+    WorldOverlayRenderer, WorldOverlayView, DEPTH_FORMAT, SAMPLES,
 };
 
 const SIZE: u32 = 128;
@@ -151,6 +152,26 @@ fn render_with(
     strength: Option<f32>,
     uniform: &ViewUniform,
 ) -> Vec<u8> {
+    render_shapes(gpu, renderer, tile, strength, uniform, &[])
+}
+
+/// [`render_with`], with a host's `shapes` in the scene.
+fn render_shapes(
+    gpu: &GpuContext,
+    renderer: &mut TileRenderer,
+    tile: &tuile_wgpu::PreparedTile,
+    strength: Option<f32>,
+    uniform: &ViewUniform,
+    shapes: &[OverlayMesh],
+) -> Vec<u8> {
+    let mut overlay = WorldOverlayRenderer::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    overlay
+        .set_meshes(gpu, shapes, ORIGIN, None)
+        .expect("sound shapes");
+    overlay.set_view(
+        &gpu.queue,
+        &WorldOverlayView::new(Mat4::from_cols_array(&uniform.view_proj), Vec3::X, Vec3::Y),
+    );
     renderer.set_view(&gpu.queue, uniform);
     // The map is held while shadows are asked for, and let go of after.
     renderer.hold_shadow_map(gpu, strength.map(|_| one_map(SIDE)));
@@ -171,16 +192,21 @@ fn render_with(
     });
     renderer.set_shadows(&gpu.queue, fit.as_ref());
     if let Some(frame) = &fit {
-        renderer.render_shadows(gpu, frame, ORIGIN, [tile].into_iter());
+        renderer.render_shadows(gpu, frame, ORIGIN, [tile].into_iter(), Some(&overlay));
     }
-    let pixels = draw(gpu, renderer, tile);
+    let pixels = draw(gpu, renderer, tile, &overlay);
     renderer.set_shadows(&gpu.queue, None);
     renderer.hold_shadow_map(gpu, None);
     pixels
 }
 
-/// The frame's pass over `tile`, read back.
-fn draw(gpu: &GpuContext, renderer: &TileRenderer, tile: &tuile_wgpu::PreparedTile) -> Vec<u8> {
+/// The frame's pass over `tile` and the shapes `overlay` holds, read back.
+fn draw(
+    gpu: &GpuContext,
+    renderer: &TileRenderer,
+    tile: &tuile_wgpu::PreparedTile,
+    overlay: &WorldOverlayRenderer,
+) -> Vec<u8> {
     let texture = |label, samples, format, usage| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -246,6 +272,7 @@ fn draw(gpu: &GpuContext, renderer: &TileRenderer, tile: &tuile_wgpu::PreparedTi
             ..Default::default()
         });
         renderer.render(&mut pass, [tile].into_iter(), false);
+        overlay.render_in_scene(renderer, &mut pass);
     }
     let bytes_per_row = SIZE * 4;
     let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -439,14 +466,18 @@ fn the_suns_map_is_held_only_while_shadows_are_drawn_and_charged_for_it() {
 /// the sun's on level ground: the view draws `0.15 + 0.85 · lambert`,
 /// linear, into an sRGB target.
 fn sun_share_of(pixel: u8) -> f32 {
+    let lambert = TO_SUN.normalize().z;
+    (linear(pixel) - 0.15) / (0.85 * lambert)
+}
+
+/// A pixel of the sRGB target, linear.
+fn linear(pixel: u8) -> f32 {
     let encoded = f32::from(pixel) / 255.0;
-    let linear = if encoded <= 0.04045 {
+    if encoded <= 0.04045 {
         encoded / 12.92
     } else {
         ((encoded + 0.055) / 1.055).powf(2.4)
-    };
-    let lambert = TO_SUN.normalize().z;
-    (linear - 0.15) / (0.85 * lambert)
+    }
 }
 
 /// **A cast shadow takes the sun it is asked to, measured; the lit side is
@@ -572,5 +603,66 @@ fn a_photographs_shading_changes_nothing_unless_stated() {
     assert!(
         moved > (SIZE * SIZE / 10) as usize,
         "stated, the shading is drawn: {moved} pixels moved"
+    );
+}
+
+/// A host's plate standing in the scene, level, one metre over the floor's
+/// east side, grey.
+fn plate() -> OverlayMesh {
+    OverlayMesh {
+        origin_ecef: ORIGIN.to_array(),
+        positions: vec![
+            [1.0, -4.0, 1.0],
+            [2.0, -4.0, 1.0],
+            [2.0, 4.0, 1.0],
+            [1.0, 4.0, 1.0],
+        ],
+        colors: vec![[0.5, 0.5, 0.5, 1.0]; 4],
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        depth: OverlayDepth::Scene,
+        blend: OverlayBlend::Opaque,
+        ..Default::default()
+    }
+}
+
+/// The share of the plate's shadow and of the plate's own light, measured:
+/// in the shadow the floor keeps its ambient light alone, and a plate the
+/// sun is under keeps no more than that of its colour.
+#[test]
+fn a_shape_in_the_scene_shades_the_ground_and_goes_dark_with_it() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    if !renderer.shadows_available() {
+        eprintln!("SKIP: this device's ground stage has no unit for the sun's map");
+        return;
+    }
+    let floor = prepare(&gpu, &scene(false), ORIGIN);
+    let ambient = 0.2;
+    let day_view = view_with([ambient, 0.0, 0.0, 0.0]);
+    let mut draw = |uniform: &ViewUniform, shapes: &[OverlayMesh]| {
+        render_shapes(&gpu, &mut renderer, &floor, Some(1.0), uniform, shapes)
+    };
+    let bare = draw(&day_view, &[]);
+    let day = draw(&day_view, &[plate()]);
+    let lit = |pixels: &[u8], x| linear(floor_at(pixels, x));
+    // The sun is at 0.6 up for 1 east: a metre up, the plate shades the
+    // floor 1.67 m west of itself, from -0.67 to 0.33.
+    let up = TO_SUN.normalize().z;
+    let kept = ambient / (ambient + (1.0 - ambient) * up);
+    let shade = lit(&day, -0.2) / lit(&bare, -0.2);
+    assert!(
+        (shade - kept).abs() < 0.03,
+        "in the plate's shadow {shade} of the light, the sky's share {kept}"
+    );
+    assert!(floor_at(&day, -2.5).abs_diff(floor_at(&bare, -2.5)) <= 2);
+    // The sun under the floor: the plate keeps the ambient light alone.
+    let mut night_view = day_view;
+    night_view.sun_dir = [0.0, 0.0, 1.0, 0.0];
+    let night = draw(&night_view, &[plate()]);
+    let left = lit(&night, 1.6) / lit(&day, 1.6);
+    assert!(
+        (left - kept).abs() < 0.03,
+        "by night the plate keeps {left} of its day, the sky's share {kept}"
     );
 }

@@ -17,6 +17,7 @@ mod pump;
 mod readback;
 mod renderer;
 mod scene_light;
+mod scene_shapes;
 mod sea_derive;
 mod sky;
 mod steep;
