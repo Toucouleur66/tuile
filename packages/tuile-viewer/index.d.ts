@@ -171,8 +171,12 @@ export interface ViewerOptions {
         full?: number;
         /** How many mip levels coarser a face is read (3); 0 for none. */
         blur?: number;
+        /** The ground one reading of a face covers at the least, metres (0). */
+        over?: number;
         /** The grain given back, a share of the brightness (0.16). */
         grain?: number;
+        /** How far its own relief turns a face from the light, 0 to 1 (0). */
+        relief?: number;
         /** The grain's coarse cells, metres (4). */
         coarse?: number;
         /** The grain's fine cells, metres (1). */

@@ -23,15 +23,28 @@ pub struct SteepFaces {
     /// The slope the change is whole at, degrees from level: at 83° an
     /// eighth of the pixels are left, which is what `blur_levels` gives up.
     pub full_deg: f32,
-    /// How many mip levels coarser a wholly steep face is read. Each level
+    /// How many mip levels coarser a wholly steep face is read, at the
+    /// least. Each level
     /// halves the detail: 3 averages eight texels across, enough for a
     /// streak to become a tone while the face keeps its own colour. 0
     /// leaves the photograph as it is.
     pub blur_levels: f32,
+    /// How much ground one reading of a wholly steep face covers at the
+    /// least, metres; the coarser of this and `blur_levels` is read. The
+    /// levels are counted from what the sampler reads, a sliver on a cliff:
+    /// near the face, where that is a small part of a texel, three levels
+    /// coarser is still the texel, and its streak. A length on the ground is
+    /// the same tone from any distance. 0, the default, counts levels alone.
+    pub blur_over_m: f32,
     /// The grain, as a share of the face's brightness each way: rock is not
     /// a smooth wash. 0.16 reads as rock; past about 0.3 it reads as noise.
     /// 0 draws none.
     pub grain: f32,
+    /// A relief of the face's own, that the frame's light falls on: the
+    /// share of their slope by which the grain's cells, folded into blocks,
+    /// turn the face from what its mesh says. 0, the default, lights the
+    /// mesh as it is.
+    pub relief: f32,
     /// The grain's two cells, metres: the blocks of a face, and what breaks
     /// them up at half the weight. As large as the features a face shows
     /// from where it is seen; much smaller than a pixel, they are not seen
@@ -46,7 +59,9 @@ impl Default for SteepFaces {
             from_deg: 65.0,
             full_deg: 83.0,
             blur_levels: 3.0,
+            blur_over_m: 0.0,
             grain: 0.16,
+            relief: 0.0,
             grain_cells_m: [4.0, 1.0],
         }
     }
@@ -62,13 +77,15 @@ impl SteepFaces {
         from_deg: 65.0,
         full_deg: 83.0,
         blur_levels: 0.0,
+        blur_over_m: 0.0,
         grain: 0.0,
+        relief: 0.0,
         grain_cells_m: [4.0, 1.0],
     };
 
     /// Whether nothing is changed.
     pub fn is_off(&self) -> bool {
-        self.blur_levels == 0.0 && self.grain == 0.0
+        [self.blur_levels, self.blur_over_m, self.grain, self.relief] == [0.0; 4]
     }
 
     /// These numbers, or the sentence that says which cannot be drawn.
@@ -89,7 +106,9 @@ impl SteepFaces {
             ));
         }
         within("blur", self.blur_levels, 0.0, MAX_BLUR_LEVELS)?;
+        within("over", self.blur_over_m, 0.0, GROUND_PERIOD_M as f32)?;
         within("grain", self.grain, 0.0, 1.0)?;
+        within("relief", self.relief, 0.0, 1.0)?;
         within("coarse", self.grain_cells_m[0], 0.1, GROUND_PERIOD_M as f32)?;
         within("fine", self.grain_cells_m[1], 0.1, GROUND_PERIOD_M as f32)?;
         Ok(self)
@@ -97,7 +116,8 @@ impl SteepFaces {
 
     /// As the shader reads it (`view.steep` in `shader.wgsl`): the cosines
     /// of the two slopes, the blur and the grain; then how many of each
-    /// cell a period holds, whole numbers.
+    /// cell a period holds, whole numbers, the ground a reading covers and
+    /// the relief.
     pub(crate) fn uniform(&self) -> [[f32; 4]; 2] {
         let cells = |size: f32| (GROUND_PERIOD_M as f32 / size).round().max(1.0);
         [
@@ -110,8 +130,8 @@ impl SteepFaces {
             [
                 cells(self.grain_cells_m[0]),
                 cells(self.grain_cells_m[1]),
-                0.0,
-                0.0,
+                self.blur_over_m,
+                self.relief,
             ],
         ]
     }
@@ -147,6 +167,18 @@ mod tests {
         assert_eq!(d.checked(), Ok(d));
         assert!(!d.is_off());
         assert!(SteepFaces::OFF.is_off());
+        for heard in [
+            SteepFaces {
+                blur_over_m: 5.0,
+                ..SteepFaces::OFF
+            },
+            SteepFaces {
+                relief: 0.5,
+                ..SteepFaces::OFF
+            },
+        ] {
+            assert!(!heard.is_off());
+        }
         assert_eq!(SteepFaces::OFF.checked(), Ok(SteepFaces::OFF));
         for (what, bad) in [
             (
@@ -177,7 +209,15 @@ mod tests {
                     ..d
                 },
             ),
+            (
+                "over",
+                SteepFaces {
+                    blur_over_m: -1.0,
+                    ..d
+                },
+            ),
             ("grain", SteepFaces { grain: 2.0, ..d }),
+            ("relief", SteepFaces { relief: 2.0, ..d }),
             (
                 "fine",
                 SteepFaces {

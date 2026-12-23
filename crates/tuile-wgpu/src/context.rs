@@ -101,6 +101,10 @@ pub const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormS
 /// bound the near/far ratio; if that is ever not enough, reverse-Z is the fix
 /// for precision and it is orthogonal to this.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+/// How many times finer than a pixel's wide side its imagery is read, at the
+/// most: what the material's sampler allows.
+pub(crate) const ANISOTROPY: u16 = 16;
+
 /// Where the imagery slots start in the material bind group; slot `i` is at
 /// `IMAGERY_BINDING_0 + i`. Must match `shader.wgsl`.
 pub(crate) const IMAGERY_BINDING_0: u32 = 5;
@@ -521,7 +525,7 @@ impl GpuContext {
             // over a plain. The film's albedo sampler takes 16 already
             // (`tuile-film-gpu`), and the two pictures are compared. A device
             // without anisotropic filtering filters as before.
-            anisotropy_clamp: 16,
+            anisotropy_clamp: ANISOTROPY,
             ..Default::default()
         });
         let white = device.create_texture_with_data(

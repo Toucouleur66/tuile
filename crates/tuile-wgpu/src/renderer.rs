@@ -1809,6 +1809,10 @@ pub fn ground_wgsl(slots: u32, with_sea: bool, sun_maps: SunMaps) -> String {
             )
             .replace("/*SUN_MAPS*/", &SUN_MAPS.to_string())
             .replace(
+                "/*ANISOTROPY*/",
+                &format!("{:?}", f32::from(crate::context::ANISOTROPY)),
+            )
+            .replace(
                 "/*SUN_BLOCKER*/",
                 match sun_maps {
                     SunMaps::Read => SUN_BLOCKER,

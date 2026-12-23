@@ -45,7 +45,11 @@ pub(crate) struct SteepFacesNumbers {
     #[serde(default)]
     pub blur: Option<f32>,
     #[serde(default)]
+    pub over: Option<f32>,
+    #[serde(default)]
     pub grain: Option<f32>,
+    #[serde(default)]
+    pub relief: Option<f32>,
     #[serde(default)]
     pub coarse: Option<f32>,
     #[serde(default)]
@@ -297,7 +301,9 @@ impl Options {
             from_deg: said.from.unwrap_or(d.from_deg),
             full_deg: said.full.unwrap_or(d.full_deg),
             blur_levels: said.blur.unwrap_or(d.blur_levels),
+            blur_over_m: said.over.unwrap_or(d.blur_over_m),
             grain: said.grain.unwrap_or(d.grain),
+            relief: said.relief.unwrap_or(d.relief),
             grain_cells_m: [
                 said.coarse.unwrap_or(d.grain_cells_m[0]),
                 said.fine.unwrap_or(d.grain_cells_m[1]),
@@ -1123,9 +1129,11 @@ mod tests {
         assert_eq!(with("true"), Ok(SteepFaces::default()));
         assert_eq!(with("false"), Ok(SteepFaces::OFF));
         assert_eq!(
-            with(r#"{ "blur": 2, "coarse": 8 }"#),
+            with(r#"{ "blur": 2, "over": 5, "relief": 0.5, "coarse": 8 }"#),
             Ok(SteepFaces {
                 blur_levels: 2.0,
+                blur_over_m: 5.0,
+                relief: 0.5,
                 grain_cells_m: [8.0, 1.0],
                 ..SteepFaces::default()
             })
