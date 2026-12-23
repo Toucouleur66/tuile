@@ -152,6 +152,8 @@ pub struct OffscreenStart {
     /// Whether the on-screen controls (the compass, the zoom buttons) are
     /// drawn into the frame and take the pointer first, as in a window.
     pub controls: bool,
+    /// Aerial lifts to draw over the globe (`--aerialways`).
+    pub aerialways: Option<tuile_aerialways::Aerialways>,
 }
 
 impl std::fmt::Debug for OffscreenStart {
@@ -188,11 +190,19 @@ pub fn from_command_line(host: Arc<dyn ViewerHost>, args: &[String]) -> Result<A
         compression,
         clock,
         lighting,
+        aerialways,
         ..
     } = invocation
     else {
         return Ok(Asked::Help(crate::start::usage()));
     };
+    let aerialways = aerialways.and_then(|at| match std::fs::read(&at).map_err(|e| e.to_string()) {
+        Ok(bytes) => crate::aerialways::read(&String::from_utf8_lossy(&bytes), &at),
+        Err(e) => {
+            tracing::warn!("the aerialways at {at} are not drawn: {e}");
+            None
+        }
+    });
     let host = crate::native::open::Addressed::wrap(host, addresses);
     let store = tuile_storage_foyer::default_cache_dir()
         .join(format!("{}-offscreen", host.identity().store));
@@ -207,6 +217,7 @@ pub fn from_command_line(host: Arc<dyn ViewerHost>, args: &[String]) -> Result<A
         clock,
         imagery_compression: compression.unwrap_or(ImageryCompression::Off),
         controls: false,
+        aerialways,
     })))
 }
 
@@ -331,6 +342,7 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         tilesets: Vec::new(),
         tilesets_on,
         tileset_filter: Default::default(),
+        aerialways: start.aerialways,
         keeps_choices: false,
     };
     let mut app = App::new(config, launch);

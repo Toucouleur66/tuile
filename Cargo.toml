@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/tuile-aerialways",
     "crates/tuile-atmosphere",
     "crates/tuile-bake",
     "crates/tuile-b3dm",

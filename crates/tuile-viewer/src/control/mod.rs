@@ -217,6 +217,9 @@ pub struct Start {
     /// The host's 3D Tiles tilesets drawn over the globe, by asset number:
     /// none unless a run asks (`--tileset` in a window).
     pub tilesets: Vec<i64>,
+    /// Aerial lifts drawn over the globe, as `--aerialways` draws them:
+    /// none unless a run asks.
+    pub aerialways: Option<tuile_aerialways::Aerialways>,
 }
 
 /// Midsummer noon over Greenwich, 2026: the sun high over Europe.
@@ -239,6 +242,7 @@ impl Start {
             pictures: Pictures::WhenWrong,
             imagery_compression: tuile_wgpu::ImageryCompression::Off,
             tilesets: Vec::new(),
+            aerialways: None,
         }
     }
 }
@@ -451,6 +455,7 @@ impl Headless {
                 },
                 imagery_compression: start.imagery_compression,
                 controls: true,
+                aerialways: start.aerialways.clone(),
             },
             rig: start.eyes.rig(),
             profile: start.device.profile(),

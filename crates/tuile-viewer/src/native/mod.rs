@@ -255,6 +255,7 @@ fn session(
         tilesets,
         lighting,
         tileset_filter,
+        aerialways,
     ) = match invocation {
         Ok(start::Invocation::Run {
             view,
@@ -268,6 +269,7 @@ fn session(
             tilesets,
             lighting,
             tileset_filter,
+            aerialways,
             ..
         }) => (
             view,
@@ -281,6 +283,7 @@ fn session(
             tilesets,
             lighting,
             tileset_filter,
+            aerialways,
         ),
         Ok(start::Invocation::Help) => {
             println!("{}", start::usage());
@@ -536,6 +539,16 @@ fn session(
         tilesets: offered,
         tilesets_on: on.clone(),
         tileset_filter,
+        // Read before the loop, as the catalogue is: from a file, or fetched.
+        // A file only on this base (it has no catalogue module to fetch
+        // with): the page's option takes a URL.
+        aerialways: aerialways.and_then(|at| match std::fs::read(&at).map_err(|e| e.to_string()) {
+            Ok(bytes) => crate::aerialways::read(&String::from_utf8_lossy(&bytes), &at),
+            Err(e) => {
+                tracing::warn!("the aerialways at {at} are not drawn: {e}");
+                None
+            }
+        }),
         keeps_choices: true,
     };
 

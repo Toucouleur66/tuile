@@ -3,6 +3,7 @@
 
 #![doc = include_str!("../README.md")]
 
+mod aerialways;
 mod app;
 mod backdrop;
 #[cfg(not(target_arch = "wasm32"))]
