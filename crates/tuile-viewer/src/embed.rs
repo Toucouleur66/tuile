@@ -220,6 +220,12 @@ pub struct ImageryChoice {
     /// shown: `None` — the default — substitutes nothing. See
     /// `docs/explorations/imagery-layer-substitution.md`.
     pub substitute: Option<SubstituteChoice>,
+    /// Its pictures are the ground's own colour — a reflectance, with no
+    /// light in it — and not photographs, which carry the light and the
+    /// shade of the day they were taken. Lit, the ground then takes all of
+    /// its relief's shading and of the sun's colour, where a photograph
+    /// takes a part. `false`, the default, is a photograph.
+    pub albedo: bool,
 }
 
 /// A layer's substitute, as the host names it: an asset of its sources,
@@ -247,7 +253,15 @@ impl ImageryChoice {
             attribution: attribution.to_owned(),
             cache: format!("imagery-{key}"),
             substitute: None,
+            albedo: false,
         }
+    }
+
+    /// The same layer, its pictures a reflectance ([`Self::albedo`]).
+    #[must_use]
+    pub fn with_albedo(mut self, albedo: bool) -> Self {
+        self.albedo = albedo;
+        self
     }
 
     /// The same layer, its far tiles draped from `substitute`.
