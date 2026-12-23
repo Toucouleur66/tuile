@@ -417,7 +417,10 @@ fn the_suns_map_is_held_only_while_shadows_are_drawn_and_charged_for_it() {
     assert_eq!(renderer.shadow_map_bytes(), bytes / 4);
     assert_eq!(charge(&renderer), bytes / 4);
     // Three maps: three times one.
-    let three = ShadowMapSize { side: SIDE, maps: 3 };
+    let three = ShadowMapSize {
+        side: SIDE,
+        maps: 3,
+    };
     renderer.hold_shadow_map(&gpu, Some(three));
     assert_eq!(renderer.shadow_map_size(), Some(three));
     assert_eq!(renderer.shadow_map_bytes(), 3 * bytes);
@@ -548,6 +551,19 @@ fn a_photographs_shading_changes_nothing_unless_stated() {
     );
     let again = under_the_air(&gpu, &mut renderer, &floor, None);
     assert_eq!(again, plain, "withdrawn, the statement leaves no trace");
+    // Imagery that is the ground's own colour is no photograph: the same
+    // statement leaves it lit as a reflectance.
+    renderer.set_ground_pictures(tuile_wgpu::GroundPictures::Reflectance);
+    let reflectance = under_the_air(
+        &gpu,
+        &mut renderer,
+        &floor,
+        Some(tuile_atmosphere::PhotoShade::default()),
+    );
+    assert_eq!(
+        reflectance, plain,
+        "a reflectance is not shaded as a photograph"
+    );
     let moved = plain
         .chunks(4)
         .zip(stated.chunks(4))

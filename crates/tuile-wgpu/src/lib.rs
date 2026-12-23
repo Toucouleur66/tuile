@@ -51,8 +51,8 @@ pub use pump::{
 };
 pub use readback::{MappedFrame, Readback, ReadbackRing};
 pub use renderer::{
-    sky_wgsl, DayNight, LineVertex, SeaFrame, ShadowFrame, ShadowMapSize, Shadows, SkyLightRead,
-    TileRenderer, ViewUniform, SHADOW_TEXEL_BYTES,
+    sky_wgsl, DayNight, GroundPictures, LineVertex, SeaFrame, ShadowFrame, ShadowMapSize, Shadows,
+    SkyLightRead, TileRenderer, ViewUniform, SHADOW_TEXEL_BYTES,
 };
 pub use scene_light::{
     ground_params, ground_view, haze_strength, sky_still, Lighting, SceneLight, GROUND_AMBIENT,

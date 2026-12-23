@@ -194,6 +194,8 @@ pub struct TileRenderer {
     sea_set: std::sync::atomic::AtomicBool,
     /// See [`TileRenderer::set_ground_cut`].
     ground_cut: std::sync::atomic::AtomicBool,
+    /// See [`TileRenderer::set_ground_pictures`].
+    ground_pictures: GroundPictures,
     lines: wgpu::RenderPipeline,
     /// The physical atmosphere: its tables, uniform and sky-view, and when
     /// they are worked out again. See [`TileRenderer::set_sky`].
@@ -297,6 +299,20 @@ impl PhotoUniform {
             band: [p.highlight[0], p.highlight[1], 0.0, 0.0],
         }
     }
+}
+
+/// What the imagery draped over the ground is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GroundPictures {
+    /// Photographs, which carry the light and the shade of the day they
+    /// were taken: shaded as the look states
+    /// ([`tuile_atmosphere::SkyLook::photo_shade`]), where it does.
+    #[default]
+    Photographs,
+    /// The ground's own colour, with no light in it: a reflectance, lit by
+    /// the sky and the sun on its own facing whatever the look states of
+    /// photographs.
+    Reflectance,
 }
 
 /// Where [`PhotoUniform`] starts in the sun's uniform.
@@ -955,6 +971,7 @@ impl TileRenderer {
             dry,
             sea_set: std::sync::atomic::AtomicBool::new(false),
             ground_cut: std::sync::atomic::AtomicBool::new(false),
+            ground_pictures: GroundPictures::default(),
             lines,
             sky: sky_state,
             ground_air_bg,
@@ -1231,7 +1248,10 @@ impl TileRenderer {
     pub fn set_sky(&mut self, gpu: &GpuContext, sky: Option<&crate::sky::SkyFrame>) {
         // A photograph's shading is the physical atmosphere's: stated in
         // its look, read only under it.
-        let photo = sky.and(self.sky.look().photo_shade);
+        let photo = match self.ground_pictures {
+            GroundPictures::Photographs => sky.and(self.sky.look().photo_shade),
+            GroundPictures::Reflectance => None,
+        };
         self.set_photo_shade(&gpu.queue, photo.as_ref());
         match sky {
             None => self.sky.off(&gpu.queue),
@@ -1275,6 +1295,12 @@ impl TileRenderer {
         look: tuile_atmosphere::SkyLook,
     ) {
         self.sky.set_air(params, look);
+    }
+
+    /// What the imagery draped over the ground is, from the next
+    /// [`Self::set_sky`] on: photographs until a host says.
+    pub fn set_ground_pictures(&mut self, pictures: GroundPictures) {
+        self.ground_pictures = pictures;
     }
 
     /// How the imagery of a steep face is read, from the next frame on:

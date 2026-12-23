@@ -490,6 +490,13 @@ impl App {
             });
             active.renderer.set_sea(&active.gpu.queue, sea.as_ref());
         }
+        // Whether the layer shown is a photograph, or the ground's own
+        // colour: whether a look that shades a photograph has one to shade.
+        let layer = self.imagery.layers.get(self.imagery.layer);
+        active.renderer.set_ground_pictures(match layer {
+            Some(layer) if layer.albedo => tuile_wgpu::GroundPictures::Reflectance,
+            _ => tuile_wgpu::GroundPictures::Photographs,
+        });
         active
             .renderer
             .draw_atmosphere(&active.gpu, &atmosphere, &sky, wall);
@@ -929,9 +936,8 @@ impl App {
                     continue;
                 };
                 if shadows.side.is_none() {
-                    let seen =
-                        tuile_wgpu::SunView::fitted(to_sun, eye, spheres(), &rays, reach, 1)
-                            .map_or(width, |seen| f64::from(seen.texel));
+                    let seen = tuile_wgpu::SunView::fitted(to_sun, eye, spheres(), &rays, reach, 1)
+                        .map_or(width, |seen| f64::from(seen.texel));
                     let size = (picture.width, picture.height);
                     needed = needed.max(tuile_wgpu::needed_side(size, width, seen));
                 }

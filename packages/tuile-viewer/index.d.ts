@@ -35,6 +35,12 @@ export interface ImageryLayer {
   scheme?: "webmercator" | "geographic";
   /** The deepest level a template serves. */
   maxLevel?: number;
+  /**
+   * Its pictures are the ground's own colour, with no light in them, and not
+   * photographs, which carry the light of the day they were taken: a look that
+   * shades photographs leaves them lit as a reflectance. `false` unless said.
+   */
+  albedo?: boolean;
 }
 
 /** Where terrain and imagery come from. */
