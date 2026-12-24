@@ -764,6 +764,25 @@ impl App {
             .chain(drawn.fallback.iter())
             .filter(|tile| tile.imagery_source.is_some_and(|source| source != serving))
             .count();
+        // The ground is cut where a tileset says it stands in its place, once
+        // some of it is drawn — with that tileset alone on: another drawn
+        // beside it, over ground that is not cut, would be left to fight that
+        // ground by depth. The backdrop stays whole: behind everything, it is
+        // what shows where the surface has nothing yet.
+        let mut on = self.tilesets.slots.iter().filter(|slot| slot.on);
+        let opening = match (on.next(), on.next()) {
+            (Some(only), None) if !replacing.is_empty() || !replacing_fallback.is_empty() => {
+                only.footprint
+            }
+            _ => None,
+        };
+        for tile in &drawn.backdrop {
+            tile.open_under(&active.gpu, None);
+        }
+        for tile in drawn.exact.iter().chain(drawn.fallback.iter()) {
+            tile.open_under(&active.gpu, opening);
+        }
+        active.renderer.set_ground_cut(opening.is_some());
         // The floor behind the draw set, each tile in its own drape: `resolve`
         // has brought it onto the render origin with everything else.
         let backdrop = crate::backdrop::shell_enabled();

@@ -151,11 +151,12 @@ fn webgl2_slots() -> u32 {
 fn the_ground_fits_webgl2_texture_units() {
     let slots = webgl2_slots();
     let glsl = webgl2("ground", &crate::renderer::ground_wgsl(slots, true));
-    let fragment = glsl
+    // Of the module's stages, the one that binds the most: the fragment's.
+    let samplers = glsl
         .iter()
-        .find(|g| g.contains("out vec4") || g.contains("gl_FragColor"))
-        .expect("a fragment stage");
-    let samplers = fragment.matches("uniform highp sampler2D").count() as u32;
+        .map(|stage| stage.matches("uniform highp sampler2D").count() as u32)
+        .max()
+        .expect("a stage");
     assert!(
         samplers <= WEBGL2_TEXTURE_UNITS,
         "{samplers} samplers in the fragment stage; WebGL2 guarantees {WEBGL2_TEXTURE_UNITS}"

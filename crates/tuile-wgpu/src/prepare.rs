@@ -30,13 +30,65 @@ const BYTES_PER_TEXEL: u32 = 4;
 pub const STITCH_ROWS: usize = 256;
 
 /// Bytes of a tile's uniform: its model matrix, a row for the stitching's
-/// progress, the frame's remainder, and the strips twice — now, and before.
-const TILE_UNIFORM_BYTES: usize = 64 + 16 + 16 + 2 * STITCH_ROWS * 16;
-/// Where, in it, the progress row, the remainder and the two sets of strips
-/// are.
+/// progress, the frame's remainder, the opening, and the strips twice — now,
+/// and before.
+const TILE_UNIFORM_BYTES: usize = 64 + 16 + 16 + 3 * 16 + 2 * STITCH_ROWS * 16;
+/// Where, in it, the progress row, the remainder, the opening and the two
+/// sets of strips are.
 const STITCH_AT: u64 = 64;
 const FINE_AT: u64 = 80;
-const STRIPS_AT: u64 = 96;
+const OPENING_AT: u64 = 96;
+const STRIPS_AT: u64 = 144;
+
+/// Where a surface is drawn in place of the ground: a rectangle over the
+/// globe, by its centre and its two half sides, ECEF metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Footprint {
+    centre: DVec3,
+    along: DVec3,
+    across: DVec3,
+}
+
+impl Footprint {
+    /// The rectangle of these corners, longitudes and latitudes in degrees,
+    /// in order round it. `None` for corners that enclose nothing.
+    pub fn of(corners: [[f64; 2]; 4]) -> Option<Self> {
+        let [a, b, c, d] = corners.map(|[lon, lat]| {
+            tuile_core::geo::geodetic_to_ecef(tuile_core::geo::Geodetic {
+                lon: lon.to_radians(),
+                lat: lat.to_radians(),
+                height: 0.0,
+            })
+        });
+        let along = (b + c - a - d) / 4.0;
+        let across = (c + d - a - b) / 4.0;
+        let sound =
+            along.length() > 1.0 && across.length() > 1.0 && along.cross(across).length() > 1.0;
+        let centre = (a + b + c + d) / 4.0;
+        // Along then across turn about the way up.
+        let across = if along.cross(across).dot(centre) < 0.0 {
+            -across
+        } else {
+            across
+        };
+        sound.then_some(Self {
+            centre,
+            along,
+            across,
+        })
+    }
+
+    /// As the shader reads it for a tile of this origin: the centre from it
+    /// and 1, there being one, then each half side's direction and length.
+    fn rows(&self, origin: DVec3) -> [[f32; 4]; 3] {
+        let row = |v: DVec3, w: f64| [v.x as f32, v.y as f32, v.z as f32, w as f32];
+        [
+            row(self.centre - origin, 1.0),
+            row(self.along.normalize(), self.along.length()),
+            row(self.across.normalize(), self.across.length()),
+        ]
+    }
+}
 
 /// Interleaved vertex layout: position, normal, uv.
 ///
@@ -416,6 +468,8 @@ pub struct PreparedTile {
     /// look at it. See [`Self::rebase`].
     rebased_to: std::cell::Cell<DVec3>,
     fine_for: std::cell::Cell<DVec3>,
+    /// The opening the uniforms hold: see [`Self::open_under`].
+    opened: std::cell::Cell<Option<Footprint>>,
     _textures: Vec<GpuImagery>,
     /// The imagery the content carries itself (a loader that drapes its own
     /// meshes, or a mesh a consumer dressed on the CPU): always worn, under
@@ -654,6 +708,7 @@ impl PreparedTile {
         if told.inserts != plan.inserts || told.pins != plan.pins || told.cut != plan.cut {
             let lattice = self.rebased_to.get();
             let fine = fine_row(self.fine_for.get());
+            let opened = self.opened.get();
             for (prepared, mesh) in self.meshes.iter_mut().zip(&self.source) {
                 // Cut: each piece placed by its own origin, made before the
                 // pieces or the whole mesh it replaces are let go.
@@ -662,7 +717,18 @@ impl PreparedTile {
                         tuile_core::stitch::drawn_cut(mesh, self.origin_ecef, cut)
                             .into_iter()
                             .map(|(at, piece)| {
-                                piece_draw(gpu, &piece, at, self.transform_local, lattice, fine)
+                                let piece = piece_draw(
+                                    gpu,
+                                    &piece,
+                                    at,
+                                    self.transform_local,
+                                    lattice,
+                                    fine,
+                                );
+                                if opened.is_some() {
+                                    piece.open_under(gpu, opened);
+                                }
+                                piece
                             })
                             .collect()
                     }
@@ -1153,6 +1219,21 @@ impl PreparedTile {
         }
     }
 
+    /// Cuts the tile where a surface is drawn in its place: ground inside
+    /// `footprint` is not drawn. `None` closes it. What the ground's height
+    /// is asked for is untouched. The renderer is told with
+    /// [`crate::TileRenderer::set_ground_cut`].
+    pub fn open_under(&self, gpu: &GpuContext, footprint: Option<Footprint>) {
+        if self.opened.replace(footprint) == footprint {
+            return;
+        }
+        let rows = opening_rows(footprint, self.origin_ecef);
+        gpu.write_buffer(&self.tile_buf, OPENING_AT, bytemuck::cast_slice(&rows));
+        for piece in self.meshes.iter().flat_map(|m| &m.pieces) {
+            piece.open_under(gpu, footprint);
+        }
+    }
+
     /// The model against the lattice point of `render_origin`, when it is
     /// another than the uniform holds, and the remainder from that point to
     /// `render_origin`, when that moved.
@@ -1341,6 +1422,7 @@ pub(crate) fn prepare_in(
         // frame for nothing.
         rebased_to: std::cell::Cell::new(lattice),
         fine_for: std::cell::Cell::new(render_origin),
+        opened: std::cell::Cell::new(None),
         _textures: textures,
         own,
         _imagery: passes,
@@ -2120,7 +2202,19 @@ fn piece_draw(
     }
 }
 
+/// The uniform's opening rows for ground placed from `origin`: all zero
+/// where there is none.
+fn opening_rows(footprint: Option<Footprint>, origin: DVec3) -> [[f32; 4]; 3] {
+    footprint.map_or([[0.0; 4]; 3], |f| f.rows(origin))
+}
+
 impl PieceDraw {
+    /// [`PreparedTile::open_under`], from the piece's own origin.
+    fn open_under(&self, gpu: &GpuContext, footprint: Option<Footprint>) {
+        let rows = opening_rows(footprint, self.origin);
+        gpu.write_buffer(&self.tile_buf, OPENING_AT, bytemuck::cast_slice(&rows));
+    }
+
     /// The model placing the piece against `lattice`.
     fn model(&self, transform: Mat4, lattice: DVec3) -> [f32; 16] {
         tuile_core::geo::rebased_model(self.origin, transform, lattice).to_cols_array()
@@ -2379,5 +2473,25 @@ mod tests {
             (unsampled.bytes, unsampled.format),
             (4, ImageryFormat::Rgba8)
         );
+    }
+    /// A footprint is the rectangle its corners say, whichever way round
+    /// they are given, and its sides turn about the way up.
+    #[test]
+    fn a_footprint_reads_its_corners_either_way_round() {
+        let corners = [[6.88, 45.87], [6.89, 45.87], [6.89, 45.88], [6.88, 45.88]];
+        let mut back = corners;
+        back.reverse();
+        for corners in [corners, back] {
+            let f = Footprint::of(corners).expect("a rectangle");
+            assert!(f.along.cross(f.across).dot(f.centre) > 0.0);
+            let (long, short) = (
+                f.along.length().max(f.across.length()),
+                f.along.length().min(f.across.length()),
+            );
+            assert!((long - 556.0).abs() < 2.0, "{long}");
+            assert!((short - 388.0).abs() < 2.0, "{short}");
+            assert_eq!(f.rows(f.centre)[0], [0.0, 0.0, 0.0, 1.0]);
+        }
+        assert!(Footprint::of([[6.88, 45.87]; 4]).is_none());
     }
 }

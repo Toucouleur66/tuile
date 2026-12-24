@@ -34,11 +34,38 @@ struct TileUniform {
     // origin — the same for every tile, added after the model
     // (`tuile_core::stitch::placed`).
     fine: vec4f,
+    // `prepare::Footprint::rows`: where a surface stands in the ground's
+    // place — its centre in the tile's frame and 1 (0 for none), then the
+    // direction and length of each half side.
+    opening: array<vec4f, 3>,
     // `Stitch::packed`, twice: the strips the tile has now, then the ones it
     // had before its neighbourhood last changed.
     strips: array<vec4f, /*STITCH_ROWS_TWICE*/>,
 }
 @group(1) @binding(0) var<uniform> tile: TileUniform;
+
+// Where a surface stands in the ground's place, the ground is cut: by the
+// pixel, so that what is just outside is untouched however wide its triangles
+// are.
+
+// How far a vertex is along each side of the opening, metres, and the half
+// length of each; below zero where there is none.
+fn opening_at(position: vec3f) -> vec4f {
+    if (tile.opening[0].w == 0.0) { return vec4f(0.0, 0.0, -1.0, -1.0); }
+    let d = position - tile.opening[0].xyz;
+    let a = tile.opening[1];
+    let b = tile.opening[2];
+    return vec4f(dot(d, a.xyz), dot(d, b.xyz), a.w, b.w);
+}
+
+// How far inside the opening, metres.
+fn inside_opening(at: vec4f) -> f32 {
+    return min(at.z - abs(at.x), at.w - abs(at.y));
+}
+
+fn cut_open(at: vec4f) -> bool {
+    return inside_opening(at) > 0.0;
+}
 
 // Where a tile's vertex is once the tile is stitched to its neighbours.
 //
@@ -193,6 +220,8 @@ struct VsOut {
     // is the flat triangle's — a chord, kilometres under the ground inside
     // a coarse tile's facets. See `aerial_perspective`.
     @location(3) height: f32,
+    // Where it is in the opening a surface leaves in the ground.
+    @location(4) opening: vec4f,
 }
 
 @vertex
@@ -200,7 +229,9 @@ fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
     // Placed against the lattice point, then the remainder to the render
     // origin: a point two tiles share is the same bits from both.
-    let world = vec4f((tile.model * vec4f(stitched(in.position, in.uv), 1.0)).xyz + tile.fine.xyz, 1.0);
+    let own = stitched(in.position, in.uv);
+    out.opening = opening_at(own);
+    let world = vec4f((tile.model * vec4f(own, 1.0)).xyz + tile.fine.xyz, 1.0);
     out.clip = view.view_proj * world;
     out.normal = (tile.model * vec4f(unfolded_normal(in.normal), 0.0)).xyz;
     out.uv = in.uv;
@@ -386,6 +417,7 @@ fn sea_here(uv: vec2f, world: vec3f, albedo: vec3f, eye: vec3f, sun: vec3f, fp: 
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
+    if (cut_open(in.opening)) { discard; }
     let first = material.flags.x;
     var albedo = textureSample(base_tex, base_samp, in.uv) * material.base_color;
     // Content that owns its texturing has no layers, and terrain has no base

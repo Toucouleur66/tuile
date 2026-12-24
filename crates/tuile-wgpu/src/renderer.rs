@@ -70,6 +70,14 @@ const OWNED: u32 = 1;
 /// it, so the ground is never bare.
 const REPLACED: u32 = 2;
 
+/// The mark a surface stamps instead, where the ground is cut along its
+/// footprint ([`TileRenderer::set_ground_cut`]). None of the ground is left
+/// under it to fight, so depth decides between them as between any two
+/// things — and it must: [`REPLACED`] gives the surface its pixels whatever
+/// stands in front, and a cliff's overhangs were seen through the snow
+/// slope before it. The mark only keeps the surface's stand-ins out of it.
+const SURFACE: u32 = 4;
+
 /// The pipelines the ground is drawn with: one set a shader module.
 struct Ground {
     pipeline: wgpu::RenderPipeline,
@@ -97,6 +105,8 @@ pub struct TileRenderer {
     dry: Option<Ground>,
     /// Whether a sea is set ([`Self::set_sea`]).
     sea_set: std::sync::atomic::AtomicBool,
+    /// See [`TileRenderer::set_ground_cut`].
+    ground_cut: std::sync::atomic::AtomicBool,
     lines: wgpu::RenderPipeline,
     /// The physical atmosphere: its tables, uniform and sky-view, and when
     /// they are worked out again. See [`TileRenderer::set_sky`].
@@ -361,12 +371,15 @@ impl TileRenderer {
                             back: stencil_face(kind),
                             read_mask: match kind {
                                 Pass::Solid | Pass::Layers => REPLACED,
-                                Pass::Fallback | Pass::ReplacingFallback => OWNED | REPLACED,
+                                Pass::Fallback => OWNED | REPLACED,
+                                Pass::ReplacingFallback => OWNED | REPLACED | SURFACE,
                                 Pass::Replacing | Pass::Backdrop => 0,
                             },
                             write_mask: match kind {
                                 Pass::Solid | Pass::Layers => OWNED,
-                                Pass::Replacing | Pass::ReplacingFallback => OWNED | REPLACED,
+                                Pass::Replacing | Pass::ReplacingFallback => {
+                                    OWNED | REPLACED | SURFACE
+                                }
                                 Pass::Backdrop | Pass::Fallback => 0,
                             },
                         },
@@ -580,6 +593,7 @@ impl TileRenderer {
             ground,
             dry,
             sea_set: std::sync::atomic::AtomicBool::new(false),
+            ground_cut: std::sync::atomic::AtomicBool::new(false),
             lines,
             sky: sky_state,
             ground_air_bg,
@@ -915,6 +929,14 @@ impl TileRenderer {
         }
     }
 
+    /// Whether the ground drawn is cut where the replacing surface stands
+    /// ([`PreparedTile::open_under`] on every tile of it): the two are then
+    /// told apart by depth, the ground in front of the surface hiding it.
+    pub fn set_ground_cut(&self, cut: bool) {
+        self.ground_cut
+            .store(cut, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Draws a surface that replaces the ground where it is drawn: its tiles,
     /// then its stand-ins where none of them reached. Before the ground, so
     /// the ground keeps out of every pixel it took — see `REPLACED`.
@@ -924,7 +946,8 @@ impl TileRenderer {
         tiles: impl Iterator<Item = &'t PreparedTile>,
         fallback: impl Iterator<Item = &'t PreparedTile>,
     ) {
-        pass.set_stencil_reference(OWNED | REPLACED);
+        let cut = self.ground_cut.load(std::sync::atomic::Ordering::Relaxed);
+        pass.set_stencil_reference(if cut { SURFACE } else { OWNED | REPLACED });
         pass.set_bind_group(0, &self.view_bg, &[]);
         pass.set_bind_group(3, &self.ground_air_bg, &[]);
         let tiles: Vec<&PreparedTile> = tiles.collect();
