@@ -34,8 +34,11 @@ use tuile_core::surface::{Resident, Surface};
 /// chance.
 pub(crate) const LAYER: &str = "tuile.aerialways";
 
-/// How often the ground under the lifts is looked at again.
+/// How often the ground under the lifts is looked at again, at the most.
 const GROUND_PERIOD: std::time::Duration = std::time::Duration::from_millis(500);
+/// And no sooner than this many times what the last look took: over fine
+/// relief a look takes most of a frame, and the globe is for more than lifts.
+const REST: u32 = 20;
 
 /// The share of its distance to the nearest support the eye may move before
 /// the lifts are made again for it.
@@ -50,6 +53,8 @@ pub(crate) struct Lifts {
     /// The surface's version the lifts were last stood on.
     stood_on: Option<u64>,
     looked: Option<web_time::Instant>,
+    /// What the last look took, the lifts stood again.
+    took: std::time::Duration,
     placed: Placed,
     /// The eye and the pixel the triangles on screen were made for.
     made_for: Option<(DVec3, f64)>,
@@ -69,6 +74,7 @@ impl Lifts {
             surface: Surface::default(),
             stood_on: None,
             looked: None,
+            took: std::time::Duration::ZERO,
             placed: Placed::default(),
             made_for: None,
             meshes: Meshes::default(),
@@ -91,7 +97,7 @@ impl Lifts {
         let now = web_time::Instant::now();
         if self
             .looked
-            .is_none_or(|at| now.duration_since(at) >= GROUND_PERIOD)
+            .is_none_or(|at| now.duration_since(at) >= GROUND_PERIOD.max(self.took * REST))
         {
             self.looked = Some(now);
             let drawn: std::collections::HashSet<u64> =
@@ -123,6 +129,7 @@ impl Lifts {
                 self.placed = placed;
                 self.made_for = None;
             }
+            self.took = now.elapsed();
         }
         let moved = self.made_for.is_none_or(|(at, pixel)| {
             let reach = (self.placed.nearest(at) * MOVE_SHARE).max(LEAST_MOVE);

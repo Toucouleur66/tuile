@@ -196,13 +196,14 @@ pub fn from_command_line(host: Arc<dyn ViewerHost>, args: &[String]) -> Result<A
     else {
         return Ok(Asked::Help(crate::start::usage()));
     };
-    let aerialways = aerialways.and_then(|at| match std::fs::read(&at).map_err(|e| e.to_string()) {
-        Ok(bytes) => crate::aerialways::read(&String::from_utf8_lossy(&bytes), &at),
-        Err(e) => {
-            tracing::warn!("the aerialways at {at} are not drawn: {e}");
-            None
-        }
-    });
+    let aerialways =
+        aerialways.and_then(|at| match std::fs::read(&at).map_err(|e| e.to_string()) {
+            Ok(bytes) => crate::aerialways::read(&String::from_utf8_lossy(&bytes), &at),
+            Err(e) => {
+                tracing::warn!("the aerialways at {at} are not drawn: {e}");
+                None
+            }
+        });
     let host = crate::native::open::Addressed::wrap(host, addresses);
     let store = tuile_storage_foyer::default_cache_dir()
         .join(format!("{}-offscreen", host.identity().store));
@@ -332,6 +333,7 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         retries,
         window: winit::window::Window::default_attributes(),
         controls: start.controls,
+        air_toggle: true,
         backends: None,
         imagery_compression: start.imagery_compression,
         imagery_encode_level: tuile_wgpu::DEFAULT_ENCODE_LEVEL,
