@@ -39,10 +39,17 @@ use tuile_core::tileset::Refine;
 const ABSOLUTE_MAX_LEVEL: u32 = 22;
 
 /// The least a tile not decoded yet is allowed above and below its
-/// ancestor's decoded range, metres, besides twice the ancestor's error: a
+/// ancestor's decoded range, metres, besides [`ERRORS_ALLOWED`] times its error: a
 /// floor for the fine levels, where the error is centimetres and a building
 /// the terrain left out is not. See [`TerrainTree::height_range`].
 const RELIEF_FLOOR_M: f64 = 20.0;
+
+/// How many times its ancestor's stated error a tile not decoded yet is
+/// allowed above and below its ancestor's range. The stated error is a
+/// quarter of a sample's spacing; between two samples a cliff climbs more:
+/// over the Mont Blanc massif, a level-14 tile of a 1 m survey rose 73 m out
+/// of the range of the level-13 world tile over it, whose error is 9.4 m.
+const ERRORS_ALLOWED: f64 = 8.0;
 
 /// A terrain quadtree as a [`TileTree`].
 #[derive(Debug, Clone)]
@@ -136,8 +143,8 @@ impl TerrainTree {
     /// **What bounds it instead: its parent's decoded range.** A tile lies
     /// under the surface of its parent, which the parent's mesh approximates
     /// to its geometric error; the parent's header says that mesh's height
-    /// range. So the range is the parent's, widened by twice the parent's
-    /// error and [`RELIEF_FLOOR_M`] (a ridge the coarse mesh shaved off must
+    /// range. So the range is the parent's, widened by [`ERRORS_ALLOWED`]
+    /// times its error and [`RELIEF_FLOOR_M`] (a ridge the coarse mesh shaved off must
     /// not cull ground on screen: a culled tile draws nothing, and nothing
     /// stands in for it), never wider than the global range. The roots, and
     /// a tile whose parent has not been decoded, span the global range.
@@ -159,7 +166,8 @@ impl TerrainTree {
         }) else {
             return (self.min_height, self.max_height);
         };
-        let slack = 2.0 * level_geometric_error(p.level, WGS84_A, self.scheme.root_tiles_x)
+        let slack = ERRORS_ALLOWED
+            * level_geometric_error(p.level, WGS84_A, self.scheme.root_tiles_x)
             + RELIEF_FLOOR_M;
         (
             (f64::from(lo) - slack).max(self.min_height),
@@ -1025,7 +1033,7 @@ mod tests {
         heights.record_range(parent, 10.0, 90.0);
         assert_ne!(tree.revision(), r0);
         assert!(tree.can_refine(TerrainTree::id(parent)));
-        let slack = 2.0 * level_geometric_error(15, WGS84_A, 2) + RELIEF_FLOOR_M;
+        let slack = ERRORS_ALLOWED * level_geometric_error(15, WGS84_A, 2) + RELIEF_FLOOR_M;
         assert_eq!(tree.height_range(c), (10.0 - slack, 90.0 + slack));
         // Its own range, decoded, does not move its volume.
         heights.record_range(c, 20.0, 40.0);
