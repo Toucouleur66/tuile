@@ -49,7 +49,41 @@
 //! of its own hands over.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+
+/// The planner's maps: a few thousand small keys of its own, looked up for
+/// every vertex of every edge drawn, whenever a tile lands. std's hasher is
+/// made against keys an adversary chose, and was a third of the plan.
+type HashMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<Mixer>>;
+
+/// Multiply and rotate, a word at a time.
+#[derive(Default)]
+struct Mixer(u64);
+
+impl std::hash::Hasher for Mixer {
+    fn finish(&self) -> u64 {
+        // The table reads the top bits and the bottom ones.
+        self.0 ^ (self.0 >> 29)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+    fn write_u8(&mut self, v: u8) {
+        self.write_u64(u64::from(v));
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v));
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(26) ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
 
 use glam::{DVec3, Mat4, Vec3};
 
@@ -891,21 +925,28 @@ struct Point {
     normal: Vec3,
 }
 
+/// One line of the [`Book`].
+struct Page {
+    line: LineKey,
+    /// The members in order along the line, and the point each is of.
+    members: Vec<Member>,
+    point: Vec<usize>,
+    /// The points worked out so far: `None` until one is asked for.
+    known: RefCell<Vec<Option<Option<Point>>>>,
+}
+
 /// Every place of every line where a drawn tile has a vertex, merged where
 /// two tiles have one at the same place: what each tile on a line puts its
 /// edge on, decided once a place.
 struct Book<'g, 'a> {
     grid: &'g Grid<'a>,
-    /// Each line's members in order along it, and the run of them each
-    /// point is.
-    lines: HashMap<(bool, u64), (Vec<Member>, Vec<usize>)>,
-    points: RefCell<HashMap<(LineKey, usize), Option<Point>>>,
+    lines: HashMap<(bool, u64), Page>,
     nodes: RefCell<HashMap<(u64, u64), Option<Point>>>,
 }
 
 impl<'g, 'a> Book<'g, 'a> {
     fn of(grid: &'g Grid<'a>) -> Self {
-        let mut lines = HashMap::new();
+        let mut lines = HashMap::default();
         for (&line, sides) in &grid.lines {
             let mut members: Vec<Member> = Vec::new();
             for &(n, side, stretch) in sides {
@@ -946,19 +987,27 @@ impl<'g, 'a> Book<'g, 'a> {
                 }
                 point.push(count);
             }
-            lines.insert(line, (members, point));
+            let points = point.last().map_or(0, |last| last + 1);
+            lines.insert(
+                line,
+                Page {
+                    line,
+                    members,
+                    point,
+                    known: RefCell::new(vec![None; points]),
+                },
+            );
         }
         Self {
             grid,
             lines,
-            points: RefCell::new(HashMap::new()),
-            nodes: RefCell::new(HashMap::new()),
+            nodes: RefCell::default(),
         }
     }
 
-    /// The point of `line` at `pos`, as a side `len` long finds it.
-    fn find(&self, line: (bool, u64), pos: f64, len: f64) -> Option<usize> {
-        let (members, point) = self.lines.get(&line)?;
+    /// The point of `page` at `pos`, as a side `len` long finds it.
+    fn find(page: &Page, pos: f64, len: f64) -> Option<usize> {
+        let members = &page.members;
         let next = members.partition_point(|m| m.pos < pos);
         [next.checked_sub(1), Some(next)]
             .into_iter()
@@ -966,22 +1015,22 @@ impl<'g, 'a> Book<'g, 'a> {
             .filter_map(|i| members.get(i).map(|m| (i, m)))
             .filter(|(_, m)| (m.pos - pos).abs() <= m.slack.max(len * ONE_PLACE))
             .min_by(|a, b| (a.1.pos - pos).abs().total_cmp(&(b.1.pos - pos).abs()))
-            .map(|(i, _)| point[i])
+            .map(|(i, _)| page.point[i])
     }
 
     /// Where the ground is at a point, and its pin.
-    fn point(&self, line: (bool, u64), index: usize) -> Option<Point> {
-        if let Some(known) = self.points.borrow().get(&(line, index)) {
-            return *known;
+    fn point(&self, page: &Page, index: usize) -> Option<Point> {
+        if let Some(known) = page.known.borrow()[index] {
+            return known;
         }
-        let found = self.work_out(line, index);
-        self.points.borrow_mut().insert((line, index), found);
+        let found = self.work_out(page, index);
+        page.known.borrow_mut()[index] = Some(found);
         found
     }
 
-    fn work_out(&self, line: (bool, u64), index: usize) -> Option<Point> {
+    fn work_out(&self, page: &Page, index: usize) -> Option<Point> {
         let grid = self.grid;
-        let (members, point) = self.lines.get(&line)?;
+        let (line, members, point) = (page.line, &page.members, &page.point);
         let first = point.partition_point(|p| *p < index);
         let last = point.partition_point(|p| *p <= index);
         let here = &members[first..last];
@@ -1138,7 +1187,7 @@ pub fn plan(tiles: &[Tile<'_>], roots: (u64, u64), band: f32) -> Vec<Stitch> {
         .iter()
         .map(|tile| std::array::from_fn(|side| span(tile, side)))
         .collect();
-    let mut lines: HashMap<(bool, u64), OnALine> = HashMap::new();
+    let mut lines: HashMap<(bool, u64), OnALine> = HashMap::default();
     for (n, of_tile) in spans.iter().enumerate() {
         for (side, span) in of_tile.iter().enumerate() {
             if let Some((meridian, line, stretch)) = span {
@@ -1202,9 +1251,11 @@ pub fn plan(tiles: &[Tile<'_>], roots: (u64, u64), band: f32) -> Vec<Stitch> {
                     })
                 })
                 .collect();
+            let page = book.lines.get(&at_line);
             let point_at = |along: f64| {
-                book.find(at_line, stretch.0 as f64 + along * whole, whole)
-                    .and_then(|index| book.point(at_line, index))
+                let page = page?;
+                Book::find(page, stretch.0 as f64 + along * whole, whole)
+                    .and_then(|index| book.point(page, index))
             };
             let (knots, inserts) = strip(
                 tile.edges,
@@ -1323,7 +1374,7 @@ const UNDER: f64 = 0.05;
 /// from the Earth's centre, and the rest are a skirt's feet.
 fn tops(positions: &[[f32; 3]], uvs: &[[f32; 2]], origin: DVec3, side: usize) -> Vec<Option<f32>> {
     let radius = |p: [f32; 3]| (origin + Vec3::from(p).as_dvec3()).length();
-    let mut highest: HashMap<u32, f64> = HashMap::new();
+    let mut highest: HashMap<u32, f64> = HashMap::default();
     for (p, uv) in positions.iter().zip(uvs) {
         let (across, along) = place(side, *uv);
         if across.abs() < ON_THE_EDGE {
@@ -2245,7 +2296,7 @@ mod tests {
         let (was, is) = (&made[1].3.meshes[0], &after[1].3.meshes[0]);
         let uvs = was.uvs.as_ref().expect("uvs");
         // Every vertex at one place of the west side moved by one vector.
-        let mut moved: HashMap<u32, Vec3> = HashMap::new();
+        let mut moved: HashMap<u32, Vec3> = HashMap::default();
         for (i, uv) in uvs.iter().enumerate().filter(|(_, uv)| uv[0] == 0.0) {
             let by = Vec3::from(is.positions[i]) - Vec3::from(was.positions[i]);
             let first = *moved.entry(uv[1].to_bits()).or_insert(by);
