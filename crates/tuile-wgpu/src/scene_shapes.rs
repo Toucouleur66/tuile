@@ -2,7 +2,8 @@
 // Copyright (c) lapoule.dev
 
 //! How a host's shapes are drawn by the ground's own shader: those that
-//! stand in the scene ([`tuile_overlay::OverlayDepth::Scene`]), and the
+//! stand in the scene ([`tuile_overlay::OverlayDepth::Scene`]), the flat
+//! ones that take its shadows ([`tuile_overlay::OverlayShadow`]), and the
 //! depth of those that shade the ground, in the sun's maps.
 //!
 //! The ground's module and its groups, but for two: the shapes' own view
@@ -15,6 +16,9 @@ use crate::host::TargetLayout;
 pub(crate) struct ShapePipelines {
     /// Lit by the scene: opaque, then translucent.
     lit: [wgpu::RenderPipeline; 2],
+    /// Of a flat colour, shaded by the sun's maps: tested against the
+    /// ground, then not, each opaque then translucent.
+    shaded: [[wgpu::RenderPipeline; 2]; 2],
     /// Into a map of the sun.
     pub(crate) sun: wgpu::RenderPipeline,
 }
@@ -41,12 +45,20 @@ impl ShapePipelines {
         Self {
             lit: [false, true]
                 .map(|clear| in_frame(gpu, stage, &layout, "fs_shape", nearer, clear)),
+            shaded: [nearer, wgpu::CompareFunction::Always].map(|compare| {
+                [false, true]
+                    .map(|clear| in_frame(gpu, stage, &layout, "fs_shape_shaded", compare, clear))
+            }),
             sun: into_sun_map(gpu, stage.shader, &view),
         }
     }
 
     pub(crate) fn lit(&self, translucent: bool) -> &wgpu::RenderPipeline {
         &self.lit[usize::from(translucent)]
+    }
+
+    pub(crate) fn shaded(&self, always: bool, translucent: bool) -> &wgpu::RenderPipeline {
+        &self.shaded[usize::from(always)][usize::from(translucent)]
     }
 }
 

@@ -11,7 +11,7 @@
 
 use glam::{DVec3, Mat4, Vec3};
 use tuile_core::content::{DecodedMesh, DecodedTexture, DecodedTileContent, MaterialDesc};
-use tuile_overlay::{OverlayBlend, OverlayDepth, OverlayMesh};
+use tuile_overlay::{OverlayBlend, OverlayDepth, OverlayMesh, OverlayShadow};
 use tuile_wgpu::{
     prepare, GpuContext, ShadowFrame, ShadowMapSize, SunView, TileRenderer, ViewUniform,
     WorldOverlayRenderer, WorldOverlayView, DEPTH_FORMAT, SAMPLES,
@@ -273,6 +273,7 @@ fn draw(
         });
         renderer.render(&mut pass, [tile].into_iter(), false);
         overlay.render_in_scene(renderer, &mut pass);
+        overlay.render_with_shadows(renderer, &mut pass);
     }
     let bytes_per_row = SIZE * 4;
     let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -665,4 +666,63 @@ fn a_shape_in_the_scene_shades_the_ground_and_goes_dark_with_it() {
         (left - kept).abs() < 0.03,
         "by night the plate keeps {left} of its day, the sky's share {kept}"
     );
+}
+
+/// **A flat shape casts and is shaded where it asks to be.** Of its own
+/// colour, with no normals: under another that casts, it keeps the ambient
+/// share of its colour, the share the ground keeps; asked nothing, it is its
+/// own colour whatever stands over it, and shades nothing.
+#[test]
+fn a_flat_shape_casts_and_is_shaded_only_where_it_asks() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    if !renderer.shadows_available() {
+        eprintln!("SKIP: this device's ground stage has no unit for the sun's map");
+        return;
+    }
+    let floor = prepare(&gpu, &scene(false), ORIGIN);
+    let ambient = 0.2;
+    let view = view_with([ambient, 0.0, 0.0, 0.0]);
+    let flat = |shadow| OverlayMesh {
+        normals: Vec::new(),
+        depth: OverlayDepth::Terrain,
+        shadow,
+        ..plate()
+    };
+    // Laid a hand's breadth over the floor, where the plate's shadow falls.
+    let sheet = |shadow| OverlayMesh {
+        positions: vec![
+            [-1.0, -4.0, 0.1],
+            [0.5, -4.0, 0.1],
+            [0.5, 4.0, 0.1],
+            [-1.0, 4.0, 0.1],
+        ],
+        ..flat(shadow)
+    };
+    let mut draw = |shapes: &[OverlayMesh]| {
+        render_shapes(&gpu, &mut renderer, &floor, Some(1.0), &view, shapes)
+    };
+    let lit = |pixels: &[u8], x| linear(floor_at(pixels, x));
+    let (cast, receive, none) = (
+        OverlayShadow::Cast,
+        OverlayShadow::Receive,
+        OverlayShadow::None,
+    );
+    let own = draw(&[sheet(none)]);
+    let shaded = draw(&[flat(cast), sheet(receive)]);
+    let deaf = draw(&[flat(cast), sheet(none)]);
+    let alone = draw(&[flat(none), sheet(receive)]);
+    let kept = lit(&shaded, -0.2) / lit(&own, -0.2);
+    assert!(
+        (kept - ambient).abs() < 0.03,
+        "in the shadow {kept} of its colour, the sky's share {ambient}"
+    );
+    for (what, pixels) in [("it asked nothing", &deaf), ("nothing casts", &alone)] {
+        assert!(
+            floor_at(pixels, -0.2).abs_diff(floor_at(&own, -0.2)) <= 1,
+            "{what}: {} against its own {}",
+            floor_at(pixels, -0.2),
+            floor_at(&own, -0.2)
+        );
+    }
 }

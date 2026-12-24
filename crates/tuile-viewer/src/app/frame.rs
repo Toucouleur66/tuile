@@ -1081,8 +1081,9 @@ impl App {
             // for `OverlaysOnly` is not here: it goes in the pass that
             // follows, which has a depth of its own.
             if layers.shapes {
-                world.borrow().render_in_scene(renderer, pass);
-                world.borrow().render(pass);
+                let world = world.borrow();
+                world.render_in_scene(renderer, pass);
+                world.render_with_shadows(renderer, pass);
             }
         };
         // What is drawn over the picture once it is written: the display's

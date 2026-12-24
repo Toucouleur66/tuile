@@ -1105,6 +1105,32 @@ fn fs_shape(in: ShapeOut) -> @location(0) vec4f {
     return vec4f(graded(seen) * in.color.a, in.color.a);
 }
 
+// A flat shape of its own colour that receives shadows (`OverlayShadow`): a
+// shadow takes the sun and leaves the sky, so what is shaded keeps the share
+// of its light the sky gives level ground, as an overlay of a film does
+// (`overlay.wgsl`). With no physical atmosphere, the ground's ambient term is
+// that share.
+@fragment
+fn fs_shape_shaded(in: ShapeOut) -> @location(0) vec4f {
+    if (sun_map.shadow.x <= 0.0) { return in.color; }
+    var left = view.params.x;
+    var to_sun = -view.sun_dir.xyz;
+    if (atmosphere.shape.w != 0.0) {
+        let luma = vec3f(0.2126, 0.7152, 0.0722);
+        let ground = in.world - atmosphere.eye.xyz;
+        let up = normalize(ground - atmosphere.centre.xyz);
+        let lights = lights_at(ground);
+        let sky = dot(ground_light_of(lights, up, atmosphere.ambient.xyz, 0.0), luma);
+        let whole = sky + dot(lights.sun, luma);
+        left = select(1.0, sky / whole, whole > 0.0);
+        to_sun = atmosphere.sun.xyz;
+    }
+    // Looked up from a little towards the sun: a shape does not shade itself.
+    let share = sunlit(in.world, to_sun);
+    let kept = 1.0 - sun_map.shadow.x * (1.0 - share) * (1.0 - left);
+    return vec4f(in.color.rgb * kept, in.color.a);
+}
+
 /// What the air between the eye and this fragment does to its colour.
 ///
 /// Single scattering through an exponential atmosphere, integrated in closed

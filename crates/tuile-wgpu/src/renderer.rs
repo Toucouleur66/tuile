@@ -1260,6 +1260,19 @@ impl TileRenderer {
         pass.set_bind_group(3, &self.ground_air_bg, &[]);
     }
 
+    /// Binds what flat shapes that receive shadows are drawn with: over the
+    /// ground whatever its depth when `always`.
+    pub(crate) fn begin_shaded(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        always: bool,
+        translucent: bool,
+        view: &wgpu::BindGroup,
+    ) {
+        self.begin_shapes(pass, translucent, view);
+        pass.set_pipeline(self.shapes.shaded(always, translucent));
+    }
+
     pub fn has_wireframe(&self) -> bool {
         self.ground.wireframe.is_some()
     }
