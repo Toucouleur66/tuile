@@ -310,6 +310,19 @@ export interface ViewerEvents {
      * where there is no ground in view.
      */
     unchosen: number | null;
+    /**
+     * Tiles still wearing the layer drawn before the one asked for: all of
+     * them until that one answers.
+     */
+    former: number;
+    /**
+     * What puts a point of the world on this picture, for a page that lays
+     * its own elements over the ground: `viewProj` (column-major) takes
+     * metres about `origin` (ECEF metres) to clip space, and `picture` is
+     * where the picture stands in the canvas — left, top, width and height,
+     * as shares of it.
+     */
+    view: { origin: Float64Array; viewProj: Float32Array; picture: Float64Array };
   };
   /**
    * A recording closed (`record(false)`, the viewer destroyed, or its bound held): the bytes

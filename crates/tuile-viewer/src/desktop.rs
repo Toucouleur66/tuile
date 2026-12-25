@@ -157,6 +157,23 @@ pub(crate) struct Picture {
     /// The share of the ground on screen that no tile drawn is on, where it
     /// can be told: no count above sees it, for no tile was listed there.
     pub unchosen: Option<f32>,
+    /// Tiles still wearing the layer drawn before the one asked for: all of
+    /// them until that one answers.
+    pub former: u32,
+    /// The eye it was drawn from.
+    pub view: PictureView,
+}
+
+/// The eye of a picture: what puts a point of the world on it, for a page
+/// that lays its own elements over the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PictureView {
+    /// Where the matrix has its origin, ECEF metres.
+    pub origin: [f64; 3],
+    /// From metres about `origin` to clip space, column-major.
+    pub view_proj: [f32; 16],
+    /// The picture in the canvas: left, top, width and height, as shares.
+    pub picture: [f64; 4],
 }
 
 /// Whether anybody is told of each picture: a page that asked.

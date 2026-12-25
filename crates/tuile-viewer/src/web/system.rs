@@ -303,6 +303,14 @@ pub(crate) fn picture(p: &crate::desktop::Picture) {
             "unchosen",
             p.unchosen.map_or(JsValue::NULL, |s| f64::from(s).into()),
         );
+        set(o, "former", p.former);
+        let view = js_sys::Object::new();
+        let (origin, picture) = (&p.view.origin[..], &p.view.picture[..]);
+        set(&view, "origin", js_sys::Float64Array::from(origin));
+        let view_proj = &p.view.view_proj[..];
+        set(&view, "viewProj", js_sys::Float32Array::from(view_proj));
+        set(&view, "picture", js_sys::Float64Array::from(picture));
+        set(o, "view", view);
     });
 }
 

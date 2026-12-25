@@ -114,6 +114,10 @@ impl App {
         self.read_the_eyes();
         self.render_split.read = super::RenderSplit::lap(&mut last);
         self.resolution = Some(resolution);
+        self.imagery.worn = super::imagery::Worn {
+            drawn: rendered,
+            old: old_imagery,
+        };
         self.tell_of_the_picture(true, resolution);
         self.note_the_turn_over(old_imagery);
         // After the draw, and deliberately: neither of these is drawing, and
@@ -163,7 +167,29 @@ impl App {
             under_draped: count(resolution.under_draped),
             changing: count(active.pump.fading() + active.pump.sliding()),
             unchosen: self.unchosen_share(),
+            former: count(self.imagery.former()),
+            view: self.view_of_the_picture(),
         });
+    }
+
+    /// What puts a point of the world on the picture, for the page.
+    fn view_of_the_picture(&self) -> crate::desktop::PictureView {
+        let camera = self.controller.camera;
+        let clearance = self.controller.height_above_ground();
+        // Shares of the whole canvas, the credits' bar included.
+        let (width, height) = self.frame_size();
+        let share = |n: u32, of: f64| f64::from(n) / of.max(1.0);
+        let drawn_in = self.picture();
+        crate::desktop::PictureView {
+            origin: camera.position.to_array(),
+            view_proj: camera.view_proj_with_clearance(camera.position, self.aspect(), clearance),
+            picture: [
+                share(drawn_in.x, width),
+                share(drawn_in.y, height),
+                share(drawn_in.width, width),
+                share(drawn_in.height, height),
+            ],
+        }
     }
 
     /// The share of the ground on screen that no tile drawn is on.
