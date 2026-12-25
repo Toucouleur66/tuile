@@ -30,6 +30,9 @@ pub(super) struct Slot {
     pub name: String,
     /// Whether it is meant to be drawn.
     pub on: bool,
+    /// Where it stands in place of the ground: see
+    /// `TilesetChoice::footprint`.
+    pub footprint: Option<tuile_wgpu::Footprint>,
     /// How finely it is refined: 1 unless a scene says
     /// (`crate::surface::options`).
     pub detail: f64,
@@ -68,6 +71,7 @@ impl Tilesets {
                         .find(|(asset, _)| *asset == choice.asset)
                         .map_or(1.0, |&(_, detail)| detail),
                     asset: choice.asset,
+                    footprint: choice.footprint.and_then(tuile_wgpu::Footprint::of),
                     name: choice.name,
                     opening: None,
                     failed: false,

@@ -182,6 +182,9 @@ pub(crate) struct TilesetSpec {
     /// On from the start, whatever the last session left.
     #[serde(default)]
     pub on: bool,
+    /// See [`crate::embed::TilesetChoice::footprint`].
+    #[serde(default)]
+    pub footprint: Option<[[f64; 2]; 4]>,
 }
 
 impl TilesetSpec {
@@ -198,7 +201,10 @@ impl TilesetSpec {
                     .name
                     .clone()
                     .unwrap_or_else(|| format!("3D Tiles {}", t.asset));
-                crate::embed::TilesetChoice::new(&name, t.asset)
+                crate::embed::TilesetChoice {
+                    footprint: t.footprint,
+                    ..crate::embed::TilesetChoice::new(&name, t.asset)
+                }
             })
             .collect();
         let asked: Vec<i64> = specs.iter().filter(|t| t.on).map(|t| t.asset).collect();
@@ -1268,7 +1274,8 @@ mod tests {
         let page = CATALOG.replacen(
             "\"profile\"",
             r#""tilesets": [{ "asset": 2275207, "name": "Photorealistic 3D Tiles" },
-                            { "asset": 96188 }],
+                            { "asset": 96188, "footprint":
+                              [[6.88, 45.87], [6.89, 45.87], [6.89, 45.88], [6.88, 45.88]] }],
                "profile""#,
             1,
         );
@@ -1276,15 +1283,13 @@ mod tests {
         let (offered, on) = TilesetSpec::choose(&o.tilesets, &[]);
         let names: Vec<&str> = offered.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["Photorealistic 3D Tiles", "3D Tiles 96188"]);
+        assert_eq!(offered[0].footprint, None);
+        assert_eq!(offered[1].footprint.map(|c| c[2]), Some([6.89, 45.88]));
         assert!(on.is_empty(), "off by default");
         let (_, on) = TilesetSpec::choose(&o.tilesets, &[96188, 5]);
         assert_eq!(on, vec![96188], "the last session's, among those offered");
 
-        let asked = page.replacen(
-            "{ \"asset\": 96188 }",
-            "{ \"asset\": 96188, \"on\": true }",
-            1,
-        );
+        let asked = page.replacen("\"asset\": 96188,", "\"asset\": 96188, \"on\": true,", 1);
         let o = options(&asked).expect("valid");
         assert_eq!(TilesetSpec::choose(&o.tilesets, &[2275207]).1, vec![96188]);
         assert!(

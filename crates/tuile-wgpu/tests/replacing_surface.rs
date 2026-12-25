@@ -165,6 +165,7 @@ fn draw(
     look_at: DVec3,
     replacing: &[&tuile_wgpu::PreparedTile],
     ground: &[&tuile_wgpu::PreparedTile],
+    cut: bool,
 ) -> Vec<u8> {
     let make = |label, format, usage, samples| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -205,6 +206,7 @@ fn draw(
     let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
 
     let renderer = TileRenderer::new(gpu, TEXTURE_FORMAT);
+    renderer.set_ground_cut(cut);
 
     let forward = (look_at - eye).normalize();
     let up = DVec3::Z.cross(forward).normalize_or(DVec3::X);
@@ -383,7 +385,7 @@ fn a_replacing_surface_takes_every_pixel_it_draws_and_no_other() {
     let (on_top, _) = replacing.resolve(&gpu);
     let on_top = on_top.exact.clone();
     let (under, _) = ground.resolve(&gpu);
-    let pixels = draw(&gpu, eye, look_at, &on_top, &under.exact);
+    let pixels = draw(&gpu, eye, look_at, &on_top, &under.exact, false);
 
     let (lo, hi) = (SIZE * 3 / 8, SIZE * 5 / 8);
     let area = u64::from(hi - lo) * u64::from(hi - lo);
@@ -404,10 +406,94 @@ fn a_replacing_surface_takes_every_pixel_it_draws_and_no_other() {
     let (on_top, _) = replacing.resolve(&gpu);
     let on_top = on_top.exact.clone();
     let (under, _) = ground.resolve(&gpu);
-    let pixels = draw(&gpu, far, look_at, &on_top, &under.exact);
+    let pixels = draw(&gpu, far, look_at, &on_top, &under.exact, false);
     assert!(
         won_by(&pixels, 0, SIZE, false) > 0,
         "the ground beyond the replacing surface is drawn"
     );
     assert!(won_by(&pixels, 0, SIZE, true) > 0);
+}
+
+/// **Ground in front of a replacing surface hides it.** The surface says
+/// where it stands: the western half of its tile. There it is all there is,
+/// metres under the ground as it lies; east of it, where the ground is not
+/// cut, the nearer of the two is seen — the ground. Red with the surface's
+/// mark kept (`REPLACED`): the surface seen through the ground.
+#[test]
+fn ground_in_front_of_a_surface_standing_in_a_cut_hides_it() {
+    let Some(gpu) = gpu() else { return };
+
+    let parent = TileId::from_terrain(8, 130, 90);
+    let (pz, px, py) = parent.terrain_coord();
+    let shared = TileId::from_terrain(pz + 1, px * 2, py * 2);
+    let mut lowered = content(shared, 24, REPLACING_COLOUR, 1);
+    let down = -lowered.local_origin_ecef.normalize() * 400.0;
+    for m in &mut lowered.meshes {
+        for p in &mut m.positions {
+            *p = (glam::DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])) + down)
+                .as_vec3()
+                .to_array();
+        }
+    }
+    let pump = |tile, content| {
+        let mut p = ContentPump::new(DVec3::ZERO);
+        p.pump(
+            &mut Scripted::new([mesh(tile, 1, content), select(vec![exact(tile)], 1)]),
+            &gpu,
+            FrameDeadline::UNBOUNDED,
+        );
+        p
+    };
+    let mut ground = pump(parent, content(parent, 24, GROUND_COLOUR, 0));
+    let mut surface = pump(shared, lowered);
+
+    let rect = rect_of(shared);
+    let (lon, lat) = rect.center();
+    let look_at = geodetic_to_ecef(Geodetic {
+        lon,
+        lat,
+        height: 0.0,
+    });
+    let eye = look_at + look_at.normalize() * 30_000.0;
+    ground.rebase(&gpu.queue, eye);
+    surface.rebase(&gpu.queue, eye);
+    let corner = |lon: f64, lat: f64| [lon.to_degrees(), lat.to_degrees()];
+    let west = tuile_wgpu::Footprint::of([
+        corner(rect.west, rect.south),
+        corner(lon, rect.south),
+        corner(lon, rect.north),
+        corner(rect.west, rect.north),
+    ]);
+    assert!(west.is_some());
+    let (under, _) = ground.resolve(&gpu);
+    for tile in &under.exact {
+        tile.open_under(&gpu, west);
+    }
+    let (on_top, _) = surface.resolve(&gpu);
+    let pixels = draw(&gpu, eye, look_at, &on_top.exact, &under.exact, true);
+    // One side of the frame's middle is all the surface's, the other all the
+    // ground's, whichever way the camera is turned.
+    let whose = |col: u32, row: u32| {
+        let i = ((row * SIZE + col) * 4) as usize;
+        i32::from(pixels[i]) > i32::from(pixels[i + 1])
+    };
+    let (mid, off) = (SIZE / 2, SIZE / 8);
+    let sides = [
+        (whose(mid - off, mid), whose(mid + off, mid)),
+        (whose(mid, mid - off), whose(mid, mid + off)),
+    ];
+    assert!(
+        sides.iter().any(|(a, b)| a != b),
+        "the surface in the cut and the ground beside it: {sides:?}"
+    );
+    let (lo, hi) = (SIZE * 3 / 8, SIZE * 5 / 8);
+    let area = u64::from(hi - lo) * u64::from(hi - lo);
+    let (s, g) = (
+        won_by(&pixels, lo, hi, true),
+        won_by(&pixels, lo, hi, false),
+    );
+    assert!(
+        s * 5 > area * 2 && g * 5 > area * 2,
+        "{s} and {g} of {area}"
+    );
 }

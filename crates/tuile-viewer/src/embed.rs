@@ -303,12 +303,18 @@ impl ImageryChoice {
 /// A 3D Tiles tileset a host offers to draw over the globe: a switch in the
 /// viewer's menu (off until the person turns it on), and on a phone's
 /// settings page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TilesetChoice {
     /// What a person reads on the switch.
     pub name: String,
     /// The number [`Sources::tileset`] is asked for.
     pub asset: i64,
+    /// The ground it is a whole surface over, by the corners of a rectangle,
+    /// `[longitude, latitude]` in degrees in order round it: there the
+    /// globe's own ground is not drawn while any of it is, and elsewhere the
+    /// nearer of the two is seen. `None` leaves the ground whole and gives
+    /// the tileset every pixel it draws, even behind a slope.
+    pub footprint: Option<[[f64; 2]; 4]>,
 }
 
 impl TilesetChoice {
@@ -316,6 +322,7 @@ impl TilesetChoice {
         Self {
             name: name.to_owned(),
             asset,
+            footprint: None,
         }
     }
 }

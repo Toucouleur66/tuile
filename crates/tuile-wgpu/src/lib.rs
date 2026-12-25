@@ -40,8 +40,8 @@ pub use ops::UploadOps;
 pub use overlay::{OverlayMask, OverlayRenderer, OverlayVertex};
 pub use points::{points_wgsl, PointSize, PointVertex, PointsFrame, PreparedPoints};
 pub use prepare::{
-    prepare, prepare_drape, sea_lacking_of, sea_neighbours, Levels, PreparedDrape, PreparedMesh,
-    PreparedTile, Vertex, STITCH_ROWS,
+    prepare, prepare_drape, sea_lacking_of, sea_neighbours, Footprint, Levels, PreparedDrape,
+    PreparedMesh, PreparedTile, Vertex, STITCH_ROWS,
 };
 pub use pump::{
     ContentPump, Drawn, FrameUploads, Morphing, PumpTotals, Resolution, SeaPacing,
