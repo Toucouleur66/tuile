@@ -986,7 +986,11 @@ impl App {
         let now = web_time::Instant::now();
         self.notice = Some((message.to_owned(), now));
         // Shown on the next turn of the loop, not a quarter of a second on.
-        self.title_at = now - std::time::Duration::from_secs(1);
+        // A browser counts from the page's own start: in its first second
+        // there is no second ago.
+        self.title_at = now
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or(now);
         // And on the tape, when one is being written: what was said is part
         // of what the session was.
         self.note_on_the_tape(message);
