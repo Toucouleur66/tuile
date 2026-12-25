@@ -181,7 +181,8 @@ fn constants() -> String {
          const NIGHT_SKY_ALBEDO: f32 = {:?};\n\
          const DAYLIGHT_EV100: f32 = {:?};\n\
          const METER_AIR: f32 = {:?};\n\
-         const METER_FLOOR: f32 = {:?};\n",
+         const METER_FLOOR: f32 = {:?};\n\
+         const METER_SKYLIT: f32 = {:?};\n",
         v(NIGHT_TINT),
         v(NIGHT_WHITE),
         ReferenceIllumination::NIGHT_FLOOR,
@@ -190,6 +191,7 @@ fn constants() -> String {
         DAYLIGHT_EV100,
         crate::hillaire::METER_AIR as f32,
         crate::hillaire::METER_FLOOR as f32,
+        crate::hillaire::METER_SKYLIT as f32,
     );
     out
 }

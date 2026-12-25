@@ -25,6 +25,7 @@ const ALBEDO_SHADE_TINT: f32 = 1.0;
 const ALBEDO_SHADE_BLUE: vec3f = vec3f(0.58, 1.04, 1.84);
 const ALBEDO_SHADE_BY_DAY: f32 = 0.8;
 const ALBEDO_SUN_TINT: f32 = 0.38;
+const ALBEDO_HIGH_SUN_TINT: f32 = 0.06;
 const ALBEDO_BOUNCE: f32 = 0.05;
 // The part of the air's veil kept over ground within a few kilometres.
 // In the shade the sky is no even light: brighter on the sun's side and
@@ -80,6 +81,23 @@ struct SunMap {
 // cannot bind the maps it is drawing into.
 @group(0) @binding(5) var<uniform> sun_pass: mat4x4f;
 
+// The colours a host lays over the ground (`ground_paint.rs`): sheets of one
+// piece of the map, read straight down.
+struct GroundPaint {
+    anchor: vec4f,
+    // In `w`: the tangent of the anchor's latitude, and one over the globe's
+    // radii there, along the meridian and across it.
+    east: vec4f,
+    north: vec4f,
+    up: vec4f,
+    // One over the sheets' width, over the latitude's cosine, and over their
+    // height.
+    map: vec4f,
+    strength: vec4f,
+}
+@group(0) @binding(6) var<uniform> paint: GroundPaint;
+@group(0) @binding(7) var paint_tex: texture_2d_array<f32>;
+
 // How many rows of strips a tile carries for one state of its stitching, and
 // how far into the tile a correction reaches: both set from the Rust side
 // (`prepare::STITCH_ROWS`, `tuile_core::stitch::BAND`) when the module is
@@ -96,11 +114,38 @@ struct TileUniform {
     // origin — the same for every tile, added after the model
     // (`tuile_core::stitch::placed`).
     fine: vec4f,
+    // Where a surface is drawn in the ground's place (`prepare::Footprint`):
+    // xyz its centre from the tile's origin, w how far down the ground goes
+    // there, 0 for no such place; then each half side, direction and length.
+    opening: array<vec4f, 3>,
     // `Stitch::packed`, twice: the strips the tile has now, then the ones it
     // had before its neighbourhood last changed.
     strips: array<vec4f, /*STITCH_ROWS_TWICE*/>,
 }
 @group(1) @binding(0) var<uniform> tile: TileUniform;
+
+// Where a surface stands in the ground's place, the ground is cut: by the
+// pixel, so that what is just outside is untouched however wide its triangles
+// are.
+
+// How far a vertex is along each side of the opening, metres, and the half
+// length of each; below zero where there is none.
+fn opening_at(position: vec3f) -> vec4f {
+    if (tile.opening[0].w == 0.0) { return vec4f(0.0, 0.0, -1.0, -1.0); }
+    let d = position - tile.opening[0].xyz;
+    let a = tile.opening[1];
+    let b = tile.opening[2];
+    return vec4f(dot(d, a.xyz), dot(d, b.xyz), a.w, b.w);
+}
+
+// How far inside the opening, metres.
+fn inside_opening(at: vec4f) -> f32 {
+    return min(at.z - abs(at.x), at.w - abs(at.y));
+}
+
+fn cut_open(at: vec4f) -> bool {
+    return inside_opening(at) > 0.0;
+}
 
 // Where a tile's vertex is once the tile is stitched to its neighbours.
 //
@@ -259,6 +304,8 @@ struct VsOut {
     // on each ECEF axis: the same place whatever the render origin, for
     // what is drawn fixed to the ground (a steep face's grain).
     @location(4) fixed: vec3f,
+    // Where it is in the opening a surface leaves in the ground.
+    @location(5) opening: vec4f,
 }
 
 // `prepare::GROUND_PERIOD_M`, and the lattice step it is counted in
@@ -278,7 +325,9 @@ fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
     // Placed against the lattice point, then the remainder to the render
     // origin: a point two tiles share is the same bits from both.
-    let placed = (tile.model * vec4f(stitched(in.position, in.uv), 1.0)).xyz;
+    let own = stitched(in.position, in.uv);
+    out.opening = opening_at(own);
+    let placed = (tile.model * vec4f(own, 1.0)).xyz;
     let world = vec4f(placed + tile.fine.xyz, 1.0);
     out.clip = view.view_proj * world;
     out.fixed = placed + ground_anchor();
@@ -296,16 +345,29 @@ fn vs_main(in: VsIn) -> VsOut {
     return out;
 }
 
+struct SunOut {
+    @builtin(position) clip: vec4f,
+    @location(0) opening: vec4f,
+}
+
 // The same vertex, through the sun's view: what the sun's map is drawn
 // with. Stitched as the frame draws it, so that the shadow a tile casts is
 // the tile's own edge. Depth is clamped at the near plane rather than
 // clipped: ground between the sun and the map's near plane still casts.
 @vertex
-fn vs_sun(in: VsIn) -> @builtin(position) vec4f {
-    let world = vec4f((tile.model * vec4f(stitched(in.position, in.uv), 1.0)).xyz + tile.fine.xyz, 1.0);
-    var clip = sun_pass * world;
-    clip.z = max(clip.z, 0.0);
-    return clip;
+fn vs_sun(in: VsIn) -> SunOut {
+    var out: SunOut;
+    let own = stitched(in.position, in.uv);
+    out.opening = opening_at(own);
+    let world = vec4f((tile.model * vec4f(own, 1.0)).xyz + tile.fine.xyz, 1.0);
+    out.clip = sun_pass * world;
+    out.clip.z = max(out.clip.z, 0.0);
+    return out;
+}
+
+@fragment
+fn fs_sun(in: SunOut) {
+    if (cut_open(in.opening)) { discard; }
 }
 
 // The sun's half width, as the tangent of the angle: a caster's shadow is
@@ -715,7 +777,7 @@ fn reflectance_seen(
     // by it, and no shade.
     let sunny = smoothstep(0.0, 0.4, dot(lights.sun * facing_sun, luma) / max(dot(own, luma), 1e-30));
     let shade = mix(vec3f(1.0), mix(own_colour, ALBEDO_SHADE_BLUE, ALBEDO_SHADE_BY_DAY * day), ALBEDO_SHADE_TINT);
-    let hue = mix(shade, mix(vec3f(1.0), own_colour, ALBEDO_SUN_TINT), sunny);
+    let hue = mix(shade, mix(vec3f(1.0), own_colour, mix(ALBEDO_SUN_TINT, ALBEDO_HIGH_SUN_TINT, smoothstep(0.03, 0.22, height))), sunny);
     // Over that of level ground, so that a snowfield in the shade is as it was.
     let side = normalize(atmosphere.sun.xyz - up * height + up * 0.8);
     let open = clamp((dot(facing, side) + 0.3) / (dot(up, side) + 0.3), ALBEDO_SKY_LEAST, 1.5);
@@ -727,10 +789,11 @@ fn reflectance_seen(
     let baked = baked_light(base, vec3f(level), beams);
     // That rule's contrast is a sunlit picture's: in the shade it takes dark
     // rock to black, its detail with it. There rock is under the snow beside
-    // it by what it reflects, and no more.
+    // it by what it reflects, and no more. By a low sun and at night
+    // the contrast is all there is to tell one from the other.
     let pale = vec3f(ALBEDO_PALE);
     let even = dot(base, luma) / ALBEDO_PALE * dot(baked_light(pale, vec3f(level), beams), luma);
-    let shown_luma = mix(dot(baked, luma), even, ALBEDO_SHADE_EVEN * (1.0 - sunny));
+    let shown_luma = mix(dot(baked, luma), even, ALBEDO_SHADE_EVEN * (1.0 - sunny) * smoothstep(-0.05, 0.25, height));
     let lit = base * (shown_luma / max(dot(base, luma), 1e-6));
     // Towards a low sun a kilometre of air is a warm veil that turns the blue
     // of a shade to grey: near ground is seen through clearer, bluer air.
@@ -746,8 +809,40 @@ fn reflectance_seen(
     );
 }
 
+// Where on the sheets the place drawn at `world` is: its longitude and
+// Mercator latitude from the anchor's, to the second order in the distance.
+fn paint_place(world: vec3f) -> vec2f {
+    let d = world - paint.anchor.xyz;
+    let z = dot(d, paint.up.xyz);
+    var at = vec2f(dot(d, paint.east.xyz), dot(d, paint.north.xyz));
+    // A summit stands farther from its neighbour than their feet do.
+    at /= 1.0 + (z + dot(at, at) * 0.5 * paint.up.w) * paint.up.w;
+    let lon = at.x * paint.up.w * paint.map.y * (1.0 + at.y * paint.east.w * paint.north.w);
+    let lat = at.y * paint.north.w - 0.5 * at.x * at.x * paint.east.w * paint.up.w * paint.north.w;
+    let m = lat * paint.map.y * (1.0 + 0.5 * lat * paint.east.w);
+    return vec2f(0.5 + lon * paint.map.x, 0.5 - m * paint.map.z);
+}
+
+// `colour` under the sheets: each over the ones before it, by its own cover
+// and its strength, gone in the last hundredth before the sheets' edge.
+fn painted(colour: vec3f, uv: vec2f, uv_dx: vec2f, uv_dy: vec2f) -> vec3f {
+    let within = smoothstep(vec2f(0.0), vec2f(0.01), min(uv, 1.0 - uv));
+    let share = within.x * within.y;
+    if (share <= 0.0) { return colour; }
+    var c = colour;
+    for (var i = 0; i < 4; i++) {
+        let strength = paint.strength[i] * share;
+        if (strength > 0.0) {
+            let p = textureSampleGrad(paint_tex, base_samp, uv, i, uv_dx, uv_dy);
+            c = c * (1.0 - p.a * strength) + p.rgb * strength;
+        }
+    }
+    return c;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
+    if (cut_open(in.opening)) { discard; }
     let first = material.flags.x;
     var albedo = textureSample(base_tex, base_samp, in.uv) * material.base_color;
     // Content that owns its texturing has no layers, and terrain has no base
@@ -811,6 +906,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // colour as it was, bit for bit.
     let part = first < 0.5 && layers > 0.0 && layers < 1.0;
     albedo = vec4f(ground.rgb / select(1.0, layers, part), opacity);
+    // Under the light, as a colour the ground itself has.
+    let paint_uv = paint_place(in.world);
+    let paint_dx = dpdx(paint_uv);
+    let paint_dy = dpdy(paint_uv);
+    if (dot(paint.strength, vec4f(1.0)) > 0.0) {
+        albedo = vec4f(painted(albedo.rgb, paint_uv, paint_dx, paint_dy), albedo.a);
+    }
 
     var n = normalize(in.normal);
     // `KHR_materials_unlit`: the colour already carries its light — a

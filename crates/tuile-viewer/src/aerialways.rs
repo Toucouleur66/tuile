@@ -22,9 +22,9 @@
 //! A rope is a ribbon turned to the eye, at least a pixel and a bit wide at
 //! its distance (`tuile_aerialways::mesh`), so the triangles are for one
 //! eye. They are made again when the lifts were stood again, or when the eye
-//! has moved by a twentieth of its distance to the nearest support: the
-//! nearest rope is then off by a twentieth of its width at most, and the
-//! rest by less. A still eye costs nothing.
+//! has moved by a five-hundredth of its distance to the nearest support: a
+//! rope's width then never steps by an amount that shows from one picture of
+//! a film to the next. A still eye costs nothing.
 
 use glam::DVec3;
 use tuile_aerialways::{Aerialways, Meshes, Placed, Style, View};
@@ -42,9 +42,18 @@ const REST: u32 = 20;
 
 /// The share of its distance to the nearest support the eye may move before
 /// the lifts are made again for it.
-const MOVE_SHARE: f64 = 0.05;
+const MOVE_SHARE: f64 = 0.002;
 /// And at least this far, metres: under it, nothing a pixel shows changes.
-const LEAST_MOVE: f64 = 2.0;
+const LEAST_MOVE: f64 = 0.1;
+
+/// How far beside a mesh a support still counts as over it, metres.
+const BESIDE_M: f64 = 30.0;
+
+/// The direction from the Earth's centre of a place on the ellipsoid.
+fn up_at(lon: f64, lat: f64) -> DVec3 {
+    let height = 0.0;
+    tuile_core::geo::geodetic_to_ecef(tuile_core::geo::Geodetic { lon, lat, height }).normalize()
+}
 
 /// A session's lifts: the document, as it stands, and what is on screen.
 pub(crate) struct Lifts {
@@ -80,6 +89,44 @@ impl Lifts {
             meshes: Meshes::default(),
             // The viewer draws no map of the sun: no flat twin to make.
             style: Style::default(),
+        }
+    }
+
+    /// Says of a mesh whether a support may stand on it: the few whose
+    /// triangles are kept. Every mesh on screen kept a second time was half
+    /// of a page's heap.
+    pub(crate) fn stands_on(&self) -> impl Fn(&tuile_core::DecodedTileContent) -> bool + 'static {
+        let supports: Vec<DVec3> = self
+            .document
+            .lines
+            .iter()
+            .flat_map(|line| &line.supports)
+            .filter(|s| s.ground.is_none())
+            .map(|s| up_at(s.lon.to_radians(), s.lat.to_radians()))
+            .collect();
+        move |content| {
+            // The mesh's sphere, seen from the Earth's centre: heights do not
+            // count, a support being asked its ground's.
+            let centre = content.meshes.iter().flat_map(|m| &m.positions).fold(
+                None,
+                |b: Option<(glam::Vec3, glam::Vec3)>, p| {
+                    let p = glam::Vec3::from(*p);
+                    Some(b.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))))
+                },
+            );
+            let Some((lo, hi)) = centre else {
+                return false;
+            };
+            let middle = content
+                .transform_local
+                .transform_point3((lo + hi) * 0.5)
+                .as_dvec3()
+                + content.local_origin_ecef;
+            let scale = content.transform_local.x_axis.truncate().length();
+            let reach = f64::from((hi - lo).length() * 0.5 * scale) + BESIDE_M;
+            let away = middle.length();
+            let up = middle / away;
+            supports.iter().any(|s| s.distance(up) * away <= reach)
         }
     }
 
@@ -133,7 +180,7 @@ impl Lifts {
         }
         let moved = self.made_for.is_none_or(|(at, pixel)| {
             let reach = (self.placed.nearest(at) * MOVE_SHARE).max(LEAST_MOVE);
-            at.distance(eye) > reach || (pixel - pixel_angle).abs() > pixel * 0.05
+            at.distance(eye) > reach || (pixel - pixel_angle).abs() > pixel * 0.002
         });
         if !moved {
             return;
@@ -156,5 +203,58 @@ pub(crate) fn read(text: &str, from: &str) -> Option<Aerialways> {
             tracing::warn!("the aerialways at {from} are not drawn: {e}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat square of `side` metres centred on a place, at a height.
+    fn square(lon: f64, lat: f64, height: f64, side: f32) -> tuile_core::DecodedTileContent {
+        let h = side * 0.5;
+        tuile_core::DecodedTileContent {
+            local_origin_ecef: tuile_core::geo::geodetic_to_ecef(tuile_core::geo::Geodetic {
+                lon: lon.to_radians(),
+                lat: lat.to_radians(),
+                height,
+            }),
+            meshes: vec![tuile_core::content::DecodedMesh {
+                positions: vec![[-h, -h, 0.0], [h, -h, 0.0], [h, h, 0.0]],
+                normals: None,
+                uvs: None,
+                indices: vec![0, 1, 2],
+                material: tuile_core::content::MaterialDesc::default(),
+            }],
+            textures: Vec::new(),
+            imagery: Vec::new(),
+            shed: Vec::new(),
+            apart: None,
+            water: None,
+            withheld_drape: None,
+            copyright: None,
+            transform_local: glam::Mat4::IDENTITY,
+        }
+    }
+
+    /// Of the ground on screen, the meshes under a support alone are kept,
+    /// whatever their height.
+    #[test]
+    fn the_ground_kept_is_the_ground_under_a_support() {
+        let document = Aerialways::from_geojson(
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature",
+               "properties":{"aerialway":"cable_car"},"geometry":{"type":"LineString",
+               "coordinates":[[6.87,45.91],[6.887,45.879]]}}]}"#,
+        )
+        .unwrap();
+        let wanted = Lifts::new(document).stands_on();
+        assert!(wanted(&square(6.887, 45.879, 3_800.0, 150.0)));
+        assert!(wanted(&square(6.87, 45.91, 1_000.0, 150.0)));
+        // Between the two stations, and well beside them.
+        assert!(!wanted(&square(6.8785, 45.8945, 2_300.0, 150.0)));
+        assert!(!wanted(&square(6.90, 45.879, 3_500.0, 150.0)));
+        let mut empty = square(6.887, 45.879, 3_800.0, 150.0);
+        empty.meshes.clear();
+        assert!(!wanted(&empty));
     }
 }

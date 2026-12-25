@@ -483,9 +483,9 @@ impl App {
         }
         let mut pump = ContentPump::new(self.controller.camera.position);
         // Lifts stand on the triangles drawn, which the pump then keeps
-        // beside their GPU copies (`crate::aerialways`).
-        if self.aerialways.is_some() {
-            pump.keep_contents(true);
+        // beside their GPU copies under each support (`crate::aerialways`).
+        if let Some(lifts) = self.aerialways.as_ref() {
+            pump.keep_contents_where(lifts.stands_on());
         }
         // The floor drawn behind everything, each tile in its own drape.
         if crate::backdrop::shell_enabled() {

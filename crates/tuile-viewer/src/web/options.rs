@@ -201,6 +201,9 @@ pub(crate) struct TilesetSpec {
     /// On from the start, whatever the last session left.
     #[serde(default)]
     pub on: bool,
+    /// See [`crate::embed::TilesetChoice::footprint`].
+    #[serde(default)]
+    pub footprint: Option<[[f64; 2]; 4]>,
 }
 
 impl TilesetSpec {
@@ -217,7 +220,10 @@ impl TilesetSpec {
                     .name
                     .clone()
                     .unwrap_or_else(|| format!("3D Tiles {}", t.asset));
-                crate::embed::TilesetChoice::new(&name, t.asset)
+                crate::embed::TilesetChoice {
+                    footprint: t.footprint,
+                    ..crate::embed::TilesetChoice::new(&name, t.asset)
+                }
             })
             .collect();
         let asked: Vec<i64> = specs.iter().filter(|t| t.on).map(|t| t.asset).collect();

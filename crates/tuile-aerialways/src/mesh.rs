@@ -63,7 +63,8 @@ pub struct Style {
     pub max_distance: f64,
     /// Whether the lifts cast their shadows: see the module.
     pub shadows: bool,
-    /// Whether the stations are drawn, as plain boxes at the lines' ends.
+    /// Whether the stations are drawn, as plain boxes at the lines' ends: off
+    /// unless asked, a box being no station.
     pub stations: bool,
     /// Display-linear RGB and alpha, **not** premultiplied: the rope's, the
     /// pylons' and the stations'.
@@ -75,14 +76,14 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
-            min_px: 1.25,
+            min_px: 1.0,
             max_distance: 60_000.0,
             shadows: false,
-            stations: true,
+            stations: false,
             // Steel in shade, a little see-through where widened past
             // its true width.
-            rope: [0.09, 0.09, 0.1, 0.9],
-            pylon: [0.5, 0.51, 0.53, 1.0],
+            rope: [0.09, 0.09, 0.1, 0.8],
+            pylon: [0.2, 0.205, 0.215, 1.0],
             station: [0.62, 0.6, 0.57, 1.0],
         }
     }
@@ -193,6 +194,73 @@ fn ring(centre: DVec3, s: &Stood, half_along: f64, half_across: f64) -> [DVec3; 
     ]
 }
 
+/// Metres a stroke covers where a strand's other ropes start to fade into its
+/// first one, and where nothing is left of them.
+const STRAND_FADES: [f64; 2] = [0.12, 0.4];
+
+/// How much of a strand's other ropes shows where a stroke covers `stroke`
+/// metres: all of it up close, nothing far off, and no step between the two.
+fn strand_shown(stroke: f64) -> f32 {
+    let [near, far] = STRAND_FADES;
+    let t = ((far - stroke) / (far - near)).clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)) as f32
+}
+
+/// A pylon whose foot is this wide each side of its middle, metres, is a
+/// lattice tower and no tube.
+const LATTICE_FROM: f64 = 1.5;
+
+/// How wide a bar of a tower this wide is.
+fn least_bar(foot: f64) -> f64 {
+    0.12 * foot
+}
+
+/// A square bar from `a` to `b`, `half` each side of its middle.
+fn push_bar(mesh: &mut OverlayMesh, a: DVec3, b: DVec3, half: f64, color: [f32; 4]) {
+    let along = (b - a).normalize_or_zero();
+    let side = along.any_orthonormal_vector() * half;
+    let other = along.cross(side);
+    let ring = |p: DVec3| [p + side, p + other, p - side, p - other];
+    push_box(mesh, ring(a), ring(b), color);
+}
+
+/// A lattice tower: four legs, and on each face one diagonal a storey, the
+/// other way at the next, between level belts.
+fn lattice(
+    mesh: &mut OverlayMesh,
+    s: &Stood,
+    head: DVec3,
+    [foot, top]: [f64; 2],
+    bar: f64,
+    color: [f32; 4],
+) {
+    let at = |t: f64| {
+        let half = foot + (top - foot) * t;
+        ring(s.foot + (head - s.foot) * t, s, half, half)
+    };
+    let (low, high) = (at(0.0), at(1.0));
+    for i in 0..4 {
+        push_bar(mesh, low[i], high[i], bar, color);
+    }
+    // Storeys about as tall as the tower is wide.
+    let storeys = (s.foot.distance(head) / (2.0 * (foot + top)))
+        .round()
+        .clamp(2.0, 8.0) as usize;
+    let thin = 0.6 * bar;
+    for k in 0..storeys {
+        let (below, above) = (
+            at(k as f64 / storeys as f64),
+            at((k + 1) as f64 / storeys as f64),
+        );
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            let (from, to) = if k % 2 == 0 { (i, j) } else { (j, i) };
+            push_bar(mesh, below[from], above[to], thin, color);
+            push_bar(mesh, above[i], above[j], thin, color);
+        }
+    }
+}
+
 impl Placed {
     /// Makes the lifts' triangles for `view` into `out`, emptied first.
     pub fn draw(&self, view: &View, style: &Style, out: &mut Meshes) {
@@ -216,16 +284,22 @@ impl Placed {
                             widened(build.pylon_foot, s.foot),
                             widened(build.pylon_head, head),
                         );
-                        push_box(
-                            &mut out.structures,
-                            ring(s.foot, s, foot, foot),
-                            ring(head, s, top, top),
-                            pylon,
-                        );
+                        let bar = 0.5 * least_bar(foot);
+                        if foot >= LATTICE_FROM && least * s.top.distance(eye) < 0.25 * top {
+                            let bar = widened(bar, s.top);
+                            lattice(&mut out.structures, s, head, [foot, top], bar, pylon);
+                        } else {
+                            push_box(
+                                &mut out.structures,
+                                ring(s.foot, s, foot, foot),
+                                ring(head, s, top, top),
+                                pylon,
+                            );
+                        }
                         if build.strand_spacing > 0.0 {
                             // The cross-arm the ropes hang from.
                             let half = build.strand_spacing / 2.0 + top.max(0.8);
-                            let thick = widened(0.35, s.top);
+                            let thick = widened(0.2, s.top);
                             let centre = s.top + s.up * 0.2;
                             push_box(
                                 &mut out.structures,
@@ -251,8 +325,16 @@ impl Placed {
                     Role::Station => {}
                 }
             }
-            for rope in &line.ropes {
-                if rope.centre.distance(eye) - rope.radius > far {
+            for (k, rope) in line.ropes.iter().enumerate() {
+                let near = rope.centre.distance(eye) - rope.radius;
+                if near > far {
+                    continue;
+                }
+                // The ropes of one strand run a pace apart: once that is a
+                // few strokes on screen, three of them are one thick smear, so
+                // the others fade out with distance, point by point.
+                let fades = k % build.ropes.len() != 0;
+                if fades && strand_shown(2.0 * least * near.max(0.0)) <= 0.0 {
                     continue;
                 }
                 let points = &self.points[rope.first as usize..(rope.first + rope.count) as usize];
@@ -260,6 +342,7 @@ impl Placed {
                     points,
                     f64::from(rope.diameter) / 2.0,
                     least,
+                    fades,
                     eye,
                     style,
                     out,
@@ -275,6 +358,7 @@ impl Placed {
         points: &[DVec3],
         half: f64,
         least: f64,
+        fades: bool,
         eye: DVec3,
         style: &Style,
         out: &mut Meshes,
@@ -289,6 +373,12 @@ impl Placed {
             let to_eye = eye - p;
             let up = (self.origin + p).normalize_or_zero();
             let width = half.max(least * to_eye.length());
+            let shown = if fades {
+                strand_shown(2.0 * least * to_eye.length())
+            } else {
+                1.0
+            };
+            let color = color.map(|c| c * shown);
             let side = tangent
                 .cross(to_eye)
                 .normalize_or(tangent.cross(up).normalize_or_zero())

@@ -61,8 +61,10 @@ pub fn wgsl_bindings(group: u32) -> String {
 
 /// Transmittance table: width (zenith cosine) by height.
 pub const TRANSMITTANCE_SIZE: [usize; 2] = [256, 64];
-/// Multiple-scattering table: sun zenith cosine by height.
-pub const MULTI_SCATTERING_SIZE: [usize; 2] = [32, 32];
+/// Multiple-scattering table: sun zenith cosine by height. Fine across, for
+/// the twilight: it falls tenfold in two degrees of the sun's height, and at
+/// 32 texels, one every 3.7°, its colour swung back and forth between them.
+pub const MULTI_SCATTERING_SIZE: [usize; 2] = [128, 32];
 /// Sky-view table, made per frame: azimuth from the sun by zenith angle.
 pub const SKY_VIEW_SIZE: [usize; 2] = [192, 108];
 /// Level-ground irradiance table: sun zenith cosine by height. Fine across,
@@ -120,6 +122,32 @@ fn bilinear(table: &[[f64; 3]], size: [usize; 2], u: f64, v: f64) -> [f64; 3] {
         let top = at(x0, y0)[c] * (1.0 - fx) + at(x1, y0)[c] * fx;
         let bottom = at(x0, y1)[c] * (1.0 - fx) + at(x1, y1)[c] * fx;
         *o = top * (1.0 - fy) + bottom * fy;
+    }
+    out
+}
+
+/// The least light [`bilinear_light`] tells from none: under it, an even
+/// share of nothing.
+const LEAST_LIGHT: f64 = 1e-30;
+
+/// [`bilinear`] for a table of light by the sun's height across: between two
+/// columns by its logarithm. Past the terminator the light falls by the same
+/// share each degree; read along a straight line it came down in steps, each
+/// channel at its own, and the twilight changed hue at every column.
+fn bilinear_light(table: &[[f64; 3]], size: [usize; 2], u: f64, v: f64) -> [f64; 3] {
+    let [w, h] = size;
+    let x = (u * w as f64 - 0.5).clamp(0.0, (w - 1) as f64);
+    let y = (v * h as f64 - 0.5).clamp(0.0, (h - 1) as f64);
+    let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (fx, fy) = (x - x0 as f64, y - y0 as f64);
+    let mut out = [0.0; 3];
+    for (c, o) in out.iter_mut().enumerate() {
+        let across = |y: usize| {
+            let at = |x: usize| table[y * w + x][c].max(LEAST_LIGHT).ln();
+            (at(x0) * (1.0 - fx) + at(x1) * fx).exp() - LEAST_LIGHT
+        };
+        *o = (across(y0) * (1.0 - fy) + across(y1) * fy).max(0.0);
     }
     out
 }
@@ -352,7 +380,7 @@ impl LutAtmosphere {
         let [w, h] = IRRADIANCE_SIZE;
         let x = (mu_s * 0.5 + 0.5).clamp(0.0, 1.0);
         let y = irradiance_unit(height, self.params.thickness);
-        bilinear(
+        bilinear_light(
             &self.irradiance,
             IRRADIANCE_SIZE,
             uv_from_unit(x, w),
@@ -462,7 +490,7 @@ impl LutAtmosphere {
         let [w, h] = MULTI_SCATTERING_SIZE;
         let x = (mu_s * 0.5 + 0.5).clamp(0.0, 1.0);
         let y = (height / self.params.thickness).clamp(0.0, 1.0);
-        bilinear(
+        bilinear_light(
             &self.multi_scattering,
             MULTI_SCATTERING_SIZE,
             uv_from_unit(x, w),
@@ -1482,6 +1510,12 @@ impl MeterSums {
     /// - and all alike by what the frame's most sunlit ground lacks of the
     ///   floor: `ε / (max b + ε)`.
     ///
+    /// For the weights the floor is ε and [`METER_SKYLIT`] of the sky's own
+    /// light on the ground here: under ε alone the meter went from the sunlit
+    /// ground to the whole frame within a tenth of a degree of the sun's
+    /// height, and a sunset filmed fast darkened by two thirds of a stop in
+    /// one picture.
+    ///
     /// The light `here` counts as [`METER_FLOOR`] nodes of ground.
     ///
     /// A frame that holds sunlit ground is metered on it, most on its most
@@ -1494,8 +1528,9 @@ impl MeterSums {
     /// node's light and in the frame.
     fn sunlit_log_average(&self, here: &Seen, epsilon: f64, daylight: f64) -> f64 {
         let b_here = here.beam();
-        let most = self.most_beam.max(b_here) + epsilon;
-        let lacks = epsilon / most;
+        let dim = epsilon + METER_SKYLIT * (luminance_of(here.light) - b_here).max(0.0);
+        let most = self.most_beam.max(b_here) + dim;
+        let lacks = dim / most;
         let here_ln = (epsilon + luminance_of(here.light).max(0.0)).ln();
         let here_s = here.sky_share(daylight);
         let here_w = METER_FLOOR * (b_here / most + here_s + lacks);
@@ -1514,6 +1549,11 @@ pub const METER_REFLECTANCE: f64 = 0.18;
 /// ([`LutAtmosphere::meter_weight`]): a hundredth, which every ray from
 /// under some 35 km crosses — there, every ray of the sky counts whole.
 pub const METER_AIR: f64 = 0.01;
+
+/// The share of the sky's light on level ground under which the sun's beam
+/// no longer decides what the meter reads
+/// (`MeterSums::sunlit_log_average`, private).
+pub const METER_SKYLIT: f64 = 0.5;
 
 /// How many rays' worth the light at the eye's ground weighs in the meter:
 /// what exposes a frame of space alone, and nothing beside a frame that

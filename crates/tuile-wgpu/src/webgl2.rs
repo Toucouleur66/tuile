@@ -141,7 +141,8 @@ fn webgl2_slots() -> u32 {
     tuile_core::raster::imagery_slots(
         WEBGL2_TEXTURE_UNITS
             - tuile_atmosphere::gpu::GROUND_TEXTURES
-            - crate::context::SHADOW_TEXTURES,
+            - crate::context::SHADOW_TEXTURES
+            - crate::context::PAINT_TEXTURES,
     )
 }
 
@@ -153,13 +154,14 @@ fn webgl2_slots() -> u32 {
 fn the_ground_fits_webgl2_texture_units() {
     let slots = webgl2_slots();
     let glsl = webgl2("ground", &crate::renderer::ground_wgsl(slots));
-    let fragment = glsl
-        .iter()
-        .find(|g| g.contains("out vec4") || g.contains("gl_FragColor"))
-        .expect("a fragment stage");
     // The imagery, the base colour, the sea, the atmosphere's tables — and
-    // the sun's map, a shadow sampler once translated.
-    let samplers = fragment.matches("uniform highp sampler2D").count() as u32;
+    // the sun's map, a shadow sampler once translated. Of the module's
+    // stages, the one that binds the most: the ground's own.
+    let samplers = glsl
+        .iter()
+        .map(|stage| stage.matches("uniform highp sampler2D").count() as u32)
+        .max()
+        .expect("a stage");
     assert!(
         samplers <= WEBGL2_TEXTURE_UNITS,
         "{samplers} samplers in the fragment stage; WebGL2 guarantees {WEBGL2_TEXTURE_UNITS}"

@@ -575,8 +575,9 @@ fn light_slot(j: u32) -> vec4f {
         // The log-average over the sunlit part of the frame:
         // `hillaire::MeterSums::sunlit_log_average`.
         let b_here = max(dot(level_sun, LIGHT_LUMA), 0.0);
-        let most = max(logs.w, b_here) + epsilon;
-        let lacks = epsilon / most;
+        let dim = epsilon + METER_SKYLIT * max(dot(level, LIGHT_LUMA) - b_here, 0.0);
+        let most = max(logs.w, b_here) + dim;
+        let lacks = dim / most;
         let here_w = METER_FLOOR * (b_here / most + lacks);
         let geometric = exp((logs.y / most + sky.x + lacks * logs.x
             + log(epsilon + max(dot(level, LIGHT_LUMA), 0.0)) * here_w)

@@ -164,7 +164,7 @@ const REC709_LUMA: vec3f = vec3f(0.2126, 0.7152, 0.0722);
 // The planet radius the tables are laid out for: `hillaire::LUT_RADIUS`.
 const LUT_RADIUS: f32 = 6360000.0;
 const TRANSMITTANCE_SIZE: vec2f = vec2f(256.0, 64.0);
-const MULTI_SCATTERING_SIZE: vec2f = vec2f(32.0, 32.0);
+const MULTI_SCATTERING_SIZE: vec2f = vec2f(128.0, 32.0);
 const IRRADIANCE_SIZE: vec2f = vec2f(256.0, 16.0);
 const SKY_VIEW_SIZE: vec2f = vec2f(192.0, 108.0);
 const SUN_ANGULAR_RADIUS: f32 = 0.004652;
@@ -210,6 +210,23 @@ fn lut_bilinear(t: texture_2d<f32>, uv: vec2f) -> vec4f {
     let c = textureLoad(t, vec2i(i.x, j.y), 0);
     let d = textureLoad(t, j, 0);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// A table of light by the sun's height across, read between two columns by
+// its logarithm: `hillaire::bilinear_light`.
+fn lut_bilinear_light(t: texture_2d<f32>, uv: vec2f) -> vec3f {
+    let least = vec3f(1e-30);
+    let size = vec2f(textureDimensions(t));
+    let x = clamp(uv * size - 0.5, vec2f(0.0), size - 1.0);
+    let i = vec2i(floor(x));
+    let f = x - floor(x);
+    let top = vec2i(size) - 1;
+    let j = min(i + 1, top);
+    let a = log(max(textureLoad(t, i, 0).rgb, least));
+    let b = log(max(textureLoad(t, vec2i(j.x, i.y), 0).rgb, least));
+    let c = log(max(textureLoad(t, vec2i(i.x, j.y), 0).rgb, least));
+    let d = log(max(textureLoad(t, j, 0).rgb, least));
+    return mix(exp(mix(a, b, f.x)), exp(mix(c, d, f.x)), f.y);
 }
 
 fn uv_from_unit(x: vec2f, size: vec2f) -> vec2f {
@@ -293,12 +310,12 @@ fn body_light(height: f32, mu: f32, rho: f32) -> vec3f {
 // `mu_s`, per unit of it outside the air: `LutAtmosphere::level_irradiance`.
 fn level_irradiance(height: f32, mu_s: f32) -> vec3f {
     let x = vec2f(clamp(mu_s * 0.5 + 0.5, 0.0, 1.0), sqrt(clamp(height / atmosphere.shape.y, 0.0, 1.0)));
-    return lut_bilinear(irradiance_lut, uv_from_unit(x, IRRADIANCE_SIZE)).rgb;
+    return lut_bilinear_light(irradiance_lut, uv_from_unit(x, IRRADIANCE_SIZE));
 }
 
 fn multi_scattering(height: f32, mu_s: f32) -> vec3f {
     let x = vec2f(clamp(mu_s * 0.5 + 0.5, 0.0, 1.0), clamp(height / atmosphere.shape.y, 0.0, 1.0));
-    return lut_bilinear(multi_scattering_lut, uv_from_unit(x, MULTI_SCATTERING_SIZE)).rgb;
+    return lut_bilinear_light(multi_scattering_lut, uv_from_unit(x, MULTI_SCATTERING_SIZE));
 }
 
 fn rayleigh_phase(c: f32) -> f32 {

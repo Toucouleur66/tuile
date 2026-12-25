@@ -30,6 +30,9 @@ pub(super) struct Slot {
     pub name: String,
     /// Whether it is meant to be drawn.
     pub on: bool,
+    /// Where it stands in place of the ground: see
+    /// `TilesetChoice::footprint`.
+    pub footprint: Option<tuile_wgpu::Footprint>,
     /// Its server on its way up, after it was switched on.
     opening: Option<crate::surface::Opening>,
     /// Whether its last opening failed: it is not tried again until it is
@@ -55,6 +58,7 @@ impl Tilesets {
                 .map(|choice| Slot {
                     on: on.contains(&choice.asset),
                     asset: choice.asset,
+                    footprint: choice.footprint.and_then(tuile_wgpu::Footprint::of),
                     name: choice.name,
                     opening: None,
                     failed: false,

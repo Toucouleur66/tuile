@@ -26,6 +26,11 @@ pub struct SkyLook {
     pub calibration: Calibration,
     /// The exposure in stops before the camera's own (its auto-exposure).
     pub exposure_ev: f32,
+    /// Stops a shot is opened by over what the camera meters, the whole
+    /// picture alike ([`crate::hillaire::Moment::compensation_ev`]). Not
+    /// `exposure_ev`, which a photograph on the ground is shown apart from:
+    /// its brightness is set against the look's own.
+    pub compensation_ev: f32,
     /// The look's white balance, under the light's.
     pub white_balance: [f32; 3],
     /// The linear luminance where the roll-off of highlights begins.
@@ -79,6 +84,7 @@ impl Default for SkyLook {
                 camera: CameraResponse::TODAY,
             },
             exposure_ev: 1.0,
+            compensation_ev: 0.0,
             white_balance: [1.0; 3],
             highlight_knee: DEFAULT_HIGHLIGHT_KNEE,
             air_ev: 0.0,

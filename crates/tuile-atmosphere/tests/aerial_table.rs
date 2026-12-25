@@ -65,7 +65,10 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     if (((id.x / PICTURE_WIDTH) / 12u) % 2u == 1u) {
         hill = 1500.0 + 1500.0 * sin(f32(id.x % PICTURE_WIDTH) * 0.11) * cos(f32(id.x / PICTURE_WIDTH) * 0.17);
     }
-    let t = ground_along(d, hill);
+    var t = ground_along(d, hill);
+    // A probe longer than a unit is ground standing where it says, whatever
+    // the line of sight meets there: a face, not the sphere.
+    if (length(p.xyz) > 2.0) { t = length(p.xyz); }
     if (t <= 0.0) {
         results[4u * id.x] = vec4f(0.0, 0.0, 0.0, -1.0);
         results[4u * id.x + 1u] = vec4f(0.0, 0.0, 0.0, -1.0);
@@ -291,11 +294,8 @@ fn display(c: [f32; 3]) -> [f64; 3] {
 /// marched and read from the table, pixel for pixel; `made` whether the
 /// table is made before they are drawn.
 fn pictures(gpu: &mut Gpu, view: &View, made: bool) -> Vec<Pixel> {
-    use wgpu::util::DeviceExt;
     let aspect = f64::from(WIDTH) / f64::from(HEIGHT);
-    let (u, forward, right, up) = uniform(view);
-    gpu.queue
-        .write_buffer(&gpu.atmosphere.uniform, 0, bytemuck::bytes_of(&u));
+    let (_, forward, right, up) = uniform(view);
     let half = (FOV_Y.to_radians() * 0.5).tan();
     let albedos = [0.03f32, 0.12, 0.35, 0.7];
     let mut probes = Vec::new();
@@ -308,10 +308,21 @@ fn pictures(gpu: &mut Gpu, view: &View, made: bool) -> Vec<Pixel> {
             probes.push([d.x, d.y, d.z, albedo]);
         }
     }
+    probed(gpu, view, &probes, made)
+}
+
+/// The two colours of the ground at each of `probes` — the way to it from
+/// the eye, a unit vector for the ground its line of sight meets or the
+/// whole way to ground standing there, and its albedo.
+fn probed(gpu: &mut Gpu, view: &View, probes: &[[f32; 4]], made: bool) -> Vec<Pixel> {
+    use wgpu::util::DeviceExt;
+    let (u, ..) = uniform(view);
+    gpu.queue
+        .write_buffer(&gpu.atmosphere.uniform, 0, bytemuck::bytes_of(&u));
     let device = &gpu.device;
     let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
-        contents: bytemuck::cast_slice(&probes),
+        contents: bytemuck::cast_slice(probes),
         usage: wgpu::BufferUsages::STORAGE,
     });
     let size = (probes.len() * 4 * 16) as u64;
@@ -531,6 +542,67 @@ fn the_ground_through_the_table_is_the_ground_through_the_march() {
         failures.is_empty(),
         "the table's ground is not the march's: {failures:?}"
     );
+}
+
+/// Faces standing at the eye's own height, a few kilometres off: lines of
+/// sight that leave the eye almost level pass over the layer under it, and
+/// over the lowest point of their own way, without meeting either. Read
+/// otherwise there than a line just steeper, the air drew a bright band
+/// with two straight edges across every shaded face at that height.
+#[test]
+fn the_air_is_unbroken_across_the_eyes_level() {
+    let Some(mut gpu) = gpu() else {
+        eprintln!("skipping GPU test: no usable adapter with compute");
+        return;
+    };
+    let mut failures = Vec::new();
+    for (name, height, hour, heading) in [
+        ("valley, morning", 2_348.0, 8.0, 200.0),
+        ("valley, beside a low sun", 2_348.0, 19.0, 250.0),
+        ("summit, morning", 3_560.0, 8.0, 100.0),
+        ("just over a layer", 3_010.0, 9.0, 160.0),
+        ("just under a layer", 2_990.0, 9.0, 160.0),
+    ] {
+        let view = View {
+            name,
+            at: place(0.1418, 42.9365, height),
+            heading,
+            pitch: 0.0,
+            instant: june(hour),
+        };
+        let (_, forward, _, up) = uniform(&view);
+        for distance in [400.0, 1_500.0, 4_000.0, 9_000.0] {
+            // From three degrees over the eye's level to three under it, a
+            // fiftieth of a degree apart, as a film's rows are.
+            let probes: Vec<[f32; 4]> = (0..=300)
+                .map(|i| {
+                    let pitch = (3.0 - 0.02 * f64::from(i)).to_radians();
+                    let to = ((forward * pitch.cos() + up * pitch.sin()) * distance).as_vec3();
+                    [to.x, to.y, to.z, 0.03]
+                })
+                .collect();
+            let pixels = probed(&mut gpu, &view, &probes, true);
+            let most = pixels
+                .iter()
+                .map(Pixel::difference)
+                .fold(0.0, f64::max);
+            // From one row to the next, a step the march does not make.
+            let step = pixels
+                .windows(2)
+                .flat_map(|p| {
+                    (0..3).map(|c| {
+                        ((p[1].tabled[c] - p[0].tabled[c]) - (p[1].marched[c] - p[0].marched[c]))
+                            .abs()
+                    })
+                })
+                .fold(0.0, f64::max);
+            eprintln!("{name:<24} {distance:>6} m: differs by {most:.2} at most, steps by {step:.2}");
+            if most > MOST || step > 1.0 {
+                failures.push(format!("{name}, {distance} m: {most:.2} off, a step of {step:.2}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "the air breaks at the eye's level: {failures:?}");
 }
 
 /// The tolerance has teeth: a table made for another frame — the eye
