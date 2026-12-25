@@ -7,6 +7,7 @@ mod chains;
 mod compress;
 mod context;
 mod encode;
+mod ground_paint;
 mod host;
 mod in_place;
 mod ops;
@@ -35,9 +36,11 @@ pub use compress::{
     DEFAULT_ENCODE_LEVEL, MAX_ENCODE_LEVEL,
 };
 pub use context::{
-    adapter_summary, shadow_unit, switchable_features, AdapterChoice, ContextError, GpuContext,
-    ImageryTextures, DEPTH_FORMAT, SAMPLES, SHADOW_TEXTURES, TEXTURE_FORMAT,
+    adapter_summary, paint_unit, shadow_unit, switchable_features, AdapterChoice, ContextError,
+    GpuContext, ImageryTextures, DEPTH_FORMAT, PAINT_TEXTURES, SAMPLES, SHADOW_TEXTURES,
+    TEXTURE_FORMAT,
 };
+pub use ground_paint::{GroundPaint, PaintRefusal, Sheet, PAINT_SHEETS};
 pub use host::{view_proj_from_world, DepthDirection, HostFrame, HostPass, TargetLayout};
 pub use ops::UploadOps;
 pub use overlay::{OverlayMask, OverlayRenderer, OverlayVertex};

@@ -211,6 +211,10 @@ impl App {
                 content: self.active.as_ref().map_or(0, |a| a.pump.revision()),
                 overlays: self.overlays_made_of.unwrap_or(0),
                 shapes: self.shapes_revision,
+                paint: self.paint.as_ref().map(|paint| {
+                    let sheets = std::sync::Arc::as_ptr(&paint.sheets);
+                    (paint.strength, paint.bounds, sheets as usize)
+                }),
                 atmosphere,
                 air: self.air,
                 air_shown: self.nav.atmosphere_enabled(),
@@ -276,6 +280,7 @@ impl App {
                 overlays: &mut overlays,
                 atmosphere: &mut self.atmosphere,
                 sea: &mut self.sea,
+                paint: &mut self.paint,
                 shadows: &mut self.shadows,
                 wall: super::wall_seconds(),
                 viewport: (w as u32, h as u32),
@@ -489,6 +494,34 @@ impl App {
                 eye,
             });
             active.renderer.set_sea(&active.gpu.queue, sea.as_ref());
+            // A host's colours over the ground, within what the budget
+            // leaves the frame beside its targets and the sun's maps.
+            let others = active.targets.local_tone_bytes() + active.renderer.shadow_map_bytes();
+            let room = self
+                .profile
+                .budget()
+                .pool
+                .hard_limit
+                .0
+                .saturating_sub(others);
+            let asked = self.paint.as_ref();
+            let laid = asked.filter(|paint| paint.bytes() <= room);
+            let said = active
+                .renderer
+                .set_paint(&active.gpu, laid.map(|paint| (paint, eye)))
+                .map_err(|why| why.to_string());
+            let refused = if laid.is_some() == asked.is_some() {
+                said.err()
+            } else {
+                Some("the graphics budget has no room for the ground's paint".to_owned())
+            };
+            if refused != self.paint_refused {
+                match &refused {
+                    Some(why) => tracing::warn!("the host's paint is not laid: {why}"),
+                    None => tracing::info!("the host's paint is laid, or asked for no more"),
+                }
+                self.paint_refused = refused;
+            }
         }
         // Whether the layer shown is a photograph, or the ground's own
         // colour: whether a look that shades a photograph has one to shade.
@@ -508,9 +541,11 @@ impl App {
             atmosphere.look.highlight_knee,
         );
         // What it holds, off the budget's pool, whenever that changes: the
-        // frame made, the window resized — and the sun's map, while shadows
-        // are drawn, made, resized or let go of.
-        let bytes = active.targets.local_tone_bytes() + active.renderer.shadow_map_bytes();
+        // frame made, the window resized — the sun's maps, while shadows
+        // are drawn, made, resized or let go of, and a host's paint.
+        let bytes = active.targets.local_tone_bytes()
+            + active.renderer.shadow_map_bytes()
+            + active.renderer.paint_bytes();
         if bytes != self.frame_reserved {
             self.frame_reserved = bytes;
             super::gestures::Carry::send(
@@ -946,7 +981,9 @@ impl App {
             let maps = u32::try_from(reaches.len()).ok().filter(|n| *n > 0)?;
             let pool = self.profile.budget().pool.hard_limit.0;
             let granted = tuile_wgpu::side_within(
-                pool.saturating_sub(active.targets.local_tone_bytes()) / u64::from(maps),
+                pool.saturating_sub(
+                    active.targets.local_tone_bytes() + active.renderer.paint_bytes(),
+                ) / u64::from(maps),
                 tuile_wgpu::SHADOW_TEXEL_BYTES,
             );
             let side = needed.min(granted);

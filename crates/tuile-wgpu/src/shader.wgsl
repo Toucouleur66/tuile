@@ -57,6 +57,7 @@ struct SunMap {
 // The maps, one a layer, and their comparison, where the stage has a unit for
 // them (`context::shadow_unit`); none where it has not.
 //#SHADOW_BINDINGS
+//#PAINT_BINDINGS
 
 // One comparison against the sun's map `i`: 1 where nothing in it at `uv` is
 // nearer the sun than `depth`. Always 1 on a stage without the maps.
@@ -855,6 +856,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // colour as it was, bit for bit.
     let part = first < 0.5 && layers > 0.0 && layers < 1.0;
     albedo = vec4f(ground.rgb / select(1.0, layers, part), opacity);
+    // Under the light, as a colour the ground itself has.
+    //#PAINTED
 
     var n = normalize(in.normal);
     // `KHR_materials_unlit`: the colour already carries its light — a

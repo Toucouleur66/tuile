@@ -348,6 +348,11 @@ pub struct App {
     water: crate::sea::Water,
     /// The last frame's picture is out of date for one reason: a sea moves.
     waves_only: bool,
+    /// The colours a host lays over the ground
+    /// ([`crate::HostFrame::paint`]), and why they are not, when they are
+    /// refused: said once, when it changes.
+    paint: Option<tuile_wgpu::GroundPaint>,
+    paint_refused: Option<String>,
     /// The shadows a host asks for ([`crate::HostFrame::shadows`]).
     shadows: Option<tuile_wgpu::Shadows>,
     /// Why the host's shadows were last not drawn, while they are not: no
@@ -638,6 +643,8 @@ impl App {
             own_sea: None,
             water: crate::sea::Water::default(),
             waves_only: false,
+            paint: None,
+            paint_refused: None,
             shadows: None,
             shadows_refused: None,
             sun_map: None,

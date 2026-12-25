@@ -726,3 +726,97 @@ fn a_flat_shape_casts_and_is_shaded_only_where_it_asks() {
         );
     }
 }
+
+/// The floor on the equator, level there: a piece of the map, where the
+/// floor of [`scene`] is at the pole and on none. With the uniform that
+/// looks down on it as [`view`] does on the other.
+fn floor_on_the_map() -> (DecodedTileContent, ViewUniform) {
+    // East, north and up at longitude and latitude zero.
+    let turn = Mat4::from_cols(glam::Vec4::Y, glam::Vec4::Z, glam::Vec4::X, glam::Vec4::W);
+    let floor = DecodedTileContent {
+        local_origin_ecef: DVec3::new(tuile_core::geo::WGS84_A, 0.0, 0.0),
+        transform_local: turn,
+        ..scene(false)
+    };
+    let mut uniform = view();
+    uniform.view_proj =
+        (Mat4::from_cols_array(&uniform.view_proj) * turn.inverse()).to_cols_array();
+    let travel = turn.transform_vector3(-TO_SUN.normalize());
+    uniform.sun_dir[..3].copy_from_slice(&travel.to_array());
+    (floor, uniform)
+}
+
+/// **A host's colour is the ground's own where its sheet lies, by its
+/// strength, and nowhere else.** The west half of a sheet is red, the east
+/// half clear, over the middle of the floor: under the red the floor is lit
+/// as red ground is, half the way at half the strength; under the clear half
+/// and past the sheet's edge not a pixel moves, nor with no strength, nor
+/// once the sheets are let go of — with their bytes.
+#[test]
+fn a_hosts_colour_is_the_grounds_own_where_its_sheet_lies() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let (floor, uniform) = floor_on_the_map();
+    let origin = floor.local_origin_ecef;
+    let floor = prepare(&gpu, &floor, origin);
+    let side = 8;
+    let texel = |i: u32| {
+        if i % side < side / 2 {
+            [255, 0, 0, 255]
+        } else {
+            [0; 4]
+        }
+    };
+    // Three metres each way, of the floor's four.
+    let half = 3.0 / tuile_core::geo::WGS84_A;
+    let paint = |strength: f32| tuile_wgpu::GroundPaint {
+        bounds: [-half, -half, half, half],
+        sheets: std::sync::Arc::new(vec![tuile_wgpu::Sheet {
+            width: side,
+            height: side,
+            rgba: (0..side * side).flat_map(texel).collect(),
+        }]),
+        strength: [strength, 0.0, 0.0, 0.0],
+    };
+    if !renderer.paint_available() {
+        let refused = renderer.set_paint(&gpu, Some((&paint(1.0), origin)));
+        assert_eq!(refused, Err(tuile_wgpu::PaintRefusal::NoUnit));
+        return;
+    }
+    let mut draw = |strength: Option<f32>| {
+        let paint = strength.map(&paint);
+        let asked = paint.as_ref().map(|paint| (paint, origin));
+        renderer.set_paint(&gpu, asked).expect("sheets it can lay");
+        let held = renderer.paint_bytes();
+        let pixels = render_with(&gpu, &mut renderer, &floor, None, &uniform);
+        (pixels, held)
+    };
+    let (bare, none) = draw(None);
+    let (whole, held) = draw(Some(1.0));
+    let (part, _) = draw(Some(0.5));
+    let (unseen, _) = draw(Some(0.0));
+    let (after, left) = draw(None);
+    assert_eq!((none, left), (0, 0), "nothing asked for, nothing held");
+    assert!(held >= paint(1.0).bytes(), "{held} held");
+
+    let green = |pixels: &[u8], x: f32| {
+        let px = (SIZE as f32 / 2.0 + x * 13.5).round() as u32;
+        linear(pixels[((SIZE / 2 * SIZE + px) * 4 + 1) as usize])
+    };
+    let red = |pixels: &[u8], x| linear(floor_at(pixels, x));
+    // Red ground reflects all of the red the grey reflects a part of.
+    let grey = linear(160);
+    let gain = red(&whole, -1.5) / red(&bare, -1.5) * grey;
+    assert!((gain - 1.0).abs() < 0.03, "red lit as red ground: {gain}");
+    assert!(green(&whole, -1.5) < 0.003, "and nothing of the grey left");
+    let kept = green(&part, -1.5) / green(&bare, -1.5);
+    assert!(
+        (kept - 0.5).abs() < 0.03,
+        "at half a strength, half: {kept}"
+    );
+    for x in [1.5, 3.5, -3.5] {
+        assert_eq!(floor_at(&whole, x), floor_at(&bare, x), "at {x}");
+    }
+    assert_eq!(unseen, bare, "no strength changes nothing");
+    assert_eq!(after, bare, "let go of, no trace");
+}

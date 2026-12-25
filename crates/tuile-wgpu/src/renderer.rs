@@ -5,6 +5,9 @@
 //! the render pass; this type owns the pipelines and the view uniform.
 
 use crate::context::{GpuContext, SunMaps};
+use crate::ground_paint::{
+    GroundPaint, GroundPaintUniform, PaintRefusal, PaintSheets, PaintTexture,
+};
 use crate::host::TargetLayout;
 use crate::prepare::{PreparedTile, Vertex};
 use glam::Mat4;
@@ -196,6 +199,10 @@ pub struct TileRenderer {
     ground_cut: std::sync::atomic::AtomicBool,
     /// See [`TileRenderer::set_ground_pictures`].
     ground_pictures: GroundPictures,
+    /// The colours a host lays over the ground, where the stage has a unit
+    /// for them ([`crate::context::paint_unit`]): their place on the globe
+    /// and the sheets held, one texel of nothing until a host states some.
+    paint: Option<Paint>,
     lines: wgpu::RenderPipeline,
     /// The physical atmosphere: its tables, uniform and sky-view, and when
     /// they are worked out again. See [`TileRenderer::set_sky`].
@@ -239,6 +246,27 @@ pub struct TileRenderer {
     /// Point clouds: their pipeline and the frame's size law
     /// ([`Self::set_points`]).
     points: crate::points::PointsPipeline,
+}
+
+/// What the ground reads of a host's paint ([`TileRenderer::set_paint`]).
+struct Paint {
+    uniform: wgpu::Buffer,
+    sheets: PaintTexture,
+}
+
+impl Paint {
+    fn new(gpu: &GpuContext) -> Self {
+        Self {
+            uniform: gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("tuile ground paint uniform"),
+                    contents: bytemuck::bytes_of(&GroundPaintUniform::default()),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                }),
+            sheets: PaintTexture::empty(&gpu.device),
+        }
+    }
 }
 
 /// The view one of the sun's maps is drawn through, alone: a pass cannot
@@ -465,12 +493,13 @@ impl TileRenderer {
         // Order matters: WGSL wants a declaration before its use, and the
         // plumbing calls into both fragments.
         let sun_maps = SunMaps::of(&gpu.device, gpu.shadow_unit);
+        let sheets = PaintSheets::of(gpu.paint_unit);
         let shader = gpu
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("tuile ground"),
                 source: wgpu::ShaderSource::Wgsl(
-                    ground_wgsl(gpu.imagery_slots, true, sun_maps).into(),
+                    ground_wgsl(gpu.imagery_slots, true, sun_maps, sheets).into(),
                 ),
             });
         let dry_shader = gpu.ground_without_sea.then(|| {
@@ -478,7 +507,7 @@ impl TileRenderer {
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("tuile ground, no sea"),
                     source: wgpu::ShaderSource::Wgsl(
-                        ground_wgsl(gpu.imagery_slots, false, sun_maps).into(),
+                        ground_wgsl(gpu.imagery_slots, false, sun_maps, sheets).into(),
                     ),
                 })
         });
@@ -959,12 +988,14 @@ impl TileRenderer {
                 contents: bytemuck::bytes_of(&SunMapUniform::default()),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
+        let paint = gpu.paint_unit.then(|| Paint::new(gpu));
         let view_bg = view_bind_group(
             gpu,
             [&view_buf, &sea_buf, &sun_buf],
             shadow_binding
                 .as_ref()
                 .map(|b| (&b.placeholder_view, &b.sampler)),
+            paint.as_ref(),
         );
         let sun_passes = std::array::from_fn(|_| {
             let buf = gpu
@@ -991,6 +1022,7 @@ impl TileRenderer {
             sea_set: std::sync::atomic::AtomicBool::new(false),
             ground_cut: std::sync::atomic::AtomicBool::new(false),
             ground_pictures: GroundPictures::default(),
+            paint,
             lines,
             sky: sky_state,
             ground_air_bg,
@@ -1064,6 +1096,79 @@ impl TileRenderer {
             .map_or(&self.view_bg, |map| &map.view_bg)
     }
 
+    /// Whether this renderer can lay a host's colours over the ground
+    /// ([`Self::set_paint`]): where the ground's stage has a texture unit
+    /// left once the imagery and the sun's maps have theirs
+    /// ([`crate::context::paint_unit`]).
+    pub fn paint_available(&self) -> bool {
+        self.paint.is_some()
+    }
+
+    /// The GPU bytes the sheets laid over the ground hold, their mips with
+    /// them: charged to the graphics budget with the frame, beside
+    /// [`Self::shadow_map_bytes`]; zero without any.
+    pub fn paint_bytes(&self) -> u64 {
+        self.paint.as_ref().map_or(0, |held| held.sheets.bytes)
+    }
+
+    /// The colours this frame lays over the ground, from the frame's render
+    /// origin — or none, the default, which lets go of the sheets held.
+    /// Sheets already held are not uploaded again: a strength moved every
+    /// frame costs a uniform, and the sheets stay held at none.
+    ///
+    /// What cannot be laid is refused and nothing of it is drawn: the ground
+    /// is then the ground, as without it.
+    pub fn set_paint(
+        &mut self,
+        gpu: &GpuContext,
+        paint: Option<(&GroundPaint, glam::DVec3)>,
+    ) -> Result<(), PaintRefusal> {
+        let Some(held) = &mut self.paint else {
+            return paint.map_or(Ok(()), |_| Err(PaintRefusal::NoUnit));
+        };
+        let most = gpu.device.limits().max_texture_dimension_2d;
+        let asked = paint.map(|(paint, origin)| paint.check(most).map(|()| (paint, origin)));
+        let (laid, said) = match asked {
+            None => (None, Ok(())),
+            Some(Ok(laid)) => (Some(laid), Ok(())),
+            Some(Err(why)) => (None, Err(why)),
+        };
+        let uniform = laid.map_or_else(GroundPaintUniform::default, |(paint, origin)| {
+            paint.uniform(origin)
+        });
+        gpu.queue
+            .write_buffer(&held.uniform, 0, bytemuck::bytes_of(&uniform));
+        // The new sheets are made and bound before the old ones go.
+        let sheets = match laid {
+            Some((paint, _)) if !held.sheets.holds(paint) => {
+                PaintTexture::of(&gpu.device, &gpu.queue, paint)
+            }
+            None if !held.sheets.is_empty() => PaintTexture::empty(&gpu.device),
+            _ => return said,
+        };
+        held.sheets = sheets;
+        self.bind_the_view_again(gpu);
+        said
+    }
+
+    /// Group 0 again, both as it is with the sun's maps held and without,
+    /// once what it binds beside them has changed.
+    fn bind_the_view_again(&mut self, gpu: &GpuContext) {
+        let buffers = [&self.view_buf, &self.sea_buf, &self.sun_buf];
+        let paint = self.paint.as_ref();
+        let shadow = self.shadow_binding.as_ref();
+        self.view_bg = view_bind_group(
+            gpu,
+            buffers,
+            shadow.map(|b| (&b.placeholder_view, &b.sampler)),
+            paint,
+        );
+        if let (Some(map), Some(binding)) = (&mut self.shadow_map, shadow) {
+            let layers = shadow_layers(&map.texture);
+            map.view_bg = view_bind_group(gpu, buffers, Some((&layers, &binding.sampler)), paint);
+        }
+    }
+
     /// Holds the sun's maps at `size` — made when there are none, made
     /// again when it changes — or lets them go (`None`). A side past what
     /// the device binds is the device's. Where shadows are not available
@@ -1093,6 +1198,7 @@ impl TileRenderer {
                 gpu,
                 [&self.view_buf, &self.sea_buf, &self.sun_buf],
                 Some((&shadow_layers(&texture), &binding.sampler)),
+                self.paint.as_ref(),
             );
             let layers = (0..size.maps)
                 .map(|layer| shadow_layer(&texture, layer))
@@ -1749,11 +1855,13 @@ fn shadow_layer(texture: &wgpu::Texture, layer: u32) -> wgpu::TextureView {
 
 /// Group 0 of the ground: the view, the sea and the sun's uniforms, and —
 /// where the context binds one ([`crate::context::shadow_unit`]) — the sun's
-/// map and its comparison sampler.
+/// map and its comparison sampler, then a host's paint
+/// ([`crate::context::paint_unit`]).
 fn view_bind_group(
     gpu: &GpuContext,
     [view, sea, sun]: [&wgpu::Buffer; 3],
     shadow: Option<(&wgpu::TextureView, &wgpu::Sampler)>,
+    paint: Option<&Paint>,
 ) -> wgpu::BindGroup {
     let mut entries = vec![
         wgpu::BindGroupEntry {
@@ -1781,12 +1889,28 @@ fn view_bind_group(
             },
         ]);
     }
+    if let Some(paint) = paint {
+        entries.extend([
+            wgpu::BindGroupEntry {
+                binding: crate::context::PAINT_BINDING,
+                resource: paint.uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: crate::context::PAINT_BINDING + 1,
+                resource: wgpu::BindingResource::TextureView(&paint.sheets.view),
+            },
+        ]);
+    }
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("tuile view"),
         layout: &gpu.view_bgl,
         entries: &entries,
     })
 }
+
+/// The colours a host lays over the ground ([`GroundPaint`]), where the
+/// stage binds them.
+const PAINT_BINDINGS: &str = include_str!("ground_paint.wgsl");
 
 /// How far up the sun's rays stands what shades a point: the mean distance,
 /// in metres, of what the map holds before it around its place, 0 where
@@ -1835,7 +1959,7 @@ fn sun_blocker(i: u32, uv: vec2f, z: f32, shape: vec4f) -> f32 {
 /// With `sun_maps` bound, the ground reads them ([`SunMaps`]); without, it
 /// declares neither maps nor sampler — not a texture unit more than the
 /// imagery's — and every fragment is in the sun.
-pub fn ground_wgsl(slots: u32, with_sea: bool, sun_maps: SunMaps) -> String {
+pub fn ground_wgsl(slots: u32, with_sea: bool, sun_maps: SunMaps, paint: PaintSheets) -> String {
     let air = format!(
         "{}{}\n{}\n{}",
         tuile_atmosphere::hillaire::wgsl_bindings(3),
@@ -1900,6 +2024,21 @@ pub fn ground_wgsl(slots: u32, with_sea: bool, sun_maps: SunMaps) -> String {
                 },
             )
             .replace("//#IMAGERY_BINDINGS", &bindings)
+            .replace(
+                "//#PAINT_BINDINGS",
+                match paint {
+                    PaintSheets::Bound => PAINT_BINDINGS,
+                    PaintSheets::Unbound => "",
+                },
+            )
+            .replace(
+                "//#PAINTED",
+                match paint {
+                    PaintSheets::Bound =>
+                        "albedo = vec4f(painted(albedo.rgb, in.world), albedo.a);",
+                    PaintSheets::Unbound => "",
+                },
+            )
             .replace(
                 "//#SHADOW_BINDINGS",
                 if sun_maps.bound() {

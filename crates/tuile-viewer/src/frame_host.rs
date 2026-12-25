@@ -618,6 +618,16 @@ pub struct HostFrame<'a> {
     /// it on, `crate::sea`); a sea stated here always wins over it, an empty
     /// one too, which draws none. The field's time is the host's to advance.
     pub sea: &'a mut Option<tuile_sea::SeaField>,
+    /// Colours laid over the ground ([`tuile_wgpu::GroundPaint`]): sheets
+    /// of a piece of the map — slopes, a park, a danger — read straight down
+    /// onto the ground's own colour and lit with it, each at its own
+    /// strength; no surface is laid over another. Kept until the host sets
+    /// it again; `None`, the default, lays none and holds nothing. The
+    /// sheets are charged to the graphics budget with the frame; where the
+    /// device has no texture unit left for them, where the budget has no
+    /// room, or where they are not sheets it can place, they are refused,
+    /// logged, and the ground drawn as without them.
+    pub paint: &'a mut Option<tuile_wgpu::GroundPaint>,
     /// Cast shadows ([`tuile_wgpu::Shadows`]): the ground shaded where
     /// other ground stands between it and the sun, read off a map of the
     /// ground's depth down the sun's rays drawn before each frame, as the
@@ -809,6 +819,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            paint: &mut None,
             shadows: &mut None,
             wall: 0.0,
             ground: None,
@@ -835,6 +846,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            paint: &mut None,
             shadows: &mut None,
             wall: 0.0,
             ground: None,
@@ -853,6 +865,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            paint: &mut None,
             shadows: &mut None,
             wall: 0.0,
             ground: None,
@@ -1220,6 +1233,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            paint: &mut None,
             shadows: &mut None,
             wall: 0.0,
             ground: Some(&ridge),
@@ -1242,6 +1256,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            paint: &mut None,
             shadows: &mut None,
             wall: 0.0,
             ground: None,
@@ -1264,6 +1279,7 @@ mod tests {
             overlays: &mut overlays,
             atmosphere: &mut tuile_wgpu::Atmosphere::new(Default::default(), 0.0, glam::DVec3::X),
             sea: &mut None,
+            paint: &mut None,
             shadows: &mut None,
             wall: 0.0,
             ground: None,

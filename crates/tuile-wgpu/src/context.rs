@@ -167,6 +167,22 @@ pub(crate) fn on_opengl(device: &wgpu::Device) -> bool {
     device.adapter_info().backend == wgpu::Backend::Gl
 }
 
+/// The sheets a host paints the ground with ([`crate::GroundPaint`]): one
+/// array texture, bound only where the stage has a unit left for it once
+/// the sun's maps have theirs ([`paint_unit`]).
+pub const PAINT_TEXTURES: u32 = 1;
+
+/// [`shadow_unit`], for the sheets a host paints the ground with: whether a
+/// unit is left past the sun's maps'.
+pub fn paint_unit(max_sampled_textures_per_stage: u32, imagery_slots: u32) -> bool {
+    let left = max_sampled_textures_per_stage.saturating_sub(PAINT_TEXTURES);
+    shadow_unit(left, imagery_slots)
+}
+
+/// Where group 0 holds the paint's place on the globe (a uniform), then its
+/// sheets at the next binding.
+pub(crate) const PAINT_BINDING: u32 = 6;
+
 /// Where group 0 holds the sun's views (a uniform), then their maps at the next
 /// binding and the comparison sampler at the one after.
 pub(crate) const SUN_MAP_BINDING: u32 = 2;
@@ -344,6 +360,9 @@ pub struct GpuContext {
     /// binding at all and draws no cast shadow
     /// ([`crate::TileRenderer::shadows_available`]).
     pub(crate) shadow_unit: bool,
+    /// Whether its stage has one more for a host's paint ([`paint_unit`]):
+    /// without it the ground is built with no paint to read.
+    pub(crate) paint_unit: bool,
     /// Whether renderers hold ground pipelines without the sea's code. See
     /// [`Self::with_ground_without_sea`].
     pub(crate) ground_without_sea: bool,
@@ -421,6 +440,7 @@ impl GpuContext {
             ceiling,
         );
         let shadow_unit = shadow_unit(units, imagery_slots);
+        let paint_unit = paint_unit(units, imagery_slots);
         let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -455,6 +475,23 @@ impl GpuContext {
                     binding: SUN_MAP_BINDING + 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ]);
+        }
+        // 6 the place of a host's paint and 7 its sheets, where the stage
+        // has a unit left.
+        if paint_unit {
+            view_entries.extend([
+                uniform_entry(PAINT_BINDING),
+                wgpu::BindGroupLayoutEntry {
+                    binding: PAINT_BINDING + 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ]);
@@ -612,6 +649,7 @@ impl GpuContext {
             imagery: Mutex::new(ImageryTextures::default()),
             imagery_slots,
             shadow_unit,
+            paint_unit,
             ground_without_sea: false,
             imagery_plan: ImageryPlan::RGBA8,
             texture_caps: GpuTextureCaps::default(),
@@ -1001,11 +1039,12 @@ pub fn switchable_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ground_paint::PaintSheets;
 
     /// The assembled source for a given budget, which is what the backend
     /// actually compiles.
     fn ground(slots: u32) -> String {
-        crate::renderer::ground_wgsl(slots, true, SunMaps::Read)
+        crate::renderer::ground_wgsl(slots, true, SunMaps::Read, PaintSheets::Bound)
     }
 
     /// **The ground without the sea is the ground, but for `sea_here`
@@ -1018,6 +1057,7 @@ mod tests {
             tuile_core::raster::MIN_IMAGERY_SLOTS,
             false,
             SunMaps::Read,
+            PaintSheets::Bound,
         );
         let differing: Vec<(&str, &str)> = wet
             .lines()
