@@ -227,6 +227,9 @@ pub struct TileRenderer {
     /// What draws the sun's maps: the ground's depth down the sun's rays,
     /// through `vs_sun` ([`TileRenderer::render_shadows`]).
     sun_pipeline: wgpu::RenderPipeline,
+    /// The same while the ground is cut ([`TileRenderer::set_ground_cut`]):
+    /// what is cut is not drawn, and casts nothing.
+    sun_pipeline_cut: wgpu::RenderPipeline,
     /// The view each of the maps is drawn through, in that pass's own group.
     sun_passes: [SunPass; SUN_MAPS],
     /// The sun's maps, only while a host's shadows are drawn
@@ -770,28 +773,34 @@ impl TileRenderer {
                 bind_group_layouts: &[Some(&gpu.sun_bgl), Some(&gpu.tile_bgl)],
                 immediate_size: 0,
             });
-        let sun_pipeline = gpu
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("tuile sun map"),
-                layout: Some(&sun_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_sun"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(Vertex::LAYOUT)],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(sun_map_depth()),
-                multisample: Default::default(),
-                fragment: None,
-                multiview_mask: None,
-                cache: None,
-            });
+        let [sun_pipeline, sun_pipeline_cut] = [false, true].map(|cut| {
+            gpu.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("tuile sun map"),
+                    layout: Some(&sun_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_sun"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(Vertex::LAYOUT)],
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(sun_map_depth()),
+                    multisample: Default::default(),
+                    fragment: cut.then(|| wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_sun"),
+                        compilation_options: Default::default(),
+                        targets: &[],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+        });
         // Without the sea's code: no shape is sea.
         let shapes = crate::scene_shapes::ShapePipelines::new(
             gpu,
@@ -1035,6 +1044,7 @@ impl TileRenderer {
             view_bg,
             sun_buf,
             sun_pipeline,
+            sun_pipeline_cut,
             sun_passes,
             shadow_map: None,
             shadow_binding,
@@ -1286,6 +1296,7 @@ impl TileRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("tuile sun map"),
             });
+        let cut = self.ground_cut.load(std::sync::atomic::Ordering::Relaxed);
         for ((map, sun), layer) in frame.maps().zip(&self.sun_passes).zip(&held.layers) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("tuile sun map"),
@@ -1300,7 +1311,11 @@ impl TileRenderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.sun_pipeline);
+            pass.set_pipeline(if cut {
+                &self.sun_pipeline_cut
+            } else {
+                &self.sun_pipeline
+            });
             pass.set_bind_group(0, &sun.bg, &[]);
             for tile in tiles.clone() {
                 let (centre, radius) = tile.bounding_sphere_from(origin);

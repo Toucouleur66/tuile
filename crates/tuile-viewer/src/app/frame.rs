@@ -922,6 +922,25 @@ impl App {
             tile.open_under(&active.gpu, opening);
         }
         active.renderer.set_ground_cut(opening.is_some());
+        // What casts a shadow: the surfaces drawn in place of the ground, and
+        // the ground but where they stand. The ground kept beneath one is
+        // never seen, and is not the same shape: left among the casters it
+        // drew the shadow of nothing on the surface seen.
+        let casting: Vec<&tuile_wgpu::PreparedTile> = if matches!(drawn_shadows, Ok(Some(_))) {
+            let surfaces = || replacing.iter().chain(replacing_fallback.iter());
+            let standing: Vec<(glam::DVec3, f64)> = surfaces()
+                .map(|tile| tile.bounding_sphere_from(eye))
+                .collect();
+            // Cut along a stated footprint, the ground is already told apart
+            // to the pixel.
+            let seen = |tile: &&&tuile_wgpu::PreparedTile| {
+                opening.is_some() || !stands_under(tile.bounding_sphere_from(eye), &standing)
+            };
+            let ground = drawn.exact.iter().chain(drawn.fallback.iter());
+            surfaces().chain(ground.filter(seen)).copied().collect()
+        } else {
+            Vec::new()
+        };
         // The sun's maps, when a host's shadows are drawn: fitted to the
         // ground this frame draws, as the film fits its own
         // (`tuile_film_gpu`'s `sun_of`), and drawn before the frame's pass,
@@ -945,13 +964,7 @@ impl App {
         let sun_fit = drawn_shadows.ok().flatten().and_then(|shadows| {
             let view = views.first()?;
             let to_sun = -glam::Vec3::from_slice(&view.sun_dir[..3]);
-            let spheres = || {
-                drawn
-                    .exact
-                    .iter()
-                    .chain(drawn.fallback.iter())
-                    .map(|tile| tile.bounding_sphere_from(eye))
-            };
+            let spheres = || casting.iter().map(|tile| tile.bounding_sphere_from(eye));
             let height = self.controller.height_above_ground().max(1.0);
             let rays = camera_rays(&self.controller.camera, picture.aspect() as f32);
             let fit = |reach, side| {
@@ -1037,7 +1050,7 @@ impl App {
                 &active.gpu,
                 fit,
                 eye,
-                drawn.exact.iter().chain(drawn.fallback.iter()).copied(),
+                casting.iter().copied(),
                 Some(&active.world_overlay),
             );
         } else {
@@ -1630,6 +1643,14 @@ impl fmt::Display for BudgetLine {
     }
 }
 
+/// Whether a tile of the ground lies wholly under a surface drawn in its
+/// place, by their spheres: its own within that one's.
+fn stands_under((centre, radius): (glam::DVec3, f64), standing: &[(glam::DVec3, f64)]) -> bool {
+    standing
+        .iter()
+        .any(|(c, r)| centre.distance(*c) + radius <= *r)
+}
+
 /// Whether every selected tile was drawn by *something*.
 ///
 /// A named pair rather than two string literals inside a `format!`, because the
@@ -1780,5 +1801,19 @@ mod tests {
                 assert_eq!(view_params(view, lighting, false)[1], view as f32);
             }
         }
+    }
+
+    /// Ground under a surface drawn in its place casts nothing: it is not
+    /// seen. Ground beside it, and ground wider than it, still does.
+    #[test]
+    fn ground_under_a_surface_drawn_in_its_place_casts_no_shadow() {
+        let at = |x: f64| glam::DVec3::new(x, 0.0, 0.0);
+        let surface = [(at(0.0), 120.0), (at(125.0), 120.0)];
+        assert!(stands_under((at(10.0), 90.0), &surface));
+        assert!(stands_under((at(140.0), 90.0), &surface));
+        assert!(!stands_under((at(60.0), 90.0), &surface));
+        assert!(!stands_under((at(400.0), 90.0), &surface));
+        assert!(!stands_under((at(0.0), 900.0), &surface));
+        assert!(!stands_under((at(0.0), 90.0), &[]));
     }
 }

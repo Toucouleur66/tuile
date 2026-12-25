@@ -323,16 +323,29 @@ fn vs_main(in: VsIn) -> VsOut {
     return out;
 }
 
+struct SunOut {
+    @builtin(position) clip: vec4f,
+    @location(0) opening: vec4f,
+}
+
 // The same vertex, through the sun's view: what the sun's map is drawn
 // with. Stitched as the frame draws it, so that the shadow a tile casts is
 // the tile's own edge. Depth is clamped at the near plane rather than
 // clipped: ground between the sun and the map's near plane still casts.
 @vertex
-fn vs_sun(in: VsIn) -> @builtin(position) vec4f {
-    let world = vec4f((tile.model * vec4f(stitched(in.position, in.uv), 1.0)).xyz + tile.fine.xyz, 1.0);
-    var clip = sun_pass * world;
-    clip.z = max(clip.z, 0.0);
-    return clip;
+fn vs_sun(in: VsIn) -> SunOut {
+    var out: SunOut;
+    let own = stitched(in.position, in.uv);
+    out.opening = opening_at(own);
+    out.clip = sun_pass * vec4f((tile.model * vec4f(own, 1.0)).xyz + tile.fine.xyz, 1.0);
+    out.clip.z = max(out.clip.z, 0.0);
+    return out;
+}
+
+// Ground cut where a surface stands in its place is not there to cast.
+@fragment
+fn fs_sun(in: SunOut) {
+    if (cut_open(in.opening)) { discard; }
 }
 
 // The sun's half width, as the tangent of the angle: a caster's shadow is

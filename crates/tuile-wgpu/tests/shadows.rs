@@ -164,9 +164,10 @@ fn render_shapes(
     uniform: &ViewUniform,
     shapes: &[OverlayMesh],
 ) -> Vec<u8> {
+    let origin = tile.origin_ecef();
     let mut overlay = WorldOverlayRenderer::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
     overlay
-        .set_meshes(gpu, shapes, ORIGIN, None)
+        .set_meshes(gpu, shapes, origin, None)
         .expect("sound shapes");
     overlay.set_view(
         &gpu.queue,
@@ -180,9 +181,9 @@ fn render_shapes(
     // eye above it (the viewer draws from its eye, and fits from it).
     let fit = strength.map(|strength| {
         let view = SunView::fitted(
-            TO_SUN,
-            ORIGIN,
-            [tile.bounding_sphere_from(ORIGIN)].into_iter(),
+            -Vec3::from_slice(&uniform.sun_dir[..3]),
+            origin,
+            [tile.bounding_sphere_from(origin)].into_iter(),
             &ALL_ROUND,
             1000.0,
             renderer.shadow_map_size().expect("a map held").side,
@@ -192,7 +193,7 @@ fn render_shapes(
     });
     renderer.set_shadows(&gpu.queue, fit.as_ref());
     if let Some(frame) = &fit {
-        renderer.render_shadows(gpu, frame, ORIGIN, [tile].into_iter(), Some(&overlay));
+        renderer.render_shadows(gpu, frame, origin, [tile].into_iter(), Some(&overlay));
     }
     let pixels = draw(gpu, renderer, tile, &overlay);
     renderer.set_shadows(&gpu.queue, None);
@@ -727,16 +728,16 @@ fn a_flat_shape_casts_and_is_shaded_only_where_it_asks() {
     }
 }
 
-/// The floor on the equator, level there: a piece of the map, where the
-/// floor of [`scene`] is at the pole and on none. With the uniform that
+/// The [`scene`] on the equator, level there: a piece of the map, where
+/// it is otherwise at the pole and on none. With the uniform that
 /// looks down on it as [`view`] does on the other.
-fn floor_on_the_map() -> (DecodedTileContent, ViewUniform) {
+fn floor_on_the_map(wall: bool) -> (DecodedTileContent, ViewUniform) {
     // East, north and up at longitude and latitude zero.
     let turn = Mat4::from_cols(glam::Vec4::Y, glam::Vec4::Z, glam::Vec4::X, glam::Vec4::W);
     let floor = DecodedTileContent {
         local_origin_ecef: DVec3::new(tuile_core::geo::WGS84_A, 0.0, 0.0),
         transform_local: turn,
-        ..scene(false)
+        ..scene(wall)
     };
     let mut uniform = view();
     uniform.view_proj =
@@ -756,7 +757,7 @@ fn floor_on_the_map() -> (DecodedTileContent, ViewUniform) {
 fn a_hosts_colour_is_the_grounds_own_where_its_sheet_lies() {
     let Some(gpu) = gpu() else { return };
     let mut renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
-    let (floor, uniform) = floor_on_the_map();
+    let (floor, uniform) = floor_on_the_map(false);
     let origin = floor.local_origin_ecef;
     let floor = prepare(&gpu, &floor, origin);
     let side = 8;
@@ -819,4 +820,35 @@ fn a_hosts_colour_is_the_grounds_own_where_its_sheet_lies() {
     }
     assert_eq!(unseen, bare, "no strength changes nothing");
     assert_eq!(after, bare, "let go of, no trace");
+}
+
+/// **Ground cut for a surface that stands in its place casts nothing.** The
+/// wall shades the floor behind it; cut away, it is not drawn, and the floor
+/// behind is as lit as without shadows.
+#[test]
+fn ground_cut_for_a_surface_casts_nothing() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    if !renderer.shadows_available() {
+        eprintln!("SKIP: this device's ground stage has no unit for the sun's map");
+        return;
+    }
+    let (walled, uniform) = floor_on_the_map(true);
+    let walled = prepare(&gpu, &walled, walled.local_origin_ecef);
+    // Over the wall: 1.2 m either side of it, and past both its ends.
+    let degrees = |metres: f64| (metres / tuile_core::geo::WGS84_A).to_degrees();
+    let (lon, lat) = (degrees(1.2), degrees(6.0));
+    let over = tuile_wgpu::Footprint::of([[-lon, -lat], [lon, -lat], [lon, lat], [-lon, lat]]);
+    assert!(over.is_some(), "a footprint");
+    let mut share = |footprint| {
+        walled.open_under(&gpu, footprint);
+        renderer.set_ground_cut(footprint.is_some());
+        let lit = render_with(&gpu, &mut renderer, &walled, None, &uniform);
+        let shaded = render_with(&gpu, &mut renderer, &walled, Some(1.0), &uniform);
+        // Two metres behind the wall, within its shadow of 3.3 m.
+        linear(floor_at(&shaded, -2.0)) / linear(floor_at(&lit, -2.0))
+    };
+    let (whole, cut) = (share(None), share(over));
+    assert!(whole < 0.5, "the wall shades the floor behind it: {whole}");
+    assert!(cut > 0.98, "cut away, it shades nothing: {cut}");
 }
