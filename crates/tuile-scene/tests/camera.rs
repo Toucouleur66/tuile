@@ -615,7 +615,7 @@ fn the_flyover_plays() {
 
 /// Every document written before these forms: the examples and the shared
 /// documents of every surface.
-const VERSION_0: [&str; 17] = [
+const VERSION_0: [&str; 18] = [
     include_str!("examples/brought.yaml"),
     include_str!("examples/catalogue.yaml"),
     include_str!("examples/diagram.yaml"),
@@ -624,6 +624,7 @@ const VERSION_0: [&str; 17] = [
     include_str!("examples/tilesets.yaml"),
     include_str!("examples/view.json"),
     include_str!("examples/view.yaml"),
+    include_str!("shared/authoring.json"),
     include_str!("shared/bodies.json"),
     include_str!("shared/diagram.json"),
     include_str!("shared/empty.json"),
