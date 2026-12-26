@@ -226,7 +226,7 @@ pub struct TileRenderer {
     /// How the ground reads the map, and what group 0 binds in its place
     /// while there is none — a depth texture of one texel, never read (the
     /// uniform says no shadows) — where the stage has a unit for the map
-    /// ([`GpuContext::shadow_unit`]); `None` where it has not, and the
+    /// ([`crate::context::shadow_unit`]); `None` where it has not, and the
     /// ground is built without the binding.
     shadow_binding: Option<ShadowBinding>,
     line_buf: Option<(wgpu::Buffer, u32)>,
@@ -927,7 +927,7 @@ impl TileRenderer {
 
     /// Whether this renderer can draw cast shadows at all: where the
     /// ground's stage has a texture unit for the sun's map once the imagery
-    /// has all of its slots ([`GpuContext::shadow_unit`]). Not on WebGL2
+    /// has all of its slots ([`crate::context::shadow_unit`]). Not on WebGL2
     /// or the WebGPU baseline: there a host's shadows are refused, and the
     /// imagery keeps every slot.
     pub fn shadows_available(&self) -> bool {
@@ -1552,7 +1552,7 @@ fn shadow_texture(gpu: &GpuContext, side: u32, label: &str) -> wgpu::Texture {
 }
 
 /// Group 0 of the ground: the view, the sea and the sun's uniforms, and —
-/// where the context binds one ([`GpuContext::shadow_unit`]) — the sun's
+/// where the context binds one ([`crate::context::shadow_unit`]) — the sun's
 /// map and its comparison sampler.
 fn view_bind_group(
     gpu: &GpuContext,
