@@ -201,6 +201,11 @@ export type Document = {
    */
   layers?: Layer[];
   camera?: Camera;
+  /**
+   * The authoring tool's own value: anything it keeps to edit the scene
+   * again, never read by a player and outside the scene's digest.
+   */
+  authoring?: unknown;
 };
 
 /**

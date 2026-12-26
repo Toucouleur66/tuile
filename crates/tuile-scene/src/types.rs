@@ -63,7 +63,14 @@ enum Ty {
     Union(Vec<(Ty, String)>),
     /// An object with these keys and no other.
     Object(Vec<Prop>),
+    /// Any value: the authoring tool's own (`crate::document::Authoring`).
+    Any,
 }
+
+/// The mark of a type the languages write as any value: the authoring
+/// tool's, whose shape the language does not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct AnyValue;
 
 /// A key of an object.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +185,9 @@ impl Walk<'_> {
                     panic!("{hint}: a recursive type is not in the language")
                 }
             },
+            DataType::Reference(Reference::Opaque(r)) if r.downcast_ref::<AnyValue>().is_some() => {
+                Ty::Any
+            }
             DataType::Reference(Reference::Opaque(_)) => {
                 panic!("{hint}: an opaque type is not in the language")
             }
@@ -385,6 +395,7 @@ fn ts(ty: &Ty, indent: &str) -> String {
         Ty::Number | Ty::Integer => "number".to_owned(),
         Ty::Text => "string".to_owned(),
         Ty::Bool => "boolean".to_owned(),
+        Ty::Any => "unknown".to_owned(),
         Ty::Word(w) => format!("{w:?}"),
         Ty::Named(n) => n.clone(),
         Ty::List(item) => match item.as_ref() {
@@ -476,7 +487,7 @@ fn in_order_of_use(decls: Vec<Decl>) -> Vec<Decl> {
             Ty::Tuple(items) => items.iter().for_each(|t| names(t, into)),
             Ty::Union(members) => members.iter().for_each(|(t, _)| names(t, into)),
             Ty::Object(props) => props.iter().for_each(|p| names(&p.ty, into)),
-            Ty::Number | Ty::Integer | Ty::Text | Ty::Bool | Ty::Word(_) => {}
+            Ty::Number | Ty::Integer | Ty::Text | Ty::Bool | Ty::Any | Ty::Word(_) => {}
         }
     }
     fn visit(
@@ -596,6 +607,7 @@ fn py(ty: &Ty) -> String {
         Ty::Integer => "int".to_owned(),
         Ty::Text => "str".to_owned(),
         Ty::Bool => "bool".to_owned(),
+        Ty::Any => "object".to_owned(),
         Ty::Word(w) => format!("Literal[{}]", py_string(w)),
         Ty::Named(n) => n.clone(),
         Ty::List(item) => format!("list[{}]", py(item)),

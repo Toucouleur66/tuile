@@ -174,6 +174,64 @@ pub struct Document {
     pub layers: Option<Vec<Layer>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<Camera>,
+    /// The authoring tool's own value: anything it keeps to edit the scene
+    /// again, never read by a player and outside the scene's digest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authoring: Option<Authoring>,
+}
+
+/// `authoring`: a value that belongs to the tool the scene was written
+/// with — the points a person placed before a line was routed, how each
+/// stretch was made, what a YAML comment would have held. Any JSON value;
+/// the language says nothing of its shape.
+///
+/// It is carried through reading and writing unchanged, in both notations,
+/// and that is all: no player reads it, the compiled scene leaves it out,
+/// and the digest is taken on the document without it, so two documents
+/// that differ only there are one scene. Every number in it is read as a
+/// double, like every number of the language: the canonical form writes it
+/// so.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(transparent)]
+pub struct Authoring(pub Value);
+
+/// The root key the authoring value is written under.
+pub const AUTHORING: &str = "authoring";
+
+impl<'de> Deserialize<'de> for Authoring {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        Value::deserialize(deserializer).map(|value| Authoring(as_doubles(value)))
+    }
+}
+
+/// The tree with every number a double: JSON reads `1` as an integer and
+/// the YAML profile as a double, and both are the one number `1`.
+fn as_doubles(value: Value) -> Value {
+    match value {
+        Value::Number(n) => n
+            .as_f64()
+            .and_then(serde_json::Number::from_f64)
+            .map_or(Value::Number(n), Value::Number),
+        Value::Array(items) => Value::Array(items.into_iter().map(as_doubles).collect()),
+        Value::Object(entries) => Value::Object(
+            entries
+                .into_iter()
+                .map(|(key, item)| (key, as_doubles(item)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// The surfaces write the authoring value as their own "any": TypeScript's
+/// `unknown`, Python's `object` (`crate::types`).
+#[cfg(feature = "types")]
+impl specta::Type for Authoring {
+    fn definition(_: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Reference(specta::datatype::Reference::opaque(
+            crate::types::AnyValue,
+        ))
+    }
 }
 
 pub(crate) const ROOT_LATER: &[(&str, &str)] = &[
@@ -230,6 +288,7 @@ impl Default for Document {
             ground: None,
             layers: None,
             camera: None,
+            authoring: None,
         }
     }
 }
@@ -308,9 +367,15 @@ impl Document {
         crate::compile::compile(self)
     }
 
-    /// SHA-256 of the canonical form: one digest for one scene, whichever
-    /// notation it was written in.
+    /// SHA-256 of the canonical form of the scene: the document without
+    /// its authoring value ([`Authoring`]). One digest for one scene,
+    /// whichever notation it was written in and whatever the tool that
+    /// wrote it keeps beside it.
     pub fn digest(&self) -> Digest {
-        Digest::of_canonical(&self.to_canonical_json())
+        let mut scene = self.to_value();
+        if let Value::Object(entries) = &mut scene {
+            entries.remove(AUTHORING);
+        }
+        Digest::of_canonical(&write::canonical(&scene))
     }
 }

@@ -601,3 +601,8 @@ class Document(TypedDict, closed=True):
     Everything drawn, in order. This version reads `imagery` layers.
     """
     camera: NotRequired[Camera]
+    authoring: NotRequired[object]
+    """
+    The authoring tool's own value: anything it keeps to edit the scene
+    again, never read by a player and outside the scene's digest.
+    """
