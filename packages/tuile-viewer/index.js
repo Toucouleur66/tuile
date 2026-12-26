@@ -37,6 +37,7 @@ const EVENTS = [
   "viewChanged",
   "attributionChanged",
   "progress",
+  "picture",
   "recording",
 ];
 
