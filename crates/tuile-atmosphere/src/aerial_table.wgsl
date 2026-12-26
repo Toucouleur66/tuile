@@ -308,6 +308,41 @@ fn aerial_crossing(l: AerialLayer, mu: f32) -> f32 {
     return -l.rho * mu + root;
 }
 
+// The height over the sphere of the point `t` along the line of sight at
+// zenith cosine `mu`, from the eye's, without the difference of two radii:
+// ((R + H)² − ρ²) over their sum.
+fn aerial_height_at(mu: f32, t: f32) -> f32 {
+    let eye = max(atmosphere.sun.w, 0.0);
+    let radius = atmosphere.centre.w;
+    let rho = radius + eye;
+    let far = sqrt(max(rho * rho + t * t + 2.0 * t * rho * mu, 0.0));
+    return (t * (t + 2.0 * rho * mu) + eye * (2.0 * radius + eye)) / (far + radius);
+}
+
+// The air up to the point `height` metres over the sphere, at azimuth
+// coordinate `x` and distance `t`: between the two layers about it, each
+// at the point's own azimuth and distance.
+fn aerial_about(height: f32, x: f32, t: f32) -> AirDepth {
+    let n = f32(AERIAL_SLICES);
+    let s = aerial_layer_of(height) * (n - 1.0);
+    let k0 = min(floor(s), n - 2.0);
+    let low = aerial_read(k0, x, t);
+    let high = aerial_read(k0 + 1.0, x, t);
+    var out: AirDepth;
+    out.veil = mix(low.veil, high.veil, s - k0);
+    out.depth = mix(low.depth, high.depth, s - k0);
+    return out;
+}
+
+// Whether the layer `k` lies at the eye's own height, next to its spacing:
+// its rows run from metres to hundreds of kilometres there, and what they
+// hold where a line of sight almost level crosses it is far from the march.
+fn aerial_beside_eye(k: f32) -> bool {
+    let n = f32(AERIAL_SLICES) - 1.0;
+    let gap = aerial_layer_height((k + 1.0) / n) - aerial_layer_height((k - 1.0) / n);
+    return abs(aerial_layer_height(k / n) - max(atmosphere.sun.w, 0.0)) < 0.125 * gap;
+}
+
 // Read between the table's nodes, in the two layers about the point's
 // height. Far from the eye, each layer at the point's own azimuth and
 // distance: its points there are the ground about the point — where its
@@ -317,7 +352,13 @@ fn aerial_crossing(l: AerialLayer, mu: f32) -> f32 {
 // a point as high as the eye between them: there the layers' points at
 // its distance would be lines of sight tens of degrees apart, one of them
 // perhaps into the sun's glare, and along its own the air grows with the
-// distance alone. Between the two, a blend over a few layers' spacings.
+// distance alone. A line of sight near the eye's level crosses the layer
+// past the point only far away, or never, for it turns back up over its
+// lowest point first: there it is read up to where the layers at one
+// distance are close enough to be read across. Every near point is read
+// along its line of sight, then, whichever way the line goes: a line read
+// otherwise than the one a pixel over it drew a straight edge there.
+// Between the near and the far, a blend over a few layers' spacings.
 fn air_seen(ground: vec3f) -> AirSeen {
     let air = air_depth_seen(ground);
     var out: AirSeen;
@@ -337,58 +378,55 @@ fn air_depth_seen(ground: vec3f) -> AirDepth {
     let d = ground / t;
     let f = aerial_frame();
     let mu = dot(d, f.up);
-    // The point's height over the sphere, from the eye's, without the
-    // difference of two radii: ((R + H)² − ρ²) over their sum.
     let eye = max(atmosphere.sun.w, 0.0);
-    let radius = atmosphere.centre.w;
-    let rho = radius + eye;
-    let far = sqrt(max(rho * rho + t * t + 2.0 * t * rho * mu, 0.0));
-    let height = (t * (t + 2.0 * rho * mu) + eye * (2.0 * radius + eye)) / (far + radius);
+    let height = aerial_height_at(mu, t);
     // The first column and the last are one azimuth, all the way round:
     // the one away from the sun.
     var delta = atan2(dot(d, f.north), dot(d, f.east)) - aerial_sun_azimuth(f);
     delta = delta - 2.0 * ATMOSPHERE_PI * round(delta / (2.0 * ATMOSPHERE_PI));
     let x = aerial_column_of(delta);
-    let n = f32(AERIAL_SLICES);
-    let s = aerial_layer_of(height) * (n - 1.0);
-    let k0 = min(floor(s), n - 2.0);
-    let k1 = k0 + 1.0;
-    let fk = s - k0;
-    let low = aerial_read(k0, x, t);
-    let high = aerial_read(k1, x, t);
-    out.veil = mix(low.veil, high.veil, fk);
-    out.depth = mix(low.depth, high.depth, fk);
+    out = aerial_about(height, x, t);
     // Along the line of sight, near the eye.
+    let n = f32(AERIAL_SLICES);
+    let k0 = min(floor(aerial_layer_of(height) * (n - 1.0)), n - 2.0);
     let h0 = aerial_layer_height(k0 / (n - 1.0));
-    let h1 = aerial_layer_height(k1 / (n - 1.0));
+    let h1 = aerial_layer_height((k0 + 1.0) / (n - 1.0));
     let spacing = h1 - h0;
-    let near = 1.0 - smoothstep(4.0 * spacing, 16.0 * spacing, t);
-    // A point on its way down from the eye, or up from it: not one past
-    // the lowest point of its line of sight, which is far.
-    let down = mu < 0.0 && height <= eye && t <= -rho * mu;
-    let up = mu >= 0.0 && height >= eye;
-    if (near <= 0.0 || !(down || up)) { return out; }
+    let reach = 16.0 * spacing;
+    let near = 1.0 - smoothstep(4.0 * spacing, reach, t);
+    if (near <= 0.0) { return out; }
     // The layer on the eye's side of the point, and the one past it.
-    var k_eye = k1;
-    var k_past = k0;
-    if (up) {
-        k_eye = k0;
-        k_past = k1;
+    let up = height >= eye;
+    let k_eye = select(k0 + 1.0, k0, up);
+    var k_past = select(k0, k0 + 1.0, up);
+    if (aerial_beside_eye(k_past)) {
+        k_past = clamp(k_past + select(-1.0, 1.0, up), 0.0, n - 1.0);
     }
-    let past = aerial_crossing(aerial_layer(aerial_layer_height(k_past / (n - 1.0))), mu);
-    if (past < t) { return out; }
     var t_eye = 0.0;
     var at_eye: AirDepth;
     at_eye.veil = vec3f(0.0);
     at_eye.depth = vec3f(0.0);
     let h_eye = aerial_layer_height(k_eye / (n - 1.0));
-    if ((h_eye - eye) * (height - eye) > 0.0) {
-        t_eye = max(aerial_crossing(aerial_layer(h_eye), mu), 0.0);
+    if ((h_eye - eye) * (height - eye) > 0.0 && !aerial_beside_eye(k_eye)) {
+        t_eye = clamp(aerial_crossing(aerial_layer(h_eye), mu), 0.0, t);
         at_eye = aerial_read(k_eye, x, t_eye);
     }
-    let at_past = aerial_read(k_past, x, past);
+    var past = aerial_crossing(aerial_layer(aerial_layer_height(k_past / (n - 1.0))), mu);
+    var at_past: AirDepth;
+    if (past >= t && past <= reach) {
+        at_past = aerial_read(k_past, x, past);
+    } else {
+        past = reach;
+        at_past = aerial_about(aerial_height_at(mu, reach), x, reach);
+    }
     let along = clamp((t - t_eye) / max(past - t_eye, 1e-3), 0.0, 1.0);
-    out.veil = mix(out.veil, mix(at_eye.veil, at_past.veil, along), near);
-    out.depth = mix(out.depth, mix(at_eye.depth, at_past.depth, along), near);
+    // The depth grows with the distance; the veil as the light the air on
+    // the way takes, which it is scattered from: fast at first, then less.
+    let depth = mix(at_eye.depth, at_past.depth, along);
+    let before = exp(-at_eye.depth);
+    let taken = (before - exp(-depth)) / max(before - exp(-at_past.depth), vec3f(1e-6));
+    let veil = mix(at_eye.veil, at_past.veil, clamp(taken, vec3f(0.0), vec3f(1.0)));
+    out.veil = mix(out.veil, veil, near);
+    out.depth = mix(out.depth, depth, near);
     return out;
 }
