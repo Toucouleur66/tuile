@@ -22,7 +22,10 @@
 use tuile_atmosphere::{AtmosphereParams, ClockSettings, LookTuning};
 use tuile_scene::compile::{Composition, ResolvedAtmosphere, ResolvedExposure, ResolvedSun};
 use tuile_scene::sky::Ephemeris;
-use tuile_scene::{At, Document, Layer, Provider, ResolvedScene, Scheme, Switch};
+use tuile_scene::{
+    At, Degrees, Document, Expr, Heading, Layer, Provider, ResolvedPace, ResolvedScene, Scheme,
+    Switch, Track,
+};
 
 pub use tuile_scene::Notation;
 
@@ -244,14 +247,7 @@ pub fn opened(document: &Document) -> Result<Opened, Refusal> {
     Ok(Opened {
         digest: document.digest().to_string(),
         view: view(&scene)?,
-        clock: document.time.as_ref().map(|_| ClockSettings {
-            start: match &scene.at {
-                At::Now => tuile_atmosphere::Start::Now,
-                At::Instant { unix_seconds, .. } => tuile_atmosphere::Start::At(*unix_seconds),
-            },
-            offset: 0.0,
-            rate: scene.pace,
-        }),
+        clock: clock(document, &scene)?,
         air,
         look,
         look_stated,
@@ -308,12 +304,84 @@ fn sky(scene: &ResolvedScene) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The eye of the camera's first pose, held to the start view's bounds.
+/// The scene's clock, at the one rate this viewer's clock runs.
+fn clock(document: &Document, scene: &ResolvedScene) -> Result<Option<ClockSettings>, Refusal> {
+    if document.time.is_none() {
+        return Ok(None);
+    }
+    let rate = match scene.pace {
+        ResolvedPace::Rate(rate) => rate,
+        ResolvedPace::Clock(_) => {
+            return refuse(
+                "/time/pace",
+                "a clock keyed over the film: this viewer's clock runs at one rate",
+            )
+        }
+    };
+    Ok(Some(ClockSettings {
+        start: match &scene.at {
+            At::Now => tuile_atmosphere::Start::Now,
+            At::Instant { unix_seconds, .. } => tuile_atmosphere::Start::At(*unix_seconds),
+        },
+        offset: 0.0,
+        rate,
+    }))
+}
+
+/// A value of the camera that does not move, or the refusal at its node.
+fn still<V: Copy>(expr: &Expr<V>, at: &str) -> Result<V, Refusal> {
+    match expr {
+        Expr::Constant(value) => Ok(*value),
+        _ => refuse(at, "a camera that moves: this viewer takes one start view"),
+    }
+}
+
+/// The eye of the camera's pose, held to the start view's bounds.
 fn view(scene: &ResolvedScene) -> Result<Option<Eye>, Refusal> {
-    let Some(pose) = scene.view else {
+    let Some(camera) = &scene.camera else {
+        return Ok(None);
+    };
+    if camera.follow.is_some() {
+        return refuse(
+            "/camera/follow",
+            "a camera that follows a subject: this viewer takes one start view",
+        );
+    }
+    if camera.field_deg.is_some() {
+        return refuse(
+            "/camera/field_deg",
+            "a field of view: this viewer keeps its own",
+        );
+    }
+    let Some(pose) = &camera.pose else {
         return Ok(None);
     };
     let at = "/camera/pose";
+    let eye = match &pose.eye {
+        Track::Expr(eye) => still(eye, &format!("{at}/eye"))?,
+        _ => {
+            return refuse(
+                format!("{at}/eye"),
+                "a camera that moves: this viewer takes one start view",
+            )
+        }
+    };
+    let Degrees(heading_deg) = match &pose.heading_deg {
+        Heading::Expr(heading) => still(heading, &format!("{at}/heading_deg"))?,
+        _ => {
+            return refuse(
+                format!("{at}/heading_deg"),
+                "a camera that turns: this viewer takes one start view",
+            )
+        }
+    };
+    let pitch_deg = still(&pose.pitch_deg, &format!("{at}/pitch_deg"))?;
+    let pose = tuile_scene::View {
+        eye,
+        heading_deg,
+        pitch_deg,
+        field_deg: None,
+    };
     let (low, high) = crate::start::bounds(crate::start::Bounded::Altitude);
     if !(low..=high).contains(&pose.eye.height_m) {
         return refuse(
@@ -790,6 +858,29 @@ mod tests {
             (
                 &format!("{pose}    pitch_deg: -5\n"),
                 "/camera/pose/pitch_deg",
+            ),
+            (
+                &format!("{pose}    pitch_deg: {{ keys: [[0, 10], [5, 20]] }}\n"),
+                "/camera/pose/pitch_deg",
+            ),
+            (
+                &format!("{pose}    pitch_deg: 10\n").replace(
+                    "heading_deg: 0",
+                    "heading_deg: { turn: { from_deg: 0, rate_deg_s: 3 } }",
+                ),
+                "/camera/pose/heading_deg",
+            ),
+            (
+                &format!("{pose}    pitch_deg: 10\n  field_deg: 40\n"),
+                "/camera/field_deg",
+            ),
+            (
+                "camera:\n  follow:\n    subject: { lon: 0, lat: 0, height_m: 1000 }\n    heading_deg: 0\n    pitch_deg: 20\n    distance_m: 500\n",
+                "/camera/follow",
+            ),
+            (
+                "time:\n  at: \"2026-06-21T12:00:00Z\"\n  pace: { keys: [[0, 0], [10, 600]] }\n",
+                "/time/pace",
             ),
             (
                 "camera:\n  pose:\n    eye: { lon: 0, lat: 0, height_m: 0.5 }\n    heading_deg: 0\n    pitch_deg: 10\n",
