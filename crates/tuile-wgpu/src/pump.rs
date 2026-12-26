@@ -19,7 +19,7 @@
 //! picture to the next, and never through a frame with a hole.
 
 use crate::context::GpuContext;
-use crate::prepare::{Fade, Levels, PreparedDrape, PreparedTile, Worn};
+use crate::prepare::{shared_ground, Fade, Levels, PreparedDrape, PreparedTile, Worn};
 use glam::DVec3;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::task::{Context, Poll};
@@ -637,6 +637,7 @@ impl ContentPump {
         };
         exact.sort_unstable();
         exact.dedup();
+        self.share_grounds(gpu, &exact);
         if exact != self.stitched_for {
             let m = tuile_core::metrics::metrics();
             let began = web_time::Instant::now();
@@ -744,6 +745,33 @@ impl ContentPump {
             if moved > 0 {
                 self.changed();
             }
+        }
+    }
+
+    /// Tells the ancestors standing in this frame where finer tiles are on
+    /// their ground, and the tiles that no longer stand in that they share
+    /// none. By role, not by the set of tiles `drawn`: a tile may go from
+    /// standing in to itself with the same tiles drawn, and one left marked
+    /// would be drawn with holes.
+    fn share_grounds(&mut self, gpu: &GpuContext, drawn: &[TileId]) {
+        let cells: Vec<(u32, u64, u64)> = drawn
+            .iter()
+            .filter_map(|id| self.prepared.get(id)?.cell)
+            .collect();
+        let standing: HashSet<TileId> = self
+            .draw
+            .items
+            .iter()
+            .filter(|i| i.role == Role::Fallback)
+            .map(|i| i.mesh.tile())
+            .filter(|id| drawn.binary_search(id).is_ok())
+            .collect();
+        for (id, tile) in &mut self.prepared {
+            let shared = tile
+                .cell
+                .filter(|_| standing.contains(id))
+                .map(|cell| shared_ground(cell, cells.iter().copied()));
+            tile.share_ground(gpu, shared);
         }
     }
 

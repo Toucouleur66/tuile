@@ -118,6 +118,9 @@ struct TileUniform {
     // xyz its centre from the tile's origin, w how far down the ground goes
     // there, 0 for no such place; then each half side, direction and length.
     opening: array<vec4f, 3>,
+    // Where an ancestor standing in shares its ground with finer tiles
+    // drawn: a bit a cell, `prepare::Shared`. Zeros for any other tile.
+    held_in_common: array<vec4u, 2>,
     // `Stitch::packed`, twice: the strips the tile has now, then the ones it
     // had before its neighbourhood last changed.
     strips: array<vec4f, /*STITCH_ROWS_TWICE*/>,
@@ -145,6 +148,15 @@ fn inside_opening(at: vec4f) -> f32 {
 
 fn cut_open(at: vec4f) -> bool {
     return inside_opening(at) > 0.0;
+}
+
+// Whether a finer tile is drawn on the tile's ground here, in the cell of
+// the grid the point is in.
+fn on_shared_ground(uv: vec2f) -> bool {
+    let side = /*SHARED_SIDE*/;
+    let at = vec2u(clamp(vec2f(uv.x, 1.0 - uv.y) * side, vec2f(0.0), vec2f(side - 1.0)));
+    let bit = at.y * u32(side) + at.x;
+    return ((tile.held_in_common[bit / 128u][(bit / 32u) % 4u] >> (bit % 32u)) & 1u) != 0u;
 }
 
 // Where a tile's vertex is once the tile is stitched to its neighbours.
@@ -842,7 +854,19 @@ fn painted(colour: vec3f, uv: vec2f, uv_dx: vec2f, uv_dy: vec2f) -> vec3f {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
+    if (cut_open(in.opening) || on_shared_ground(in.uv)) { discard; }
+    return surface_colour(in);
+}
+
+// An ancestor standing in, on the ground it shares too: what the mark of the
+// tiles that own theirs keeps it out of.
+@fragment
+fn fs_borrowed(in: VsOut) -> @location(0) vec4f {
     if (cut_open(in.opening)) { discard; }
+    return surface_colour(in);
+}
+
+fn surface_colour(in: VsOut) -> vec4f {
     let first = material.flags.x;
     var albedo = textureSample(base_tex, base_samp, in.uv) * material.base_color;
     // Content that owns its texturing has no layers, and terrain has no base

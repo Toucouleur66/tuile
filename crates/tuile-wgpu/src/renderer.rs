@@ -504,7 +504,10 @@ impl TileRenderer {
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
-                        entry_point: Some("fs_main"),
+                        entry_point: Some(match kind {
+                            Pass::Fallback => "fs_borrowed",
+                            _ => "fs_main",
+                        }),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
                             format: target_format,
@@ -1271,10 +1274,19 @@ impl TileRenderer {
     /// that terrain's triangulation is — which a depth-tested shell did, in
     /// bands of spikes, because a level-2 tile's flat triangles cut a chord
     /// kilometres below the ellipsoid the shell was following.
-    /// Draws ancestors standing in for ground that is not their own.
+    /// Draws ancestors standing in for ground that is not their own, after the
+    /// surfaces that own theirs.
     ///
-    /// **After** the surfaces that own their ground, testing depth and never
-    /// writing it. Both halves matter and each was got wrong once:
+    /// **Where one is the only surface on its ground it is drawn as ground**:
+    /// by depth, which it writes. Nothing is there for it to paint over, and
+    /// what is behind it must be hidden: the mark says which pixels owned
+    /// ground took, not which ground, and an ancestor kept out of all of them
+    /// let a valley be seen through the mountain in front of it, in holes with
+    /// straight tile edges.
+    ///
+    /// **Where it shares its ground** with finer tiles (or does not know) it
+    /// is kept out of every pixel owned, testing depth and never writing it.
+    /// Both halves matter and each was got wrong once:
     ///
     /// - drawn with the shell, taking no part in depth, a fallback paints
     ///   through the planet. Not the tile — back-face culling removes that —
@@ -1294,20 +1306,28 @@ impl TileRenderer {
         pass: &mut wgpu::RenderPass<'_>,
         tiles: impl Iterator<Item = &'t PreparedTile>,
     ) {
+        let tiles: Vec<&PreparedTile> = tiles.collect();
+        let alone = tiles.iter().filter(|t| t.sharing().is_some());
+        let shared = tiles.iter().filter(|t| t.sharing() != Some(false));
         pass.set_stencil_reference(OWNED);
-        pass.set_pipeline(&self.fallback);
         pass.set_bind_group(0, &self.view_bg, &[]);
         pass.set_bind_group(3, &self.ground_air_bg, &[]);
-        for tile in tiles {
-            pass.set_bind_group(1, &tile.tile_bg, &[]);
-            for mesh in &tile.meshes {
-                let Some(first) = mesh.material_bgs.first() else {
-                    continue;
-                };
-                pass.set_bind_group(2, first, &[]);
-                pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+        for (pipeline, tiles) in [
+            (&self.pipeline, alone.collect::<Vec<_>>()),
+            (&self.fallback, shared.collect::<Vec<_>>()),
+        ] {
+            pass.set_pipeline(pipeline);
+            for tile in tiles {
+                pass.set_bind_group(1, &tile.tile_bg, &[]);
+                for mesh in &tile.meshes {
+                    let Some(first) = mesh.material_bgs.first() else {
+                        continue;
+                    };
+                    pass.set_bind_group(2, first, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
+                    pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                }
             }
         }
     }
@@ -1610,6 +1630,10 @@ pub(crate) fn ground_wgsl_for(slots: u32, reads_depth: bool) -> String {
                 &(2 * crate::prepare::STITCH_ROWS).to_string()
             )
             .replace("/*STITCH_ROWS*/", &crate::prepare::STITCH_ROWS.to_string())
+            .replace(
+                "/*SHARED_SIDE*/",
+                &format!("{:?}", crate::prepare::SHARED_SIDE as f32)
+            )
             .replace(
                 "/*STITCH_BAND*/",
                 &format!("{:?}", tuile_core::stitch::BAND)

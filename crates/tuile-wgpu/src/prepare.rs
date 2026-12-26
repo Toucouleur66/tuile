@@ -30,14 +30,62 @@ const BYTES_PER_TEXEL: u32 = 4;
 pub const STITCH_ROWS: usize = 256;
 
 /// Bytes of a tile's uniform: its model matrix, a row for the stitching's
-/// progress, the frame's remainder, the opening, and the strips twice — now, and before.
-const TILE_UNIFORM_BYTES: usize = 64 + 16 + 16 + 3 * 16 + 2 * STITCH_ROWS * 16;
-/// Where, in it, the progress row, the remainder, the opening and the two sets
-/// of strips are.
+/// progress, the frame's remainder, the opening, the ground it shares, and the
+/// strips twice — now, and before.
+const TILE_UNIFORM_BYTES: usize = 64 + 16 + 16 + 3 * 16 + 2 * 16 + 2 * STITCH_ROWS * 16;
+/// Where, in it, the progress row, the remainder, the opening, the shared
+/// ground and the two sets of strips are.
 const STITCH_AT: u64 = 64;
 const FINE_AT: u64 = 80;
 const OPENING_AT: u64 = 96;
-const STRIPS_AT: u64 = 144;
+const SHARED_AT: u64 = 144;
+const STRIPS_AT: u64 = 176;
+
+/// Where an ancestor standing in shares its ground with finer tiles drawn:
+/// a bit for each cell of a grid of [`SHARED_SIDE`] a side over the tile,
+/// west to east then south to north. A cell any of them is in is shared,
+/// whole.
+pub(crate) type Shared = [u32; 8];
+
+/// The levels between a tile and a cell of its [`Shared`] grid.
+const SHARED_LEVELS: u32 = 4;
+/// Cells along a side of that grid.
+pub(crate) const SHARED_SIDE: u64 = 1 << SHARED_LEVELS;
+
+/// The ground `tile` shares with the finer of the tiles `drawn`, all by
+/// level, x, and y from the south.
+pub(crate) fn shared_ground(
+    tile: (u32, u64, u64),
+    drawn: impl IntoIterator<Item = (u32, u64, u64)>,
+) -> Shared {
+    let mut shared = Shared::default();
+    for (level, x, y) in drawn {
+        let Some(finer) = level.checked_sub(tile.0).filter(|k| *k > 0) else {
+            continue;
+        };
+        if (x >> finer, y >> finer) != (tile.1, tile.2) {
+            continue;
+        }
+        // The cells the finer tile covers, or the one it is in.
+        let cells = |at: u64, of: u64| {
+            let within = at - (of << finer);
+            if finer >= SHARED_LEVELS {
+                let cell = within >> (finer - SHARED_LEVELS);
+                cell..cell + 1
+            } else {
+                let wide = SHARED_LEVELS - finer;
+                within << wide..(within + 1) << wide
+            }
+        };
+        for row in cells(y, tile.2) {
+            for col in cells(x, tile.1) {
+                let bit = (row * SHARED_SIDE + col) as usize;
+                shared[bit / 32] |= 1 << (bit % 32);
+            }
+        }
+    }
+    shared
+}
 
 /// Where a surface is drawn in place of the ground: a rectangle over the
 /// globe, by its centre and its two half sides, ECEF metres.
@@ -458,6 +506,10 @@ pub struct PreparedTile {
     fine_for: std::cell::Cell<DVec3>,
     /// The opening the uniform holds: see [`Self::open_under`].
     opened: std::cell::Cell<Option<Footprint>>,
+    /// While it stands in for tiles not arrived, the ground it shares with
+    /// finer ones; `None` for a tile that stands in for none, or whose place
+    /// in the grid is not known. See [`Self::share_ground`].
+    shared: Option<Shared>,
     _textures: Vec<GpuImagery>,
     /// The imagery the content carries itself (a loader that drapes its own
     /// meshes, or a mesh a consumer dressed on the CPU): always worn, under
@@ -1195,6 +1247,23 @@ impl PreparedTile {
         gpu.write_buffer(&self.tile_buf, OPENING_AT, bytemuck::cast_slice(&rows));
     }
 
+    /// Tells the tile where finer tiles are drawn on its ground, while it
+    /// stands in for others: everywhere else it is the one surface there, and
+    /// is drawn as such ([`crate::TileRenderer::render_fallback`]).
+    pub(crate) fn share_ground(&mut self, gpu: &GpuContext, shared: Option<Shared>) {
+        let held = self.shared.unwrap_or_default();
+        self.shared = shared;
+        let shared = shared.unwrap_or_default();
+        if shared != held {
+            gpu.write_buffer(&self.tile_buf, SHARED_AT, bytemuck::cast_slice(&shared));
+        }
+    }
+
+    /// Whether the tile knows the ground it shares, and whether it shares any.
+    pub(crate) fn sharing(&self) -> Option<bool> {
+        self.shared.map(|s| s != Shared::default())
+    }
+
     /// The model against the lattice point of `render_origin`, when it is
     /// another than the uniform holds, and the remainder from that point to
     /// `render_origin`, when that moved.
@@ -1383,6 +1452,7 @@ pub(crate) fn prepare_in(
         rebased_to: std::cell::Cell::new(lattice),
         fine_for: std::cell::Cell::new(render_origin),
         opened: std::cell::Cell::new(None),
+        shared: None,
         _textures: textures,
         own,
         _imagery: passes,
@@ -2276,6 +2346,27 @@ fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 mod tests {
     use super::*;
     use tuile_core::texels::ImageryCompression;
+
+    /// The grid of the ground a stand-in shares: the quarter a finer tile
+    /// covers, the cell a much finer one is in, and nothing for a tile beside
+    /// it, coarser, or itself.
+    #[test]
+    fn a_stand_in_shares_the_cells_finer_tiles_are_in() {
+        let tile = (8, 130, 90);
+        let cells = |drawn: &[(u32, u64, u64)]| {
+            let shared = shared_ground(tile, drawn.iter().copied());
+            (0..256usize)
+                .filter(|b| shared[b / 32] >> (b % 32) & 1 == 1)
+                .map(|b| (b % 16, b / 16))
+                .collect::<Vec<_>>()
+        };
+        assert!(cells(&[tile, (9, 262, 180), (7, 65, 45)]).is_empty());
+        let east_north = cells(&[(9, 261, 181)]);
+        assert_eq!(east_north.len(), 64);
+        assert!(east_north.iter().all(|(x, y)| *x >= 8 && *y >= 8));
+        let deep = |x: u64, y: u64| (14, (130 << 6) + x, (90 << 6) + y);
+        assert_eq!(cells(&[deep(5, 63), deep(6, 62)]), [(1, 15)]);
+    }
 
     /// The band's morph is the eye's place, not the clock's: none where the
     /// neighbourhood changed, half at a doubling's half, all of it at the
