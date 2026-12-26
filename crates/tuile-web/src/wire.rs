@@ -207,6 +207,7 @@ fn write_views(w: &mut Writer, views: &[ViewState]) {
             }
             None => w.u8(0),
         }
+        w.f64(p.widened);
     }
 }
 
@@ -253,6 +254,7 @@ fn read_views(r: &mut Reader<'_>) -> Result<Vec<ViewState>, WireError> {
                 })
             }
         };
+        params.widened = r.f64()?;
         views.push(ViewState::from(params));
     }
     Ok(views)
@@ -1957,7 +1959,8 @@ mod tests {
                 down: -0.95,
             },
         )
-        .with_scale(2.0);
+        .with_scale(2.0)
+        .widened_by(0.25);
         // One that selects what casts into the view, as a frame with shadows
         // sends beside its own.
         let casting = view.casting(Casting {
@@ -1987,6 +1990,7 @@ mod tests {
                 );
                 assert_eq!((a.viewport_px, a.fovy_rad), (b.viewport_px, b.fovy_rad));
                 assert_eq!((a.fov, a.scale, a.casting), (b.fov, b.scale, b.casting));
+                assert_eq!(a.widened, b.widened);
             }
         };
         same(&views);

@@ -3157,6 +3157,7 @@ pub(crate) mod tests {
             fov: None,
             scale: 1.0,
             casting: None,
+            widened: 0.0,
         }
     }
 
@@ -3399,6 +3400,7 @@ pub(crate) mod tests {
             fov: None,
             scale: 1.0,
             casting: None,
+            widened: 0.0,
         }
     }
 
@@ -3650,6 +3652,7 @@ pub(crate) mod tests {
             fov: None,
             scale: 1.0,
             casting: None,
+            widened: 0.0,
         }
     }
 

@@ -297,6 +297,9 @@ pub(crate) enum Command {
     /// How finely the ground is chosen, against the profile's own rule: 2 is
     /// each tile as from half as far.
     Detail(f64),
+    /// How far beside the view the ground is chosen too, in degrees on every
+    /// side, over the traversal's own margin.
+    Margin(f64),
     /// Put a link to the present view on the clipboard.
     CopyLink,
     /// Go where the link on the clipboard says, if it holds one.
