@@ -9,15 +9,19 @@
 use proptest::prelude::*;
 use tuile_scene::atmosphere::{Haze, Towns};
 use tuile_scene::brought::Colour;
-use tuile_scene::camera::{Camera, Place, Pose};
+use tuile_scene::camera::{
+    Camera, Follow, Gaze, Heading, Offset, OffsetArgs, OffsetOf, Place, Pose, Subject, Track, Turn,
+    TurnArgs,
+};
+use tuile_scene::expr::Keys;
 use tuile_scene::look::{Auto, Daylight, Exposure, GroundLight, WhiteBalance};
 use tuile_scene::sky::{Body, ConstantBody, Direction, Ephemeris, Sun};
 use tuile_scene::source::{
     AssetService, Ground, Layer, LayerKind, Provider, Scheme, Tiles, TilesetGround,
 };
 use tuile_scene::{
-    from_json, from_yaml, read, write, Air, At, Atmosphere, Authoring, Degrees, Document, Expr,
-    Look, Preset, Sky, Switch, Time,
+    from_json, from_yaml, read, write, Air, At, Atmosphere, Authoring, Degrees, Document, Ease,
+    Expr, Key, Look, Pace, Preset, Sky, Switch, Time, When,
 };
 
 fn expr(lo: f64, hi: f64) -> BoxedStrategy<Expr<f64>> {
@@ -158,7 +162,23 @@ fn document() -> impl Strategy<Value = Document> {
     .prop_map(|text| At::parse(text).unwrap());
     let time = (
         proptest::option::of(at),
-        proptest::option::of(prop_oneof![Just(0.0), Just(1.0), 0.0f64..10_000.0]),
+        proptest::option::of(prop_oneof![
+            prop_oneof![Just(0.0), Just(1.0), 0.0f64..10_000.0].prop_map(Pace::Rate),
+            // A clock: 0 at the first picture, then scene seconds that never
+            // go back, each key with an ease.
+            prop::collection::vec((0.1f64..100.0, 0.0f64..5_000.0, ease()), 0..4).prop_map(
+                |steps| {
+                    let mut keys = vec![Key::new(0.0, When::Seconds(0.0), None)];
+                    let (mut t, mut scene) = (0.0, 0.0);
+                    for (dt, ds, e) in steps {
+                        t += dt;
+                        scene += ds;
+                        keys.push(Key::new(t, When::Seconds(scene), e));
+                    }
+                    Pace::Clock(Keys::eased(keys).unwrap())
+                }
+            ),
+        ]),
     )
         .prop_map(|(at, pace)| Time { at, pace });
     (
@@ -209,20 +229,119 @@ fn authoring() -> impl Strategy<Value = Authoring> {
     .prop_map(Authoring)
 }
 
-fn camera() -> impl Strategy<Value = Camera> {
-    (
-        -180.0f64..=180.0,
-        -90.0f64..=90.0,
-        -500.0f64..1e8,
-        -360.0f64..=360.0,
-        -90.0f64..=90.0,
-    )
-        .prop_map(|(lon, lat, height_m, heading_deg, pitch_deg)| {
-            Camera::Pose(Pose {
-                eye: Place { lon, lat, height_m },
-                heading_deg,
-                pitch_deg,
+fn ease() -> impl Strategy<Value = Option<Ease>> {
+    prop_oneof![
+        Just(None),
+        Just(Some(Ease::Linear)),
+        Just(Some(Ease::Smooth)),
+        Just(Some(Ease::Pass)),
+        Just(Some(Ease::Step)),
+    ]
+}
+
+/// Keys of `value` on times `lo..hi`, each with an ease or none.
+fn eased<V: tuile_scene::expr::ExprValue + 'static>(
+    value: impl Strategy<Value = V> + 'static,
+) -> BoxedStrategy<Expr<V>> {
+    prop::collection::vec((0.0f64..600.0, value, ease()), 1..5)
+        .prop_map(|mut keys| {
+            keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+            keys.dedup_by(|a, b| a.0 == b.0);
+            Expr::eased_keys(
+                keys.into_iter()
+                    .map(|(t, v, e)| Key::new(t, v, e))
+                    .collect(),
+            )
+            .unwrap()
+        })
+        .boxed()
+}
+
+fn place() -> impl Strategy<Value = Place> {
+    (-180.0f64..=180.0, -90.0f64..=90.0, -500.0f64..1e8).prop_map(|(lon, lat, height_m)| Place {
+        lon,
+        lat,
+        height_m,
+    })
+}
+
+fn track() -> BoxedStrategy<Track> {
+    prop_oneof![
+        place().prop_map(Track::from),
+        eased(place()).prop_map(Track::Expr),
+    ]
+    .boxed()
+}
+
+fn heading() -> BoxedStrategy<Heading> {
+    prop_oneof![
+        (-360.0f64..=360.0).prop_map(Heading::from),
+        eased((-360.0f64..=360.0).prop_map(Degrees)).prop_map(Heading::Expr),
+        (-360.0f64..=360.0, 0.0f64..30.0, -20.0f64..20.0).prop_map(|(from, start, rate)| {
+            Heading::Turn(Turn {
+                turn: TurnArgs {
+                    from_deg: Some(Expr::constant(Degrees(from))),
+                    start_s: Some(start),
+                    rate_deg_s: Some(rate),
+                    turns: None,
+                    over_s: None,
+                },
             })
+        }),
+    ]
+    .boxed()
+}
+
+fn pitch() -> BoxedStrategy<Expr<f64>> {
+    prop_oneof![
+        (-90.0f64..=90.0).prop_map(Expr::constant),
+        eased(-90.0f64..=90.0),
+    ]
+    .boxed()
+}
+
+fn camera() -> impl Strategy<Value = Camera> {
+    let pose = (track(), heading(), pitch()).prop_map(|(eye, heading_deg, pitch_deg)| Pose {
+        eye,
+        heading_deg,
+        pitch_deg,
+    });
+    let follow = (
+        track(),
+        heading(),
+        pitch(),
+        1.0f64..1e5,
+        proptest::option::of(0.0f64..500.0),
+    )
+        .prop_map(|(subject, heading_deg, pitch_deg, distance, up)| Follow {
+            subject,
+            heading_deg,
+            pitch_deg,
+            distance_m: Expr::constant(distance),
+            look_at: up.map(|up| {
+                Gaze::Offset(Offset {
+                    offset: OffsetArgs {
+                        of: OffsetOf::Subject(Subject::Subject),
+                        up_m: Some(Expr::constant(up)),
+                        east_m: None,
+                        north_m: None,
+                        ahead_m: None,
+                        right_m: None,
+                    },
+                })
+            }),
+        });
+    (
+        prop_oneof![
+            pose.prop_map(|p| (Some(p), None)),
+            follow.prop_map(|f| (None, Some(f)))
+        ],
+        proptest::option::of(1.0f64..170.0),
+    )
+        .prop_map(|((pose, follow), field)| Camera {
+            pose,
+            follow,
+            field_deg: field.map(Expr::constant),
         })
 }
 

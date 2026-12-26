@@ -14,6 +14,7 @@ use crate::atmosphere::Atmosphere;
 use crate::camera::Camera;
 use crate::decode::{self, refuse, Result, Shape, Shaped};
 use crate::error::{ErrorKind, SceneError};
+use crate::expr::{self, Expr, Key, Keys};
 use crate::look::Look;
 use crate::path::Path;
 use crate::sky::Sky;
@@ -100,8 +101,156 @@ impl JsonSchema for At {
     }
 }
 
-/// `time`: the scene's clock. This version reads its date, `at`, and a
-/// constant `pace`.
+/// An instant of the scene: seconds after `time.at`, or a date.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(untagged)]
+pub enum When {
+    /// Scene seconds after `time.at`.
+    Seconds(f64),
+    /// An RFC 3339 instant with its zone; `time.at` must then be one too.
+    Date(At),
+}
+
+impl When {
+    /// Scene seconds after `time.at`, given as Unix seconds; `None` for a
+    /// date when `time.at` is `now`.
+    pub fn seconds_after(&self, at_unix: Option<f64>) -> Option<f64> {
+        match self {
+            When::Seconds(seconds) => Some(*seconds),
+            When::Date(At::Instant { unix_seconds, .. }) => at_unix.map(|at| unix_seconds - at),
+            When::Date(At::Now) => None,
+        }
+    }
+}
+
+/// A date where an instant of the scene is read: an RFC 3339 instant, not
+/// `now`.
+pub(crate) fn check_when(value: &Value, path: &Path) -> Result<()> {
+    let Value::String(text) = value else {
+        return Ok(());
+    };
+    match At::parse(text) {
+        Ok(At::Instant { .. }) => Ok(()),
+        Ok(At::Now) => refuse(
+            path,
+            ErrorKind::BadInstant {
+                why: "an instant here is a date, not `now`".to_owned(),
+            },
+        ),
+        Err(kind) => refuse(path, kind),
+    }
+}
+
+impl<'de> Shaped<'de> for When {
+    const NAME: &'static str = "When";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::String => node.newtype_variant().map(When::Date),
+            _ => node.newtype_variant().map(When::Seconds),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for When {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+/// `time.pace`: how the scene's clock follows the shown one.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(untagged)]
+pub enum Pace {
+    /// Scene seconds for each shown second, at least 0: 1 is real time, 60
+    /// an hour a minute, 0 the world held while the pictures go on.
+    Rate(f64),
+    /// `{ keys: [[shown_s, when], …] }`: the scene's clock itself, the
+    /// instant of the scene at each shown second — seconds after
+    /// `time.at`, or a date. It starts at `time.at` (0 at the first
+    /// picture) and never goes back; a flat stretch holds the world while
+    /// the pictures go on. Every ease keeps it between its keys, so an
+    /// eased clock never runs backwards either; after the last key the
+    /// world holds.
+    Clock(Keys<When>),
+}
+
+/// `time.pace`'s form: a number, or `keys`.
+pub(crate) fn check_pace(value: &Value, path: &Path) -> Result<()> {
+    expr::check_form(value, path)
+}
+
+impl<'de> Shaped<'de> for Pace {
+    const NAME: &'static str = "Pace";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::Map | Shape::MapWithKey => node.newtype_variant().map(Pace::Clock),
+            _ => node.newtype_variant().map(Pace::Rate),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Pace {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+impl Pace {
+    /// The scene's clock in seconds after `time.at`, the keys of dates
+    /// counted from `at_unix`; refused at the first key that cannot be
+    /// counted or goes back.
+    pub(crate) fn clock(&self, path: &Path, at_unix: Option<f64>) -> Result<Option<Expr<f64>>> {
+        let Pace::Clock(keys) = self else {
+            return Ok(None);
+        };
+        let at = path.key("keys");
+        let mut counted = Vec::with_capacity(keys.keys().len());
+        let mut previous: Option<f64> = None;
+        for (i, key) in keys.keys().iter().enumerate() {
+            let node = at.index(i).index(1);
+            let Some(seconds) = key.value().seconds_after(at_unix) else {
+                return refuse(&node, ErrorKind::NeedsInstant);
+            };
+            if let Some(previous) = previous.filter(|p| seconds < *p) {
+                return refuse(
+                    &node,
+                    ErrorKind::GoesBack {
+                        what: "the scene's clock",
+                        previous,
+                        value: seconds,
+                    },
+                );
+            }
+            previous = Some(seconds);
+            let ease = match key {
+                Key::Pair(..) => None,
+                Key::Eased(_, _, ease) => Some(*ease),
+            };
+            counted.push(Key::new(key.time(), seconds, ease));
+        }
+        let clock = Expr::eased_keys(counted).map_err(|kind| SceneError::new(at.clone(), kind))?;
+        let first = clock.at(0.0);
+        if first != 0.0 {
+            return refuse(
+                path,
+                ErrorKind::OutOfRange {
+                    value: first,
+                    min: 0.0,
+                    max: 0.0,
+                    bound: "a keyed pace starts at `time.at`: 0 scene seconds at the first picture",
+                },
+            );
+        }
+        Ok(Some(clock))
+    }
+}
+
+/// `time`: the scene's clock. This version reads its date, `at`, and its
+/// `pace`: a constant, or keys of the clock.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
@@ -109,38 +258,33 @@ pub struct Time {
     /// The scene's date at the first picture; `now` by default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<At>,
-    /// Scene seconds for each shown second, at least 0: 1 is real time (the
-    /// default), 60 an hour a minute, 0 the world held while the pictures go
-    /// on. A constant in this version.
+    /// How the scene's clock follows the shown one: scene seconds for each
+    /// shown second (1, real time, by default), or the clock's keys.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pace: Option<f64>,
+    pub pace: Option<Pace>,
 }
 
 pub(crate) const TIME_LATER: &[(&str, &str)] = &[("chapters", "`time.chapters`")];
 
-/// `time`'s form, on the tree: a pace that varies is not in this version.
-pub(crate) fn check_time(value: &Value, path: &Path) -> Result<()> {
-    match value.get("pace") {
-        Some(Value::Object(_)) => refuse(
-            &path.key("pace"),
-            ErrorKind::NotInThisVersion {
-                what: "a pace that varies, `time.pace` as an expression,".to_owned(),
-            },
-        ),
-        _ => Ok(()),
-    }
-}
-
 impl Time {
+    /// `time.at` as Unix seconds; `None` when it is `now` or left out.
+    pub fn at_unix(&self) -> Option<f64> {
+        match &self.at {
+            Some(At::Instant { unix_seconds, .. }) => Some(*unix_seconds),
+            _ => None,
+        }
+    }
+
     fn check(&self, path: &Path) -> Result<()> {
-        match self.pace {
-            Some(pace) => decode::within(
-                pace,
+        match &self.pace {
+            Some(Pace::Rate(pace)) => decode::within(
+                *pace,
                 &path.key("pace"),
                 0.0,
                 f64::MAX,
                 "a pace: the scene's clock never runs backwards",
             ),
+            Some(pace) => pace.clock(&path.key("pace"), self.at_unix()).map(|_| ()),
             None => Ok(()),
         }
     }
@@ -333,7 +477,8 @@ impl Document {
             Layer::check_list(layers, &path.key("layers"))?;
         }
         if let Some(camera) = &self.camera {
-            camera.check(&path.key("camera"))?;
+            let at_unix = self.time.as_ref().and_then(Time::at_unix);
+            camera.check(&path.key("camera"), at_unix)?;
         }
         Ok(())
     }

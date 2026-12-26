@@ -40,6 +40,29 @@ export type Air = {
 };
 
 /**
+ * Where along a line: a share of its length, or metres from its start.
+ */
+export type Along =
+  /**
+   * From 0, the line's start, to 1, its end.
+   */
+  | number
+  /**
+   * `{ along_m: … }`: metres from the start, along the line.
+   */
+  | AlongMetres;
+
+/**
+ * `{ along_m: … }`.
+ */
+export type AlongMetres = {
+  /**
+   * Metres from the line's start, along it.
+   */
+  along_m: number;
+};
+
+/**
  * An argument given to a module's parameter: a literal of its type.
  */
 export type Arg = boolean | number | string | Colour;
@@ -110,16 +133,23 @@ export type BroughtBody = {
 };
 
 /**
- * `camera`: in this version, one fixed pose.
+ * `camera`: in this version, one planned span — a pose or a follow — and
+ * the field of view.
  */
-export type Camera =
+export type Camera = {
   /**
-   * The eye held at one pose for the whole scene.
+   * The eye where the pose puts it, for the whole scene.
    */
-  | CameraPose;
-
-export type CameraPose = {
-  pose: Pose;
+  pose?: Pose;
+  /**
+   * The eye behind a subject, for the whole scene.
+   */
+  follow?: Follow;
+  /**
+   * The picture's vertical field of view, degrees, more than 0 and less
+   * than 180, on the shown clock; the host's own when left out.
+   */
+  field_deg?: ExprNumber;
 };
 
 /**
@@ -209,6 +239,33 @@ export type Document = {
 };
 
 /**
+ * How a key's value leaves it for the next key's.
+ */
+export type Ease =
+  /**
+   * At a constant rate: the speed changes at once at each key. The ease
+   * of a key that writes none.
+   */
+  | "linear"
+  /**
+   * Starts at rest and comes to rest at the next key (a cubic with no
+   * slope at either end).
+   */
+  | "smooth"
+  /**
+   * Through the key without stopping: a monotone cubic (Fritsch and
+   * Carlson, 1980), whose speed carries across a key between two `pass`
+   * stretches and whose value never leaves the interval between two
+   * neighbouring keys. A key that is not between two `pass` stretches,
+   * and the first and the last key, are passed at rest.
+   */
+  | "pass"
+  /**
+   * Holds the key's value and cuts to the next one at its time.
+   */
+  | "step";
+
+/**
  * `real` or `off`.
  */
 export type Ephemeris =
@@ -265,6 +322,63 @@ export type ExprNumber =
   | KeysNumber;
 
 /**
+ * A property's value: a constant, or a function of the part's clock.
+ */
+export type ExprPlace =
+  /**
+   * A literal.
+   */
+  | Place
+  /**
+   * `{ keys: [[time, value], …] }`.
+   */
+  | KeysPlace;
+
+/**
+ * The eye behind a subject, at a distance, looking down at a pitch; the
+ * gaze on the subject, or on a place of its own.
+ */
+export type Follow = {
+  /**
+   * What the camera follows.
+   */
+  subject: Track;
+  /**
+   * The direction the eye looks along, degrees clockwise from north: the
+   * eye stands back from the subject against it.
+   */
+  heading_deg: Heading;
+  /**
+   * How far above the subject the eye stands, as the angle below the
+   * horizon at which it sees the subject.
+   */
+  pitch_deg: ExprNumber;
+  /**
+   * Metres from the eye to the subject, more than zero.
+   */
+  distance_m: ExprNumber;
+  /**
+   * Where the eye looks; the subject when left out. The eye stays where
+   * the subject, heading, pitch and distance put it: only the line of
+   * sight changes.
+   */
+  look_at?: Gaze;
+};
+
+/**
+ * A gaze: a place to look at, or an offset from one.
+ */
+export type Gaze =
+  /**
+   * `{ offset: … }`.
+   */
+  | Offset
+  /**
+   * A place over time.
+   */
+  | Track;
+
+/**
  * `ground`: the relief everything stands on.
  */
 export type Ground = {
@@ -307,31 +421,130 @@ export type Haze = {
 };
 
 /**
+ * A heading: an angle expression, or a turn.
+ */
+export type Heading =
+  /**
+   * An angle, or `{ keys: … }` of angles, each read the short way.
+   */
+  | ExprAngle
+  /**
+   * `{ turn: … }`: a turn, which may go round more than once.
+   */
+  | Turn;
+
+/**
  * The language's extension interfaces (section 5b, "The extension
  * interfaces").
  */
 export type Interface = "scalar-signal" | "pose-signal" | "constraint" | "layer" | "surface" | "medium" | "air" | "body" | "backdrop" | "format" | "provider" | "scale";
 
 /**
- * The `keys` operator: `[time, value]` pairs, times strictly increasing,
- * at least one.
+ * One key: `[time, value]`, or `[time, value, ease]`.
+ */
+export type KeyAngle =
+  /**
+   * `[time, value]`: seconds on the part's clock, then the value, left
+   * linearly for the next key.
+   */
+  | [number, Degrees]
+  /**
+   * `[time, value, ease]`: the value, left for the next key as the ease
+   * says.
+   */
+  | [number, Degrees, Ease];
+
+/**
+ * One key: `[time, value]`, or `[time, value, ease]`.
+ */
+export type KeyNumber =
+  /**
+   * `[time, value]`: seconds on the part's clock, then the value, left
+   * linearly for the next key.
+   */
+  | [number, number]
+  /**
+   * `[time, value, ease]`: the value, left for the next key as the ease
+   * says.
+   */
+  | [number, number, Ease];
+
+/**
+ * One key: `[time, value]`, or `[time, value, ease]`.
+ */
+export type KeyPlace =
+  /**
+   * `[time, value]`: seconds on the part's clock, then the value, left
+   * linearly for the next key.
+   */
+  | [number, Place]
+  /**
+   * `[time, value, ease]`: the value, left for the next key as the ease
+   * says.
+   */
+  | [number, Place, Ease];
+
+/**
+ * One key: `[time, value]`, or `[time, value, ease]`.
+ */
+export type KeyWhen =
+  /**
+   * `[time, value]`: seconds on the part's clock, then the value, left
+   * linearly for the next key.
+   */
+  | [number, When]
+  /**
+   * `[time, value, ease]`: the value, left for the next key as the ease
+   * says.
+   */
+  | [number, When, Ease];
+
+/**
+ * The `keys` operator: keys whose times strictly increase, at least one.
  */
 export type KeysAngle = {
   /**
-   * `[time, value]` pairs: seconds on the part's clock, then the value.
+   * `[time, value]` or `[time, value, ease]`: seconds on the part's
+   * clock, the value, and how it leaves for the next key (`linear` when
+   * none is written).
    */
-  keys: [number, Degrees][];
+  keys: KeyAngle[];
 };
 
 /**
- * The `keys` operator: `[time, value]` pairs, times strictly increasing,
- * at least one.
+ * The `keys` operator: keys whose times strictly increase, at least one.
  */
 export type KeysNumber = {
   /**
-   * `[time, value]` pairs: seconds on the part's clock, then the value.
+   * `[time, value]` or `[time, value, ease]`: seconds on the part's
+   * clock, the value, and how it leaves for the next key (`linear` when
+   * none is written).
    */
-  keys: [number, number][];
+  keys: KeyNumber[];
+};
+
+/**
+ * The `keys` operator: keys whose times strictly increase, at least one.
+ */
+export type KeysPlace = {
+  /**
+   * `[time, value]` or `[time, value, ease]`: seconds on the part's
+   * clock, the value, and how it leaves for the next key (`linear` when
+   * none is written).
+   */
+  keys: KeyPlace[];
+};
+
+/**
+ * The `keys` operator: keys whose times strictly increase, at least one.
+ */
+export type KeysWhen = {
+  /**
+   * `[time, value]` or `[time, value, ease]`: seconds on the part's
+   * clock, the value, and how it leaves for the next key (`linear` when
+   * none is written).
+   */
+  keys: KeyWhen[];
 };
 
 /**
@@ -364,11 +577,6 @@ export type Layer = {
    * stops at errors twice as large.
    */
   detail?: number;
-  /**
-   * A tileset: whether the ground under it is `replaced` by its content
-   * (the default) or `kept`, its content standing on it.
-   */
-  ground?: TilesetGround;
 };
 
 /**
@@ -381,10 +589,20 @@ export type LayerKind =
   | "imagery"
   /**
    * OGC 3D Tiles content, drawn over the globe: where it has content it
-   * takes the ground's place, unless it says it stands on the ground
-   * ([`TilesetGround`]); elsewhere the globe shows.
+   * takes the ground's place, elsewhere the globe shows.
    */
   | "tileset";
+
+/**
+ * A line written in place: its points, each with its height.
+ */
+export type Line = {
+  /**
+   * `[lon, lat, height_m]`: WGS 84 degrees and metres above the
+   * ellipsoid, at least two points.
+   */
+  line: [number, number, number][];
+};
 
 /**
  * `look`.
@@ -440,6 +658,68 @@ export type ModuleSource = {
 export type Off = "off";
 
 /**
+ * The `offset` operator.
+ */
+export type Offset = {
+  offset: OffsetArgs;
+};
+
+/**
+ * `offset`'s arguments: a point, and metres from it in one of two frames.
+ * `east_m` and `north_m` are along the local level at the point (east and
+ * true north); `ahead_m` and `right_m` are along the level too, turned to
+ * the camera's heading (`ahead_m` where the eye looks, `right_m` to its
+ * right). The two pairs are never mixed. `up_m` is along the vertical of
+ * the ellipsoid at the point, in both. Each number left out is 0; each is
+ * an expression of the shown clock.
+ */
+export type OffsetArgs = {
+  /**
+   * The point the offset starts from: `subject`, the subject of the
+   * `follow` it is in, or a place.
+   */
+  of: OffsetOf;
+  up_m?: ExprNumber;
+  east_m?: ExprNumber;
+  north_m?: ExprNumber;
+  ahead_m?: ExprNumber;
+  right_m?: ExprNumber;
+};
+
+/**
+ * Where an offset starts.
+ */
+export type OffsetOf =
+  /**
+   * The subject of the `follow` the offset is in.
+   */
+  | Subject
+  /**
+   * A place over time.
+   */
+  | Track;
+
+/**
+ * `time.pace`: how the scene's clock follows the shown one.
+ */
+export type Pace =
+  /**
+   * Scene seconds for each shown second, at least 0: 1 is real time, 60
+   * an hour a minute, 0 the world held while the pictures go on.
+   */
+  | number
+  /**
+   * `{ keys: [[shown_s, when], …] }`: the scene's clock itself, the
+   * instant of the scene at each shown second — seconds after
+   * `time.at`, or a date. It starts at `time.at` (0 at the first
+   * picture) and never goes back; a flat stretch holds the world while
+   * the pictures go on. Every ease keeps it between its keys, so an
+   * eased clock never runs backwards either; after the last key the
+   * world holds.
+   */
+  | KeysWhen;
+
+/**
  * The type of a module's parameter: the language's value types (section
  * 4, "Values").
  */
@@ -466,22 +746,23 @@ export type Place = {
 };
 
 /**
- * An eye and where it looks.
+ * An eye and where it looks, each an expression of the shown clock.
  */
 export type Pose = {
   /**
    * Where the eye is.
    */
-  eye: Place;
+  eye: Track;
   /**
-   * Degrees clockwise from true north, a full turn either way.
+   * Degrees clockwise from true north, a full turn either way, or a
+   * `turn`.
    */
-  heading_deg: number;
+  heading_deg: Heading;
   /**
    * Degrees of the line of sight below the horizon: 0 level, 90 straight
    * down, negative up.
    */
-  pitch_deg: number;
+  pitch_deg: ExprNumber;
 };
 
 /**
@@ -583,6 +864,16 @@ export type Sky = {
 };
 
 /**
+ * A stop: `[where, when]`.
+ */
+export type Stop = [Along, When];
+
+/**
+ * The word `subject`.
+ */
+export type Subject = "subject";
+
+/**
  * The Sun: real, off, or set by hand.
  */
 export type Sun =
@@ -618,26 +909,8 @@ export type Tiles = {
 };
 
 /**
- * What a tileset does to the ground under it: `ground:` of a `tileset`
- * layer.
- */
-export type TilesetGround =
-  /**
-   * Its content is the surface where it has content — a mesh of the
-   * whole of it, the ground and what stands on it — and the ground under
-   * it, drawn where its tiles have not arrived, is refined coarser. The
-   * default.
-   */
-  | "replaced"
-  /**
-   * Its content stands on the ground — trees, buildings — and the ground
-   * between them is refined as finely as anywhere else.
-   */
-  | "kept";
-
-/**
- * `time`: the scene's clock. This version reads its date, `at`, and a
- * constant `pace`.
+ * `time`: the scene's clock. This version reads its date, `at`, and its
+ * `pace`: a constant, or keys of the clock.
  */
 export type Time = {
   /**
@@ -645,11 +918,36 @@ export type Time = {
    */
   at?: At;
   /**
-   * Scene seconds for each shown second, at least 0: 1 is real time (the
-   * default), 60 an hour a minute, 0 the world held while the pictures go
-   * on. A constant in this version.
+   * How the scene's clock follows the shown one: scene seconds for each
+   * shown second (1, real time, by default), or the clock's keys.
    */
-  pace?: number;
+  pace?: Pace;
+};
+
+/**
+ * The `timed` operator: a line given times by the author's stops.
+ */
+export type Timed = {
+  timed: TimedArgs;
+};
+
+/**
+ * `timed`'s arguments.
+ */
+export type TimedArgs = {
+  /**
+   * The line travelled.
+   */
+  of: Line;
+  /**
+   * `[where, when]`: where along the line the subject is at an instant
+   * of the scene. The places never go back and the instants strictly
+   * increase; two stops at one place are a dwell, the subject standing
+   * there while the world's clock goes on. Between two stops the
+   * subject moves at a constant speed along the line; before the first
+   * and after the last it stands at their place.
+   */
+  stops: Stop[];
 };
 
 /**
@@ -661,6 +959,72 @@ export type Towns = {
    */
   glow: ExprNumber;
 };
+
+/**
+ * A place over time: a constant place, keys of places on the shown clock,
+ * or a line timed by stops on the scene's clock.
+ */
+export type Track =
+  /**
+   * A place, or `{ keys: [[shown_s, place], …] }`.
+   */
+  | ExprPlace
+  /**
+   * `{ timed: { of: { line: … }, stops: … } }`.
+   */
+  | Timed;
+
+/**
+ * The `turn` operator.
+ */
+export type Turn = {
+  turn: TurnArgs;
+};
+
+/**
+ * `turn`'s arguments: where it starts from, when, and how much it turns —
+ * a rate, or a number of turns over a time. A turn is a plain number of
+ * degrees, never read the short way: one turn and a half is 540°.
+ */
+export type TurnArgs = {
+  /**
+   * The heading the turn starts from. An angle, or an expression the
+   * heading follows until the turn starts and turns from where it then
+   * is: one movement, never a swing back to a stated bearing.
+   */
+  from_deg?: ExprAngle;
+  /**
+   * Shown seconds at which the turn starts; 0 when left out.
+   */
+  start_s?: number;
+  /**
+   * Degrees a second, clockwise positive, for as long as the camera
+   * lasts.
+   */
+  rate_deg_s?: number;
+  /**
+   * Whole turns or parts of one, clockwise positive, made at a constant
+   * rate over `over_s`; the heading then holds.
+   */
+  turns?: number;
+  /**
+   * The seconds `turns` take, more than zero.
+   */
+  over_s?: number;
+};
+
+/**
+ * An instant of the scene: seconds after `time.at`, or a date.
+ */
+export type When =
+  /**
+   * Scene seconds after `time.at`.
+   */
+  | number
+  /**
+   * An RFC 3339 instant with its zone; `time.at` must then be one too.
+   */
+  | At;
 
 /**
  * The white balance, under the camera's own adaptation to the light.

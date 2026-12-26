@@ -220,9 +220,18 @@ fn expressions_beyond_keys() {
     let e = yaml("scene: 0\nlook:\n  contrast: { keys: [] }\n");
     assert_eq!(e.path.pointer(), "/look/contrast/keys");
     assert_eq!(e.kind, ErrorKind::EmptyKeys);
-    let e = yaml("scene: 0\nlook:\n  contrast: { keys: [[0, 1, 2]] }\n");
+    let e = yaml("scene: 0\nlook:\n  contrast: { keys: [[0, 1, linear, 2]] }\n");
     assert_eq!(e.path.pointer(), "/look/contrast/keys/0");
     assert_eq!(e.kind, ErrorKind::NotAPair);
+    let e = yaml("scene: 0\nlook:\n  contrast: { keys: [[0, 1, 2]] }\n");
+    assert_eq!(e.path.pointer(), "/look/contrast/keys/0/2");
+    assert!(matches!(e.kind, ErrorKind::WrongType { .. }), "{e}");
+    let e = yaml("scene: 0\nlook:\n  contrast: { keys: [[0, 1, bounce]] }\n");
+    assert_eq!(e.path.pointer(), "/look/contrast/keys/0/2");
+    assert!(matches!(e.kind, ErrorKind::UnknownWord { .. }), "{e}");
+    let e = yaml("scene: 0\nlook:\n  contrast: { turn: { from_deg: 0, rate_deg_s: 1 } }\n");
+    assert_eq!(e.path.pointer(), "/look/contrast/turn");
+    assert!(matches!(e.kind, ErrorKind::OperatorNotHere { .. }), "{e}");
     let e = yaml("scene: 0\nlook:\n  contrast: { keys: [[1, 1], [1, 2]] }\n");
     assert_eq!(e.path.pointer(), "/look/contrast/keys/1/0");
     assert_eq!(
@@ -399,11 +408,16 @@ fn scene(body: &str) -> SceneError {
 const POSE: &str = "camera:\n  pose:\n    eye: { lon: 2, lat: 46, height_m: 2000 }\n";
 
 #[test]
-fn a_camera_is_one_pose_in_this_version() {
+fn a_camera_is_one_span_in_this_version() {
     let e = scene("camera: {}\n");
     assert_eq!(e.path.pointer(), "/camera");
-    assert_eq!(e.kind, ErrorKind::Missing { field: "pose" });
-    for later in ["follow", "look_at", "keys", "then", "hand", "clear"] {
+    assert_eq!(
+        e.kind,
+        ErrorKind::Missing {
+            field: "pose` or `follow"
+        }
+    );
+    for later in ["look_at", "keys", "then", "hand", "clear"] {
         let e = scene(&format!("camera:\n  {later}: {{}}\n"));
         assert_eq!(e.path.pointer(), format!("/camera/{later}"));
         assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
@@ -448,13 +462,19 @@ fn a_pose_out_of_its_ranges() {
 }
 
 #[test]
-fn a_pace_is_a_constant_that_never_runs_backwards() {
+fn a_pace_never_runs_backwards() {
     let e = scene("time:\n  pace: -1\n");
     assert_eq!(e.path.pointer(), "/time/pace");
     assert!(matches!(e.kind, ErrorKind::OutOfRange { .. }), "{e}");
-    let e = scene("time:\n  pace: { keys: [[0, 1], [10, 60]] }\n");
-    assert_eq!(e.path.pointer(), "/time/pace");
-    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
+    let e = scene("time:\n  pace: { keys: [[0, 0], [10, 600], [20, 300]] }\n");
+    assert_eq!(e.path.pointer(), "/time/pace/keys/2/1");
+    assert!(matches!(e.kind, ErrorKind::GoesBack { .. }), "{e}");
+    let e = scene("time:\n  pace: { lerp: [1, 2, 0.5] }\n");
+    assert_eq!(e.path.pointer(), "/time/pace/lerp");
+    assert!(
+        matches!(e.kind, ErrorKind::OperatorNotInThisVersion { .. }),
+        "{e}"
+    );
 }
 
 #[test]

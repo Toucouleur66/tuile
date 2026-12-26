@@ -63,6 +63,39 @@
       },
       "type": "object"
     },
+    "Along": {
+      "anyOf": [
+        {
+          "description": "From 0, the line's start, to 1, its end.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/AlongMetres"
+            }
+          ],
+          "description": "`{ along_m: … }`: metres from the start, along the line."
+        }
+      ],
+      "description": "Where along a line: a share of its length, or metres from its start."
+    },
+    "AlongMetres": {
+      "additionalProperties": false,
+      "description": "`{ along_m: … }`.",
+      "properties": {
+        "along_m": {
+          "description": "Metres from the line's start, along it.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "along_m"
+      ],
+      "type": "object"
+    },
     "Arg": {
       "anyOf": [
         {
@@ -188,22 +221,35 @@
       "type": "object"
     },
     "Camera": {
-      "description": "`camera`: in this version, one fixed pose.",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "description": "The eye held at one pose for the whole scene.",
-          "properties": {
-            "pose": {
+      "additionalProperties": false,
+      "description": "`camera`: in this version, one planned span — a pose or a follow — and\nthe field of view.",
+      "properties": {
+        "field_deg": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "The picture's vertical field of view, degrees, more than 0 and less\nthan 180, on the shown clock; the host's own when left out."
+        },
+        "follow": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Follow"
+            }
+          ],
+          "description": "The eye behind a subject, for the whole scene."
+        },
+        "pose": {
+          "anyOf": [
+            {
               "$ref": "#/definitions/Pose"
             }
-          },
-          "required": [
-            "pose"
           ],
-          "type": "object"
+          "description": "The eye where the pose puts it, for the whole scene."
         }
-      ]
+      },
+      "type": "object"
     },
     "Colour": {
       "anyOf": [
@@ -302,6 +348,31 @@
       ],
       "type": "object"
     },
+    "Ease": {
+      "description": "How a key's value leaves it for the next key's.",
+      "oneOf": [
+        {
+          "const": "linear",
+          "description": "At a constant rate: the speed changes at once at each key. The ease\nof a key that writes none.",
+          "type": "string"
+        },
+        {
+          "const": "smooth",
+          "description": "Starts at rest and comes to rest at the next key (a cubic with no\nslope at either end).",
+          "type": "string"
+        },
+        {
+          "const": "pass",
+          "description": "Through the key without stopping: a monotone cubic (Fritsch and\nCarlson, 1980), whose speed carries across a key between two `pass`\nstretches and whose value never leaves the interval between two\nneighbouring keys. A key that is not between two `pass` stretches,\nand the first and the last key, are passed at rest.",
+          "type": "string"
+        },
+        {
+          "const": "step",
+          "description": "Holds the key's value and cuts to the next one at its time.",
+          "type": "string"
+        }
+      ]
+    },
     "Ephemeris": {
       "description": "`real` or `off`.",
       "oneOf": [
@@ -377,6 +448,101 @@
       ],
       "description": "A property's value: a constant, or a function of the part's clock."
     },
+    "ExprPlace": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Place"
+            }
+          ],
+          "description": "A literal."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeysPlace"
+            }
+          ],
+          "description": "`{ keys: [[time, value], …] }`."
+        }
+      ],
+      "description": "A property's value: a constant, or a function of the part's clock."
+    },
+    "Follow": {
+      "additionalProperties": false,
+      "description": "The eye behind a subject, at a distance, looking down at a pitch; the\ngaze on the subject, or on a place of its own.",
+      "properties": {
+        "distance_m": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "Metres from the eye to the subject, more than zero."
+        },
+        "heading_deg": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Heading"
+            }
+          ],
+          "description": "The direction the eye looks along, degrees clockwise from north: the\neye stands back from the subject against it."
+        },
+        "look_at": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Gaze"
+            }
+          ],
+          "description": "Where the eye looks; the subject when left out. The eye stays where\nthe subject, heading, pitch and distance put it: only the line of\nsight changes."
+        },
+        "pitch_deg": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "How far above the subject the eye stands, as the angle below the\nhorizon at which it sees the subject."
+        },
+        "subject": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Track"
+            }
+          ],
+          "description": "What the camera follows."
+        }
+      },
+      "required": [
+        "subject",
+        "heading_deg",
+        "pitch_deg",
+        "distance_m"
+      ],
+      "type": "object"
+    },
+    "Gaze": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Offset"
+            }
+          ],
+          "description": "`{ offset: … }`."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Track"
+            }
+          ],
+          "description": "A place over time."
+        }
+      ],
+      "description": "A gaze: a place to look at, or an offset from one."
+    },
     "Ground": {
       "additionalProperties": false,
       "description": "`ground`: the relief everything stands on.",
@@ -440,6 +606,27 @@
       ],
       "type": "object"
     },
+    "Heading": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprAngle"
+            }
+          ],
+          "description": "An angle, or `{ keys: … }` of angles, each read the short way."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Turn"
+            }
+          ],
+          "description": "`{ turn: … }`: a turn, which may go round more than once."
+        }
+      ],
+      "description": "A heading: an angle expression, or a turn."
+    },
     "Interface": {
       "description": "The language's extension interfaces (section 5b, \"The extension\ninterfaces\").",
       "enum": [
@@ -458,25 +645,168 @@
       ],
       "type": "string"
     },
+    "KeyAngle": {
+      "anyOf": [
+        {
+          "description": "`[time, value]`: seconds on the part's clock, then the value, left\nlinearly for the next key.",
+          "items": [
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "$ref": "#/definitions/Degrees"
+            }
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "description": "`[time, value, ease]`: the value, left for the next key as the ease\nsays.",
+          "items": [
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "$ref": "#/definitions/Degrees"
+            },
+            {
+              "$ref": "#/definitions/Ease"
+            }
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      ],
+      "description": "One key: `[time, value]`, or `[time, value, ease]`."
+    },
+    "KeyNumber": {
+      "anyOf": [
+        {
+          "description": "`[time, value]`: seconds on the part's clock, then the value, left\nlinearly for the next key.",
+          "items": [
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "format": "double",
+              "type": "number"
+            }
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "description": "`[time, value, ease]`: the value, left for the next key as the ease\nsays.",
+          "items": [
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "$ref": "#/definitions/Ease"
+            }
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      ],
+      "description": "One key: `[time, value]`, or `[time, value, ease]`."
+    },
+    "KeyPlace": {
+      "anyOf": [
+        {
+          "description": "`[time, value]`: seconds on the part's clock, then the value, left\nlinearly for the next key.",
+          "items": [
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "$ref": "#/definitions/Place"
+            }
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "description": "`[time, value, ease]`: the value, left for the next key as the ease\nsays.",
+          "items": [
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "$ref": "#/definitions/Place"
+            },
+            {
+              "$ref": "#/definitions/Ease"
+            }
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      ],
+      "description": "One key: `[time, value]`, or `[time, value, ease]`."
+    },
+    "KeyWhen": {
+      "anyOf": [
+        {
+          "description": "`[time, value]`: seconds on the part's clock, then the value, left\nlinearly for the next key.",
+          "items": [
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "$ref": "#/definitions/When"
+            }
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "description": "`[time, value, ease]`: the value, left for the next key as the ease\nsays.",
+          "items": [
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "$ref": "#/definitions/When"
+            },
+            {
+              "$ref": "#/definitions/Ease"
+            }
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      ],
+      "description": "One key: `[time, value]`, or `[time, value, ease]`."
+    },
     "KeysAngle": {
       "additionalProperties": false,
-      "description": "The `keys` operator: `[time, value]` pairs, times strictly increasing,\nat least one.",
+      "description": "The `keys` operator: keys whose times strictly increase, at least one.",
       "properties": {
         "keys": {
-          "description": "`[time, value]` pairs: seconds on the part's clock, then the value.",
+          "description": "`[time, value]` or `[time, value, ease]`: seconds on the part's\nclock, the value, and how it leaves for the next key (`linear` when\nnone is written).",
           "items": {
-            "items": [
-              {
-                "format": "double",
-                "type": "number"
-              },
-              {
-                "$ref": "#/definitions/Degrees"
-              }
-            ],
-            "maxItems": 2,
-            "minItems": 2,
-            "type": "array"
+            "$ref": "#/definitions/KeyAngle"
           },
           "minItems": 1,
           "type": "array"
@@ -489,24 +819,48 @@
     },
     "KeysNumber": {
       "additionalProperties": false,
-      "description": "The `keys` operator: `[time, value]` pairs, times strictly increasing,\nat least one.",
+      "description": "The `keys` operator: keys whose times strictly increase, at least one.",
       "properties": {
         "keys": {
-          "description": "`[time, value]` pairs: seconds on the part's clock, then the value.",
+          "description": "`[time, value]` or `[time, value, ease]`: seconds on the part's\nclock, the value, and how it leaves for the next key (`linear` when\nnone is written).",
           "items": {
-            "items": [
-              {
-                "format": "double",
-                "type": "number"
-              },
-              {
-                "format": "double",
-                "type": "number"
-              }
-            ],
-            "maxItems": 2,
-            "minItems": 2,
-            "type": "array"
+            "$ref": "#/definitions/KeyNumber"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "type": "object"
+    },
+    "KeysPlace": {
+      "additionalProperties": false,
+      "description": "The `keys` operator: keys whose times strictly increase, at least one.",
+      "properties": {
+        "keys": {
+          "description": "`[time, value]` or `[time, value, ease]`: seconds on the part's\nclock, the value, and how it leaves for the next key (`linear` when\nnone is written).",
+          "items": {
+            "$ref": "#/definitions/KeyPlace"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "type": "object"
+    },
+    "KeysWhen": {
+      "additionalProperties": false,
+      "description": "The `keys` operator: keys whose times strictly increase, at least one.",
+      "properties": {
+        "keys": {
+          "description": "`[time, value]` or `[time, value, ease]`: seconds on the part's\nclock, the value, and how it leaves for the next key (`linear` when\nnone is written).",
+          "items": {
+            "$ref": "#/definitions/KeyWhen"
           },
           "minItems": 1,
           "type": "array"
@@ -578,6 +932,30 @@
           "type": "string"
         }
       ]
+    },
+    "Line": {
+      "additionalProperties": false,
+      "description": "A line written in place: its points, each with its height.",
+      "properties": {
+        "line": {
+          "description": "`[lon, lat, height_m]`: WGS 84 degrees and metres above the\nellipsoid, at least two points.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "line"
+      ],
+      "type": "object"
     },
     "Look": {
       "additionalProperties": false,
@@ -666,6 +1044,91 @@
       ],
       "type": "string"
     },
+    "Offset": {
+      "additionalProperties": false,
+      "description": "The `offset` operator.",
+      "properties": {
+        "offset": {
+          "$ref": "#/definitions/OffsetArgs"
+        }
+      },
+      "required": [
+        "offset"
+      ],
+      "type": "object"
+    },
+    "OffsetArgs": {
+      "additionalProperties": false,
+      "description": "`offset`'s arguments: a point, and metres from it in one of two frames.\n`east_m` and `north_m` are along the local level at the point (east and\ntrue north); `ahead_m` and `right_m` are along the level too, turned to\nthe camera's heading (`ahead_m` where the eye looks, `right_m` to its\nright). The two pairs are never mixed. `up_m` is along the vertical of\nthe ellipsoid at the point, in both. Each number left out is 0; each is\nan expression of the shown clock.",
+      "properties": {
+        "ahead_m": {
+          "$ref": "#/definitions/ExprNumber"
+        },
+        "east_m": {
+          "$ref": "#/definitions/ExprNumber"
+        },
+        "north_m": {
+          "$ref": "#/definitions/ExprNumber"
+        },
+        "of": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/OffsetOf"
+            }
+          ],
+          "description": "The point the offset starts from: `subject`, the subject of the\n`follow` it is in, or a place."
+        },
+        "right_m": {
+          "$ref": "#/definitions/ExprNumber"
+        },
+        "up_m": {
+          "$ref": "#/definitions/ExprNumber"
+        }
+      },
+      "required": [
+        "of"
+      ],
+      "type": "object"
+    },
+    "OffsetOf": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Subject"
+            }
+          ],
+          "description": "The subject of the `follow` the offset is in."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Track"
+            }
+          ],
+          "description": "A place over time."
+        }
+      ],
+      "description": "Where an offset starts."
+    },
+    "Pace": {
+      "anyOf": [
+        {
+          "description": "Scene seconds for each shown second, at least 0: 1 is real time, 60\nan hour a minute, 0 the world held while the pictures go on.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeysWhen"
+            }
+          ],
+          "description": "`{ keys: [[shown_s, when], …] }`: the scene's clock itself, the\ninstant of the scene at each shown second — seconds after\n`time.at`, or a date. It starts at `time.at` (0 at the first\npicture) and never goes back; a flat stretch holds the world while\nthe pictures go on. Every ease keeps it between its keys, so an\neased clock never runs backwards either; after the last key the\nworld holds."
+        }
+      ],
+      "description": "`time.pace`: how the scene's clock follows the shown one."
+    },
     "ParamType": {
       "description": "The type of a module's parameter: the language's value types (section\n4, \"Values\").",
       "enum": [
@@ -708,25 +1171,31 @@
     },
     "Pose": {
       "additionalProperties": false,
-      "description": "An eye and where it looks.",
+      "description": "An eye and where it looks, each an expression of the shown clock.",
       "properties": {
         "eye": {
           "allOf": [
             {
-              "$ref": "#/definitions/Place"
+              "$ref": "#/definitions/Track"
             }
           ],
           "description": "Where the eye is."
         },
         "heading_deg": {
-          "description": "Degrees clockwise from true north, a full turn either way.",
-          "format": "double",
-          "type": "number"
+          "allOf": [
+            {
+              "$ref": "#/definitions/Heading"
+            }
+          ],
+          "description": "Degrees clockwise from true north, a full turn either way, or a\n`turn`."
         },
         "pitch_deg": {
-          "description": "Degrees of the line of sight below the horizon: 0 level, 90 straight\ndown, negative up.",
-          "format": "double",
-          "type": "number"
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "Degrees of the line of sight below the horizon: 0 level, 90 straight\ndown, negative up."
         }
       },
       "required": [
@@ -869,6 +1338,27 @@
       },
       "type": "object"
     },
+    "Stop": {
+      "description": "A stop: `[where, when]`.",
+      "items": [
+        {
+          "$ref": "#/definitions/Along"
+        },
+        {
+          "$ref": "#/definitions/When"
+        }
+      ],
+      "maxItems": 2,
+      "minItems": 2,
+      "type": "array"
+    },
+    "Subject": {
+      "description": "The word `subject`.",
+      "enum": [
+        "subject"
+      ],
+      "type": "string"
+    },
     "Sun": {
       "anyOf": [
         {
@@ -943,7 +1433,7 @@
     },
     "Time": {
       "additionalProperties": false,
-      "description": "`time`: the scene's clock. This version reads its date, `at`, and a\nconstant `pace`.",
+      "description": "`time`: the scene's clock. This version reads its date, `at`, and its\n`pace`: a constant, or keys of the clock.",
       "properties": {
         "at": {
           "anyOf": [
@@ -954,11 +1444,54 @@
           "description": "The scene's date at the first picture; `now` by default."
         },
         "pace": {
-          "description": "Scene seconds for each shown second, at least 0: 1 is real time (the\ndefault), 60 an hour a minute, 0 the world held while the pictures go\non. A constant in this version.",
-          "format": "double",
-          "type": "number"
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Pace"
+            }
+          ],
+          "description": "How the scene's clock follows the shown one: scene seconds for each\nshown second (1, real time, by default), or the clock's keys."
         }
       },
+      "type": "object"
+    },
+    "Timed": {
+      "additionalProperties": false,
+      "description": "The `timed` operator: a line given times by the author's stops.",
+      "properties": {
+        "timed": {
+          "$ref": "#/definitions/TimedArgs"
+        }
+      },
+      "required": [
+        "timed"
+      ],
+      "type": "object"
+    },
+    "TimedArgs": {
+      "additionalProperties": false,
+      "description": "`timed`'s arguments.",
+      "properties": {
+        "of": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Line"
+            }
+          ],
+          "description": "The line travelled."
+        },
+        "stops": {
+          "description": "`[where, when]`: where along the line the subject is at an instant\nof the scene. The places never go back and the instants strictly\nincrease; two stops at one place are a dwell, the subject standing\nthere while the world's clock goes on. Between two stops the\nsubject moves at a constant speed along the line; before the first\nand after the last it stands at their place.",
+          "items": {
+            "$ref": "#/definitions/Stop"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "of",
+        "stops"
+      ],
       "type": "object"
     },
     "Towns": {
@@ -978,6 +1511,93 @@
         "glow"
       ],
       "type": "object"
+    },
+    "Track": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ExprPlace"
+            }
+          ],
+          "description": "A place, or `{ keys: [[shown_s, place], …] }`."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Timed"
+            }
+          ],
+          "description": "`{ timed: { of: { line: … }, stops: … } }`."
+        }
+      ],
+      "description": "A place over time: a constant place, keys of places on the shown clock,\nor a line timed by stops on the scene's clock."
+    },
+    "Turn": {
+      "additionalProperties": false,
+      "description": "The `turn` operator.",
+      "properties": {
+        "turn": {
+          "$ref": "#/definitions/TurnArgs"
+        }
+      },
+      "required": [
+        "turn"
+      ],
+      "type": "object"
+    },
+    "TurnArgs": {
+      "additionalProperties": false,
+      "description": "`turn`'s arguments: where it starts from, when, and how much it turns —\na rate, or a number of turns over a time. A turn is a plain number of\ndegrees, never read the short way: one turn and a half is 540°.",
+      "properties": {
+        "from_deg": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ExprAngle"
+            }
+          ],
+          "description": "The heading the turn starts from. An angle, or an expression the\nheading follows until the turn starts and turns from where it then\nis: one movement, never a swing back to a stated bearing."
+        },
+        "over_s": {
+          "description": "The seconds `turns` take, more than zero.",
+          "format": "double",
+          "type": "number"
+        },
+        "rate_deg_s": {
+          "description": "Degrees a second, clockwise positive, for as long as the camera\nlasts.",
+          "format": "double",
+          "type": "number"
+        },
+        "start_s": {
+          "description": "Shown seconds at which the turn starts; 0 when left out.",
+          "format": "double",
+          "type": "number"
+        },
+        "turns": {
+          "description": "Whole turns or parts of one, clockwise positive, made at a constant\nrate over `over_s`; the heading then holds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "When": {
+      "anyOf": [
+        {
+          "description": "Scene seconds after `time.at`.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/At"
+            }
+          ],
+          "description": "An RFC 3339 instant with its zone; `time.at` must then be one too."
+        }
+      ],
+      "description": "An instant of the scene: seconds after `time.at`, or a date."
     },
     "WhiteBalance": {
       "anyOf": [

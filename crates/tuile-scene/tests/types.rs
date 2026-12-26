@@ -28,15 +28,24 @@ fn typescript_is_the_models() {
 #[test]
 fn generic_types_are_named_by_their_value() {
     let ts = tuile_scene::types::typescript();
-    for name in ["ExprNumber", "ExprAngle", "KeysNumber", "KeysAngle"] {
+    for name in [
+        "ExprNumber",
+        "ExprAngle",
+        "ExprPlace",
+        "KeysNumber",
+        "KeysAngle",
+        "KeysWhen",
+        "KeyNumber",
+    ] {
         assert!(
             ts.contains(&format!("export type {name} =")),
             "{name} is declared"
         );
     }
+    assert!(ts.contains("keys: KeyNumber[];"), "keys are a list of keys");
     assert!(
-        ts.contains("keys: [number, number][];"),
-        "a pair is a typed tuple"
+        ts.contains("| [number, number]\n") && ts.contains("| [number, number, Ease];"),
+        "a key is a typed tuple, with or without its ease"
     );
     assert!(!ts.contains("null"), "the language has no null");
 }
@@ -52,21 +61,21 @@ fn python_is_the_models() {
 #[test]
 fn python_names_generic_types_by_their_value() {
     let py = tuile_scene::types::python();
-    for name in ["ExprNumber", "ExprAngle"] {
+    for name in ["ExprNumber", "ExprAngle", "ExprPlace", "KeyNumber"] {
         assert!(
             py.contains(&format!("{name}: TypeAlias = ")),
             "{name} is declared"
         );
     }
-    for name in ["KeysNumber", "KeysAngle"] {
+    for name in ["KeysNumber", "KeysAngle", "KeysWhen"] {
         assert!(
             py.contains(&format!("class {name}(TypedDict, closed=True):")),
             "{name} is declared"
         );
     }
     assert!(
-        py.contains("keys: list[tuple[float, float]]"),
-        "a pair is a typed tuple"
+        py.contains("KeyNumber: TypeAlias = tuple[float, float] | tuple[float, float, Ease]"),
+        "a key is a typed tuple, with or without its ease"
     );
     assert!(!py.contains("None"), "the language has no null");
 }
