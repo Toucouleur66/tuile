@@ -105,10 +105,13 @@ const FOLLOW: &str =
     "camera:\n  follow:\n    subject: { lon: 6.2, lat: 45.8, height_m: 1000 }\n    \
                       heading_deg: 0\n    pitch_deg: 30\n    distance_m: 1000\n";
 
+/// A refused document, the node of its refusal, and what the refusal is.
+type Case<At> = (String, At, fn(&ErrorKind) -> bool);
+
 /// Each refusal, at the node that says it.
 #[test]
 fn each_form_is_refused_at_its_node() {
-    let cases: &[(String, &str, fn(&ErrorKind) -> bool)] = &[
+    let cases: &[Case<&str>] = &[
         (
             format!("{FOLLOW}  pose:\n    eye: {EYE}\n    heading_deg: 0\n    pitch_deg: 0\n"),
             "/camera/follow",
@@ -223,7 +226,7 @@ fn timed(stops: &str, extra: &str) -> String {
 #[test]
 fn a_timed_line_is_refused_at_its_node() {
     let at = "/camera/follow/subject/timed";
-    let cases: &[(String, String, fn(&ErrorKind) -> bool)] = &[
+    let cases: &[Case<String>] = &[
         (
             timed("[[0, 0], [0.5, 60], [0.4, 120]]", ""),
             format!("{at}/stops/2/0"),
