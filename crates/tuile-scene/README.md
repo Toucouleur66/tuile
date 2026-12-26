@@ -52,11 +52,20 @@ scene: 0                              # the language's version; required
 time:
   at: "2026-06-21T13:05:00Z"          # or `now`, the default
   pace: 30                            # scene seconds a shown second; 1 by default
+                                      # or the clock: { keys: [[shown_s, scene_s or a date], …] }
 camera:                               # the host's own view when left out
-  pose:
+  pose:                               # or follow, below
     eye: { lon: 0.1418, lat: 42.9365, height_m: 3100 }   # WGS 84 degrees, metres above the ellipsoid
-    heading_deg: 290                  # clockwise from true north
+                                      # or { keys: … } of places, or { timed: … }
+    heading_deg: 290                  # clockwise from true north; or { turn: … }
     pitch_deg: 8                      # below the horizon: 0 level, 90 straight down
+  # follow:
+  #   subject: <a place, keys of places, or { timed: { of: { line: … }, stops: [[along, when], …] } }>
+  #   heading_deg: 70                 # the direction looked along
+  #   pitch_deg: 26                   # looked down at the subject
+  #   distance_m: 1030
+  #   look_at: { offset: { of: subject, up_m: 210 } }   # or a place over time
+  field_deg: 50                       # vertical field of view; the host's when left out
 ground:                               # the host's own relief when left out
   from: { url: "https://tiles.example/terrain/layer.json" }   # or { catalogue: <id> }
   credential: TERRAIN_KEY             # a name the host resolves, never a value
@@ -102,14 +111,41 @@ authoring:                            # the authoring tool's own value: any JSON
   example.editor: { control: [[6.208, 45.837], [6.265, 45.845]], routed: foot }
 ```
 
-Every number of the sky, the atmosphere and the look is an **expression**:
-a constant, or `{ keys: [[time, value], …] }`. Times strictly increase; the
-value moves linearly between keys (an angle the short way round) and holds
-before the first and after the last. Keys of the sky and the atmosphere are
-read in scene seconds after `time.at`; keys of the look in shown seconds
-after the first picture. Every other operator of the design is known by name
-and refused as not in this version; the algebra lands in [`expr::Expr`],
-which is `non_exhaustive` for that.
+Every number of the sky, the atmosphere, the look and the camera is an
+**expression**: a constant, or `{ keys: [[time, value], …] }`. Times strictly
+increase; the value holds before the first key and after the last. A key may
+say how it leaves for the next one, `[time, value, ease]`: `linear` (the
+default, and version 0's only meaning), `smooth` (from rest to rest),
+`pass` (through the key without stopping: a monotone cubic, Fritsch and
+Carlson 1980, whose slopes carry the speed across the key and never leave
+the interval between neighbours) or `step` (held, then cut). An angle, and a
+place's longitude, move the short way round. Keys of the sky and the
+atmosphere are read in scene seconds after `time.at`; keys of the look and
+the camera in shown seconds after the first picture. Every other operator of
+the design is known by name and refused as not in this version; the algebra
+lands in [`expr::Expr`], which is `non_exhaustive` for that.
+
+**The camera** is one span: a `pose` (an eye, a heading, a pitch, each an
+expression), or a `follow` (a subject, a heading and pitch at which it is
+looked at, a distance; the eye stands back along them). Three operators are
+read only where they mean something:
+
+- `turn`, in a heading: `{ turn: { from_deg, start_s, rate_deg_s } }`, or
+  `turns` with `over_s`. The heading follows `from_deg` (any angle
+  expression) until `start_s`, then turns from wherever it is, unwrapped:
+  one turn and a half is 540°.
+- `timed`, in a place: `{ timed: { of: { line: [[lon, lat, height_m], …] },
+  stops: [[along, when], …] } }`. `along` is a share of the line (0 to 1) or
+  `{ along_m }`; `when` is scene seconds after `time.at` or a date. The
+  place moves at a constant speed between stops, on the scene's clock; a
+  repeated place is a dwell.
+- `offset`, in a follow's `look_at`: `{ offset: { of: subject | <place>,
+  up_m, east_m, north_m } }`, or `ahead_m` and `right_m` along the heading.
+  The gaze only turns the line of sight; the eye stays where the follow put
+  it.
+
+[`ResolvedScene::view_at`](compile::ResolvedScene) evaluates the camera at a
+shown second into a [`View`]: the eye, the heading, the pitch, the field.
 
 A **module** is declared, never run: `{ module: { from: { url }, digest:
 "sha256:…", implements: <interface>, params: { name: type } }, with: { name:
@@ -224,9 +260,12 @@ flat`, which belongs to the renderers' lighting, not to the atmosphere crate.
 
 ## Not in this version
 
-`chapters`, and a `pace` that varies; `needs`, `define` and `import`; a
-camera other than one fixed pose (`follow`, `look_at`, keys of poses, spans,
-hands), a pose's roll and field of view, a height above the ground; layer
+`chapters`; `needs`, `define` and `import`; a camera of more than one span
+(`then`, hands, `clear`, `blend_s`), a camera-wide `look_at` and a pose's
+`looks_at`, a pose's roll, a height above the ground; a `turn` with no
+`from_deg` (it needs the span before it); a timed line's `law`, `start`,
+`arrive`, `between` and `scale`, its `heights` and points without a height;
+an event lasting a time of the film; layer
 kinds other than `imagery` and `tileset`, a layer's opacity and
 `accept`, an imagery layer's visibility; the providers `archive`, `inline`, `tile-service`,
 `host` and `collection`, an imagery layer from a TileJSON
