@@ -588,6 +588,19 @@ impl ContentPump {
         &self.drawn_tiles
     }
 
+    /// The share, 0 to 1, of the ground `view` sees that no tile of the last
+    /// [`Self::resolve`] is on: where the backdrop shows. What [`Resolution`]
+    /// cannot count, for its counts are over the tiles the selection listed.
+    /// A lower bound: see [`tuile_core::unchosen::unchosen_share`].
+    pub fn unchosen_share(&self, view: &ViewState) -> Option<f32> {
+        tuile_core::unchosen::unchosen_share(
+            view,
+            self.drawn_tiles
+                .iter()
+                .filter_map(|t| self.prepared.get(t)?.bounds),
+        )
+    }
+
     /// Records every frame into `meter`, the session's: what the budget's
     /// signals say of the uploads, the deadline and the coverage (§16.2).
     pub fn observe(&mut self, meter: SharedMeter) {

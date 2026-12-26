@@ -283,6 +283,13 @@ export interface ViewerEvents {
     bare: number;
     underDraped: number;
     changing: number;
+    /**
+     * The share, 0 to 1, of the ground on screen that no tile drawn is on:
+     * the backdrop shows there. A lower bound, on a grid of points. `lost`
+     * and `bare` do not see it, being counts over the tiles listed. `null`
+     * where there is no ground in view.
+     */
+    unchosen: number | null;
   };
   /**
    * A recording closed (`record(false)`, the viewer destroyed, or its bound held): the bytes
