@@ -137,6 +137,12 @@ pub struct Casting {
     pub to_sun: DVec3,
     /// How far from the eye shadows are drawn, metres.
     pub reach: f64,
+    /// How far up the sun's rays from the ground seen a caster is selected,
+    /// metres ([`crate::sun_map::casters_sweep`]): under a low sun a range
+    /// shades ground much farther from it than shadows need be drawn from
+    /// the eye. None: as far as `reach`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<f64>,
     /// The depth every caster is priced at, metres, wherever it stands: how
     /// finely relief casts then never depends on where the eye is, and a
     /// shadow does not jump as the eye nears its ridge. What is on screen is
@@ -405,7 +411,8 @@ impl ViewState {
     /// The view that selects what casts a shadow into this one: priced as
     /// this one prices (the same eye, focal and depth floor, so a caster
     /// is drawn as finely as it would be on screen), culled by this one's
-    /// volume out to `casting.reach` swept toward the sun — every plane
+    /// volume out to `casting.reach` swept toward the sun, as far as
+    /// `casting.sweep` — every plane
     /// that faces away from the sun moved out by what the sweep reaches,
     /// [`CASTING_RELIEF_M`] of relief over the sine of the sun's elevation
     /// ([`crate::sun_map::casting_extension`]). What it holds is the ground
@@ -434,7 +441,9 @@ impl ViewState {
             return self;
         }
         // Nothing to reach toward: the sun at or below the eye's horizon.
-        let extension = crate::sun_map::casting_extension(to_sun, self.position, reach);
+        let sweep = casting.sweep.filter(|sweep| sweep.is_finite());
+        let sweep = sweep.unwrap_or(reach).max(reach);
+        let extension = crate::sun_map::casting_extension(to_sun, self.position, sweep);
         if extension <= 0.0 {
             return self;
         }
@@ -543,13 +552,19 @@ impl ViewState {
     /// largest over its eyes (the traversal's `max`).
     pub fn sse_depth(&self, volume: &crate::math::BoundingVolume) -> f64 {
         // A casting view's own, when it states one.
-        if let Some(at) = self
+        if let Some((at, reach)) = self
             .casting
-            .and_then(|c| c.priced_at)
-            .filter(|at| *at > 0.0)
+            .and_then(|c| Some((c.priced_at?, c.reach)))
+            .filter(|(at, _)| *at > 0.0)
         {
-            let near = volume.distance_to_point(self.position) < crate::sun_map::NEAR_CASTERS_M;
-            let at = if near { at / crate::sun_map::NEAR_CASTERS_FINER } else { at };
+            let away = volume.distance_to_point(self.position);
+            let at = if away < crate::sun_map::NEAR_CASTERS_M {
+                at / crate::sun_map::NEAR_CASTERS_FINER
+            } else if away > reach {
+                at * crate::sun_map::FAR_CASTERS_COARSER
+            } else {
+                at
+            };
             return at.max(SSE_NEAR_DEPTH);
         }
         let distance = volume.distance_to_point(self.position);
@@ -5420,6 +5435,7 @@ mod casting_tests {
         let casting = view.casting(Casting {
             to_sun,
             reach: 100_000.0,
+            sweep: None,
             priced_at: None,
         });
         assert_eq!(
@@ -5427,6 +5443,7 @@ mod casting_tests {
             Some(Casting {
                 to_sun,
                 reach: 100_000.0,
+                sweep: None,
                 priced_at: None,
             })
         );
@@ -5456,12 +5473,56 @@ mod casting_tests {
         assert!(!casting.frustum().intersects_sphere(&sphere(past)));
     }
 
+    /// A valley at half past eight on a winter morning, the sun 3.1° up: the
+    /// ridge that shades it stands fifteen kilometres away, off screen. Swept
+    /// no farther than shadows are drawn, the view held it only while some
+    /// other tile did, and a whole slope was lit from one frame to the next.
+    #[test]
+    fn a_low_sun_is_shaded_by_a_range_farther_than_shadows_are_drawn() {
+        let up = dvec3(1.0, 0.0, 0.0);
+        let (east, north) = (dvec3(0.0, 1.0, 0.0), dvec3(0.0, 0.0, 1.0));
+        let height = 220.0;
+        let view = ViewState::perspective(
+            up * (6_378_137.0 + height),
+            (north - up * 0.12).normalize(),
+            up,
+            dvec2(1080.0, 1920.0),
+            66f64.to_radians(),
+        );
+        let low = 3.1f64.to_radians();
+        let to_sun = east * low.cos() + up * low.sin();
+        let reach = crate::sun_map::casters_reach(height);
+        let ground = view.position() + north * 3_800.0 - up * 200.0;
+        let ridge = ground + to_sun * 15_400.0;
+        let held = |sweep| {
+            let casting = view.casting(Casting {
+                to_sun,
+                reach,
+                sweep,
+                priced_at: None,
+            });
+            casting.frustum().intersects_sphere(&sphere(ridge))
+        };
+        assert!(!held(None));
+        assert!(held(Some(crate::sun_map::casters_sweep(height))));
+        // Less than the reach is no sweep at all: the reach stands.
+        let near = ground + to_sun * 9_000.0;
+        let short = view.casting(Casting {
+            to_sun,
+            reach,
+            sweep: Some(10.0),
+            priced_at: None,
+        });
+        assert!(short.frustum().intersects_sphere(&sphere(near)));
+    }
+
     #[test]
     fn a_casting_view_prices_as_its_camera() {
         let (view, to_sun) = scene();
         let casting = view.casting(Casting {
             to_sun,
             reach: 100_000.0,
+            sweep: None,
             priced_at: None,
         });
         let volume = crate::math::BoundingVolume::Sphere(sphere(
@@ -5481,7 +5542,8 @@ mod casting_tests {
         let (view, to_sun) = scene();
         let casting = view.casting(Casting {
             to_sun,
-            reach: 100_000.0,
+            reach: 20_000.0,
+            sweep: Some(40_000.0),
             priced_at: Some(1_500.0),
         });
         let at = |d: f64| {
@@ -5493,6 +5555,9 @@ mod casting_tests {
         assert_eq!(casting.sse_depth(&at(1_000.0)), casting.sse_depth(&at(200.0)));
         assert!(casting.sse_depth(&at(200.0)) < 1_500.0 / 3.0);
         assert!(view.sse_depth(&at(14_000.0)) > 10_000.0);
+        // and those past the reach, too far for their metres to show.
+        assert_eq!(casting.sse_depth(&at(25_000.0)), casting.sse_depth(&at(39_000.0)));
+        assert_eq!(casting.sse_depth(&at(25_000.0)), 4_500.0);
     }
 
     #[test]
@@ -5507,6 +5572,7 @@ mod casting_tests {
             let same = view.casting(Casting {
                 to_sun,
                 reach,
+                sweep: None,
                 priced_at: None,
             });
             assert_eq!(same.casts(), None, "{to_sun} {reach}");
@@ -5516,6 +5582,7 @@ mod casting_tests {
         let casting = view.casting(Casting {
             to_sun,
             reach: 100_000.0,
+            sweep: None,
             priced_at: None,
         });
         assert!(same_frustum(
@@ -5544,6 +5611,7 @@ mod casting_tests {
         let casting = view.casting(Casting {
             to_sun,
             reach: 100_000.0,
+            sweep: None,
             priced_at: None,
         });
         let params = ViewStateParams::from(casting);
