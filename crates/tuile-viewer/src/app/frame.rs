@@ -994,8 +994,12 @@ impl App {
             let spheres = || casting.iter().map(|tile| tile.bounding_sphere_from(eye));
             let height = self.controller.height_above_ground().max(1.0);
             let rays = camera_rays(&self.controller.camera, picture.aspect() as f32);
+            // As far up the sun's rays as the casters were selected.
+            let sweep = tuile_core::sun_map::casters_sweep(height);
             let fit = |reach, side| {
-                tuile_wgpu::SunView::fitted_with_casters(to_sun, eye, spheres(), &rays, reach, side)
+                let reaches = [reach, sweep];
+                let casters = spheres();
+                tuile_wgpu::SunView::fitted_with_casters(to_sun, eye, casters, &rays, reaches, side)
             };
             // How far each map reaches, and the side it needs. A map
             // nothing drawn stands within reach of is not held: the next is
@@ -1011,10 +1015,8 @@ impl App {
                     continue;
                 };
                 if shadows.side.is_none() {
-                    let seen = tuile_wgpu::SunView::fitted(to_sun, eye, spheres(), &rays, reach, 1)
-                        .map_or(width, |seen| f64::from(seen.texel));
                     let size = (picture.width, picture.height);
-                    needed = needed.max(tuile_wgpu::needed_side(size, width, seen));
+                    needed = needed.max(tuile_wgpu::needed_side(size, width, width));
                 }
                 reaches.push(reach);
             }
