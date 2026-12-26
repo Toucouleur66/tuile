@@ -27,6 +27,7 @@ mod imagery;
 #[cfg(not(target_arch = "wasm32"))]
 mod importing;
 mod input;
+mod landing;
 mod lifecycle;
 mod loading;
 mod messages;
@@ -417,6 +418,10 @@ pub struct App {
     repaint: demand::Repaint,
     /// The views last sent to the server (`demand::ViewSends`).
     view_sends: demand::ViewSends,
+    /// How long a selection takes, and the view it lands in.
+    landing: landing::Landing,
+    /// That view, this frame: chosen for beside the present one.
+    lands_in: Option<tuile_camera::GlobeCamera>,
     /// What the 2-D overlays were last made of, as uploaded: see
     /// `upload_the_control`.
     overlays_made_of: Option<u64>,
@@ -639,6 +644,8 @@ impl App {
             demand: demand::Demand::default(),
             repaint: demand::Repaint::default(),
             view_sends: demand::ViewSends::default(),
+            landing: landing::Landing::default(),
+            lands_in: None,
             overlays_made_of: None,
             shapes_revision: 0,
             ground: (tuile_core::surface::Surface::default(), None),
@@ -1057,6 +1064,12 @@ impl App {
                 priced_at: Some(tuile_core::sun_map::casters_priced_at(height)),
             }));
         }
+        // The view the answer will be drawn in, while the camera moves: the
+        // ground that comes in by then is chosen now (`landing`).
+        views.extend(
+            self.lands_in
+                .map(|camera| camera.view_state(viewport).with_scale(scale)),
+        );
         // A host's preload views join the union: traversed, so their tiles
         // are asked for, and never drawn — nothing downstream reads past the
         // eyes. They are added after, so an empty list leaves the selection
