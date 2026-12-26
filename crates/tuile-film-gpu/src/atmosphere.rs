@@ -42,6 +42,8 @@ pub fn sky_look(look: &tuile_film::Look) -> tuile_atmosphere::SkyLook {
             camera: look.camera,
         },
         exposure_ev: look.exposure_ev,
+        // What the meter takes back is told by the frame's own light.
+        compensation_ev: 0.0,
         white_balance: look.white_balance.to_array(),
         highlight_knee: look.highlight_knee,
         // The film's exposure is one for the frame and its saturation its
