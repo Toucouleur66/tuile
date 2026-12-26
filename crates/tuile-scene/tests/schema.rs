@@ -83,6 +83,7 @@ fn the_schema_names_the_parts() {
         names,
         [
             "atmosphere",
+            "authoring",
             "camera",
             "ground",
             "layers",

@@ -96,6 +96,8 @@ look:
   saturation: 0.95
   white_balance: daylight             # or three linear gains
   ground: lit                         # or flat
+authoring:                            # the authoring tool's own value: any JSON
+  example.editor: { control: [[6.208, 45.837], [6.265, 45.845]], routed: foot }
 ```
 
 Every number of the sky, the atmosphere and the look is an **expression**:
@@ -125,6 +127,15 @@ document never holds a credential: an address with user information or a
 query parameter named as one of [`source::CREDENTIAL_PARAMETERS`] is
 refused, and the source names its credential with `credential:` instead.
 
+**`authoring`** belongs to the tool the scene was written with: any JSON
+value, whose shape the language does not say — the points a person placed
+before a line was routed, how each stretch was made. It is carried through
+reading and writing unchanged and read by nothing: no player, not
+[`compile()`], and not the digest, so two documents that differ only there
+are one scene. Every number in it is a double, as everywhere else. The
+surfaces type it as their "any": `unknown` in TypeScript, `object` in
+Python.
+
 **Units and frames.** Places are WGS 84: longitude and latitude in degrees,
 heights in metres above the ellipsoid, every number `f64`. Instants are
 RFC 3339 with their zone, compiled to Unix seconds (UTC). Headings run
@@ -145,7 +156,7 @@ takes are the types' own, and a deserializer that walks the tree
 Ranges and conflicting keys are checked once the document is read.
 
 The **canonical form** is RFC 8785 (JSON Canonicalization Scheme) of the
-model, and the **digest** SHA-256 of it, written `sha256:<64 hex>` — the form
+model, and the **digest** SHA-256 of it without the authoring value, written `sha256:<64 hex>` — the form
 the language already uses to name an import or a module. Comments, key order,
 notation and the spelling of a number leave it unchanged. JSON numbers are
 read correctly rounded (serde_json's `float_roundtrip`), like Rust's own

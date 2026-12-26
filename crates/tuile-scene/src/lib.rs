@@ -26,7 +26,7 @@ pub mod write;
 pub use atmosphere::{Air, Atmosphere, Preset};
 pub use camera::{Camera, Place, Pose};
 pub use compile::{compile, ResolvedScene};
-pub use document::{At, Document, Time, LANGUAGE_VERSION};
+pub use document::{At, Authoring, Document, Time, LANGUAGE_VERSION};
 pub use error::{ErrorKind, Notation, SceneError};
 pub use expr::{Degrees, Expr};
 pub use look::Look;

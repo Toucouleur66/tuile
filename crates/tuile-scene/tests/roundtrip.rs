@@ -14,8 +14,8 @@ use tuile_scene::look::{Auto, Daylight, Exposure, GroundLight, WhiteBalance};
 use tuile_scene::sky::{Body, ConstantBody, Direction, Ephemeris, Sun};
 use tuile_scene::source::{AssetService, Ground, Layer, LayerKind, Provider, Scheme, Tiles};
 use tuile_scene::{
-    from_json, from_yaml, read, write, Air, At, Atmosphere, Degrees, Document, Expr, Look, Preset,
-    Sky, Switch, Time,
+    from_json, from_yaml, read, write, Air, At, Atmosphere, Authoring, Degrees, Document, Expr,
+    Look, Preset, Sky, Switch, Time,
 };
 
 fn expr(lo: f64, hi: f64) -> BoxedStrategy<Expr<f64>> {
@@ -170,10 +170,11 @@ fn document() -> impl Strategy<Value = Document> {
             proptest::option::of(ground()),
             proptest::option::of(layers()),
             proptest::option::of(camera()),
+            proptest::option::of(authoring()),
         ),
     )
         .prop_map(
-            |((time, sky, atmosphere, look), (ground, layers, camera))| Document {
+            |((time, sky, atmosphere, look), (ground, layers, camera, authoring))| Document {
                 time,
                 sky,
                 atmosphere,
@@ -181,9 +182,29 @@ fn document() -> impl Strategy<Value = Document> {
                 ground,
                 layers,
                 camera,
+                authoring,
                 ..Document::default()
             },
         )
+}
+
+/// An authoring tool's value: any JSON, its numbers doubles.
+fn authoring() -> impl Strategy<Value = Authoring> {
+    use serde_json::{Number, Value};
+    let leaf = prop_oneof![
+        Just(Value::Null),
+        any::<bool>().prop_map(Value::Bool),
+        (-1e12f64..1e12).prop_map(|x| Number::from_f64(x).map_or(Value::Null, Value::Number)),
+        "[ -~é]{0,10}".prop_map(Value::String),
+    ];
+    leaf.prop_recursive(3, 24, 4, |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
+            prop::collection::btree_map("[ -~]{0,8}", inner, 0..4)
+                .prop_map(|entries| Value::Object(entries.into_iter().collect())),
+        ]
+    })
+    .prop_map(Authoring)
 }
 
 fn camera() -> impl Strategy<Value = Camera> {

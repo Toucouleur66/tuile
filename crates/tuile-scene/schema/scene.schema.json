@@ -122,6 +122,9 @@
       ],
       "description": "`atmosphere`: `off`, or an air."
     },
+    "Authoring": {
+      "description": "`authoring`: a value that belongs to the tool the scene was written\nwith — the points a person placed before a line was routed, how each\nstretch was made, what a YAML comment would have held. Any JSON value;\nthe language says nothing of its shape.\n\nIt is carried through reading and writing unchanged, in both notations,\nand that is all: no player reads it, the compiled scene leaves it out,\nand the digest is taken on the document without it, so two documents\nthat differ only there are one scene. Every number in it is read as a\ndouble, like every number of the language: the canonical form writes it\nso."
+    },
     "Auto": {
       "description": "The word `auto`.",
       "enum": [
@@ -981,6 +984,14 @@
   "properties": {
     "atmosphere": {
       "$ref": "#/definitions/Atmosphere"
+    },
+    "authoring": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Authoring"
+        }
+      ],
+      "description": "The authoring tool's own value: anything it keeps to edit the scene\nagain, never read by a player and outside the scene's digest."
     },
     "camera": {
       "$ref": "#/definitions/Camera"

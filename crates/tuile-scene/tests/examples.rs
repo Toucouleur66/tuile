@@ -261,13 +261,16 @@ fn every_example_reads_back_from_both_notations() {
 
 /// The documents every surface builds (Rust, TypeScript, Python), with the
 /// digest each must reach. The digests were computed outside this crate.
-const SHARED: [(&str, &str); 6] = [
+/// `authoring` is `evening` with an authoring tool's value beside it, and
+/// reaches the evening's digest.
+const SHARED: [(&str, &str); 7] = [
     ("empty", include_str!("shared/empty.json")),
     ("evening", include_str!("shared/evening.json")),
     ("diagram", include_str!("shared/diagram.json")),
     ("bodies", include_str!("shared/bodies.json")),
     ("view", include_str!("shared/view.json")),
     ("tilesets", include_str!("shared/tilesets.json")),
+    ("authoring", include_str!("shared/authoring.json")),
 ];
 
 #[test]
