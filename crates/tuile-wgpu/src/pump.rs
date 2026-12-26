@@ -498,10 +498,11 @@ impl ContentPump {
     }
 
     /// A count that moves whenever what [`Self::resolve`] would draw may
-    /// have changed, from the content's side: a new draw set, an upload, an
-    /// eviction, a compression in place, an edge stitched or sliding, a
-    /// source hidden or shown, the backdrop's level. The camera is not part
-    /// of it — the host compares its own.
+    /// have changed, from the content's side: a new draw set, an upload or an
+    /// eviction of what is drawn, a compression in place, an edge stitched or
+    /// sliding, a source hidden or shown, the backdrop's level. What is held
+    /// and not drawn — loaded ahead of the camera — leaves it. The camera is
+    /// not part of it — the host compares its own.
     ///
     /// Equal at two frames, with the same camera, means the same picture:
     /// what lets a host that has nothing new to show not draw at all.
@@ -511,6 +512,25 @@ impl ContentPump {
 
     fn changed(&mut self) {
         self.revision += 1;
+    }
+
+    /// Whether the picture uses `r`: a mesh of the draw set, or a drape or a
+    /// sea worn there, a fade's included.
+    fn is_drawn(&self, r: ResourceId) -> bool {
+        // The backdrop is drawn from what is held, whatever the draw set says.
+        if self.backdrop_level.is_some() {
+            return true;
+        }
+        let mut worn = (self.draw.items.iter())
+            .flat_map(|i| i.drapes.iter().map(|d| (d.resource, d.sea)))
+            .chain(self.draw.under.iter().map(|u| (u.resource, u.sea)));
+        match r {
+            ResourceId::Mesh(_) => self.draw.get(r).is_some(),
+            ResourceId::Drape { .. } => worn.any(|(drape, _)| drape == r),
+            ResourceId::Sea { .. } => {
+                worn.any(|(drape, sea)| sea && ResourceId::sea_of(drape) == Some(r))
+            }
+        }
     }
 
     /// Lets go of the chains built for deliveries that left the queue.
@@ -1479,7 +1499,9 @@ impl ContentPump {
             return None;
         }
         store(self);
-        self.changed();
+        if self.is_drawn(r) {
+            self.changed();
+        }
         self.held_bytes[q.class] = after;
         self.held.insert(
             r,
@@ -1641,6 +1663,7 @@ impl ContentPump {
                 let mut gone = false;
                 self.totals.evict_messages += 1;
                 for r in &resources {
+                    let is_drawn = self.is_drawn(*r);
                     if let Some(h) = self.held.remove(r) {
                         self.held_bytes[h.class] = self.held_bytes[h.class].saturating_sub(h.bytes);
                         self.totals.releases += 1;
@@ -1652,7 +1675,7 @@ impl ContentPump {
                                 contents.remove(tile);
                             }
                             if let Some(p) = self.prepared.remove(tile) {
-                                gone = true;
+                                gone |= is_drawn;
                                 self.gpu_bytes -= p.gpu_bytes;
                                 let level = self.level(*tile);
                                 m.meshes_by_level.sub(level, 1);
@@ -1661,7 +1684,7 @@ impl ContentPump {
                         }
                         ResourceId::Drape { .. } => {
                             if self.drapes.remove(r).is_some() {
-                                gone = true;
+                                gone |= is_drawn;
                                 drapes_gone.push(*r);
                             }
                         }
@@ -1672,7 +1695,7 @@ impl ContentPump {
                             if let Some(d) = drape.and_then(|d| self.drapes.get(&d)) {
                                 tracing::debug!(resource = ?r, "sea evicted: let go");
                                 d.forget_sea();
-                                gone = true;
+                                gone |= is_drawn;
                             }
                             drapes_gone.extend(drape);
                         }
