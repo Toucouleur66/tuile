@@ -75,20 +75,20 @@ export const film: Document = {
       },
     ],
     blend_s: 2,
-    clear: { clearance_m: 60 },
+    clear: { clearance_m: 60, level: 12, smooth_s: 1 },
   },
   layers: [
-    { name: "way", kind: "trail", from: { ref: "walk" }, width_px: 4, colour: "#f2c14e" },
+    { name: "way", kind: "trail", from: { ref: "walk" }, width_ln: 4, colour: "#f2c14e" },
     {
       name: "summit",
       kind: "text",
       from: { ref: "summit" },
       text: { get: "name" },
-      size_px: 32,
+      size_ln: 32,
       colour: "#ffffff",
       visible: { near: { ref: "walk" }, within_m: 150, for_s: 3 },
     },
-    { name: "hut", kind: "text", from: { ref: "hut" }, text: { get: "name" }, size_px: 32, colour: "#ffffff" },
+    { name: "hut", kind: "text", from: { ref: "hut" }, text: { get: "name" }, size_ln: 32, colour: "#ffffff" },
   ],
 };
 

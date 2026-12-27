@@ -108,17 +108,17 @@
       }
     ],
     "field_deg": {"keys": [[0, 50], [8, 50, "smooth"], [14, 45, "smooth"], [24, 55]]},
-    "clear": {"clearance_m": 60},
+    "clear": {"clearance_m": 60, "level": 12, "smooth_s": 1},
     "blend_s": 2
   },
   "layers": [
-    {"name": "way", "kind": "trail", "from": {"ref": "walk"}, "width_px": 4, "colour": "#f2c14e"},
+    {"name": "way", "kind": "trail", "from": {"ref": "walk"}, "width_ln": 4, "colour": "#f2c14e"},
     {
       "name": "names",
       "kind": "text",
       "from": {"ref": "pass"},
       "text": {"get": "name"},
-      "size_px": 32,
+      "size_ln": 30,
       "colour": "#ffffff",
       "visible": {"near": {"ref": "walk"}, "within_m": 150, "for_s": 3}
     }

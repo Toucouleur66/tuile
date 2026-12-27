@@ -376,54 +376,180 @@ fn spans_are_refused_at_their_nodes() {
             "missing",
         ),
         (spans(&format!("  {FOLLOW_WALK}\n")), "/camera/then", "conflict"),
-        (spans("  clear: { clearance_m: -1 }\n"), "/camera/clear/clearance_m", "out-of-range"),
-        (spans("  clear: { clearance_m: 60, smooth_s: 2 }\n"), "/camera/clear/smooth_s", "not-in-this-version"),
+        (spans("  clear: { clearance_m: -1, level: 12 }\n"), "/camera/clear/clearance_m", "out-of-range"),
+        (spans("  clear: { clearance_m: 60 }\n"), "/camera/clear", "missing"),
+        (spans("  clear: { clearance_m: 60, level: 31 }\n"), "/camera/clear/level", "out-of-range"),
+        (spans("  clear: { clearance_m: 60, level: 12, smooth_s: 0 }\n"), "/camera/clear/smooth_s", "out-of-range"),
+        (spans("  clear: { clearance_m: 60, level: 12, lead_s: 2 }\n"), "/camera/clear/lead_s", "not-in-this-version"),
+        // A path with no end has no ground to read beforehand.
+        (
+            format!("{WALK}camera: {{ {FOLLOW_WALK}, clear: {{ clearance_m: 60, level: 12 }} }}\n"),
+            "/camera/clear",
+            "not-in-this-version",
+        ),
     ]);
 }
 
 // ── The clearance ───────────────────────────────────────────────────────
 
-/// Never under the ground and its clearance, never lowered by it, the gaze
-/// kept; and where the ground is not known, said so.
+/// A follow of the walk for its hundred seconds, held clear of the ground.
+fn cleared(rest: &str) -> ResolvedScene {
+    scene(&format!(
+        "{WALK}camera:\n  then: [{{ {FOLLOW_WALK}, until: 100 }}]\n  clear: {{ clearance_m: 60, level: 12{rest} }}\n"
+    ))
+}
+
+/// Ridges across both legs of the walk, a kilometre apart: some eyes are
+/// under them, some not.
+fn ridges(lon: f64, lat: f64) -> f64 {
+    700.0 + 600.0 * ((lon - 6.19 + lat - 45.79) * 500.0).sin()
+}
+
+/// The scene over a ground read where it asks.
+fn over(scene: ResolvedScene, ground: &dyn Fn(f64, f64) -> f64) -> ResolvedScene {
+    let wanted = scene.ground_wanted().unwrap();
+    let heights: Vec<_> = wanted
+        .places
+        .iter()
+        .map(|[lon, lat]| Some(ground(*lon, *lat)))
+        .collect();
+    scene.over_ground(&heights).unwrap()
+}
+
+/// Never under the ground and its clearance, wherever the instant falls
+/// between two of the path's steps; never lowered; its gaze kept; and never a
+/// step from one instant to the next.
 #[test]
 fn the_eye_clears_the_ground() {
-    let s = scene(&format!(
-        "{WALK}camera: {{ {FOLLOW_WALK}, clear: {{ clearance_m: 60 }} }}\n"
-    ));
-    // A ridge across the way: some eyes are under it, some are not.
-    let ground = |lon: f64, _: f64| Some(700.0 + 900.0 * ((lon - 6.19) * 400.0).sin());
-    let (mut raised, mut left) = (0, 0);
-    for n in 0..=100 {
-        let t = f64::from(n);
-        let (plain, over) = (view(&s, t), s.view_over(t, &ground).unwrap().unwrap());
-        let floor = ground(plain.eye.lon, plain.eye.lat).unwrap() + 60.0;
-        assert!(over.eye.height_m >= floor && over.eye.height_m >= plain.eye.height_m);
-        assert_eq!((over.eye.lon, over.eye.lat), (plain.eye.lon, plain.eye.lat));
-        if plain.eye.height_m >= floor {
-            assert_eq!(over, plain);
-            left += 1;
-        } else {
-            assert_eq!(over.eye.height_m, floor);
-            // Still on its subject.
-            let camera = s.camera.as_ref().unwrap();
-            let place = camera
-                .follow
-                .as_ref()
-                .unwrap()
-                .subject
-                .place_at(&s.clocks(t));
-            let to = (camera::ecef(place) - camera::ecef(over.eye)).normalize();
-            assert!(over.forward().dot(to) > 1.0 - 1e-12);
-            raised += 1;
+    for smooth in ["", ", smooth_s: 2"] {
+        let plain = cleared(smooth);
+        assert_eq!(plain.ground_wanted().unwrap().level, 12);
+        let s = over(plain.clone(), &ridges);
+        assert_eq!(s.ground_wanted(), None);
+        let (mut raised, mut left) = (0, 0);
+        let mut previous: Option<(f64, f64)> = None;
+        for n in 0..=20_000 {
+            let t = f64::from(n) / 200.0;
+            let (a, b) = (view(&plain, t), view(&s, t));
+            assert_eq!((b.eye.lon, b.eye.lat), (a.eye.lon, a.eye.lat));
+            assert!(b.eye.height_m >= a.eye.height_m, "{t}: lowered");
+            // Two steps are at most 19 m apart: 600 m of a sine a kilometre
+            // long rises by 1.1 m at most over the chord between them.
+            let above = b.eye.height_m - ridges(b.eye.lon, b.eye.lat);
+            assert!(above >= 60.0 - 1.2, "{t}: {above} m over the ground");
+            if b == a {
+                left += 1;
+            } else {
+                let camera = s.camera.as_ref().unwrap();
+                let camera::Span::Follow(follow) = camera.spans()[0].span else {
+                    panic!("a follow")
+                };
+                let place = follow.subject.place_at(&s.clocks(t));
+                let to = (camera::ecef(place) - camera::ecef(b.eye)).normalize();
+                assert!(b.forward().dot(to) > 1.0 - 1e-12, "{t}: off its subject");
+                raised += 1;
+            }
+            // The slope of a ridge is 3.9 at most, and the walk's speed
+            // 19 m/s: 0.4 m in a two-hundredth of a second.
+            let lift = b.eye.height_m - a.eye.height_m;
+            if let Some((height, was)) = previous {
+                assert!((b.eye.height_m - height).abs() < 0.6, "{t}: a step");
+                assert!((lift - was).abs() < 0.6, "{t}: a step of the raise");
+            }
+            previous = Some((b.eye.height_m, lift));
         }
+        assert!(raised > 2_000, "{raised} raised");
+        // A smooth curve leaves its floor before the ridge and never quite
+        // comes back to it; the bare one is the eye's own path between two.
+        assert!(!smooth.is_empty() || left > 200, "{left} left as they were");
     }
-    assert!(raised > 10 && left > 10, "{raised} raised, {left} left");
-    let unknown = s.view_over(3.0, &|_, _| None).unwrap().unwrap_err();
-    assert_eq!(Some(unknown.view), s.view_at(3.0));
-    // With no clearance stated the ground is not even asked.
-    let free = scene(&format!("{WALK}camera: {{ {FOLLOW_WALK} }}\n"));
-    let over = free.view_over(3.0, &|_, _| panic!("asked"));
-    assert_eq!(over.unwrap().ok(), free.view_at(3.0));
+}
+
+/// Smoothed, the raise turns gently where the bare one has a corner.
+#[test]
+fn a_smoothed_clearance_has_no_corner() {
+    // The largest change of vertical speed over a twentieth of a second.
+    let corner = |s: &ResolvedScene| {
+        let lift = |n: i32| view(s, f64::from(n) / 20.0).eye.height_m;
+        (1..1999)
+            .map(|n| (lift(n + 1) - 2.0 * lift(n) + lift(n - 1)).abs() * 20.0)
+            .fold(0.0, f64::max)
+    };
+    let bare = corner(&over(cleared(""), &ridges));
+    let smooth = corner(&over(cleared(", smooth_s: 2"), &ridges));
+    assert!(smooth < bare / 3.0, "{smooth} m/s against {bare} m/s");
+}
+
+/// At a cut each side has the clearance of its own eye: the raise of one
+/// span does not run into the other's.
+#[test]
+fn a_cut_is_a_cut_of_the_clearance_too() {
+    let two = |blend: &str| {
+        scene(&format!(
+            "{WALK}camera:\n  then:\n    \
+             - {{ pose: {{ eye: {{ lon: 6.2, lat: 45.8, height_m: 1000 }}, heading_deg: 0, pitch_deg: 5 }}, until: 5 }}\n    \
+             - {{ pose: {{ eye: {{ lon: 6.3, lat: 45.8, height_m: 1000 }}, heading_deg: 0, pitch_deg: 5 }}, until: 9 }}\n  \
+             clear: {{ clearance_m: 60, level: 12, smooth_s: 1 }}\n{blend}"
+        ))
+    };
+    // A wall east of 6.25°.
+    let wall = |lon: f64, _: f64| if lon < 6.25 { 0.0 } else { 2_000.0 };
+    let s = over(two(""), &wall);
+    assert_eq!(view(&s, 4.999_999).eye.height_m, 1_000.0);
+    assert!((view(&s, 5.0).eye.height_m - 2_060.0).abs() < 1e-9);
+    // Joined by a blend, it is one path: the eye is up before the wall.
+    let s = over(two("  blend_s: 2\n"), &wall);
+    assert!(view(&s, 5.0).eye.height_m > 1_000.0);
+    for n in 0..=900 {
+        let v = view(&s, f64::from(n) / 100.0);
+        assert!(v.eye.lon < 6.25 || v.eye.height_m >= 2_060.0 - 1e-6);
+    }
+}
+
+/// The path asks for ground four times or more for each of the relief's posts,
+/// and for none under an eye above every summit.
+#[test]
+fn the_ground_is_asked_for_along_the_path() {
+    let wanted = cleared("").ground_wanted().unwrap();
+    // A level-12 tile is 4.9 km of a side, 64 posts to it.
+    for pair in wanted.places.windows(2) {
+        let on_the_map = |[lon, lat]: [f64; 2]| {
+            camera::ecef(Place {
+                lon,
+                lat,
+                height_m: 0.0,
+            })
+        };
+        assert!(on_the_map(pair[0]).distance(on_the_map(pair[1])) <= 19.2);
+    }
+    assert!(wanted.places.len() < 200, "{}", wanted.places.len());
+    let high = scene(
+        "camera:\n  then: [{ pose: { eye: { lon: 0, lat: 0, height_m: 20000 }, heading_deg: 0, pitch_deg: 5 }, until: 5 }]\n  \
+         clear: { clearance_m: 60, level: 12 }\n",
+    );
+    assert_eq!(high.ground_wanted().unwrap().places, Vec::<[f64; 2]>::new());
+    assert_eq!(
+        high.clone().over_ground(&[]).unwrap().view_at(1.0),
+        high.view_at(1.0)
+    );
+    // No clearance, no ground asked.
+    assert_eq!(
+        scene(&format!("{WALK}camera: {{ {FOLLOW_WALK} }}\n")).ground_wanted(),
+        None
+    );
+}
+
+/// Ground the source did not give is said, by the instant and the place.
+#[test]
+fn unknown_ground_is_refused() {
+    let s = cleared("");
+    let places = s.ground_wanted().unwrap().places;
+    let mut heights = vec![Some(500.0); places.len()];
+    heights[7] = None;
+    let e = s.clone().over_ground(&heights).unwrap_err();
+    assert_eq!([e.lon, e.lat], places[7]);
+    assert!(e.shown_s > 0.0 && e.shown_s < 100.0);
+    assert!(s.over_ground(&heights[..7]).is_err(), "too few");
 }
 
 // ── The route and the names ─────────────────────────────────────────────
@@ -432,9 +558,9 @@ fn layer(rest: &str) -> String {
     format!("time: {{ pace: 2, chapters: {{ late: 30 }} }}\n{WALK}layers:\n  - {{ {rest} }}\n")
 }
 
-const TRAIL: &str = "name: way, kind: trail, from: { ref: walk }, width_px: 4, colour: \"#f2c14e\"";
+const TRAIL: &str = "name: way, kind: trail, from: { ref: walk }, width_ln: 4, colour: \"#f2c14e\"";
 const TEXT: &str =
-    "name: names, kind: text, from: { ref: peak }, text: { get: name }, size_px: 32, colour: \"#ffffff\"";
+    "name: names, kind: text, from: { ref: peak }, text: { get: name }, size_ln: 32, colour: \"#ffffff\"";
 
 /// The route is drawn as far as its subject is, through every point passed,
 /// and its length only grows.
@@ -600,13 +726,13 @@ fn a_layer_appears_at_a_chapter() {
 fn marks_are_refused_at_their_nodes() {
     let without = |body: &str, key: &str| layer(&body.replace(key, ""));
     refused(&[
-        (without(TRAIL, ", width_px: 4"), "/layers/0", "missing"),
+        (without(TRAIL, ", width_ln: 4"), "/layers/0", "missing"),
         (
             without(TRAIL, ", colour: \"#f2c14e\""),
             "/layers/0",
             "missing",
         ),
-        (without(TEXT, ", size_px: 32"), "/layers/0", "missing"),
+        (without(TEXT, ", size_ln: 32"), "/layers/0", "missing"),
         (
             without(TEXT, ", text: { get: name }"),
             "/layers/0",
@@ -628,18 +754,18 @@ fn marks_are_refused_at_their_nodes() {
             "not-in-this-version",
         ),
         (
-            layer(&TRAIL.replace("width_px: 4", "width_px: 0")),
-            "/layers/0/width_px",
+            layer(&TRAIL.replace("width_ln: 4", "width_ln: 0")),
+            "/layers/0/width_ln",
             "out-of-range",
         ),
         (
-            layer(&TRAIL.replace("width_px", "width_ln")),
-            "/layers/0/width_ln",
+            layer(&TRAIL.replace("width_ln", "width_px")),
+            "/layers/0/width_px",
             "not-in-this-version",
         ),
         (
-            layer(&TRAIL.replace("width_px: 4", "width_px: 4, size_px: 4")),
-            "/layers/0/size_px",
+            layer(&TRAIL.replace("width_ln: 4", "width_ln: 4, size_ln: 4")),
+            "/layers/0/size_ln",
             "not-for-this-kind",
         ),
         (
@@ -703,8 +829,12 @@ fn marks_are_refused_at_their_nodes() {
 fn the_film_plays() {
     let s = film();
     assert_eq!(s.length_s(), Some(24.0));
-    let ground = |_: f64, _: f64| Some(0.0);
-    let at = |t: f64| s.view_over(t, &ground).unwrap().unwrap();
+    // Hills under it: rolling, 300 m high, on the way up of the walk.
+    let hills = |lon: f64, lat: f64| {
+        900.0 + 5_000.0 * (lon - 6.2) + 300.0 * (lon * 700.0).sin() * (lat * 900.0).cos()
+    };
+    let s = over(s, &hills);
+    let at = |t: f64| view(&s, t);
     let mut previous = at(0.0);
     for n in 1..=1200 {
         let now = at(f64::from(n) / 50.0);

@@ -403,9 +403,9 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
             visible: None,
             detail: None,
             ground: None,
-            width_px: None,
+            width_ln: None,
             text: None,
-            size_px: None,
+            size_ln: None,
             colour: None,
         });
     let tileset = (
@@ -433,9 +433,9 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
             visible: visible.map(Into::into),
             detail,
             ground,
-            width_px: None,
+            width_ln: None,
             text: None,
-            size_px: None,
+            size_ln: None,
             colour: None,
         });
     prop::collection::vec(prop_oneof![imagery, tileset], 0..5).prop_map(|items| {
