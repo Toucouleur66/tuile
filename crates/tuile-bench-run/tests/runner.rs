@@ -8,12 +8,12 @@
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
-use tuile_bench::corridor::{digest_of, write_archive, Bounds, Layer, Role};
 use tuile_bench::scenario::Scenario;
 use tuile_bench_run::check::{ANOMALIES_TOPIC, SUMMARY as CHECK_SUMMARY};
 use tuile_bench_run::runner::{self, Engine, RunOptions, MANIFEST, REQUESTS_TOPIC};
 use tuile_bench_run::video::VIDEO_TOPIC;
 use tuile_bench_run::{session, Encoder};
+use tuile_raster_bake::corridor::{digest_of, write_archive, Bounds, Layer, Role};
 use tuile_terrain::{GeoRect, HeightfieldSource, Heights, TileCoord};
 
 const BOUNDS: Bounds = Bounds {

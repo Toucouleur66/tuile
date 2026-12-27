@@ -56,6 +56,7 @@ tuile/
 │   ├── tuile-mp4/             # H.264 samples into an mp4, in memory
 │   │   — georeferenced rasters
 │   ├── tuile-raster/          # georeferenced rasters read from GeoTIFF files, and the coordinate systems that place them (native)
+│   ├── tuile-raster-bake/     # georeferenced rasters baked into quantized-mesh terrain and JPEG imagery PMTiles archives, memory bounded; the corridor's format (native)
 │   │   — the flight bench
 │   ├── tuile-bench-run/       # a headless run's frames encoded into its film while drawn, sample n frame n
 │   │   — storage and serving
@@ -98,6 +99,8 @@ tuile-overlay    → glam, bytemuck (data and arithmetic: no other tuile crate, 
                    ground a shape stands on is asked through its `DrawnGround` trait)
 tuile-raster     → tiff (deflate, LZW, JPEG only); flate2, weezl and image behind `test-support` (no other tuile
                    crate; native only, not built for wasm32)
+tuile-raster-bake → tuile-raster, tuile-terrain, pmtiles (reader and writer only), image, sha2, toml, serde,
+                   serde_json, bytes (native only, not built for wasm32; the bench depends on it)
 tuile-geoid      → egm96 (no default features), async-trait, bytes, url, thiserror (no other tuile
                    crate; its grid fetched through the host's GridFetcher, which holds the cache)
 tuile-core       → tuile-budget (re-exported as `budget`), tuile-overlay (its drawn surface is a `DrawnGround`), tuile-b3dm, serde, glam (f64), gltf, image, texcomp (no GPU feature), bytes,

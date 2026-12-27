@@ -34,10 +34,8 @@ futures-util = { workspace = true }
 # writer (no object store, no HTTP client, no memory map). The workspace's
 # patched fork, as the tile server uses it.
 pmtiles = { version = "0.24", default-features = false, features = ["iter-async", "write"] }
-# The GeoTIFFs the bake reads, and the coordinate systems that place them.
-tuile-raster = { version = "0.20.0", path = "../tuile-raster" }
-# Encoding what the bake writes: JPEG tiles.
-image = { workspace = true }
+# The corridor's format and the bake that writes it.
+tuile-raster-bake = { version = "0.20.0", path = "../tuile-raster-bake" }
 tokio = { workspace = true, features = ["net", "time", "sync", "signal"] }
 url = { workspace = true }
 tracing = { workspace = true }
@@ -45,10 +43,8 @@ tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-# Only to hold the bench's two small copies of its conventions (the grid's
-# archive coordinate, the writer) to the originals: see
-# `tests/pin_tile_server.rs`. The binary links none of it.
-tuile-tile-server = { version = "0.20.0", path = "../tuile-tile-server" }
+# The JPEG tiles the tests encode and decode.
+image = { workspace = true }
 # The GeoTIFFs the tests write themselves, by hand.
 tuile-raster = { version = "0.20.0", path = "../tuile-raster", features = ["test-support"] }
 # The paused clock the link's scheduler is tested under.

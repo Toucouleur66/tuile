@@ -127,7 +127,7 @@ fn number<T: std::str::FromStr>(args: &[String], name: &str) -> Result<Option<T>
 }
 
 fn corridor(args: &[String]) -> Result<(), String> {
-    use tuile_bench::bake::{bake, BakeOptions};
+    use tuile_raster_bake::bake::{bake, BakeOptions};
 
     let [description, out_dir, ..] = args else {
         return Err("corridor takes a description file and an output directory".to_owned());

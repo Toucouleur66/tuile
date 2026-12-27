@@ -7,8 +7,9 @@
 mod common;
 
 use common::{build, standard, Built, Plan, BOUNDS, GLOBE, TERRAIN_MAX};
-use tuile_bench::corridor::{Corridor, Lookup, Role, Spec, StageOptions};
+use tuile_bench::corridor::{Corridor, Lookup, StageOptions};
 use tuile_bench::scenario::Scenario;
+use tuile_raster_bake::corridor::{Role, Spec};
 use tuile_terrain::{HeightfieldSource, TileCoord};
 
 async fn open(built: &Built) -> Corridor {

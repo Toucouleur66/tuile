@@ -53,8 +53,9 @@ use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use crate::corridor::{Corridor, Lookup, Role};
+use crate::corridor::{Corridor, Lookup};
 use crate::network::{DrawKey, Link, Profile};
+use tuile_raster_bake::corridor::Role;
 
 /// Bytes in a chunk of a body, when none is asked for: small enough that a
 /// response holds the shared link for a few milliseconds at most at the
