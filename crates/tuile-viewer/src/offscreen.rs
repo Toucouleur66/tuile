@@ -868,6 +868,14 @@ impl OffscreenViewer {
         self.app.credits_text()
     }
 
+    /// Whether the credits bar is drawn into the frame (it is, unless
+    /// said). A host that shows [`OffscreenViewer::credits`] itself beside
+    /// the picture takes the bar out, and the picture keeps the whole frame:
+    /// the credits are then the host's to show, always.
+    pub fn draw_credits_bar(&mut self, drawn: bool) {
+        self.app.set_credits_bar(drawn);
+    }
+
     /// The imagery layers the host offers, each as its name and attribution,
     /// in the order the window's `I` goes round them.
     pub fn layers(&self) -> Vec<(String, String)> {

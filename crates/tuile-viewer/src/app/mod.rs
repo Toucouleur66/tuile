@@ -483,6 +483,10 @@ pub struct App {
     /// Whether it is drawn at all: a page embedding the globe may bring its
     /// own.
     controls: bool,
+    /// Whether the credits bar is drawn into the frame. A host that writes
+    /// the credits itself beside the picture (`credits_text`) takes it out,
+    /// and the picture keeps the whole frame.
+    credits_bar: bool,
     /// Whether the small corner indicator is drawn while the view refines: a
     /// page that says what is loading in its own words leaves it out.
     refining_indicator: bool,
@@ -705,6 +709,7 @@ impl App {
             },
             nav: NavWidget::new().with_air_toggle(config.air_toggle),
             controls: config.controls,
+            credits_bar: true,
             refining_indicator: config.refining_indicator,
             occluded: false,
             // Built with the window rather than here: a status item wants the

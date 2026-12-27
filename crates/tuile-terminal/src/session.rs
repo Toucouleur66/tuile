@@ -116,6 +116,10 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
     start.size = ui.placed.layout.frame;
     start.adapter = options.adapter;
     let mut viewer = OffscreenViewer::start(start).context("the viewer")?;
+    // The credits are written as text under the picture (`chrome`), whatever
+    // its size: a bar in the frame would say them twice, and at a frame of
+    // a few dozen pixels take a third of it.
+    viewer.draw_credits_bar(false);
     let adapter = viewer.adapter().unwrap_or_else(|| "an adapter".to_owned());
     viewer
         .pipeline(options.readback_depth)
@@ -286,7 +290,7 @@ fn measure(answers: &crate::probe::Answers) -> TerminalSize {
     TerminalSize {
         cols,
         rows,
-        pixels: said.or(answers.text_area).or(from_cells),
+        pixels: crate::output::first_measure(cols, rows, [said, answers.text_area, from_cells]),
     }
 }
 
