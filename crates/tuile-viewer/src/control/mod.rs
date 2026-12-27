@@ -1187,3 +1187,133 @@ impl Drop for Headless {
         }
     }
 }
+
+#[cfg(test)]
+mod configured_tests {
+    use super::*;
+    use crate::embed::{Identity, ImageryChoice, Sources, TerrainChoice};
+
+    const FAKE: &str = "fake.0123456789abcdef.not-a-real-token";
+
+    /// A host with one terrain and one layer of its own, reading the
+    /// configuration's `[ion]` table.
+    struct Own;
+
+    #[async_trait::async_trait]
+    impl ViewerHost for Own {
+        fn identity(&self) -> crate::embed::Identity {
+            Identity {
+                config_section: "ion".into(),
+                ..Identity::default()
+            }
+        }
+        fn terrain(&self) -> TerrainChoice {
+            TerrainChoice {
+                asset: 1,
+                cache: "terrain-1".into(),
+            }
+        }
+        fn imagery(&self) -> Vec<ImageryChoice> {
+            vec![ImageryChoice::new("own", "Own", 10, "")]
+        }
+        async fn connect(&self) -> Result<Arc<dyn Sources>, String> {
+            Err("not used".into())
+        }
+    }
+
+    fn file(dir: &std::path::Path, text: &str) -> std::path::PathBuf {
+        let path = dir.join("study.tuile");
+        std::fs::write(&path, text).expect("a file");
+        path
+    }
+
+    /// A writer the log goes to, to be read back.
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("a log").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Log {
+        type Writer = Log;
+        fn make_writer(&'a self) -> Log {
+            self.clone()
+        }
+    }
+
+    fn named() -> String {
+        format!(
+            "[ion]\ntoken = \"{FAKE}\"\nterrain = 7\n\
+             [[ion.imagery]]\nkey = \"aerial\"\nname = \"Aerial\"\nasset = 2\n\
+             [[ion.imagery]]\nkey = \"far\"\nname = \"Far\"\n\
+             template = \"https://tiles.example/far/{{z}}/{{x}}/{{y}}.webp\"\n"
+        )
+    }
+
+    /// **A host under a configuration file reports the file's terrain and
+    /// layers**, not its own — what a window started with `--config` has.
+    #[test]
+    fn a_configured_host_reports_the_terrain_and_the_layers_the_file_names() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = file(dir.path(), &named());
+        let host = configured(Arc::new(Own), &path)
+            .map_err(|e| e.to_string())
+            .expect("configured");
+        assert_eq!(host.terrain().asset, 7, "the file's terrain");
+        let keys: Vec<String> = host.imagery().into_iter().map(|l| l.key).collect();
+        assert_eq!(keys, ["aerial", "far"], "the file's layers, not the host's");
+        assert_eq!(host.identity().config_section, "ion");
+    }
+
+    /// **A file that cannot be read is refused by name**, before anything
+    /// is wrapped.
+    #[test]
+    fn a_file_that_cannot_be_read_is_refused_by_name() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let missing = dir.path().join("absent.tuile");
+        let error = configured(Arc::new(Own), &missing)
+            .err()
+            .expect("a refusal");
+        assert!(error.starts_with("absent.tuile: "), "{error}");
+        assert!(error.contains("cannot be read"), "{error}");
+    }
+
+    /// **A malformed file is refused naming the file and the key**, and the
+    /// message does not carry the token the file holds.
+    #[test]
+    fn a_malformed_file_is_refused_naming_the_file_and_the_key() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = file(
+            dir.path(),
+            &format!("[ion]\ntoken = \"{FAKE}\"\nterrain = \"x\"\n"),
+        );
+        let error = configured(Arc::new(Own), &path).err().expect("a refusal");
+        assert!(error.starts_with("study.tuile: ion.terrain: "), "{error}");
+        assert!(!error.contains(FAKE), "{error}");
+    }
+
+    /// **The token a file holds is in no log line** the function writes, nor
+    /// in the error of a file that is wrong.
+    #[test]
+    fn the_token_is_in_no_log_line() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let good = file(dir.path(), &named());
+        let log = Log::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(configured(Arc::new(Own), &good).is_ok());
+        });
+        let text = String::from_utf8(log.0.lock().expect("a log").clone()).expect("text");
+        assert!(!text.contains(FAKE), "{text}");
+    }
+}
