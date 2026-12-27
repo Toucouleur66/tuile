@@ -97,6 +97,11 @@ was written from. The stores come from the environment (`TUILE_STORE_*`,
 - `nvenc` — AV1 or H.264 by an NVIDIA card's encoder on Linux; ignored
   elsewhere.
 
+`tuile-film-produce` writes H.264, or a spatial film: it needs a Mac or an
+NVIDIA card, and the feature that goes with it. On any other card `h264` is
+refused by name; `tuile-film-render` still draws there and writes AV1, in
+software.
+
 ## Documentation
 
 - [`docs/22-film-jobs.md`](https://github.com/lapoule-dev/tuile/blob/main/docs/22-film-jobs.md)

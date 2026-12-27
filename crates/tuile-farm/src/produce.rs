@@ -54,10 +54,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use futures_util::StreamExt;
+use tuile_film::make::{make, Bakes, Ended, Made, Many, Renders, Try};
 
 use crate::{concat, RunStore, StoreError};
 
+/// Why a step did not end well: see [`tuile_film::make`].
+pub use tuile_film::make::{Failed, Retry};
 /// The cut, which is a film's wherever it is made: see [`tuile_film::parts`].
 pub use tuile_film::parts::{Lane, Stretch};
 
@@ -177,64 +181,10 @@ impl Step {
     }
 }
 
-/// Why a step did not end well.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Failed {
-    pub why: String,
-    pub retry: Retry,
-}
-
-/// What could make a step that failed end otherwise.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Retry {
-    /// Trying again.
-    Same,
-    /// Its pack baked again: what the pack refers to has changed since. A
-    /// part is given that once.
-    Baked,
-    /// Nothing: a part that names what is not there to be read fails the
-    /// same way every time.
-    Never,
-}
-
-impl Retry {
-    /// What the journal adds of it.
-    fn said(self) -> &'static str {
-        match self {
-            Retry::Same => "",
-            Retry::Baked => " — not from this pack",
-            Retry::Never => " — not tried again",
-        }
-    }
-}
-
-impl Failed {
-    /// A failure worth another try.
-    pub fn once(why: impl Into<String>) -> Self {
-        Self {
-            why: why.into(),
-            retry: Retry::Same,
-        }
-    }
-
-    /// A failure to be met again until the part's pack is baked again.
-    pub fn until_baked(why: impl Into<String>) -> Self {
-        Self {
-            why: why.into(),
-            retry: Retry::Baked,
-        }
-    }
-
-    /// A failure another try would only repeat.
-    pub fn for_good(why: impl Into<String>) -> Self {
-        Self {
-            why: why.into(),
-            retry: Retry::Never,
-        }
-    }
-}
-
-/// What bakes a pack and renders a part, and says where they are kept.
+/// What bakes a pack and renders a part on a machine, through files, and
+/// says where they are kept. The production is the rest of the film's own
+/// [`Bakes`] and [`Renders`]: the store, the receipts, the threads and the
+/// time a step may take.
 /// [`Host::bake`] and [`Host::render`] are called on a thread of their own
 /// and block it for as long as they take; several are called at once when
 /// the order says so.
@@ -365,49 +315,61 @@ async fn done(
     Ok(done)
 }
 
-/// A production under way: what was asked, of whom.
+/// A production under way: what was asked, of whom. It is what bakes and
+/// renders for [`make`]: the host's step on a thread of its own, within the
+/// time it may take, its output looked at, then put in the store.
 struct Run<'a> {
     order: &'a Order,
     store: &'a dyn RunStore,
     host: &'a Arc<dyn Host>,
     journal: &'a Journal,
     keys: &'a Keys,
-    /// The parts already done, as the store had them when it began.
-    done: &'a [Stretch],
     /// Where steps write, gone with the production.
     scratch: &'a Path,
 }
 
-/// What a step's tries came to.
-enum Tried {
-    /// It ended well, at this try, in so many seconds.
-    Well(u32, f64),
-    /// It would from its pack baked again ([`Retry::Baked`]).
-    Stale,
-    /// It never did.
-    Not,
+/// What the journal adds of a failure.
+fn said_of(retry: Retry) -> &'static str {
+    match retry {
+        Retry::Same => "",
+        Retry::Baked => " — not from this pack",
+        Retry::Never => " — not tried again",
+    }
 }
 
-/// Calls a step on a thread of its own until it ends well and `whole` finds
-/// its output so, at most [`Order::tries`] times.
-async fn attempt(
-    run: &Run<'_>,
-    step: Step,
-    frames: Stretch,
-    call: impl Fn(Arc<dyn Host>) -> Result<(), Failed> + Clone + Send + 'static,
-    whole: impl Fn() -> Result<(), String>,
-) -> Result<Tried, ProduceError> {
-    let Run {
-        order,
-        host,
-        journal,
-        ..
-    } = *run;
-    for tried in 1..=order.tries.max(1) {
+/// What ends a lane, and the production with it.
+fn stop(e: impl Into<ProduceError>) -> Ended<ProduceError> {
+    Ended::Stopped(e.into())
+}
+
+/// Removes what was written here: it is in the store, or worth nothing.
+fn gone(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+impl Run<'_> {
+    /// Nothing is begun once the store holds an object named `STOP`.
+    async fn going_on(&self) -> Result<(), Ended<ProduceError>> {
+        match self.store.exists(&self.keys.stop()).await.map_err(stop)? {
+            true => Err(stop(ProduceError::Stopped(self.keys.stop()))),
+            false => Ok(()),
+        }
+    }
+
+    /// Calls a step once, on a thread of its own, and has `whole` look at
+    /// its output: the seconds it took.
+    async fn step(
+        &self,
+        step: Step,
+        asked: Try,
+        call: impl FnOnce(Arc<dyn Host>) -> Result<(), Failed> + Send + 'static,
+        whole: impl FnOnce() -> Result<(), String> + Send,
+    ) -> Result<f64, Ended<ProduceError>> {
+        let Try { frames, number } = asked;
         let began = Instant::now();
-        let (call, host) = (call.clone(), host.clone());
+        let host = self.host.clone();
         let called = tokio::task::spawn_blocking(move || call(host));
-        let joined = match order.step_timeout {
+        let joined = match self.order.step_timeout {
             Some(within) => match tokio::time::timeout(within, called).await {
                 Ok(joined) => joined,
                 Err(_) => {
@@ -416,8 +378,8 @@ async fn attempt(
                         frames,
                         seconds: within.as_secs(),
                     };
-                    journal.say(&stalled.to_string());
-                    return Err(stalled);
+                    self.journal.say(&stalled.to_string());
+                    return Err(stop(stalled));
                 }
             },
             None => called.await,
@@ -431,177 +393,182 @@ async fn attempt(
             // It panicked: said, and the lanes beside it go on.
             Err(e) => Err(Failed::once(e.to_string())),
         };
+        let said = format!("{} {frames} try {number}", step.name());
         match ended {
             Ok(()) => {
-                journal.say(&format!(
-                    "{} {frames} try {tried}: done in {seconds:.0} s",
-                    step.name()
-                ));
-                return Ok(Tried::Well(tried, seconds));
+                self.journal.say(&format!("{said}: done in {seconds:.0} s"));
+                Ok(seconds)
             }
             Err(failed) => {
-                journal.say(&format!(
-                    "{} {frames} try {tried}: failed after {seconds:.0} s — {}{}",
-                    step.name(),
+                self.journal.say(&format!(
+                    "{said}: failed after {seconds:.0} s — {}{}",
                     failed.why,
-                    failed.retry.said()
+                    said_of(failed.retry)
                 ));
-                match failed.retry {
-                    Retry::Same => {}
-                    Retry::Baked => return Ok(Tried::Stale),
-                    Retry::Never => return Ok(Tried::Not),
-                }
+                Err(failed.into())
             }
         }
     }
-    Ok(Tried::Not)
-}
 
-/// Removes a scratch file: written, put in the store, and gone.
-fn gone(path: &Path) {
-    let _ = std::fs::remove_file(path);
-}
+    /// Bakes `asked` into the scratch file `baking`.
+    async fn baked(&self, asked: Try, baking: &Path) -> Result<f64, Ended<ProduceError>> {
+        let (out, found) = (baking.to_path_buf(), baking.to_path_buf());
+        self.step(
+            Step::Bake,
+            asked,
+            move |host| {
+                gone(&out);
+                host.bake(asked.frames, &out)
+            },
+            move || match std::fs::metadata(&found) {
+                Ok(m) if m.len() > 0 => Ok(()),
+                Ok(_) => Err("an empty pack".into()),
+                Err(e) => Err(format!("no pack: {e}")),
+            },
+        )
+        .await
+    }
 
-/// Bakes the pack of `frames` and puts it at its key: whether it did.
-async fn baked(run: &Run<'_>, frames: Stretch) -> Result<bool, ProduceError> {
-    let baking = run.scratch.join(format!("{frames}.tuilepack"));
-    let (out, found) = (baking.clone(), baking.clone());
-    let tried = attempt(
-        run,
-        Step::Bake,
-        frames,
-        move |host| {
-            gone(&out);
-            host.bake(frames, &out)
-        },
-        move || match std::fs::metadata(&found) {
-            Ok(m) if m.len() > 0 => Ok(()),
-            Ok(_) => Err("an empty pack".into()),
-            Err(e) => Err(format!("no pack: {e}")),
-        },
-    )
-    .await;
-    if !matches!(tried, Ok(Tried::Well(..))) {
-        gone(&baking);
-        return tried.map(|_| false);
+    /// Renders `asked` from the pack at the key `pack` into the scratch file
+    /// `segment`.
+    async fn rendered(
+        &self,
+        asked: Try,
+        pack: &str,
+        segment: &Path,
+    ) -> Result<f64, Ended<ProduceError>> {
+        let part = asked.frames;
+        let (out, found) = (segment.to_path_buf(), segment.to_path_buf());
+        let from = pack.to_string();
+        self.step(
+            Step::Render,
+            asked,
+            move |host| {
+                gone(&out);
+                host.render(part, &from, &out)
+            },
+            move || match concat::count_frames(&found) {
+                Ok(frames) if frames == part.frames() => Ok(()),
+                Ok(frames) => Err(format!("{frames} frames of {}", part.frames())),
+                Err(e) => Err(e.to_string()),
+            },
+        )
+        .await
     }
-    // At its key only now: a pack found there is a pack baked whole.
-    let put = run.store.put(&baking, &run.keys.pack(frames)).await;
-    gone(&baking);
-    put?;
-    Ok(true)
-}
 
-/// Renders `part` from the pack at `pack` into `segment`.
-async fn rendered(
-    run: &Run<'_>,
-    pack: Stretch,
-    part: Stretch,
-    segment: &Path,
-) -> Result<Tried, ProduceError> {
-    let from = run.keys.pack(pack);
-    let (out, found) = (segment.to_path_buf(), segment.to_path_buf());
-    attempt(
-        run,
-        Step::Render,
-        part,
-        move |host| {
-            gone(&out);
-            host.render(part, &from, &out)
-        },
-        move || match concat::count_frames(&found) {
-            Ok(frames) if frames == part.frames() => Ok(()),
-            Ok(frames) => Err(format!("{frames} frames of {}", part.frames())),
-            Err(e) => Err(e.to_string()),
-        },
-    )
-    .await
-}
-
-/// [`rendered`]; and when the pack is found to be of tiles that have
-/// changed, once more from that pack baked again. Its whole stretch is baked,
-/// for the part that failed as for any: where a pack begins is the film's
-/// ([`tuile_film::parts`]). The parts already done are kept.
-async fn render_or_bake_again(
-    run: &Run<'_>,
-    pack: Stretch,
-    part: Stretch,
-    segment: &Path,
-) -> Result<Tried, ProduceError> {
-    let tried = rendered(run, pack, part, segment).await?;
-    if !matches!(tried, Tried::Stale) {
-        return Ok(tried);
-    }
-    match baked(run, pack).await? {
-        true => rendered(run, pack, part, segment).await,
-        false => Ok(Tried::Not),
-    }
-}
-
-/// One lane: the pack if a part needs it, then the parts not yet done. Gives
-/// back the parts still missing.
-async fn work(run: &Run<'_>, lane: &Lane) -> Result<Vec<Stretch>, ProduceError> {
-    let Run {
-        order,
-        store,
-        keys,
-        scratch,
-        ..
-    } = *run;
-    let wanted: Vec<Stretch> = lane
-        .parts
-        .iter()
-        .copied()
-        .filter(|part| order.render_again || !run.done.contains(part))
-        .collect();
-    if wanted.is_empty() {
-        return Ok(wanted);
-    }
-    let stopped = || async {
-        match store.exists(&keys.stop()).await? {
-            true => Err(ProduceError::Stopped(keys.stop())),
-            false => Ok(()),
-        }
-    };
-    stopped().await?;
-    let pack = keys.pack(lane.pack);
-    let there = !order.bake_again && store.exists(&pack).await?;
-    if !there && !baked(run, lane.pack).await? {
-        return Ok(wanted);
-    }
-    let mut missing = Vec::new();
-    for part in wanted {
-        stopped().await?;
-        let segment = scratch.join(format!("{part}.mp4"));
-        let rendered = render_or_bake_again(run, lane.pack, part, &segment).await;
-        let Ok(Tried::Well(tries, seconds)) = rendered else {
-            gone(&segment);
-            rendered?;
-            missing.push(part);
-            continue;
-        };
-        // The segment, then the receipt that vouches for it: a receipt is
-        // never there before what it names.
-        let put = store.put(&segment, &keys.segment(part)).await;
-        gone(&segment);
+    /// Puts a part's segment in the store, then the receipt that vouches for
+    /// it: a receipt is never there before what it names.
+    async fn kept(&self, asked: Try, seconds: f64, segment: &Path) -> Result<(), ProduceError> {
+        let part = asked.frames;
         let receipt = Receipt {
             frames: part,
-            bytes: put?,
-            tries,
+            bytes: self.store.put(segment, &self.keys.segment(part)).await?,
+            tries: asked.number,
             seconds,
         };
         let json =
             serde_json::to_vec_pretty(&receipt).map_err(|e| ProduceError::Film(e.to_string()))?;
         put_bytes(
-            store,
-            scratch,
+            self.store,
+            self.scratch,
             &format!("{part}.json"),
             &json,
-            &keys.receipt(part),
+            &self.keys.receipt(part),
         )
-        .await?;
+        .await
     }
-    Ok(missing)
+}
+
+#[async_trait]
+impl Bakes for Run<'_> {
+    /// Its key in the store.
+    type Pack = String;
+    type Stop = ProduceError;
+
+    async fn bake(&self, asked: Try) -> Result<String, Ended<ProduceError>> {
+        let pack = self.keys.pack(asked.frames);
+        // A pack a part found out of date is baked, whatever is at its key.
+        if asked.number == 1 && !asked.renewing {
+            self.going_on().await?;
+            if !self.order.bake_again && self.store.exists(&pack).await.map_err(stop)? {
+                return Ok(pack);
+            }
+        }
+        let baking = self.scratch.join(format!("{}.tuilepack", asked.frames));
+        let baked = self.baked(asked, &baking).await;
+        // At its key only now: a pack found there is a pack baked whole.
+        let put = match baked {
+            Ok(_) => self.store.put(&baking, &pack).await.map_err(stop),
+            Err(ended) => Err(ended),
+        };
+        gone(&baking);
+        put.map(|_| pack)
+    }
+}
+
+#[async_trait]
+impl Renders for Run<'_> {
+    type Pack = String;
+    /// In the store, its receipt beside it.
+    type Part = ();
+    type Stop = ProduceError;
+
+    async fn render(&self, asked: Try, pack: &String) -> Result<(), Ended<ProduceError>> {
+        if asked.number == 1 && !asked.renewing {
+            self.going_on().await?;
+        }
+        let segment = self.scratch.join(format!("{}.mp4", asked.frames));
+        let rendered = self.rendered(asked, pack, &segment).await;
+        let kept = match rendered {
+            Ok(seconds) => self.kept(asked, seconds, &segment).await.map_err(stop),
+            Err(ended) => Err(ended),
+        };
+        gone(&segment);
+        kept
+    }
+}
+
+/// The lanes left to this task: its share, in order, without the parts
+/// already done, and without a lane whose parts all are.
+fn left(order: &Order, lanes: &[Lane], done: &[Stretch]) -> Vec<Lane> {
+    let mine = lanes.iter().enumerate().filter(|(at, _)| match order.task {
+        Some((index, count)) => *at as u32 % count == index,
+        None => true,
+    });
+    mine.map(|(_, lane)| Lane {
+        pack: lane.pack,
+        parts: lane
+            .parts
+            .iter()
+            .copied()
+            .filter(|part| order.render_again || !done.contains(part))
+            .collect(),
+    })
+    .filter(|lane| !lane.parts.is_empty())
+    .collect()
+}
+
+/// Makes the parts of `lanes` in the store, and gives those still missing.
+async fn made(run: &Run<'_>, lanes: Vec<Lane>) -> Result<Vec<Stretch>, ProduceError> {
+    let many = Many {
+        at_once: run.order.at_once,
+        tries: run.order.tries,
+    };
+    let mut parts = std::pin::pin!(make(lanes, many, run, run));
+    let (mut missing, mut stopped) = (Vec::new(), None);
+    while let Some(part) = parts.next().await {
+        match part {
+            Ok(Made { part: Ok(()), .. }) => {}
+            Ok(Made { frames, .. }) => missing.push(frames),
+            // The lanes already running end by themselves; none is begun.
+            Err(ProduceError::Stopped(by)) => stopped = Some(by),
+            Err(e) => return Err(e),
+        }
+    }
+    match stopped {
+        Some(by) => Err(ProduceError::Stopped(by)),
+        None => Ok(missing),
+    }
 }
 
 /// Puts `bytes` at `key`, by way of a scratch file that does not outlive it.
@@ -707,40 +674,20 @@ async fn lanes_then_film(
     lanes: &[Lane],
 ) -> Result<Film, ProduceError> {
     let parts: Vec<Stretch> = lanes.iter().flat_map(|l| l.parts.iter().copied()).collect();
-    let mut missing = Vec::new();
-    let mut stopped = None;
     let run = Run {
         order,
         store,
         host,
         journal,
         keys,
-        done,
         scratch,
     };
-    // This task's share, in order; every lane when it is the only task.
-    let mine = lanes.iter().enumerate().filter(|(at, _)| match order.task {
-        Some((index, count)) => *at as u32 % count == index,
-        None => true,
-    });
-    let mut running = futures_util::stream::iter(mine.map(|(_, lane)| lane))
-        .map(|lane| work(&run, lane))
-        .buffer_unordered(order.at_once.max(1));
-    while let Some(ended) = running.next().await {
-        match ended {
-            Ok(some) => missing.extend(some),
-            // The lanes already running end by themselves; none is begun.
-            Err(ProduceError::Stopped(by)) => stopped = Some(by),
-            Err(e) => return Err(e),
-        }
-    }
-    drop(running);
-    if let Some(by) = stopped {
+    let missing = made(&run, left(order, lanes, done)).await;
+    if let Err(ProduceError::Stopped(by)) = &missing {
         journal.say(&format!("stopped: {by} is there"));
-        return Err(ProduceError::Stopped(by));
     }
+    let missing = missing?;
     if !missing.is_empty() {
-        missing.sort();
         let e = ProduceError::Missing {
             missing,
             parts: parts.len(),
