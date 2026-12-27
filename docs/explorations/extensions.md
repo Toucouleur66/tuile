@@ -10,6 +10,7 @@ every WebGL2 device included, in its own lot before the mist is rebuilt
 (section 4.6); the film is designed in from the contract up
 (section 8); the mist is rebuilt from the contributor's code, piece by
 piece (section 7.1).
+The computed ground picture was added on 2026-12-27 (section 3.6).
 
 The decision this document works out: Tuile gets one concept, the
 **extension**, through which a host (a product built on Tuile) adds to the
@@ -86,6 +87,7 @@ proposals. Every other type, function or file this text cites exists at
 | geometry | `OverlayMesh`es and `GroundedMesh`es, by layer, when they change | places them on the ground it draws (`Placer`, #747), uploads, draws them with its depth, light, shadows and eyes | the objects on the relief |
 | picture pass | a WGSL function `fn(coord, ray[, distance]) -> vec4f`, premultiplied | runs it once per output pixel and eye, in its slot, composes the result over the picture | the mist |
 | uniform | declared fields (positions in f64, directions, scalars, records), written each frame | lays them out for every backend, narrows positions per eye, uploads | the mist |
+| computed ground picture | a pure function from a tile's inputs to its picture (section 3.6) | fetches the inputs, runs it off the frame, caches, budgets and draws the result as imagery | a host's own composition of its layers |
 | textures | declared size and format, and the bytes to upload once | creates, uploads, charges, binds, releases | none yet (a noise volume, a lookup table) |
 
 What is deliberately not offered (section 3.5): replacing the ground's
@@ -502,6 +504,69 @@ by hand.
 | input events | the host keeps its input (`FrameHost::window_event`); an extension reads only its parameters |
 | the network, files, a clock, randomness at play time | determinism (section 5.4) |
 
+### 3.6 A computed ground picture
+
+**What it is.** A pure function that makes the picture of one ground tile out of
+the inputs its layer names. **How pictures are composed is written in it, never in
+the engine**: a layer that lays something over an aerial takes the aerial as an
+input and returns the finished picture. The engine draws one picture per tile, the
+topmost one ready.
+
+The one composition the engine already does stays what it is: `tuile_core::stack`
+lays a service's transparent layer (labels, a partial orthophoto) over its base by
+alpha, on the CPU, before the tile is anyone's input. No rule is added to it; a new
+way of composing is an extension.
+
+```rust
+pub struct Manifest { /* … */ pub ground: Option<GroundDecl> }   // absent: digest unchanged
+
+pub struct GroundDecl {
+    pub inputs: &'static [InputDecl],   // name, kind, reach in metres
+    pub result: Pictures,               // Photograph | Reflectance | As("picture"): that input's own
+    pub coarse: Coarse,
+}
+pub enum InputKind {
+    Picture,                            // RGBA8 on the tile's grid
+    Heights,                            // f32, metres above the ellipsoid
+    Bands { names: &'static [&'static str] }, // f32 per named band, with a no-data mask
+    Rows,                               // section 6.4's, unchanged
+}
+pub enum Coarse { Computed, Reduced { levels: u8 /* 1..=3 */ } }
+
+pub trait Extension { /* … */
+    fn ground(&self, tile: &GroundTile, inputs: &GroundInputs<'_>, params: &Params,
+              out: &mut GroundPicture<'_>) -> Result<Made, Refusal> { /* default: refuses */ }
+}
+pub enum Made { Picture, Nothing }      // Nothing: no picture here; the layer below is the ground
+```
+
+- On `Extension`, not on `Instance`: an instance has state and a frame; this has neither.
+- `GroundTile`: level, column, row, bounds (f64), side in texels, metres per texel
+  east and north. No camera, clock, network, file or randomness is reachable.
+- **The engine fetches, decodes and resamples every input onto the tile's own grid,
+  margin included.** An input states its **reach**, in metres: how far around a point
+  the function reads it, for a slope or a blur, so that two neighbours agree on their
+  shared edge. The engine turns it into texels for each tile, rounded up, at least one.
+- **The margin has a ceiling of 96 texels.** A reach of 16 m is 76 texels at level 19 of
+  a 256-texel web-mercator grid at 45° north, and 152 at level 20. A layer whose finest
+  level passes the ceiling even at the equator is refused when it is opened, naming the
+  extension, the input and the finest level its reach allows. Nearer the poles a
+  mercator texel is smaller: a tile that passes the ceiling there is not made at its
+  level, stands on its ancestor as where a source has no tile, and is reported by name;
+  a film refuses it by name.
+- The grid is that of the first `Picture` input, else the geographic one.
+- The result is **opaque**. A partial one would make the engine blend.
+
+**Ancestors.** `Computed`: every level is computed from its inputs at that level.
+`Reduced { levels: n }`: every level is computed `n` levels finer and averaged in
+linear light, **the same `n` at every level**. Its cost is 4^n computations a tile
+and does not grow with the height above the finest level. Rejected: reducing from
+the finest level up, which asks for 4^k tiles to draw one coarse one, so no
+interactive viewer could draw it.
+
+**Why not a shader.** The ground is the engine's (3.5), and a tile's picture can be
+cached, compressed and frozen; a fragment's cannot.
+
 ---
 
 ## 4. Shaders
@@ -909,6 +974,55 @@ An extension never sees raw f32 ECEF:
 - its shader works in the drawing eye's render space, where `ray` and every
   position it is given live.
 
+### 5.8 What the engine keeps over a computed picture
+
+**An imagery tile like any other.** The layer is an `ImageryProvider`, so its tiles
+are chosen, budgeted, compressed, evicted and crossfaded by today's code. Its CPU
+work runs on the loader's `Offload`, in the budget's order (`LoadRanks`). A tile no
+one waits for any more is not started. Its time is reported by extension (5.2).
+
+**Never a hole.** Layers are drawn in document order, topmost ready first.
+- While a computed tile is not ready, or failed, the tile wears the layer below.
+- New before old: a layer or parameter change keeps the old picture worn until the
+  new one is drawable.
+- Interactively a failure is reported by name with its tile and retried with back-off.
+- **In a film a missing or failed tile fails the bake by name.** `Made::Nothing` is
+  an answer, not a failure: the film then has the layer below there, and records it.
+
+**Cache.** Two keys, because the inputs' digests are not known before they are read:
+- the **recipe**: extension id, exact version, manifest digest, evaluated parameters,
+  and each input's identity (its layer's namespace, its date's vintage). It is the
+  namespace of the layer in the store;
+- the **entry** records the digests of the input tiles it was made from. On a read
+  they are compared with the store's stamps (`fetch_tile_stamp`); if one differs the
+  old picture is served while the new one is made. Where no stamp is known the entry
+  lives as long as its shortest-lived input.
+A host that changes its function must change its version; the manifest digest does
+not see code. The conformance check (below) catches it where a cached tile exists.
+
+**Rights.** The result takes the strictest terms of its inputs
+(`ImageryTerms::joined_with`) and all their credits. An input that may not be stored
+makes a result that is not stored; a film that would have to store it is refused by
+name at the bake.
+
+Whether a derived picture may be made at all is already stated for each source of the
+catalogue (`tuile_catalogue::entry::Permissions::may_derive`: yes, no or unknown), and
+does not reach the engine. `ImageryTerms` carries it: `No` refuses the layer by name
+before anything is fetched, `Unknown` is reported to the host and drawn, and joined
+terms keep the strictest of the three. No second notion is added.
+
+**Same bytes everywhere.** Rust's + − × ÷ and square root on f32/f64 give the same
+bits natively and in wasm; `sin`, `exp`, `powf` come from each platform's library and
+do not. The contract re-exports those functions from one pure-Rust implementation
+(`libm`), and the conformance check runs the function on fixed inputs and compares
+digests recorded natively with those in wasm. What is not promised: that a JPEG
+**decodes** to the same bytes on every target. It is unmeasured here; the film does
+not depend on it, since it draws what its bake froze.
+
+**Film.** Made at the bake into the tile store under its recipe, then referenced by
+digest from the pack like other imagery, or carried in the film's own container when
+the farm cannot reach the store. The `FilmRecord` gains the recipe.
+
 ---
 
 ## 6. The scene language
@@ -1089,6 +1203,38 @@ lets a host give up something it knows and cannot afford; it cannot vouch
 for parameters it cannot even validate. A registered extension of another
 major version is refused naming both versions.
 
+### 6.7 A computed ground picture in a scene
+
+```yaml
+define:
+  tint: { extension: { id: example.slope-tint, version: "1" } }
+layers:
+  - { name: aerial, kind: imagery, from: { catalogue: example.aerial } }
+  - name: tinted
+    kind: extension
+    use: tint
+    inputs:
+      picture: { layer: aerial }      # a layer BELOW this one: no cycle can be written
+      relief: ground                  # the scene's relief
+    with:
+      from_m: 1500
+      strength: { keys: [[0, 0.2, step], [60, 0.6, step]] }
+    levels: [8, 17]
+```
+
+- `inputs` is new beside `from`: `from` names one source, a ground picture has several.
+  Each name must be declared by the manifest, and each declared one must be given.
+- An input layer may be `visible: false`: read, never drawn.
+- A dated input is `{ layer: yearly, at: "2026-02-14" }`; `at` may be a stepped
+  expression, and picks its vintage as `DatedImagery` does.
+- **A new domain, `Domain::Steps`**, the only one a ground parameter may have besides
+  `Constant`: a constant, or `keys` whose eases are all `step` (the ease exists). A
+  linear or smooth key is refused at its node: "with/strength/keys/0: a ground picture
+  is made again at every change; use `step`".
+- The bake knows from the document how many distinct pictures a film asks for, and
+  says the number of tiles before it starts.
+- `opacity`, `blend` and `lit` on such a layer are refused, not ignored.
+
 ---
 
 ## 7. The two users, written out
@@ -1246,6 +1392,36 @@ fails, as #749 already does for the host's own grounded layers; in the
 viewer the shape keeps its last placement, or waits unplaced, and the
 verdict counts it (`Placement`'s `behind` and `waiting`).
 
+### 7.3 What carries the computed ground picture, and what must change
+
+| existing code | role | change |
+|---|---|---|
+| `tuile_core::raster::ImageryProvider`, `CachedImagery` | the layer and its store | a recipe as namespace; the entry's input digests |
+| `tuile_planetary::jobs` (`Portable`, `serve`) | the job on threads, or in a page's workers | one new kind, `ground-picture`, carrying the extension's id; `serve` finds it in a registry |
+| `tuile_core::stack::StackedImagery` | shows the layer below where one has no tile (`Made::Nothing`, bounds) | none; it waits for the top layer, so it does not carry "not ready yet" |
+| `tuile_catalogue::entry::Permissions` | `may_derive` | carried into `ImageryTerms` |
+| `tuile_planetary::switch`, `dated` | a change of step or date, new before old | none |
+| `tuile_budget::fallback`, substitute layers | "wears the family's drape until its own is drawable" | the layer below as that family, on readiness and not only on a zoom gap |
+| `tuile_planetary::provenance` | digests for the pack | one set per layer, in place of the fixed three |
+| `tuile_tile_server::derived::downsample` | the 2 × 2 average in linear light | moves to `tuile-core`; the server and `Reduced` call the one function |
+| `tuile_tile_server::derived::ParentLayer` | server-made coarse levels | stays: the server's own layer. `ComputedImagery` does not go through it |
+| `tuile-raster-bake` | archives from rasters, native only | not used; its bounded pyramid walk is the model for baking a whole area, not in this version |
+| pack format | references | several imagery layers in a pack; today one, plus substitutes |
+
+New code: `ComputedImagery` (proposed) in `tuile-planetary`, which already sees both
+the imagery and the relief. No new crate; `tuile-core` learns nothing of extensions.
+
+Three changes are real work and not wiring:
+1. **What its pictures are, per tile.** The renderer holds `photograph` or
+   `reflectance` for the whole ground. With a reflectance over a photograph, tiles of
+   both kinds are on screen at once while it loads: the word goes with the drape.
+2. **A page's workers need the host's extensions.** They run the same module but start
+   on their own, so the host's module exports worker entries that build the registry.
+3. **`Bands` has no source yet.** `tuile-raster` reads GeoTIFFs natively only. The kind
+   is in the contract from the start and is where a provider of dated satellite bands
+   (separate work, reading remote rasters by range, natively and in wasm) meets an
+   extension: named bands, on the tile's grid, with their no-data mask.
+
 ---
 
 ## 8. Delivery
@@ -1336,6 +1512,30 @@ Interval tests on measured quantities, never a frozen picture.
 Each test is seen failing with its behaviour reverted, as the conventions
 ask.
 
+### 8.5 The computed ground picture, after E1 and E2
+
+| | pull request | proves |
+|---|---|---|
+| G1 | contract: `GroundDecl`, `Domain::Steps`, the exact functions, the conformance check, the test extension | same bytes natively and in wasm; each refusal |
+| G2 | `ComputedImagery`, its job on threads and in page workers, layers below worn meanwhile, the kind per drape; viewer and headless | never a hole; swap; budget; edges of neighbours agree |
+| G3 | the bake, the pack's imagery layers, the film | frozen; a missing tile fails by name; chunks agree |
+| G4 | the language (`inputs`, `Steps`), with E5 | refusals at their node |
+
+**Test extension** (`example.slope-tint`): tints a picture by slope and height, from
+`Picture` and `Heights`, the slope read over a reach of 16 m.
+
+| contract | test |
+|---|---|
+| bytes | the tile made natively, in a page worker's job form and in wasm: equal digests, from lossless inputs |
+| edges | two neighbours over a synthetic slope: slope at the shared edge within the f32 error |
+| reach | the margin a function is handed, in texels, at three levels and two latitudes: its reach within one texel; a level past the ceiling refused by name |
+| levels | a tile against the average of its four children, under `Computed` and `Reduced{2}`: mean difference in linear light under a stated bound |
+| never a hole | the function held back: every drawn tile wears the layer below; released: no frame without a picture |
+| cache | same inputs: function not called again; one input tile changed: called for the tiles it touches only |
+| steps | a `linear` key refused at its node; a step at 60 s: one set of tiles before, one after |
+| film | the function refusing one tile: the bake fails naming extension and tile |
+| rights | an input that may not be stored: nothing written; `may_derive: no` refused by name, `unknown` reported |
+
 ---
 
 ## 9. Decisions
@@ -1362,6 +1562,17 @@ One question the revision raises, with a recommendation:
 | | question | recommendation | the alternative |
 |---|---|---|---|
 | Q1 | The scene distance target replaces #739's kept depth on WebGPU too, so the viewer has one mechanism on every backend | yes: one mechanism, and 4.1 MB resident at 1080p on a tile-based GPU against 33 MB | the kept depth on WebGPU and the target on WebGL2 only: two mechanisms for one input |
+
+The computed ground picture (sections 3.6, 5.8, 6.7, 7.3, 8.5), asked for on
+2026-12-27, is part of the same version. Its questions, and what was taken:
+
+| | question | taken |
+|---|---|---|
+| D12 | may the result be partly transparent? | no: composing is the extension's, and the engine holds one picture a tile |
+| D13 | the default for coarse levels | `Computed`; a manifest asks for `Reduced` |
+| D14 | where a film's computed tiles live | the tile store, under the recipe; the film's own container where the farm cannot reach it |
+| D15 | sources whose terms forbid derived pictures | the catalogue's `may_derive`, carried into `ImageryTerms`: `no` refused by name, `unknown` reported |
+| D16 | how far a function reads around a point | stated in metres, under a ceiling of 96 texels |
 
 ---
 
