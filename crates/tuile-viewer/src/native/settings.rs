@@ -206,7 +206,7 @@ pub(crate) struct SceneFlags {
     pub sea: Option<crate::sea::Sea>,
     pub clock: tuile_atmosphere::ClockSettings,
     /// The scene `--scene` opened: its air and look over the environment's
-    /// tuning ([`crate::scene::Opened::tune`]).
+    /// tuning ([`crate::scene::Opened::air`]).
     pub scene: Option<crate::scene::Opened>,
 }
 
@@ -240,7 +240,7 @@ pub(crate) fn scene(
 ) -> Result<Scene, String> {
     let mut air = tuile_atmosphere::AirTuning::from_lookup(env).map_err(|e| e.to_string())?;
     if let Some(scene) = &flags.scene {
-        scene.tune(&mut air);
+        scene.air.tune(&mut air);
     }
     Ok(Scene {
         compression: imagery_compression(flags.compression, host, || kept.compression)?,
@@ -249,7 +249,7 @@ pub(crate) fn scene(
         sea: sea(flags.sea, host, || kept.sea)?,
         clock: clock_in(flags.clock, env).map_err(|e| e.to_string())?,
         air,
-        compensation_ev: flags.scene.and_then(|scene| scene.compensation_ev),
+        compensation_ev: flags.scene.and_then(|scene| scene.air.compensation_ev),
     })
 }
 

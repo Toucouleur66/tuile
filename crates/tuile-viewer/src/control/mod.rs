@@ -365,8 +365,8 @@ impl Start {
             self.pace = clock.rate;
         }
         if let Some(opened) = &taken.opened {
-            opened.tune(&mut self.air);
-            self.compensation_ev = opened.compensation_ev.clone();
+            opened.air.tune(&mut self.air);
+            self.compensation_ev = opened.air.compensation_ev.clone();
         }
         if let Some(on) = &taken.on {
             self.tilesets = on.clone();

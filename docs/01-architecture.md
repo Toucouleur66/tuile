@@ -113,7 +113,7 @@ tuile-terrain    → tuile-core                      (all I/O through TileFetche
 tuile-planetary  → tuile-core, tuile-terrain       (generic over TerrainSource × ImageryProvider)
 tuile-camera, tuile-ui, tuile-atmosphere, tuile-sea → tuile-core (renderer-agnostic)
 tuile-cesium-ion, tuile-bing → tuile-core (+ terrain, planetary); the core does not know they exist
-tuile-scene      → tuile-atmosphere (its defaults, ranges and parameters); serde, schemars, yaml-rust2, sha2; specta behind the `types` feature
+tuile-scene      → tuile-atmosphere (its defaults, ranges and parameters), tuile-camera and tuile-overlay (a view's camera, a route's and a name's shapes on its picture); serde, schemars, yaml-rust2, sha2; specta behind the `types` feature
 tuile-scene-web, tuile-scene-python → tuile-scene — the package's whole surface, its code and declarations written by the binding macros
 tuile-wgpu       → tuile-core, tuile-atmosphere, tuile-sea, tuile-overlay, wgpu, texcomp ("gpu"), bytemuck
 tuile-viewer     → tuile-wgpu, tuile-planetary, tuile-camera, tuile-ui, winit; native fetchers and

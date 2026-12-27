@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! What a host of the engine takes of a scene, whatever it makes of it — a
+//! window, a page or a film: the sky the engine draws, its air and its look
+//! ([`air`]), and the sentence that refuses the rest at its node
+//! ([`Refusal`]). Nothing a scene says is dropped in silence.
+
+use tuile_atmosphere::{AirTuning, AtmosphereParams, LookTuning};
+
+use crate::compile::{
+    Composition, ResolvedAtmosphere, ResolvedExposure, ResolvedScene, ResolvedSun,
+};
+use crate::document::Document;
+use crate::sky::{Ephemeris, Switch};
+use crate::Expr;
+
+/// A scene a host does not take, and why: the node, as a JSON Pointer into
+/// the document (empty for the whole of it), and the sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub path: String,
+    pub why: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.path.is_empty() {
+            write!(f, "the scene: {}", self.why)
+        } else {
+            write!(f, "the scene's {}: {}", self.path, self.why)
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// The refusal of the node at `path`.
+pub fn refuse<T>(path: impl Into<String>, why: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal {
+        path: path.into(),
+        why: why.into(),
+    })
+}
+
+/// The air and the look a scene asks of the engine.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Air {
+    /// The medium of the air; `None` when the document states no
+    /// atmosphere, which leaves the host's own.
+    pub params: Option<AtmosphereParams>,
+    /// The look's values the document states; the rest unset.
+    pub look: LookTuning,
+    /// Which of the look's values the document states: an exposure stated
+    /// `auto` is the engine's own, whatever the host was tuned with.
+    pub stated: LookStated,
+    /// The look's compensation, stops over what the camera meters, when it
+    /// changes as the film goes: a host follows it on the shown clock at
+    /// every frame, or refuses it.
+    pub compensation_ev: Option<Expr<f64>>,
+    /// Whether the document states an atmosphere or a look: the ground is
+    /// then drawn lit, the air over it, as the scene asks.
+    pub lit: bool,
+}
+
+/// Which of the look's values a document states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LookStated {
+    pub exposure_ev: bool,
+    pub compensation_ev: bool,
+    pub contrast: bool,
+    pub saturation: bool,
+    pub photo_shade: bool,
+}
+
+impl Air {
+    /// The host's air, tuned as the scene says: its medium in place of the
+    /// host's, and each value of the look it states. What the scene leaves
+    /// out stays as the host was tuned.
+    pub fn tune(&self, air: &mut AirTuning) {
+        if let Some(params) = self.params {
+            air.params = params;
+        }
+        if self.stated.exposure_ev {
+            air.look.exposure_ev = self.look.exposure_ev;
+        }
+        if self.stated.compensation_ev {
+            air.look.compensation_ev = self.look.compensation_ev;
+        }
+        if self.stated.photo_shade {
+            air.look.photo_shade = self.look.photo_shade;
+        }
+        if self.stated.contrast {
+            air.look.contrast = self.look.contrast;
+        }
+        if self.stated.saturation {
+            air.look.saturation = self.look.saturation;
+        }
+    }
+}
+
+/// The sky the engine draws: the Sun, the Moon and the stars where the date
+/// puts them, nothing else.
+pub fn sky(scene: &ResolvedScene) -> Result<(), Refusal> {
+    let sky = &scene.sky;
+    if sky.backdrop.is_some() {
+        return refuse(
+            "/sky/backdrop",
+            "a backdrop: the engine runs no module and draws its own stars",
+        );
+    }
+    if !sky.bodies.is_empty() {
+        return refuse(
+            "/sky/bodies",
+            "a body of the author's: the engine draws only the Sun and the Moon",
+        );
+    }
+    match sky.sun {
+        ResolvedSun::Real => {}
+        ResolvedSun::Off => {
+            return refuse(
+                "/sky/sun",
+                "the Sun switched off: the engine places the Sun from the date",
+            )
+        }
+        ResolvedSun::Fixed(_) => {
+            return refuse(
+                "/sky/sun",
+                "a Sun set by hand: the engine places the Sun from the date",
+            )
+        }
+    }
+    if sky.moon == Ephemeris::Off {
+        return refuse(
+            "/sky/moon",
+            "the Moon switched off: the engine draws the Moon from the date",
+        );
+    }
+    if sky.stars == Switch::Off {
+        return refuse(
+            "/sky/stars",
+            "the stars switched off: the engine always draws them",
+        );
+    }
+    Ok(())
+}
+
+/// The air and the look, at the scene's first instant — refused when they
+/// change with time, which no host follows yet, the compensation apart
+/// ([`Air::compensation_ev`]) — and everything the engine does not take,
+/// refused by its node.
+pub fn air(document: &Document, scene: &ResolvedScene) -> Result<Air, Refusal> {
+    steady(document, scene)?;
+    let engine = crate::engine::air_at(scene, 0.0, 0.0);
+    if let Some(first) = engine.not_taken.first() {
+        return refuse(first.path.pointer(), first.why);
+    }
+    let (look, stated) = look(document, scene, &engine.look)?;
+    Ok(Air {
+        params: document.atmosphere.as_ref().and(engine.params),
+        look,
+        stated,
+        compensation_ev: document
+            .look
+            .as_ref()
+            .and_then(|look| look.compensation_ev.clone())
+            .filter(|stops| stops.depends_on_time()),
+        lit: document.atmosphere.is_some() || document.look.is_some(),
+    })
+}
+
+/// An air, and the same from the first instant to the last.
+fn steady(document: &Document, scene: &ResolvedScene) -> Result<(), Refusal> {
+    let ResolvedAtmosphere::Air(air) = &scene.atmosphere else {
+        return refuse(
+            "/atmosphere",
+            "a scene without air: the engine draws the air whenever it lights the ground",
+        );
+    };
+    let Composition::Shipped(medium) = &air.composition else {
+        return Ok(());
+    };
+    let varies = medium.aerosol_turbidity.depends_on_time()
+        || air.thickness_m.depends_on_time()
+        || air.ground_albedo.depends_on_time();
+    if varies && document.atmosphere.is_some() {
+        return refuse(
+            "/atmosphere",
+            "an atmosphere that changes with time: only the air of the scene's first instant is drawn",
+        );
+    }
+    Ok(())
+}
+
+fn look(
+    document: &Document,
+    scene: &ResolvedScene,
+    engine: &LookTuning,
+) -> Result<(LookTuning, LookStated), Refusal> {
+    let mut look = LookTuning::default();
+    let mut said = LookStated::default();
+    let Some(stated) = &document.look else {
+        return Ok((look, said));
+    };
+    if scene.look.white_balance != [1.0; 3] {
+        return refuse(
+            "/look/white_balance",
+            "a white balance other than daylight: the look has none to set",
+        );
+    }
+    let constant = |varies: bool, key: &str| {
+        if varies {
+            refuse(
+                format!("/look/{key}"),
+                "a look that changes with time: only the scene's first values are graded with",
+            )
+        } else {
+            Ok(())
+        }
+    };
+    if stated.exposure_ev.is_some() {
+        if let ResolvedExposure::Stops(stops) = &scene.look.exposure {
+            constant(stops.depends_on_time(), "exposure_ev")?;
+        }
+        look.exposure_ev = engine.exposure_ev;
+        said.exposure_ev = true;
+    }
+    if stated.compensation_ev.is_some() {
+        look.compensation_ev = engine.compensation_ev;
+        said.compensation_ev = true;
+    }
+    if stated.photo_shade.is_some() {
+        look.photo_shade = engine.photo_shade;
+        said.photo_shade = true;
+    }
+    if stated.contrast.is_some() {
+        constant(scene.look.contrast.depends_on_time(), "contrast")?;
+        look.contrast = engine.contrast;
+        said.contrast = true;
+    }
+    if stated.saturation.is_some() {
+        constant(scene.look.saturation.depends_on_time(), "saturation")?;
+        look.saturation = engine.saturation;
+        said.saturation = true;
+    }
+    Ok((look, said))
+}

@@ -170,6 +170,10 @@ states ([`ResolvedScene::ground_wanted`](compile::ResolvedScene),
 `over_ground`), and until it has, `view_at` is an error that names
 `/camera/clear`: every view after that is the raised one, a continuous function
 of the shown second between two cuts, whatever relief a renderer has loaded.
+[`View::camera`] is the camera that view is, and
+[`ResolvedScene::marks`](compile::ResolvedScene) the shapes the route and the
+names are on its picture, the same for a window, a page and a film; the host
+gives the font.
 
 **The route and the names** are layers. A `trail` draws a timed line of
 `define` up to the scene's clock, `width_ln` wide. A `text` writes, at a place

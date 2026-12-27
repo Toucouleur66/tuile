@@ -32,6 +32,17 @@ pub enum Notation {
     Yaml,
 }
 
+impl Notation {
+    /// The notation a file's name says: `.json`, or `.yaml` and `.yml`.
+    pub fn of_file(path: &std::path::Path) -> Option<Self> {
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "json" => Some(Self::Json),
+            "yaml" | "yml" => Some(Self::Yaml),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for Notation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -320,6 +331,16 @@ fn range_text(min: &f64, max: &f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_files_name_says_its_notation() {
+        let of = |name: &str| Notation::of_file(std::path::Path::new(name));
+        assert_eq!(of("a/valley.yaml"), Some(Notation::Yaml));
+        assert_eq!(of("valley.YML"), Some(Notation::Yaml));
+        assert_eq!(of("valley.json"), Some(Notation::Json));
+        assert_eq!(of("valley.toml"), None);
+        assert_eq!(of("valley"), None);
+    }
 
     #[test]
     fn a_code_is_the_variants_name() {
