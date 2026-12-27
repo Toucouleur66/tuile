@@ -152,6 +152,15 @@ pub fn whole_drape(tile: TileId, level: u32, texture: DecodedTexture) -> DrapeCo
     }
 }
 
+/// A drape of `tile` at `level`, of one flat colour, at an imagery coord of
+/// its own: the shared-imagery pool is keyed by coord, and two drapes sharing
+/// one would be the same texture.
+pub fn flat_drape(gpu: &GpuContext, tile: TileId, level: u32, [r, g, b]: [u8; 3]) -> DrapeContent {
+    let mut drape = whole_drape(tile, level, painted(gpu, 4, 4, |_, _| [r, g, b, 255]));
+    drape.tiles[0].coord.level = level;
+    drape
+}
+
 /// A stream that hands the pump a scripted list of messages, and keeps what
 /// the pump sent.
 ///

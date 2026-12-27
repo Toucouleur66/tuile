@@ -46,7 +46,9 @@ mod support;
 
 use glam::{DVec3, Mat4, Vec3};
 
-use support::{drape, exact, gpu_with, mesh, painted, select, wearing, whole_drape, Scripted};
+use support::{
+    drape, exact, flat_drape, gpu_with, mesh, painted, select, wearing, whole_drape, Scripted,
+};
 use tuile_core::budget::{
     FadeDriver, FrameDeadline, LayerId, Micros, ResourceId, Underlay, UvTransform,
 };
@@ -181,22 +183,10 @@ fn wears_by(
 
 /// A pump holding the quad and both drapes, drawing the red one.
 fn scene(gpu: &GpuContext) -> (ContentPump, Scripted) {
-    // One flat colour over the whole tile, at an imagery coord of its own:
-    // the shared-imagery pool is keyed by coord, and two drapes sharing one
-    // would be the same texture.
-    let flat = |level: u32, c: [u8; 3]| {
-        let mut d = whole_drape(
-            tile(),
-            level,
-            painted(gpu, 4, 4, move |_, _| [c[0], c[1], c[2], 255]),
-        );
-        d.tiles[0].coord.level = level;
-        d
-    };
     let mut stream = Scripted::new([
         mesh(tile(), 1, quad()),
-        drape(tile(), 1, flat(3, RED)),
-        drape(tile(), 1, flat(4, GREEN)),
+        drape(tile(), 1, flat_drape(gpu, tile(), 3, RED)),
+        drape(tile(), 1, flat_drape(gpu, tile(), 4, GREEN)),
         wears(old(), &[], 1),
     ]);
     let mut pump = ContentPump::new(DVec3::ZERO);
