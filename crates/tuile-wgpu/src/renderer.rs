@@ -1365,7 +1365,7 @@ impl TileRenderer {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
             }
-            if let Some(shapes) = shapes.filter(|shapes| shapes.has_in_scene()) {
+            if let Some(shapes) = shapes.filter(|shapes| shapes.has_casters()) {
                 pass.set_pipeline(&self.shapes.sun);
                 shapes.cast(&mut pass);
             }
@@ -1412,7 +1412,7 @@ impl TileRenderer {
         view: &wgpu::BindGroup,
     ) {
         pass.set_pipeline(self.shapes.lit(translucent));
-        pass.set_bind_group(0, &self.view_bg, &[]);
+        pass.set_bind_group(0, self.group0(), &[]);
         pass.set_bind_group(1, view, &[]);
         pass.set_bind_group(3, &self.ground_air_bg, &[]);
     }
@@ -1744,7 +1744,10 @@ impl TileRenderer {
     /// Whether the ground drawn is cut where the replacing surface stands
     /// ([`PreparedTile::open_under`] on every tile of it): the two are then
     /// told apart by depth, the ground in front of the surface hiding it.
-    pub fn set_ground_cut(&self, cut: bool) {
+    /// Call it once they are open: what cuts them is on the GPU when it
+    /// returns, for this frame and for its sun's maps.
+    pub fn set_ground_cut(&self, gpu: &GpuContext, cut: bool) {
+        gpu.flush_uploads();
         self.ground_cut
             .store(cut, std::sync::atomic::Ordering::Relaxed);
     }

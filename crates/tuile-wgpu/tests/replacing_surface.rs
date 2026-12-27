@@ -206,7 +206,7 @@ fn draw(
     let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
 
     let renderer = TileRenderer::new(gpu, TEXTURE_FORMAT);
-    renderer.set_ground_cut(cut);
+    renderer.set_ground_cut(gpu, cut);
 
     let forward = (look_at - eye).normalize();
     let up = DVec3::Z.cross(forward).normalize_or(DVec3::X);

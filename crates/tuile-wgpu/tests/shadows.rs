@@ -815,11 +815,18 @@ fn a_shadows_edge_widens_with_the_distance_of_its_caster() {
 fn floor_on_the_map(wall: bool) -> (DecodedTileContent, ViewUniform) {
     // East, north and up at longitude and latitude zero.
     let turn = Mat4::from_cols(glam::Vec4::Y, glam::Vec4::Z, glam::Vec4::X, glam::Vec4::W);
-    let floor = DecodedTileContent {
+    // Turned vertex by vertex: ground is never placed by a transform, and
+    // what cuts it reads its vertices as they are.
+    let mut floor = DecodedTileContent {
         local_origin_ecef: DVec3::new(tuile_core::geo::WGS84_A, 0.0, 0.0),
-        transform_local: turn,
         ..scene(wall)
     };
+    for mesh in &mut floor.meshes {
+        let normals = mesh.normals.iter_mut().flatten();
+        for v in mesh.positions.iter_mut().chain(normals) {
+            *v = turn.transform_vector3(Vec3::from(*v)).to_array();
+        }
+    }
     let mut uniform = view();
     uniform.view_proj =
         (Mat4::from_cols_array(&uniform.view_proj) * turn.inverse()).to_cols_array();
@@ -925,7 +932,7 @@ fn ground_cut_for_a_surface_casts_nothing() {
     assert!(over.is_some(), "a footprint");
     let mut share = |footprint| {
         walled.open_under(&gpu, footprint);
-        renderer.set_ground_cut(footprint.is_some());
+        renderer.set_ground_cut(&gpu, footprint.is_some());
         let lit = render_with(&gpu, &mut renderer, &walled, None, &uniform);
         let shaded = render_with(&gpu, &mut renderer, &walled, Some(1.0), &uniform);
         // Two metres behind the wall, within its shadow of 3.3 m.

@@ -979,7 +979,9 @@ impl App {
         for tile in drawn.exact.iter().chain(drawn.fallback.iter()) {
             tile.open_under(&active.gpu, opening);
         }
-        active.renderer.set_ground_cut(opening.is_some());
+        active
+            .renderer
+            .set_ground_cut(&active.gpu, opening.is_some());
         // What casts a shadow: the surfaces drawn in place of the ground, and
         // the ground but where they stand. The ground kept beneath one is
         // never seen, and is not the same shape: left among the casters it
