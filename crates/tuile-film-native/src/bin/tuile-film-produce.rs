@@ -8,6 +8,11 @@
 //! tuile-film-produce flight.mcap --resolution 3840x2160 --fps 30 --sse 3 --imagery 3954
 //! ```
 //!
+//! A recorded session plays at the speed it was flown: its cameras are
+//! resampled by the wall instants it states onto `--fps`. A tape that states
+//! none, written frame by frame by a tool, is one picture a camera
+//! ([`tuile_tape::film`]). `--frames` counts the film's frames.
+//!
 //! The tape's frames are cut in packs and each pack in parts; each pack is
 //! baked, each part rendered to a segment, several packs at once
 //! (`--at-once`), and the segments are joined. All of it in this process —
@@ -61,8 +66,8 @@ use tuile_film_native::Error;
     about = "Bake, render in parts and join a whole film, kept in the run store"
 )]
 struct Args {
-    /// The tape of cameras, one frame a camera: a file here, or
-    /// `store:<key>`, an object of the run store.
+    /// The tape of cameras, a recorded session or one frame a camera: a
+    /// file here, or `store:<key>`, an object of the run store.
     tape: String,
     /// First and last frame, `first:last`. Default: the whole tape.
     #[arg(long, value_parser = stretch)]
@@ -496,7 +501,12 @@ async fn run(args: Args) -> Result<Ended, Error> {
     // What the render reads is kept here while the film is made.
     let scratch = tempfile::tempdir()?;
     let tape = here_or_fetched(store.as_ref(), &args.tape, scratch.path(), "tape.mcap").await?;
-    let poses = TapeBake::poses_of(&tape)?;
+    // The frame rate the film is joined at, below: the one a recording is
+    // resampled to.
+    let fps = args.fps.max(1);
+    let cameras = TapeBake::film_poses_of(&tape, fps)?;
+    println!("TAPE {}", cameras.timing);
+    let poses = cameras.frames;
     let whole = Stretch {
         first: 1,
         last: poses.len() as u32,
@@ -574,7 +584,7 @@ async fn run(args: Args) -> Result<Ended, Error> {
         step_timeout: args
             .step_minutes
             .map(|minutes| Duration::from_secs(minutes * 60)),
-        fps: Some(f64::from(args.fps.max(1))),
+        fps: Some(f64::from(fps)),
         bake_again: args.bake_again,
         render_again: args.render_again,
         task,

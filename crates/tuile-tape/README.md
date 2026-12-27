@@ -141,6 +141,15 @@ continuous), and says when the tape is over. The period is the tape's own
 when it states one, else the caller's; a tape with neither is refused, never
 guessed at.
 
+## A film from a tape
+
+[`film::cameras`] gives the cameras of a film of so many pictures a second. A
+recorded session states the wall instant of each frame (`/viewer/frame`), at
+a display's uneven pace: its cameras are resampled by those instants, so that
+the film plays at the speed flown. A tape that states none was written frame
+by frame, and is one picture a camera, to the bit. The camera messages' log
+time decides nothing: it is the frame index in both.
+
 ## Where it sits
 
 Depends on `tuile-core` and `tuile-camera`. Used by `tuile-viewer` (record and
