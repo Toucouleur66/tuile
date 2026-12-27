@@ -67,6 +67,8 @@ pub struct Job {
     pub panel_only: bool,
     /// Save the last frame, as it was sent, as a PNG at this path.
     pub capture: Option<PathBuf>,
+    /// Put this on the clipboard, by the terminal's own sequence.
+    pub copy: Option<String>,
     /// How long the engine took to bring this frame up, from the last hand-over.
     pub engine: Duration,
     pub split: EngineSplit,
@@ -118,6 +120,7 @@ impl Slot {
             // Rows alone only when nothing else is waiting to be drawn.
             job.panel_only &= old.panel_only;
             job.capture = job.capture.take().or(old.capture.take());
+            job.copy = job.copy.take().or(old.copy.take());
             job.help_was_up |= old.help_was_up;
             if job.rgba.is_none() && old.rgba.is_some() {
                 job.rgba = old.rgba.take();
@@ -313,6 +316,12 @@ impl<W: Write> Written<W> {
         if let Some(path) = &job.capture {
             let _ = self.captured.send(self.capture(path));
         }
+        if let Some(text) = &job.copy {
+            self.out
+                .write_all(&crate::clipboard::sequence(text))
+                .and_then(|()| self.out.flush())
+                .map_err(|e| format!("writing the clipboard: {e}"))?;
+        }
         // Under the help page a frame is only kept, to be drawn when it goes.
         if (job.help && !job.redraw) || (!new_frame && !job.redraw) {
             return Ok(None);
@@ -463,6 +472,7 @@ mod tests {
             redraw: false,
             panel_only: false,
             capture: None,
+            copy: None,
             engine: Duration::from_millis(5),
             split: EngineSplit::default(),
             handed,
@@ -704,6 +714,27 @@ mod tests {
         ));
         let reader = decoder.read_info().expect("a png");
         assert_eq!((reader.info().width, reader.info().height), (4, 4));
+    }
+
+    /// A link to copy is written whole, by itself, and not lost to a newer
+    /// job that takes its place in the slot.
+    #[test]
+    fn a_link_to_copy_reaches_the_terminal() {
+        let slot = Slot::default();
+        let mut copy = redraw(Instant::now());
+        copy.copy = Some("tuile".to_owned());
+        slot.put(copy);
+        slot.put(frame(1, Instant::now()));
+        let job = slot.take().expect("a job");
+        assert_eq!(job.copy.as_deref(), Some("tuile"));
+        let sink = Sink::default();
+        run_jobs(&sink, vec![job]);
+        let text = sink.text();
+        assert_eq!(
+            text.matches("\x1b]52;c;dHVpbGU=\x1b\\").count(),
+            1,
+            "{text:?}"
+        );
     }
 
     /// Under the help page a frame is kept and nothing is drawn.

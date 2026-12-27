@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-//! The menu on a phone: the desktop's menu bar and the page's, from the same
-//! table ([`super::layout`]), opened from a button in the safe area's top
-//! right corner and drawn by the system's own menus.
+//! The menu on a phone and in a terminal: the desktop's menu bar and the
+//! page's, from the same table ([`super::layout`]) — opened from a button in
+//! the safe area's top right corner and drawn by the system's own menus, or
+//! by a key, as text (`tuile-terminal`, through `crate::offscreen`).
 //!
-//! What is here is what the two systems share: which entries a phone leaves
+//! What is here is what they share: which entries a shell leaves
 //! out ([`left_out`]), the lines each section shows and their check marks
 //! ([`Table`]), and what a chosen line does — the same [`Ask`], read against
 //! the state as last published, on the same queue as everything else. The
@@ -16,15 +17,16 @@ use super::{layout, Ask, Entry, State};
 use crate::embed::{ImageryChoice, TilesetChoice};
 use crate::steer::Command;
 
-/// The phones the menu is drawn on.
+/// The shells the menu is drawn on by this module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) enum Phone {
+pub(crate) enum Shell {
     Ios,
     Android,
+    Terminal,
 }
 
-impl Phone {
+impl Shell {
     /// The one this build is for.
     #[cfg(any(all(target_os = "ios", feature = "application"), target_os = "android"))]
     pub(crate) const HERE: Self = if cfg!(target_os = "android") {
@@ -34,23 +36,34 @@ impl Phone {
     };
 }
 
-/// Why `phone`'s menu leaves `ask` out, or `None`: it is in the menu.
+/// Why `shell`'s menu leaves `ask` out, or `None`: it is in the menu.
 ///
 /// One rule: **an entry is left out when the system it would act through is
 /// not there**, so that choosing it could only fail. Everything else of the
-/// table is on the phone, whatever it is called; a new entry is there by
+/// table is there, whatever it is called; a new entry is there by
 /// default, and leaving one out takes a line here and one in the test.
-pub(crate) fn left_out(ask: &Ask, phone: Phone) -> Option<&'static str> {
+pub(crate) fn left_out(ask: &Ask, shell: Shell) -> Option<&'static str> {
     /// The application's own directory on Android is closed to the person
     /// and to every other application.
     const NO_FILE: &str = "the file would land where nobody can open it";
-    match (phone, ask) {
-        (Phone::Ios, _) => None,
-        (Phone::Android, Ask::Do(Command::Here)) => {
+    match (shell, ask) {
+        (Shell::Ios, _) => None,
+        (Shell::Android, Ask::Do(Command::Here)) => {
             Some("the viewer has no location service on this system")
         }
-        (Phone::Android, Ask::Do(Command::Snapshot) | Ask::ToggleRecording) => Some(NO_FILE),
-        (Phone::Android, _) => None,
+        (Shell::Android, Ask::Do(Command::Snapshot) | Ask::ToggleRecording) => Some(NO_FILE),
+        (Shell::Android, _) => None,
+        (Shell::Terminal, Ask::Do(Command::Here)) => {
+            Some("the machine drawing is not where the person is")
+        }
+        (
+            Shell::Terminal,
+            Ask::ToggleBudgetWindowCumulative
+            | Ask::ToggleBudgetWindowIssues
+            | Ask::ToggleBudgetWindowReservoir
+            | Ask::Do(Command::BudgetWindow(_)),
+        ) => Some("a view of the budget's drawn window; a terminal has its figures as text"),
+        (Shell::Terminal, _) => None,
     }
 }
 
@@ -86,10 +99,10 @@ pub(crate) struct Table {
 }
 
 impl Table {
-    pub(crate) fn new(layers: &[ImageryChoice], tilesets: &[TilesetChoice], phone: Phone) -> Self {
+    pub(crate) fn new(layers: &[ImageryChoice], tilesets: &[TilesetChoice], shell: Shell) -> Self {
         let sections = layout(layers, tilesets)
             .into_iter()
-            .map(|(title, entries)| (title, kept(entries, phone)))
+            .map(|(title, entries)| (title, kept(entries, shell)))
             .filter(|(_, entries)| !entries.is_empty())
             .collect();
         Self {
@@ -101,6 +114,7 @@ impl Table {
 
     /// The menu to show in `now` when it is not the one shown already: a
     /// check mark moved, wherever the change came from.
+    #[cfg_attr(feature = "offscreen", allow(dead_code))]
     pub(crate) fn changed(&mut self, now: State) -> Option<Vec<Section>> {
         let now = now.marked();
         if self.shown == Some(now) {
@@ -110,7 +124,7 @@ impl Table {
         Some(self.sections(&now))
     }
 
-    fn sections(&self, now: &State) -> Vec<Section> {
+    pub(crate) fn sections(&self, now: &State) -> Vec<Section> {
         let mut id = 0;
         self.sections
             .iter()
@@ -139,7 +153,7 @@ impl Table {
 
     /// The person chose the line `id`: its command, against the state as last
     /// published, on the queue the loop drains.
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg_attr(any(test, feature = "offscreen"), allow(dead_code))]
     pub(crate) fn choose(&self, id: usize) {
         let now = crate::snapshot::current()
             .map(|snapshot| State::of(&snapshot, self.layers))
@@ -150,13 +164,13 @@ impl Table {
     }
 }
 
-/// `entries` without what `phone` leaves out, nor the separators that leaves
+/// `entries` without what `shell` leaves out, nor the separators that leaves
 /// with nothing to separate.
-fn kept(entries: Vec<Entry>, phone: Phone) -> Vec<Entry> {
+fn kept(entries: Vec<Entry>, shell: Shell) -> Vec<Entry> {
     let mut kept: Vec<Entry> = Vec::with_capacity(entries.len());
     for entry in entries {
         let drop = match &entry {
-            Entry::Item { ask, .. } => left_out(ask, phone).is_some(),
+            Entry::Item { ask, .. } => left_out(ask, shell).is_some(),
             Entry::Separator => matches!(kept.last(), None | Some(Entry::Separator)),
             Entry::Note { .. } => false,
         };
@@ -218,7 +232,7 @@ pub(crate) fn as_text(sections: &[Section]) -> String {
 mod tests {
     use super::*;
 
-    const PHONES: [Phone; 2] = [Phone::Ios, Phone::Android];
+    const SHELLS: [Shell; 3] = [Shell::Ios, Shell::Android, Shell::Terminal];
 
     fn layers() -> Vec<ImageryChoice> {
         let mut dead = ImageryChoice::new("dead", "Dead", 2, "");
@@ -248,22 +262,27 @@ mod tests {
     #[test]
     fn every_entry_is_on_every_phone_or_is_a_stated_exception() {
         let stated = [
-            (Phone::Android, "Centre on Current Location"),
-            (Phone::Android, "Record Session"),
-            (Phone::Android, "Save Snapshot"),
+            (Shell::Android, "Centre on Current Location"),
+            (Shell::Android, "Record Session"),
+            (Shell::Android, "Save Snapshot"),
+            (Shell::Terminal, "Budget Window: Cumulative"),
+            (Shell::Terminal, "Budget Window: Levels With an Issue"),
+            (Shell::Terminal, "Budget Window: Preload Reservoir"),
+            (Shell::Terminal, "Budget Window: Sum From Now"),
+            (Shell::Terminal, "Centre on Current Location"),
         ];
-        for phone in PHONES {
-            let menu = Table::new(&layers(), &tilesets(), phone).sections(&State::default());
+        for shell in SHELLS {
+            let menu = Table::new(&layers(), &tilesets(), shell).sections(&State::default());
             let shown: Vec<String> = items(&menu).into_iter().map(|(title, ..)| title).collect();
             let mut missing: Vec<String> = Vec::new();
             for (_, entries) in layout(&layers(), &tilesets()) {
                 for entry in entries {
                     if let Entry::Item { title, ask, .. } = entry {
-                        let reason = left_out(&ask, phone);
+                        let reason = left_out(&ask, shell);
                         assert_eq!(
                             reason.is_none(),
                             shown.contains(&title),
-                            "{phone:?}: {title}"
+                            "{shell:?}: {title}"
                         );
                         assert!(reason.is_none_or(|why| !why.is_empty()));
                         if reason.is_some() {
@@ -273,9 +292,9 @@ mod tests {
                 }
             }
             missing.sort();
-            let expected = stated.iter().filter(|(on, _)| *on == phone);
+            let expected = stated.iter().filter(|(on, _)| *on == shell);
             let expected: Vec<&str> = expected.map(|(_, title)| *title).collect();
-            assert_eq!(missing, expected, "{phone:?}");
+            assert_eq!(missing, expected, "{shell:?}");
         }
     }
 
@@ -287,8 +306,8 @@ mod tests {
             layers: 2,
             ..State::default()
         };
-        for phone in PHONES {
-            let table = Table::new(&layers(), &tilesets(), phone);
+        for shell in SHELLS {
+            let table = Table::new(&layers(), &tilesets(), shell);
             for (title, id, _) in items(&table.sections(&now)) {
                 let asked = layout(&layers(), &tilesets())
                     .into_iter()
@@ -312,7 +331,7 @@ mod tests {
     /// system's menu is made again only when one moved: never for the clock.
     #[test]
     fn the_check_marks_follow_the_state_and_nothing_else() {
-        let mut table = Table::new(&layers(), &tilesets(), Phone::Ios);
+        let mut table = Table::new(&layers(), &tilesets(), Shell::Ios);
         let mark = |menu: &[Section], name: &str| {
             let found = items(menu).into_iter().find(|(title, ..)| title == name);
             found.expect("the item").2
@@ -341,8 +360,8 @@ mod tests {
     /// ends or stutters on a separator.
     #[test]
     fn notes_are_greyed_and_separators_separate() {
-        for phone in PHONES {
-            let menu = Table::new(&layers(), &tilesets(), phone).sections(&State::default());
+        for shell in SHELLS {
+            let menu = Table::new(&layers(), &tilesets(), shell).sections(&State::default());
             assert!(menu
                 .iter()
                 .flat_map(|section| &section.lines)

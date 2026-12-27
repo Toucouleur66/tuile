@@ -395,10 +395,12 @@ pub fn picker_lines(picker: &Picker<'_>, cols: u16, rows: u16) -> Vec<(String, b
             continue;
         }
         let mark = if picker.marked.contains(&n) { '*' } else { ' ' };
-        lines.push((
-            fit(format!("{mark} {} {name} · {attribution}", n + 1)),
-            n == picker.cursor,
-        ));
+        let line = if attribution.is_empty() {
+            format!("{mark}{:>2} {name}", n + 1)
+        } else {
+            format!("{mark} {} {name} · {attribution}", n + 1)
+        };
+        lines.push((fit(line), n == picker.cursor));
     }
     lines
 }
@@ -444,8 +446,17 @@ pub fn help_lines(output_name: &str, stats: StatsMode, credits: &str, cols: u16)
         );
         lines.push(String::new());
     }
+    let width = width.unwrap_or(0);
     for (label, what) in keys {
-        lines.push(format!("{label:<w$}  {what}", w = width.unwrap_or(0)));
+        if usize::from(cols) < 2 * width {
+            // Too narrow for two columns: one under the other, wrapped.
+            lines.extend(wrap(
+                &format!("{label}: {what}"),
+                usize::from(cols.max(4)) - 2,
+            ));
+        } else {
+            lines.push(format!("{label:<width$}  {what}"));
+        }
     }
     lines.push(String::new());
     lines.push("budget views (b):".to_owned());
@@ -617,6 +628,18 @@ mod tests {
             let shown = lines.iter().filter(|(_, hot)| *hot).count();
             assert_eq!(shown, 1, "cursor {cursor} in view: {lines:?}");
             assert!(lines[0].0.contains(&format!("({} of 10)", cursor + 1)));
+        }
+    }
+
+    /// On a telephone's 40 columns the help keeps every word of every key.
+    #[test]
+    fn the_help_is_whole_in_forty_columns() {
+        let lines = help_lines("cells", StatsMode::Compact, "", 40);
+        assert!(lines.iter().all(|l| l.chars().count() < 40), "{lines:#?}");
+        let words = lines.join(" ");
+        let words: String = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        for (label, what) in key_lines() {
+            assert!(words.contains(&format!("{label}: {what}")), "{label}");
         }
     }
 

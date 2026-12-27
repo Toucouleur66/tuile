@@ -25,7 +25,7 @@ use objc2_ui_kit::{
     UIMenuElementAttributes, UIMenuElementState, UIMenuOptions, UIView,
 };
 
-use super::handheld::{Line, Phone, Section, Table};
+use super::handheld::{Line, Section, Shell, Table};
 use super::State;
 use crate::embed::{ImageryChoice, TilesetChoice};
 
@@ -47,7 +47,7 @@ impl Installed {
         layers: &'static [ImageryChoice],
         tilesets: &[TilesetChoice],
     ) -> Option<Self> {
-        let table = Table::new(layers, tilesets, Phone::HERE);
+        let table = Table::new(layers, tilesets, Shell::HERE);
         Some(Self {
             table: Rc::new(RefCell::new(table)),
             button: None,

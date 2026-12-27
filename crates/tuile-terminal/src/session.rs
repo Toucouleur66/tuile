@@ -12,12 +12,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use tuile_viewer::offscreen::{self, Asked, OffscreenStart, OffscreenViewer, SeaShown};
+use tuile_viewer::offscreen::{self, Asked, Chosen, OffscreenStart, OffscreenViewer, SeaShown};
 use tuile_viewer::ViewerHost;
 
 use crate::chrome::{self, Placed, StatsMode};
 use crate::encode::Encoder;
 use crate::input::{gesture_in, Gesture, PanelAction};
+use crate::menu::{self, Level};
 use crate::options::{usage, Options};
 use crate::output::{Output, TerminalSize};
 use crate::pace::{waves_wait, Pace};
@@ -108,6 +109,9 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         listing: Listing::default(),
         budget: BudgetUi::default(),
         cursor: 0,
+        typed: String::new(),
+        copied: None,
+        budget_line: None,
     };
     status(
         guard.out(),
@@ -144,6 +148,9 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         spare: Vec::new(),
         adapter,
         captures: Captures::new(options.captures.clone()),
+        heard: None,
+        clipboard: crate::clipboard::takes_it(&answers),
+        panel_at: None,
         acted: false,
     };
     // The links of the command line, in order, as the window carries out a
@@ -171,6 +178,8 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         refresh_panel(&mut viewer, &mut ui, &mut stream, &measured);
         refresh_sea(&viewer, &mut ui, &mut stream);
         stream.noted(&ui);
+        stream.hear(viewer.said(), &ui);
+        ui.budget_line = viewer.budget_line();
         let held = stream.holds_the_waves(viewer.only_waves_move());
         if !held && stream.pace.due(Instant::now()) {
             stream.acted = false;
@@ -330,6 +339,12 @@ struct Ui {
     budget: BudgetUi,
     /// The panel's line under the cursor.
     cursor: usize,
+    /// The link being typed or pasted ([`Panel::Paste`]).
+    typed: String,
+    /// The last link copied here.
+    copied: Option<String>,
+    /// The budget's line, while it is asked for.
+    budget_line: Option<String>,
 }
 
 /// The panels: lists and tables in rows under the picture.
@@ -341,16 +356,31 @@ enum Panel {
     Tilesets,
     /// The graphics budget, as text: one of its views at a time.
     Budget,
+    /// The viewers' shared menu.
+    Menu(Level),
+    /// A link, printed for a terminal that has no clipboard to give.
+    Link,
+    /// A link asked for: typed, or pasted by the terminal.
+    Paste,
 }
 
 impl Panel {
-    /// The panel after this one: layers, 3D Tiles, none.
+    /// Where Esc leads: out of a section to the sections, else out of the
+    /// panel.
+    fn back(self) -> Option<Self> {
+        match self {
+            Self::Menu(Level::Lines(_)) => Some(Self::Menu(Level::Sections)),
+            _ => None,
+        }
+    }
+
+    /// The panel after this one: layers, 3D Tiles, the budget, none.
     fn next(panel: Option<Self>) -> Option<Self> {
         match panel {
             None => Some(Self::Layers),
             Some(Self::Layers) => Some(Self::Tilesets),
             Some(Self::Tilesets) => Some(Self::Budget),
-            Some(Self::Budget) => None,
+            Some(Self::Budget | Self::Menu(_) | Self::Link | Self::Paste) => None,
         }
     }
 }
@@ -382,6 +412,13 @@ struct BudgetUi {
 }
 
 impl BudgetUi {
+    /// Opened again: its first view, from new signals.
+    fn start_again(&mut self) {
+        self.view = 0;
+        self.sample = None;
+        self.before = None;
+    }
+
     /// Reads the signals again: whether the views changed. Never more than
     /// every [`BUDGET_EVERY`], and only when the published signals did.
     fn refresh(&mut self, viewer: &OffscreenViewer, cols: u16, now: Instant) -> bool {
@@ -428,7 +465,7 @@ impl BudgetUi {
     fn title(&self) -> String {
         let name = self.views.get(self.view).map_or("", |(name, _)| name);
         format!(
-            "budget · {name} ({} of {}): b or 1-4 view, Up Down scroll, Tab or Esc close",
+            "budget {name} {}/{}: b next, Esc close",
             self.view + 1,
             self.views.len().max(1)
         )
@@ -441,12 +478,15 @@ impl Panel {
             Self::Layers => chrome::LAYERS_TITLE.to_owned(),
             Self::Tilesets => chrome::TILESETS_TITLE.to_owned(),
             Self::Budget => ui.budget.title(),
+            Self::Menu(level) => menu::title(&ui.listing.menu, level),
+            Self::Link => "link to this view · Esc close".to_owned(),
+            Self::Paste => "paste a link · Enter go, Esc close".to_owned(),
         }
     }
 
     /// Whether the lines are numbered choices, else text.
     fn numbered(self) -> bool {
-        self != Self::Budget
+        !matches!(self, Self::Budget | Self::Link | Self::Paste)
     }
 }
 
@@ -459,6 +499,8 @@ struct Listing {
     marked: Vec<usize>,
     /// The asset number of each line of the 3D Tiles panel.
     assets: Vec<i64>,
+    /// The shared menu the lines are from.
+    menu: Vec<offscreen::MenuSection>,
 }
 
 impl Listing {
@@ -475,6 +517,7 @@ impl Listing {
             items,
             marked: (0..tilesets.len()).filter(|&n| tilesets[n].2).collect(),
             assets: tilesets.iter().map(|(asset, ..)| *asset).collect(),
+            menu: Vec::new(),
         }
     }
 
@@ -482,18 +525,55 @@ impl Listing {
     fn budget(budget: &BudgetUi) -> Self {
         Self {
             items: budget.lines(),
-            marked: Vec::new(),
+            ..Self::default()
+        }
+    }
+
+    /// The menu's lines at `level`.
+    fn menu(menu: Vec<offscreen::MenuSection>, level: Level) -> Self {
+        Self {
+            items: menu::items(&menu, level),
+            marked: menu::marked(&menu, level),
             assets: Vec::new(),
+            menu,
+        }
+    }
+
+    /// Lines of text in `cols` columns.
+    fn text(text: &str, cols: u16) -> Self {
+        let lines = chrome::wrap(text, usize::from(cols.max(3)) - 2);
+        Self {
+            items: lines.into_iter().map(|l| (l, String::new())).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The link typed so far, its end in view; what Enter alone does while
+    /// there is none.
+    fn paste(typed: &str, copied: Option<&str>, cols: u16) -> Self {
+        let said = match (typed.is_empty(), copied) {
+            (true, None) => "tuile://goto?...".to_owned(),
+            (true, Some(_)) => "Enter alone: the link copied here".to_owned(),
+            (false, _) => {
+                let room = usize::from(cols.max(4)) - 3;
+                let skip = typed.chars().count().saturating_sub(room);
+                typed.chars().skip(skip).collect::<String>() + "_"
+            }
+        };
+        Self {
+            items: vec![(said, String::new())],
+            ..Self::default()
         }
     }
 
     fn of(panel: Panel, viewer: &OffscreenViewer) -> Self {
         match panel {
-            Panel::Budget => Self::default(),
+            Panel::Budget | Panel::Link | Panel::Paste => Self::default(),
+            Panel::Menu(level) => Self::menu(viewer.menu(), level),
             Panel::Layers => Self {
                 items: viewer.layers(),
                 marked: vec![viewer.layer()],
-                assets: Vec::new(),
+                ..Self::default()
             },
             Panel::Tilesets => Self::tilesets(&viewer.tilesets()),
         }
@@ -505,6 +585,10 @@ impl Ui {
     fn place(&mut self, measured: &Measured<'_>, size: TerminalSize) {
         let wanted = match self.panel {
             Some(Panel::Budget) => chrome::picker_rows(self.listing.items.len().min(BUDGET_ROWS)),
+            // What an entry changes is in the picture: it keeps half.
+            Some(Panel::Menu(_)) => {
+                chrome::picker_rows(self.listing.items.len()).min((size.rows / 2).max(3))
+            }
             Some(_) => chrome::picker_rows(self.listing.items.len()),
             None => 0,
         };
@@ -525,19 +609,33 @@ fn take_gestures(
     stream: &mut Stream,
     measured: &Measured<'_>,
 ) -> anyhow::Result<Option<&'static str>> {
+    let mut typed = false;
     while crossterm::event::poll(std::time::Duration::ZERO)? {
         let event = crossterm::event::read()?;
+        // A pasted link comes as so many keys: they are the link's, and the
+        // line is written once for all of them.
+        if ui.panel == Some(Panel::Paste) && !ui.help {
+            match typing(&event) {
+                Typing::Not => {}
+                Typing::Nothing => continue,
+                Typing::Enter => {
+                    go_to_the_typed(viewer, ui);
+                    relayout(viewer, ui, stream, measured);
+                    continue;
+                }
+                key => {
+                    type_a_key(&mut ui.typed, key);
+                    typed = true;
+                    continue;
+                }
+            }
+        }
         let Some(gesture) = gesture_in(&event, ui.panel.is_some()) else {
             continue;
         };
-        // Esc closes the help, then a panel, before it quits.
+        // Esc leaves the help, then a panel, before it quits.
         if gesture == Gesture::Quit && is_escape(&event) && (ui.help || ui.panel.is_some()) {
-            let close = if ui.help {
-                Gesture::Help
-            } else {
-                Gesture::NextPanel
-            };
-            carry_out(viewer, ui, stream, close, measured);
+            carry_out(viewer, ui, stream, Gesture::Back, measured);
             continue;
         }
         if gesture == Gesture::Quit {
@@ -545,7 +643,69 @@ fn take_gestures(
         }
         carry_out(viewer, ui, stream, gesture, measured);
     }
+    if typed && ui.panel == Some(Panel::Paste) {
+        ui.listing = Listing::paste(&ui.typed, ui.copied.as_deref(), ui.placed.layout.cols);
+        stream.show_panel(ui);
+    }
     Ok(None)
+}
+
+/// What an event is to a link being typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Typing {
+    Char(char),
+    Erase,
+    Enter,
+    /// A key the link has no use for: it does nothing.
+    Nothing,
+    /// Not the link's: Esc, Ctrl-C, the mouse, a resize.
+    Not,
+}
+
+fn typing(event: &crossterm::event::Event) -> Typing {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+    let Event::Key(key) = event else {
+        return Typing::Not;
+    };
+    if key.kind == KeyEventKind::Release {
+        return Typing::Nothing;
+    }
+    match key.code {
+        KeyCode::Esc => Typing::Not,
+        KeyCode::Char(_) if key.modifiers.contains(KeyModifiers::CONTROL) => Typing::Not,
+        KeyCode::Char(c) => Typing::Char(c),
+        KeyCode::Backspace => Typing::Erase,
+        KeyCode::Enter => Typing::Enter,
+        _ => Typing::Nothing,
+    }
+}
+
+/// The most characters a link typed holds.
+const LONGEST_LINK: usize = 4096;
+
+fn type_a_key(typed: &mut String, key: Typing) {
+    match key {
+        Typing::Char(c) if typed.len() < LONGEST_LINK => typed.push(c),
+        Typing::Erase => {
+            typed.pop();
+        }
+        _ => {}
+    }
+}
+
+/// Goes where the link typed says, or the last one copied here when none
+/// was; the application says what is wrong with one that is no view's.
+fn go_to_the_typed(viewer: &mut OffscreenViewer, ui: &mut Ui) {
+    let typed = std::mem::take(&mut ui.typed);
+    let link = if typed.trim().is_empty() {
+        ui.copied.clone().unwrap_or_default()
+    } else {
+        typed
+    };
+    ui.panel = None;
+    if let Err(why) = viewer.go_to_link(&link) {
+        tracing::warn!("the link was not followed: {why}");
+    }
 }
 
 fn is_escape(event: &crossterm::event::Event) -> bool {
@@ -564,7 +724,11 @@ fn carry_out(
     if ui.help
         && !matches!(
             gesture,
-            Gesture::Help | Gesture::Stats | Gesture::Resize(..) | Gesture::Release(_)
+            Gesture::Help
+                | Gesture::Back
+                | Gesture::Stats
+                | Gesture::Resize(..)
+                | Gesture::Release(_)
         )
     {
         return;
@@ -589,6 +753,20 @@ fn carry_out(
             ui.help = !ui.help;
             stream.show(ui, !ui.help);
         }
+        Gesture::Back if ui.help => {
+            ui.help = false;
+            stream.show(ui, true);
+        }
+        Gesture::Back => {
+            let left = ui.panel;
+            ui.panel = left.and_then(Panel::back);
+            open_listing(viewer, ui, measured);
+            // The cursor on the section just left.
+            if let Some(Panel::Menu(Level::Lines(section))) = left {
+                ui.cursor = section;
+            }
+            relayout(viewer, ui, stream, measured);
+        }
         Gesture::Budget if ui.panel == Some(Panel::Budget) => {
             // The panel's own key: the next view, and closed after the last.
             ui.budget.view += 1;
@@ -598,32 +776,45 @@ fn carry_out(
             open_listing(viewer, ui, measured);
             relayout(viewer, ui, stream, measured);
         }
-        Gesture::Layers | Gesture::Tilesets | Gesture::Budget | Gesture::NextPanel => {
+        Gesture::Layers
+        | Gesture::Tilesets
+        | Gesture::Budget
+        | Gesture::Menu
+        | Gesture::NextPanel => {
             // The key of the panel open closes it; any other opens its own.
             let key_of = match gesture {
                 Gesture::Layers => Some(Panel::Layers),
                 Gesture::Tilesets => Some(Panel::Tilesets),
                 Gesture::Budget => Some(Panel::Budget),
+                Gesture::Menu => Some(Panel::Menu(Level::Sections)),
                 _ => None,
             };
             ui.panel = match key_of {
+                Some(Panel::Menu(_)) if matches!(ui.panel, Some(Panel::Menu(_))) => None,
                 Some(panel) if ui.panel == Some(panel) => None,
                 Some(panel) => Some(panel),
                 None => Panel::next(ui.panel),
             };
             if ui.panel == Some(Panel::Budget) {
-                ui.budget.view = 0;
-                ui.budget.sample = None;
-                ui.budget.before = None;
+                ui.budget.start_again();
             }
             open_listing(viewer, ui, measured);
             relayout(viewer, ui, stream, measured);
         }
         Gesture::Panel(action) => {
-            if let Some(panel) = ui.panel {
-                panel_key(viewer, ui, panel, action);
+            let before = (ui.panel, ui.listing.items.len());
+            match ui.panel {
+                Some(Panel::Menu(level)) => menu_key(viewer, ui, stream, level, action, measured),
+                Some(panel) => panel_key(viewer, ui, panel, action),
+                None => {}
             }
-            relayout(viewer, ui, stream, measured);
+            // The rows alone while the picture keeps its place: over a slow
+            // link, a cursor moved does not send the picture again.
+            if before == (ui.panel, ui.listing.items.len()) {
+                stream.show_panel(ui);
+            } else {
+                relayout(viewer, ui, stream, measured);
+            }
         }
         Gesture::Capture => stream.capture(ui),
         Gesture::Sea => {
@@ -650,6 +841,74 @@ fn carry_out(
     }
 }
 
+/// What a key does in the menu: the cursor moves, a section opens, or an
+/// entry is done — by the application, or here for what needs the terminal.
+/// The panel stays, so that several can be set; its marks move when the
+/// application has done it.
+fn menu_key(
+    viewer: &mut OffscreenViewer,
+    ui: &mut Ui,
+    stream: &mut Stream,
+    level: Level,
+    action: PanelAction,
+    measured: &Measured<'_>,
+) {
+    let id = match moved(ui, action).map(|line| menu::picked(&ui.listing.menu, level, line)) {
+        Some(menu::Picked::Open(section)) => {
+            ui.panel = Some(Panel::Menu(Level::Lines(section)));
+            open_listing(viewer, ui, measured);
+            return;
+        }
+        Some(menu::Picked::Choose(id)) => id,
+        Some(menu::Picked::Nothing) | None => return,
+    };
+    match viewer.choose(id) {
+        Ok(Chosen::Done) => {}
+        Ok(Chosen::Snapshot) => stream.capture(ui),
+        Ok(Chosen::CopyLink) => copy_the_link(viewer.link(), ui, stream),
+        Ok(Chosen::PasteLink) => {
+            ui.typed.clear();
+            ui.panel = Some(Panel::Paste);
+            open_listing(viewer, ui, measured);
+        }
+        Ok(Chosen::Budget) => {
+            ui.budget.start_again();
+            ui.panel = Some(Panel::Budget);
+            open_listing(viewer, ui, measured);
+        }
+        Err(why) => tracing::warn!("the menu's line was not done: {why}"),
+    }
+}
+
+/// The link to the view on the person's clipboard, or printed where the
+/// terminal is not known to have one to give.
+fn copy_the_link(link: String, ui: &mut Ui, stream: &mut Stream) {
+    ui.copied = Some(link.clone());
+    if stream.clipboard {
+        stream.copy(ui, link);
+    } else {
+        ui.panel = Some(Panel::Link);
+        ui.listing = Listing::text(&link, ui.placed.layout.cols);
+        ui.cursor = 0;
+    }
+}
+
+/// Moves the cursor for `action`, or gives the line it applies.
+fn moved(ui: &mut Ui, action: PanelAction) -> Option<usize> {
+    let last = ui.listing.items.len().saturating_sub(1);
+    match action {
+        PanelAction::Up => ui.cursor = ui.cursor.saturating_sub(1),
+        PanelAction::Down => ui.cursor = (ui.cursor + 1).min(last),
+        PanelAction::Apply => return Some(ui.cursor),
+        PanelAction::Pick(line) if line <= last => {
+            ui.cursor = line;
+            return Some(line);
+        }
+        PanelAction::Pick(_) => {}
+    }
+    None
+}
+
 /// What a key does in the budget panel: Up and Down scroll the lines, a
 /// digit is a view.
 fn budget_key(ui: &mut Ui, action: PanelAction) {
@@ -673,15 +932,22 @@ fn open_listing(viewer: &OffscreenViewer, ui: &mut Ui, measured: &Measured<'_>) 
     let Some(panel) = ui.panel else {
         return;
     };
-    if panel == Panel::Budget {
-        let cols = measure(measured.answers).cols;
-        ui.budget.drawn = None;
-        ui.budget.refresh(viewer, cols, Instant::now());
-        ui.listing = Listing::budget(&ui.budget);
-        ui.cursor = 0;
-    } else {
-        ui.listing = Listing::of(panel, viewer);
-        ui.cursor = ui.listing.marked.first().copied().unwrap_or(0);
+    let cols = measure(measured.answers).cols;
+    ui.cursor = 0;
+    match panel {
+        Panel::Budget => {
+            ui.budget.drawn = None;
+            ui.budget.refresh(viewer, cols, Instant::now());
+            ui.listing = Listing::budget(&ui.budget);
+        }
+        Panel::Menu(level) => ui.listing = Listing::menu(viewer.menu(), level),
+        Panel::Paste => ui.listing = Listing::paste(&ui.typed, ui.copied.as_deref(), cols),
+        // Its text is the link it was opened with.
+        Panel::Link => {}
+        Panel::Layers | Panel::Tilesets => {
+            ui.listing = Listing::of(panel, viewer);
+            ui.cursor = ui.listing.marked.first().copied().unwrap_or(0);
+        }
     }
 }
 
@@ -695,30 +961,16 @@ fn panel_key(viewer: &mut OffscreenViewer, ui: &mut Ui, panel: Panel, action: Pa
         budget_key(ui, action);
         return;
     }
-    let last = ui.listing.items.len().saturating_sub(1);
-    let chosen = match action {
-        PanelAction::Up => {
-            ui.cursor = ui.cursor.saturating_sub(1);
-            None
-        }
-        PanelAction::Down => {
-            ui.cursor = (ui.cursor + 1).min(last);
-            None
-        }
-        PanelAction::Apply => Some(ui.cursor),
-        PanelAction::Pick(n) => (n <= last).then_some(n),
-    };
-    let Some(index) = chosen else {
+    let Some(index) = moved(ui, action) else {
         return;
     };
     match panel {
-        Panel::Budget => {}
+        Panel::Budget | Panel::Menu(_) | Panel::Link | Panel::Paste => {}
         Panel::Layers => match viewer.use_layer(index) {
             Ok(()) => ui.panel = None,
             Err(why) => tracing::warn!("the layer was not changed: {why}"),
         },
         Panel::Tilesets => {
-            ui.cursor = index;
             let Some(&asset) = ui.listing.assets.get(index) else {
                 return;
             };
@@ -761,12 +1013,25 @@ fn refresh_panel(
     if panel == Panel::Budget {
         return refresh_budget(viewer, ui, stream, measured);
     }
+    if matches!(panel, Panel::Link | Panel::Paste) {
+        return;
+    }
     let now = Listing::of(panel, viewer);
     if now == ui.listing {
         return;
     }
+    // The scene's clock alone, at an hour a second, is not written faster
+    // than the budget is.
+    let marks_moved = now.marked != ui.listing.marked;
+    if !marks_moved
+        && stream
+            .panel_at
+            .is_some_and(|at| at.elapsed() < BUDGET_EVERY)
+    {
+        return;
+    }
     ui.listing = now;
-    stream.show(ui, false);
+    stream.show_panel(ui);
 }
 
 /// The budget panel, when the published signals moved: its rows written
@@ -869,6 +1134,12 @@ struct Stream {
     spare: Vec<Vec<u8>>,
     adapter: String,
     captures: Captures,
+    /// The last thing the application said, as last read.
+    heard: Option<String>,
+    /// Whether the terminal takes a link on its clipboard.
+    clipboard: bool,
+    /// When the panel's rows were last written alone.
+    panel_at: Option<Instant>,
     /// The person did something since the last turn.
     acted: bool,
 }
@@ -915,16 +1186,20 @@ impl Stream {
     }
 
     /// The status line's text.
-    fn status_text(&self, sea: SeaShown) -> String {
+    fn status_text(&self, sea: SeaShown, budget: Option<&str>) -> String {
         if let Some((notice, at)) = &self.captures.notice {
             if at.elapsed() < NOTICE_FOR {
                 return notice.clone();
             }
         }
+        if let Some(line) = budget {
+            return line.to_owned();
+        }
+        // The keys first: a telephone's line ends soon after them.
         format!(
-            "{} · {} · {} · ? help · q quits",
-            self.output.name(),
+            "o options · ? help · q quits · {} · {} · {}",
             sea_text(sea),
+            self.output.name(),
             self.stats.status()
         )
     }
@@ -951,13 +1226,14 @@ impl Stream {
                 cursor: ui.cursor,
                 numbered: panel.numbered(),
             }),
-            status: self.status_text(ui.sea),
+            status: self.status_text(ui.sea, ui.budget_line.as_deref()),
             report: self.report(ui),
             help: ui.help,
             help_was_up,
             redraw: false,
             panel_only: false,
             capture: None,
+            copy: None,
             engine: std::time::Duration::ZERO,
             split: EngineSplit::default(),
             handed: Instant::now(),
@@ -975,6 +1251,35 @@ impl Stream {
         self.hand_over(job);
     }
 
+    /// Puts `link` on the person's clipboard, by the terminal.
+    fn copy(&mut self, ui: &Ui, link: String) {
+        self.notice("link sent to the clipboard".to_owned());
+        let job = Job {
+            copy: Some(link),
+            redraw: true,
+            ..self.job(ui, false)
+        };
+        self.hand_over(job);
+    }
+
+    /// Says `line` on the status line for a few seconds.
+    fn notice(&mut self, line: String) {
+        self.captures.notice = Some((line, Instant::now()));
+    }
+
+    /// What the application says to the person, when it is something new: a
+    /// link that is no view's, a recording's file, a terrain without water.
+    fn hear(&mut self, said: Option<&str>, ui: &Ui) {
+        if said == self.heard.as_deref() {
+            return;
+        }
+        self.heard = said.map(str::to_owned);
+        if let Some(said) = said {
+            self.notice(said.to_owned());
+            self.show(ui, false);
+        }
+    }
+
     /// The captures the writer has saved or failed, said on the status line
     /// at once.
     fn noted(&mut self, ui: &Ui) {
@@ -988,7 +1293,7 @@ impl Stream {
                 Err(why) => format!("capture failed: {why}"),
             };
             tracing::info!("{line}");
-            self.captures.notice = Some((line, Instant::now()));
+            self.notice(line);
         }
         self.show(ui, false);
     }
@@ -999,6 +1304,7 @@ impl Stream {
         if ui.panel.is_none() || ui.help {
             return;
         }
+        self.panel_at = Some(Instant::now());
         let job = Job {
             redraw: true,
             panel_only: true,
@@ -1131,6 +1437,9 @@ mod tests {
             spare: Vec::new(),
             adapter: "a test adapter".to_owned(),
             captures: Captures::new(None),
+            heard: None,
+            clipboard: false,
+            panel_at: None,
             acted: false,
         }
     }
@@ -1164,6 +1473,9 @@ mod tests {
             listing: Listing::default(),
             budget: BudgetUi::default(),
             cursor: 0,
+            typed: String::new(),
+            copied: None,
+            budget_line: None,
         }
     }
 
@@ -1229,13 +1541,135 @@ mod tests {
         assert!((2..=11).contains(&drawn), "{drawn} frames in half a second");
     }
 
+    fn key(code: crossterm::event::KeyCode) -> crossterm::event::Event {
+        use crossterm::event::{Event, KeyEvent, KeyModifiers};
+        Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn a_menu() -> Vec<offscreen::MenuSection> {
+        use tuile_viewer::offscreen::{default_menu, ImageryChoice, TilesetChoice};
+        let layers = [ImageryChoice::new("one", "One", 1, "")];
+        default_menu(&layers, &[TilesetChoice::new("Mesh", 7)])
+    }
+
+    /// **Every entry of the menu is reached with the arrows and Enter**, and
+    /// Esc leads back to the sections, then out.
+    #[test]
+    fn arrows_enter_and_esc_reach_every_entry() {
+        use crossterm::event::KeyCode;
+        let menu = a_menu();
+        let mut ui = ui();
+        // Down `n` times, then Enter: the line applied.
+        let walk = |ui: &mut Ui, n: usize| {
+            ui.cursor = 0;
+            let mut applied = None;
+            for code in std::iter::repeat_n(KeyCode::Down, n).chain([KeyCode::Enter]) {
+                match gesture_in(&key(code), true) {
+                    Some(Gesture::Panel(action)) => applied = moved(ui, action),
+                    other => panic!("{code:?} is not the panel's: {other:?}"),
+                }
+            }
+            applied
+        };
+        for (n, section) in menu.iter().enumerate() {
+            ui.listing = Listing::menu(menu.clone(), Level::Sections);
+            let line = walk(&mut ui, n).expect("a section");
+            let opened = menu::picked(&menu, Level::Sections, line);
+            assert_eq!(opened, menu::Picked::Open(n));
+            let level = Level::Lines(n);
+            for (m, entry) in section.lines.iter().enumerate() {
+                ui.listing = Listing::menu(menu.clone(), level);
+                let line = walk(&mut ui, m).expect("a line");
+                let id = entry.id.expect("an entry");
+                assert_eq!(menu::picked(&menu, level, line), menu::Picked::Choose(id));
+            }
+            let back = Panel::Menu(level).back();
+            assert_eq!(back, Some(Panel::Menu(Level::Sections)));
+        }
+        assert_eq!(Panel::Menu(Level::Sections).back(), None);
+        assert_eq!(Panel::Layers.back(), None, "Esc closes the other panels");
+    }
+
+    /// A pasted link is typed whole, letters that are keys elsewhere
+    /// included; Esc and Ctrl-C keep their meaning.
+    #[test]
+    fn a_pasted_link_is_text_and_not_keys() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let link = "tuile://goto?lon=6.8&lat=45.8&altitude=12000";
+        let mut typed = String::new();
+        for c in link.chars() {
+            type_a_key(&mut typed, typing(&key(KeyCode::Char(c))));
+        }
+        assert_eq!(typed, link);
+        type_a_key(&mut typed, typing(&key(KeyCode::Backspace)));
+        assert_eq!(typed, link[..link.len() - 1]);
+        assert_eq!(typing(&key(KeyCode::Enter)), Typing::Enter);
+        assert_eq!(typing(&key(KeyCode::Esc)), Typing::Not);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(typing(&Event::Key(ctrl_c)), Typing::Not);
+        let shown = Listing::paste(&typed, None, 40).items.remove(0).0;
+        assert!(
+            shown.ends_with("altitude=1200_"),
+            "its end in view: {shown}"
+        );
+        assert!(shown.chars().count() < 40);
+    }
+
+    /// A link is sent to a terminal known to take it, and printed whole in
+    /// the panel on any other.
+    #[test]
+    fn a_link_is_copied_or_printed() {
+        let link = "tuile://goto?lon=6.8650000&lat=45.8326000&altitude=12000.0";
+        let (mut stream, mut shown) = (stream(), ui());
+        copy_the_link(link.to_owned(), &mut shown, &mut stream);
+        assert_eq!(shown.panel, Some(Panel::Link));
+        let printed: String = shown
+            .listing
+            .items
+            .iter()
+            .map(|(l, _)| l.as_str())
+            .collect();
+        assert_eq!(printed, link);
+        let (mut stream, mut copied) = (super::tests::stream_to(Vec::new()), ui());
+        stream.clipboard = true;
+        copy_the_link(link.to_owned(), &mut copied, &mut stream);
+        assert_eq!(copied.panel, None, "nothing to print");
+        assert_eq!(copied.copied.as_deref(), Some(link));
+        assert!(stream.status_text(SeaShown::On, None).contains("clipboard"));
+    }
+
+    /// The status line leads with the keys, within a telephone's 40
+    /// columns; it gives way to what the application says, once.
+    #[test]
+    fn the_status_line_leads_with_the_keys_and_says_what_is_said() {
+        let mut stream = stream();
+        let line: String = stream
+            .status_text(SeaShown::Off, None)
+            .chars()
+            .take(39)
+            .collect();
+        assert!(
+            line.contains("o options") && line.contains("q quits"),
+            "{line}"
+        );
+        assert_eq!(stream.status_text(SeaShown::Off, Some("budget")), "budget");
+        stream.hear(Some("recording to a file"), &ui());
+        assert_eq!(
+            stream.status_text(SeaShown::Off, None),
+            "recording to a file"
+        );
+        stream.captures.notice = None;
+        stream.hear(Some("recording to a file"), &ui());
+        assert_eq!(stream.captures.notice, None, "said once");
+    }
+
     /// The status line says whether the sea is on, and why there is none.
     #[test]
     fn the_status_line_says_the_state_of_the_sea() {
         let stream = stream();
-        assert!(stream.status_text(SeaShown::Off).contains("sea off"));
-        assert!(stream.status_text(SeaShown::On).contains("sea on ·"));
-        let none = stream.status_text(SeaShown::NoWaterMask);
+        assert!(stream.status_text(SeaShown::Off, None).contains("sea off"));
+        assert!(stream.status_text(SeaShown::On, None).contains("sea on ·"));
+        let none = stream.status_text(SeaShown::NoWaterMask, None);
         assert!(none.contains("no water mask"), "{none}");
     }
 

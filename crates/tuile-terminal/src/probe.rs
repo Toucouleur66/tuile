@@ -11,7 +11,8 @@
 //! - `CSI 14 t` and `CSI 16 t`: the text area and a cell, in pixels;
 //! - `CSI > q` (XTVERSION): the terminal's name and version;
 //! - `CSI c` (primary device attributes), last, because nearly every
-//!   terminal answers it: its parameters say sixel (`4`), and its arrival
+//!   terminal answers it: its parameters say sixel (`4`) and the
+//!   clipboard (`52`), and its arrival
 //!   says every answer that was coming has come.
 //!
 //! A terminal that answers nothing — or a pipe, or a multiplexer that eats
@@ -37,6 +38,9 @@ const GRAPHICS_OK: &[u8] = b"\x1b_Gi=31;OK";
 /// The primary device attribute that says sixel.
 const SIXEL_ATTRIBUTE: u16 = 4;
 
+/// The one that says the clipboard can be written (OSC 52).
+const CLIPBOARD_ATTRIBUTE: u16 = 52;
+
 /// `CSI 14 t` and `CSI 16 t`'s answers lead with these.
 const TEXT_AREA_REPORT: u16 = 4;
 const CELL_REPORT: u16 = 6;
@@ -51,6 +55,8 @@ pub struct Answers {
     pub graphics: bool,
     /// Its device attributes include sixel.
     pub sixel: bool,
+    /// Its device attributes include writing to the clipboard.
+    pub clipboard: bool,
     /// It answered the device attributes: every answer is in.
     pub attributes: bool,
     /// Its text area, pixels across and down.
@@ -93,7 +99,9 @@ impl vte::Perform for Reader {
         match (action, intermediates) {
             ('c', [b'?']) => {
                 self.answers.attributes = true;
-                self.answers.sixel = values.iter().skip(1).any(|v| *v == SIXEL_ATTRIBUTE);
+                let has = |attribute| values.iter().skip(1).any(|v| *v == attribute);
+                self.answers.sixel = has(SIXEL_ATTRIBUTE);
+                self.answers.clipboard = has(CLIPBOARD_ATTRIBUTE);
             }
             ('t', []) => {
                 if let [kind, height, width] = values[..] {
