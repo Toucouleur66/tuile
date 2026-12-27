@@ -143,9 +143,10 @@ pub struct Casting {
     /// the eye. None: as far as `reach`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sweep: Option<f64>,
-    /// The depth every caster is priced at, metres, wherever it stands: how
-    /// finely relief casts then never depends on where the eye is, and a
-    /// shadow does not jump as the eye nears its ridge. What is on screen is
+    /// The depth casters are priced at, metres, in steps about it by their
+    /// distance ([`crate::sun_map::caster_depth`]): how finely relief casts
+    /// then hardly depends on where the eye is, and a shadow does not jump
+    /// as the eye nears its ridge. What is on screen is
     /// priced by the camera's own view too, and is as fine as either asks.
     /// None: as the camera prices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -553,19 +554,13 @@ impl ViewState {
     /// largest over its eyes (the traversal's `max`).
     pub fn sse_depth(&self, volume: &crate::math::BoundingVolume) -> f64 {
         // A casting view's own, when it states one.
-        if let Some((at, reach)) = self
+        if let Some(at) = self
             .casting
-            .and_then(|c| Some((c.priced_at?, c.reach)))
-            .filter(|(at, _)| *at > 0.0)
+            .and_then(|c| c.priced_at)
+            .filter(|at| *at > 0.0)
         {
             let away = volume.distance_to_point(self.position);
-            let at = if away < crate::sun_map::NEAR_CASTERS_M {
-                at / crate::sun_map::NEAR_CASTERS_FINER
-            } else if away > reach {
-                at * crate::sun_map::FAR_CASTERS_COARSER
-            } else {
-                at
-            };
+            let at = crate::sun_map::caster_depth(at, away);
             return at.max(SSE_NEAR_DEPTH);
         }
         let distance = volume.distance_to_point(self.position);
@@ -5583,21 +5578,20 @@ mod casting_tests {
             to_sun,
             reach: 20_000.0,
             sweep: Some(40_000.0),
-            priced_at: Some(1_500.0),
+            priced_at: Some(12_000.0),
         });
         let at = |d: f64| {
             crate::math::BoundingVolume::Sphere(sphere(view.position() + view.direction() * d))
         };
-        assert_eq!(casting.sse_depth(&at(14_000.0)), 1_500.0);
-        assert_eq!(casting.sse_depth(&at(9_000.0)), 1_500.0);
-        // but for the ridges about the eye, whose metres are degrees,
-        let near = casting.sse_depth(&at(200.0));
-        assert_eq!(casting.sse_depth(&at(1_000.0)), near);
-        assert_eq!(near, 1_500.0 / crate::sun_map::NEAR_CASTERS_FINER);
-        // and those past the reach, too far for their metres to show.
-        let far = casting.sse_depth(&at(25_000.0));
-        assert_eq!(casting.sse_depth(&at(39_000.0)), far);
-        assert_eq!(far, 1_500.0 * crate::sun_map::FAR_CASTERS_COARSER);
+        // Two ridges the picture prices apart, cast alike.
+        for (one, other, depth) in [
+            (100.0, 1_900.0, 3_000.0),
+            (4_000.0, 11_000.0, 12_000.0),
+            (13_500.0, 39_000.0, 48_000.0),
+        ] {
+            assert_eq!(casting.sse_depth(&at(one)), depth);
+            assert_eq!(casting.sse_depth(&at(other)), depth);
+        }
         assert!(view.sse_depth(&at(14_000.0)) > 10_000.0);
     }
 

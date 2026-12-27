@@ -66,49 +66,58 @@ pub fn map_reaches(height: f64) -> [f64; SUN_MAPS] {
 /// How far from the eye, over its ground by `height`, the relief that casts
 /// is selected for a viewer's maps: three times [`shadow_reach`], so that a
 /// valley past the middle map is shaded by a range off screen too — but no
-/// farther than twelve kilometres unless the middle map itself is. The
-/// ground to select grows as the square of the reach, and past that a view
+/// farther than casters are priced at near the ground ([`casters_priced_at`],
+/// twelve kilometres) unless the middle map itself is. The ground to select grows as the square of the reach, and past that a view
 /// from a kilometre up gave its budget to ridges nobody sees.
 pub fn casters_reach(height: f64) -> f64 {
     let reach = shadow_reach(height);
-    (3.0 * reach).min(reach.max(CASTERS_REACH_M))
+    (3.0 * reach).min(reach.max(CASTERS_PRICED_AT_M))
 }
-
-/// See [`casters_reach`].
-const CASTERS_REACH_M: f64 = 12_000.0;
 
 /// How far up the sun's rays from the ground seen a viewer's casters are
 /// selected, for an eye `height` metres over its ground: farther than
-/// [`casters_reach`], which says where the shaded ground is. A ridge a
-/// kilometre over a valley shades it from nineteen kilometres away under a
-/// sun 3° up. Never past the farthest map, which draws them. The band swept
-/// is no wider for it, and what it adds past [`casters_reach`] is priced
-/// [`FAR_CASTERS_COARSER`] times farther than the other casters.
+/// [`casters_reach`], which says where the shaded ground is. As far as ground
+/// that stands `LOCAL_RELIEF_M` over the ground it shades reaches under the
+/// lowest sun a sweep follows (`LOWEST_SWEPT_SINE`): forty kilometres. The
+/// band swept is no wider for it, and it is priced by its distance
+/// ([`caster_depth`]).
+///
+/// Under a lower sun the highest of ranges shades from farther still, and
+/// that is not swept: two kilometres of relief are, down to 3°.
 pub fn casters_sweep(height: f64) -> f64 {
-    let [.., farthest] = map_reaches(height);
-    casters_reach(height).max(CASTERS_SWEEP_M).min(farthest)
+    casters_reach(height).max(LOCAL_RELIEF_M / LOWEST_SWEPT_SINE)
 }
 
-/// See [`casters_sweep`].
-const CASTERS_SWEEP_M: f64 = 40_000.0;
+/// What the greatest mountains stand over the valleys at their foot, metres:
+/// Mont Blanc over Chamonix 3 800, and few on Earth more.
+const LOCAL_RELIEF_M: f64 = 4_000.0;
 
-/// Within this distance of the eye a caster is priced [`NEAR_CASTERS_FINER`]
-/// times nearer. A ridge off screen drawn a dozen metres too low lets a low
-/// sun over it: from 400 m away, a dozen metres are two degrees, and half the
-/// shaded slopes of a winter morning were lit. A ridge that far or farther
-/// loses a few tenths of a degree at most, so its change of level hardly
-/// moves its shadow.
-pub const NEAR_CASTERS_M: f64 = 3_500.0;
+/// The sine of the sun's elevation, 5.7°, under which its rays are swept no
+/// farther: at the horizon they never leave the ground.
+const LOWEST_SWEPT_SINE: f64 = 0.1;
 
-/// See [`NEAR_CASTERS_M`].
-pub const NEAR_CASTERS_FINER: f64 = 4.0;
+/// The depth a caster `away` metres from the eye is priced at, for casters
+/// priced at `at` ([`crate::traversal::Casting::priced_at`]).
+///
+/// What a ridge drawn too low lets the sun over by is an angle, its error
+/// over its distance. Priced at its distance, every ridge would let by the
+/// same — and change level, its shadow with it, each time the eye nears. So
+/// it is priced at the next of three steps past its distance,
+/// `CASTER_STEPS` apart about `at`: from a quarter of `at` on, no ridge
+/// lets by more than that many times what the picture itself is off by, and
+/// a ridge changes level twice at the most from the horizon to the eye.
+pub fn caster_depth(at: f64, away: f64) -> f64 {
+    if away <= at / CASTER_STEPS {
+        at / CASTER_STEPS
+    } else if away <= at {
+        at
+    } else {
+        at * CASTER_STEPS
+    }
+}
 
-/// Past the reach shadows are drawn to, a caster is priced this many times
-/// farther. Such a ridge stands a dozen kilometres off at the least: drawn
-/// fifty metres too low it lets the sun through a quarter of a degree more.
-/// Priced as the nearer ones, those of a wide mountain view were over a
-/// thousand tiles, as many as the picture's own.
-pub const FAR_CASTERS_COARSER: f64 = 3.0;
+/// Two levels of a tree whose tiles halve their error at each.
+const CASTER_STEPS: f64 = 4.0;
 
 /// The relief a shadow can be cast from, metres: the Earth's highest
 /// ground over its lowest.
@@ -133,7 +142,7 @@ pub fn casting_extension(to_sun: DVec3, eye: DVec3, reach: f64) -> f64 {
 /// reaches toward the sun, and what the sun's maps reach past the camera's
 /// own box ([`SunView::fitted_with_casters`]) — the two agree, so that a
 /// caster selected is a caster drawn. The whole of it while the sun is under
-/// the eye's level but still seen from its height ([`horizon_dip`]): casters
+/// the eye's level but still seen from its height (`horizon_dip`): casters
 /// that came in at the level itself moved every shadow in one frame of a
 /// sunrise. Zero below.
 pub fn sweep_extension(to_sun: DVec3, eye: DVec3, sweep: f64) -> f64 {
@@ -146,7 +155,7 @@ fn extension(to_sun: DVec3, eye: DVec3, reach: f64, lowest: f64) -> f64 {
     if elevation <= lowest || !(reach.is_finite() && reach > 0.0) {
         return 0.0;
     }
-    (CASTING_RELIEF_M / elevation.max(0.1)).min(reach)
+    (CASTING_RELIEF_M / elevation.max(LOWEST_SWEPT_SINE)).min(reach)
 }
 
 /// How far under its level, as a sine, an eye sees the horizon: 2.7° from
@@ -571,7 +580,30 @@ mod tests {
             assert!(casters >= middle && casters <= farthest, "{height}");
             let sweep = casters_sweep(height);
             assert!(sweep >= casters && sweep <= farthest, "{height}");
+            // Mont Blanc over its valley, the sun six degrees up.
+            assert!(3_800.0 / 6f64.to_radians().sin() < sweep, "{height}");
         }
+    }
+
+    /// No ridge past the first step is priced at more than four times its
+    /// distance, nor nearer than it stands but past the last; and over the
+    /// whole way in, its level changes twice.
+    #[test]
+    fn a_caster_is_priced_by_its_distance_in_three_steps() {
+        let at = casters_priced_at(200.0);
+        let mut depths = Vec::new();
+        for i in 1..=480 {
+            let away = f64::from(i) * 100.0;
+            let depth = caster_depth(at, away);
+            assert!(depth >= away, "{away}: {depth}");
+            if away > at / 4.0 {
+                assert!(depth <= 4.0 * away, "{away}: {depth}");
+            }
+            depths.push(depth);
+        }
+        assert!(depths.is_sorted());
+        depths.dedup();
+        assert_eq!(depths, [3_000.0, 12_000.0, 48_000.0]);
     }
 
     /// From a height the sun is seen under the eye's level, and casts until
