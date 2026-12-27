@@ -21,7 +21,8 @@
 //! min_level = 0
 //! max_level = 12
 //! inputs = ["dem/N42E000.tif"]       # relative to the description; first containing file wins
-//! vertical = "ellipsoidal"           # or "egm2008" / "egm96" with `geoid = "egm2008.tif"`
+//! vertical = "ellipsoidal"           # or "egm96", "egm2008", "EPSG:<code>": see below
+//! # grid = "datum-offsets.tif"       # the datum's height above the ellipsoid, metres
 //!
 //! [[layer]]
 //! name = "imagery-corridor"
@@ -29,6 +30,17 @@
 //! ...
 //! inputs = ["ortho/a.tif", "ortho/b.tif"]   # per pixel, the first that covers it
 //! ```
+//!
+//! **Vertical datum.** `vertical` is a [`VerticalDatum`] in `tuile_geoid`'s
+//! vocabulary, and is always stated: `ellipsoidal`; `egm96` (computed by
+//! `tuile_geoid` when no `grid` is given) or `egm2008` (a `grid` of its
+//! undulations is required); or `EPSG:<code>` for a code of
+//! [`tuile_geoid::EPSG_TABLE`] — a grid-defined datum such as `EPSG:5720`
+//! needs `grid`, a GeoTIFF of its surface's height above the ellipsoid, and
+//! the bake writes `stated height + grid(lon, lat)`. A grid beside
+//! ellipsoidal heights, a datum that needs one without it, an input whose
+//! own vertical key states another datum, or a code outside the table:
+//! each refused by name, never reinterpreted.
 //!
 //! **Terrain** is [`HeightfieldSource`] over the DEM, tile by tile. **Imagery**
 //! is rendered at the layer's `max_level` from the inputs (each output pixel is
@@ -39,7 +51,7 @@
 //! resampled from a resampled picture twice. Several layers of one role are the
 //! bands of §3.1: a fine one over the corridor, a coarser one over a region.
 //!
-//! **No hole, no guess.** A pixel, a vertex or a geoid undulation that no input
+//! **No hole, no guess.** A pixel, a vertex or a vertical offset that no input
 //! covers refuses the bake naming the tile and the place. A tile that straddles
 //! a layer's bounds is baked whole, so the inputs must cover it whole.
 //!
@@ -61,7 +73,9 @@ use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use tuile_geoid::{ToEllipsoidal, VerticalDatum};
 use tuile_raster::geotiff::GeoTiff;
+use tuile_raster::offsets::RasterOffsets;
 use tuile_raster::raster::{sample_first, Raster};
 use tuile_terrain::{GeoRect, HeightfieldSource, Heights, TileCoord};
 
@@ -119,10 +133,12 @@ pub struct LayerDescription {
     pub max_level: u32,
     pub bounds: Option<Bounds>,
     pub inputs: Vec<PathBuf>,
-    /// Terrain: what the DEM's heights are measured from.
+    /// Terrain: what the DEM's heights are measured from, a
+    /// [`VerticalDatum`] as text.
     pub vertical: Option<String>,
-    /// Terrain: the undulation grid when `vertical` is a geoid.
-    pub geoid: Option<PathBuf>,
+    /// Terrain: the grid of the datum's height above the ellipsoid, when
+    /// `vertical` reads one ([`VerticalDatum::grid_use`]).
+    pub grid: Option<PathBuf>,
 }
 
 impl Description {
@@ -131,38 +147,32 @@ impl Description {
     }
 }
 
-/// What a layer's heights are measured from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Vertical {
-    Ellipsoidal,
-    /// A geoid model by name; the grid of its undulations is supplied.
-    Geoid(String),
+/// What a layer's heights are measured from: stated, never assumed.
+fn described_datum(layer: &str, vertical: Option<&str>) -> Result<VerticalDatum, String> {
+    let text = vertical.ok_or_else(|| {
+        format!(
+            "layer {layer}: `vertical` is not stated (\"ellipsoidal\", \"egm96\", \"egm2008\" \
+             or \"EPSG:<code>\", with `grid` where the datum needs one): heights are never \
+             taken as ellipsoidal by default"
+        )
+    })?;
+    text.parse().map_err(|e| format!("layer {layer}: {e}"))
 }
 
-impl Vertical {
-    fn parse(layer: &str, v: Option<&str>) -> Result<Self, String> {
-        match v {
-            None => Err(format!(
-                "layer {layer}: `vertical` is not stated (\"ellipsoidal\", or a geoid such as \
-                 \"egm2008\" with `geoid`): heights are never taken as ellipsoidal by default"
-            )),
-            Some("ellipsoidal") => Ok(Self::Ellipsoidal),
-            Some(m @ ("egm2008" | "egm96")) => Ok(Self::Geoid(m.to_owned())),
-            Some(other) => Err(format!("layer {layer}: vertical {other:?} is not read")),
+/// Each input's own statement of its datum, held to the description's.
+fn check_inputs_datum(
+    layer: &LayerDescription,
+    files: &[Arc<GeoTiff>],
+    described: VerticalDatum,
+) -> Result<(), String> {
+    for (file, path) in files.iter().zip(&layer.inputs) {
+        let at =
+            |e: tuile_geoid::DatumError| format!("layer {}: {}: {e}", layer.name, path.display());
+        if let Some(stated) = file.vertical_datum().map_err(at)? {
+            described.check_stated(stated).map_err(at)?;
         }
     }
-
-    /// What a file's vertical GeoKey (EPSG) says it is.
-    fn of_epsg(file: &str, code: u32) -> Result<Self, String> {
-        match code {
-            3855 => Ok(Self::Geoid("egm2008".to_owned())),
-            5773 => Ok(Self::Geoid("egm96".to_owned())),
-            4979 | 4978 | 4937 | 4326 | 4258 => Ok(Self::Ellipsoidal),
-            other => Err(format!(
-                "{file}: vertical reference EPSG:{other} is not read"
-            )),
-        }
-    }
+    Ok(())
 }
 
 /// How the memory bound is split.
@@ -337,12 +347,13 @@ fn parallel(
 
 // ---- terrain ---------------------------------------------------------------
 
-/// A DEM as [`Heights`]: first containing input, plus the geoid's undulation
-/// when the heights are orthometric. A place nothing covers is recorded as a
-/// failure (the trait cannot return one) and the bake refuses.
+/// A DEM as [`Heights`]: first containing input, made ellipsoidal through
+/// its datum. A place nothing covers, or where the datum's grid has no
+/// value, is recorded as a failure (the trait cannot return one) and the
+/// bake refuses.
 struct DemHeights {
     rasters: Vec<Arc<dyn Raster>>,
-    geoid: Option<Arc<dyn Raster>>,
+    vertical: ToEllipsoidal<RasterOffsets>,
     footprint: GeoRect,
     /// The DEM's finest pixel, degrees (for the box average's sample count).
     pixel_deg: f64,
@@ -372,24 +383,13 @@ impl DemHeights {
                 return None;
             }
         }
-        let mut height = f64::from(h[0]);
-        if let Some(geoid) = &self.geoid {
-            let mut n = [0.0f32];
-            match tuile_raster::raster::sample(geoid.as_ref(), lon, lat, &mut n) {
-                Ok(true) => height += f64::from(n[0]),
-                Ok(false) => {
-                    self.fail(format!(
-                        "the geoid grid does not cover lon {lon:.6}, lat {lat:.6}"
-                    ));
-                    return None;
-                }
-                Err(e) => {
-                    self.fail(e);
-                    return None;
-                }
+        match self.vertical.ellipsoidal(lon, lat, f64::from(h[0])) {
+            Ok(height) => Some(height),
+            Err(e) => {
+                self.fail(e.to_string());
+                None
             }
         }
-        Some(height)
     }
 }
 
@@ -438,7 +438,7 @@ fn pixel_degrees(r: &dyn Raster) -> f64 {
 fn bake_terrain(
     layer: &Layer,
     rasters: Vec<Arc<dyn Raster>>,
-    geoid: Option<Arc<dyn Raster>>,
+    vertical: ToEllipsoidal<RasterOffsets>,
     options: &BakeOptions,
     spool: &SpoolFile,
 ) -> Result<(), String> {
@@ -448,7 +448,7 @@ fn bake_terrain(
         .fold(f64::INFINITY, f64::min);
     let heights = Arc::new(DemHeights {
         rasters,
-        geoid,
+        vertical,
         footprint: layer.bounds.rect(),
         pixel_deg,
         max_sub: options.max_supersample.max(1),
@@ -746,9 +746,9 @@ fn check(desc: &Description) -> Result<(), String> {
                 l.name, l.min_level, l.max_level
             ));
         }
-        if l.role == Role::Imagery && (l.vertical.is_some() || l.geoid.is_some()) {
+        if l.role == Role::Imagery && (l.vertical.is_some() || l.grid.is_some()) {
             return Err(format!(
-                "layer {}: `vertical` and `geoid` are terrain's",
+                "layer {}: `vertical` and `grid` are terrain's",
                 l.name
             ));
         }
@@ -785,7 +785,7 @@ pub fn bake(
     let total_inputs: usize = desc
         .layers
         .iter()
-        .map(|l| l.inputs.len() + usize::from(l.geoid.is_some()))
+        .map(|l| l.inputs.len() + usize::from(l.grid.is_some()))
         .sum();
     let depth = desc
         .layers
@@ -869,39 +869,15 @@ fn bake_into(
         let mut all: Vec<Arc<GeoTiff>> = files.clone();
         match l.role {
             Role::Terrain => {
-                let wanted = Vertical::parse(&l.name, l.vertical.as_deref())?;
-                for f in &files {
-                    if let Some(code) = f.vertical_epsg() {
-                        let found = Vertical::of_epsg(&l.inputs[0].display().to_string(), code)?;
-                        if found != wanted {
-                            return Err(format!(
-                                "layer {}: the description says {wanted:?} but an input states \
-                                 {found:?} (EPSG:{code}): heights are never reinterpreted",
-                                l.name
-                            ));
-                        }
-                    }
-                    if f.channels() != 1 {
-                        return Err(format!("layer {}: a DEM has one channel", l.name));
-                    }
+                let described = described_datum(&l.name, l.vertical.as_deref())?;
+                check_inputs_datum(l, &files, described)?;
+                if files.iter().any(|f| f.channels() != 1) {
+                    return Err(format!("layer {}: a DEM has one channel", l.name));
                 }
-                let geoid = match (&wanted, &l.geoid) {
-                    (Vertical::Ellipsoidal, None) => None,
-                    (Vertical::Ellipsoidal, Some(_)) => {
-                        return Err(format!(
-                            "layer {}: a geoid grid for ellipsoidal heights",
-                            l.name
-                        ))
-                    }
-                    (Vertical::Geoid(m), None) => {
-                        return Err(format!(
-                        "layer {}: heights above {m} need `geoid`, the grid of its undulations; \
-                             the engine has none, and heights are never written off by the geoid \
-                             in silence",
-                        l.name
-                    ))
-                    }
-                    (Vertical::Geoid(_), Some(p)) => {
+                let at = |e: tuile_geoid::DatumError| format!("layer {}: {e}", l.name);
+                let grid = match described.check_grid(l.grid.as_ref()).map_err(at)? {
+                    None => None,
+                    Some(p) => {
                         let g = open_inputs(
                             base,
                             std::slice::from_ref(p),
@@ -909,12 +885,15 @@ fn bake_into(
                             &mut limit,
                         )?;
                         all.extend(g.iter().cloned());
-                        Some(g[0].clone() as Arc<dyn Raster>)
+                        let offsets = RasterOffsets::new(g[0].clone() as Arc<dyn Raster>)
+                            .map_err(|e| format!("layer {}: {}: {e}", l.name, p.display()))?;
+                        Some(offsets)
                     }
                 };
+                let vertical = described.to_ellipsoidal(grid).map_err(at)?;
                 let rasters: Vec<Arc<dyn Raster>> =
                     files.iter().map(|f| f.clone() as Arc<dyn Raster>).collect();
-                bake_terrain(&layer, rasters, geoid, options, &spool)?;
+                bake_terrain(&layer, rasters, vertical, options, &spool)?;
             }
             Role::Imagery => {
                 for f in &files {

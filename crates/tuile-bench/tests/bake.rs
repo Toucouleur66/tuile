@@ -540,22 +540,22 @@ fn heights_are_never_taken_for_ellipsoidal_in_silence() {
 
     let e = go("vertical = \"egm2008\"").expect_err("no geoid");
     assert!(
-        e.contains("need `geoid`") && e.contains("never written off by the geoid in silence"),
+        e.contains("need a grid") && e.contains("never written off by a geoid in silence"),
         "{e}"
     );
 
-    let e = go("vertical = \"ellipsoidal\"\ngeoid = \"n.tif\"")
-        .expect_err("a geoid for ellipsoidal heights");
-    assert!(e.contains("geoid grid for ellipsoidal heights"), "{e}");
+    let e = go("vertical = \"ellipsoidal\"\ngrid = \"n.tif\"")
+        .expect_err("a grid for ellipsoidal heights");
+    assert!(e.contains("ellipsoidal take no grid"), "{e}");
 
     let e = go("vertical = \"mean sea level\"").expect_err("unknown");
-    assert!(e.contains("not read"), "{e}");
+    assert!(e.contains("\"mean sea level\" is not known"), "{e}");
 
     // A file that says it is orthometric, described as ellipsoidal.
     write_dem(&work.path().join("dem.tif"), Some(3855));
     let e = go("vertical = \"ellipsoidal\"").expect_err("mismatch");
     assert!(
-        e.contains("never reinterpreted") && e.contains("3855"),
+        e.contains("never reinterpreted") && e.contains("egm2008") && e.contains("dem.tif"),
         "{e}"
     );
 
@@ -579,7 +579,7 @@ async fn an_orthometric_dem_is_lifted_by_the_geoid_grid_it_is_given() {
         "[\"ortho.tif\"]",
     );
     let lifted = description(
-        "vertical = \"egm2008\"\ngeoid = \"n.tif\"",
+        "vertical = \"egm2008\"\ngrid = \"n.tif\"",
         "",
         "[\"dem.tif\"]",
         "[\"ortho.tif\"]",
@@ -625,14 +625,239 @@ fn a_geoid_grid_that_does_not_cover_the_tile_refuses_the_bake() {
     // Starts east of the corridor.
     write_geoid(&work.path().join("n.tif"), 50.0, 2.0);
     let text = description(
-        "vertical = \"egm2008\"\ngeoid = \"n.tif\"",
+        "vertical = \"egm2008\"\ngrid = \"n.tif\"",
         "",
         "[\"dem.tif\"]",
         "[\"ortho.tif\"]",
     );
     let out = tempfile::tempdir().expect("out");
     let e = run(&text, work.path(), out.path(), 2).expect_err("refused");
-    assert!(e.contains("the geoid grid does not cover"), "{e}");
+    assert!(e.contains("the vertical grid has no offset at lon"), "{e}");
+}
+
+/// A grid of a datum's height above the ellipsoid that is a plane in
+/// longitude and latitude, over lon -2..8, lat 37..47 at 0.2°: read
+/// bilinearly, a plane is the plane, anywhere half a sample inside its edges.
+fn grid_offset(lon: f64, lat: f64) -> f64 {
+    45.0 + 2.0 * lon - (lat - 43.0)
+}
+
+fn write_datum_grid(path: &Path, hole: Option<(u32, u32)>) {
+    let (w, h) = (50u32, 50u32);
+    let values: Vec<f32> = (0..h)
+        .flat_map(|r| {
+            (0..w).map(move |c| {
+                if hole == Some((c, r)) {
+                    -9999.0
+                } else {
+                    let (lon, lat) = (
+                        -2.0 + (f64::from(c) + 0.5) * 0.2,
+                        47.0 - (f64::from(r) + 0.5) * 0.2,
+                    );
+                    grid_offset(lon, lat) as f32
+                }
+            })
+        })
+        .collect();
+    let mut geo = Geo::geographic(4326, (-2.0, 47.0), (0.2, 0.2));
+    geo.nodata = Some("-9999".to_owned());
+    write(
+        path,
+        w,
+        h,
+        Pixels::F32(&values),
+        Compression::Deflate,
+        Predictor::Float,
+        Layout::Strips { rows: 10 },
+        &geo,
+    );
+}
+
+/// The vertices of the corridor's first level-5 terrain tile: longitude,
+/// latitude (degrees) and height (metres), and the spacing between two
+/// vertices along a side (degrees).
+#[allow(clippy::panic, reason = "a test helper failing its test by panicking")]
+async fn level_5_vertices(dir: &Path) -> (Vec<(f64, f64, f64)>, f64) {
+    let rect = GeoRect::from_degrees(0.0, 43.0, 0.5, 43.5);
+    let r = AvailabilityRange::covering(rect, 5).expect("range");
+    let c = Corridor::open(dir, StageOptions::default())
+        .await
+        .expect("opens");
+    let Lookup::Held { bytes, .. } = c.lookup(Role::Terrain, 5, r.start_x, r.start_y).await else {
+        panic!("held");
+    };
+    let mesh = tuile_terrain::decode(&bytes).expect("decode");
+    // The geographic grid: 2 × 1 root tiles, y = 0 to the south.
+    let side = 180.0 / 32.0;
+    let (west, south) = (
+        -180.0 + r.start_x as f64 * side,
+        -90.0 + r.start_y as f64 * side,
+    );
+    let (lo, hi) = (
+        f64::from(mesh.header.min_height),
+        f64::from(mesh.header.max_height),
+    );
+    let vertices: Vec<(f64, f64, f64)> = (0..mesh.u.len())
+        .map(|i| {
+            (
+                west + mesh.u[i] * side,
+                south + mesh.v[i] * side,
+                lo + mesh.height[i] * (hi - lo),
+            )
+        })
+        .collect();
+    let mut us: Vec<u64> = mesh.u.iter().map(|u| (u * 1e9).round() as u64).collect();
+    us.sort_unstable();
+    us.dedup();
+    (vertices, side / (us.len() - 1) as f64)
+}
+
+/// The most a height decoded from a tile is off the height encoded: half a
+/// quantization step of the tile's range (32767 steps), from each of two
+/// tiles compared; the tiles here span a few hundred metres, a hundredth of
+/// a metre is three times what that costs.
+const QUANTIZED: f64 = 0.01;
+
+/// A DEM whose file says its heights are above EPSG:5720, a grid-defined
+/// datum, baked with the grid the description names: every vertex is the
+/// ellipsoidal bake's plus the grid's offset at that vertex — a plane that
+/// varies by metres across the tile, not one constant lift.
+#[tokio::test]
+async fn a_dem_above_a_grid_defined_datum_is_lifted_by_its_grid_vertex_by_vertex() {
+    let work = tempfile::tempdir().expect("dir");
+    write_ortho(&work.path().join("ortho.tif"));
+    write_dem(&work.path().join("dem.tif"), None);
+    write_dem(&work.path().join("dem-5720.tif"), Some(5720));
+    write_datum_grid(&work.path().join("offsets.tif"), None);
+    let flat = description(
+        "vertical = \"ellipsoidal\"",
+        "",
+        "[\"dem.tif\"]",
+        "[\"ortho.tif\"]",
+    );
+    let lifted = description(
+        "vertical = \"EPSG:5720\"\ngrid = \"offsets.tif\"",
+        "",
+        "[\"dem-5720.tif\"]",
+        "[\"ortho.tif\"]",
+    );
+    let (a, b) = (
+        tempfile::tempdir().expect("a"),
+        tempfile::tempdir().expect("b"),
+    );
+    let first = run(&flat, work.path(), a.path(), 2).expect("bakes");
+    let second = run(&lifted, work.path(), b.path(), 2).expect("bakes");
+    let (v0, _) = level_5_vertices(&first.dir).await;
+    let (v1, _) = level_5_vertices(&second.dir).await;
+    assert_eq!(v0.len(), v1.len());
+    let mut lifts = Vec::new();
+    for (&(lon, lat, h0), &(lon1, lat1, h1)) in v0.iter().zip(&v1) {
+        assert!((lon - lon1).abs() < 1e-9 && (lat - lat1).abs() < 1e-9);
+        // A vertex is the mean of the heights over a box centred on it,
+        // and the mean of a plane over a centred box is its centre's value.
+        let want = grid_offset(lon, lat);
+        assert!(
+            (h1 - h0 - want).abs() < 2.0 * QUANTIZED,
+            "lon {lon}, lat {lat}: lifted by {} for {want}",
+            h1 - h0
+        );
+        lifts.push(h1 - h0);
+    }
+    let spread = lifts.iter().copied().fold(f64::MIN, f64::max)
+        - lifts.iter().copied().fold(f64::MAX, f64::min);
+    assert!(spread > 5.0, "the grid varies across the tile: {spread} m");
+}
+
+/// A grid-defined datum without its grid, a file whose datum is not the
+/// description's, a grid with a hole under the tile: each refused by name.
+#[test]
+fn a_grid_defined_datum_is_refused_without_its_grid_or_against_its_file() {
+    let work = tempfile::tempdir().expect("dir");
+    write_ortho(&work.path().join("ortho.tif"));
+    write_dem(&work.path().join("dem-5720.tif"), Some(5720));
+    write_datum_grid(&work.path().join("offsets.tif"), None);
+    // Sample (12, 20) lies at lon 0.5, lat 42.9: under the level-5 tile.
+    write_datum_grid(&work.path().join("holed.tif"), Some((12, 20)));
+    let out = tempfile::tempdir().expect("out");
+    let go = |terrain_extra: &str| {
+        let text = description(terrain_extra, "", "[\"dem-5720.tif\"]", "[\"ortho.tif\"]");
+        run(&text, work.path(), out.path(), 2)
+    };
+
+    let e = go("vertical = \"EPSG:5720\"").expect_err("no grid");
+    assert!(
+        e.contains("above EPSG:5720 need a grid") && e.contains("in silence"),
+        "{e}"
+    );
+
+    let e = go("vertical = \"egm2008\"\ngrid = \"offsets.tif\"").expect_err("another datum");
+    assert!(
+        e.contains("dem-5720.tif")
+            && e.contains("states heights above EPSG:5720")
+            && e.contains("description above egm2008")
+            && e.contains("never reinterpreted"),
+        "{e}"
+    );
+
+    let e = go("vertical = \"EPSG:5720\"\ngrid = \"holed.tif\"").expect_err("a hole");
+    assert!(
+        e.contains("cannot be baked whole") && e.contains("the vertical grid has no offset"),
+        "{e}"
+    );
+
+    let e = go("vertical = \"EPSG:5703\"\ngrid = \"offsets.tif\"").expect_err("not in the table");
+    assert!(
+        e.contains("EPSG:5703 is not one that can be honoured"),
+        "{e}"
+    );
+}
+
+/// EGM96 heights with no grid are made ellipsoidal by the geoid the crate
+/// computes: each vertex is lifted by the mean of the undulation over the
+/// box it stands for, so by a value between the least and the most the
+/// undulation takes over a box a vertex spacing wide around it.
+#[tokio::test]
+async fn egm96_heights_with_no_grid_are_lifted_by_the_computed_geoid() {
+    let work = tempfile::tempdir().expect("dir");
+    write_ortho(&work.path().join("ortho.tif"));
+    write_dem(&work.path().join("dem.tif"), None);
+    let flat = description(
+        "vertical = \"ellipsoidal\"",
+        "",
+        "[\"dem.tif\"]",
+        "[\"ortho.tif\"]",
+    );
+    let geoid = description(
+        "vertical = \"egm96\"",
+        "",
+        "[\"dem.tif\"]",
+        "[\"ortho.tif\"]",
+    );
+    let (a, b) = (
+        tempfile::tempdir().expect("a"),
+        tempfile::tempdir().expect("b"),
+    );
+    let first = run(&flat, work.path(), a.path(), 2).expect("bakes");
+    let second = run(&geoid, work.path(), b.path(), 2).expect("bakes");
+    let (v0, spacing) = level_5_vertices(&first.dir).await;
+    let (v1, _) = level_5_vertices(&second.dir).await;
+    let world = tuile_geoid::WorldGeoid::new();
+    for (&(lon, lat, h0), &(_, _, h1)) in v0.iter().zip(&v1) {
+        let around: Vec<f64> = (0..=8)
+            .flat_map(|i| (0..=8).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                let d = |k: i32| (f64::from(k) / 4.0 - 1.0) * spacing;
+                world.undulation(lon + d(i), lat + d(j))
+            })
+            .collect();
+        let lo = around.iter().copied().fold(f64::MAX, f64::min);
+        let hi = around.iter().copied().fold(f64::MIN, f64::max);
+        let lift = h1 - h0;
+        assert!(
+            lift > lo - 2.0 * QUANTIZED && lift < hi + 2.0 * QUANTIZED,
+            "lon {lon}, lat {lat}: lifted by {lift}, the geoid spans {lo}..{hi}"
+        );
+    }
 }
 
 /// Imagery delivered in Lambert-93 lands where the projection puts it.

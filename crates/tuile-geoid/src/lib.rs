@@ -3,6 +3,7 @@
 
 #![doc = include_str!("../README.md")]
 
+pub mod datum;
 pub mod grid;
 pub mod world;
 
@@ -10,6 +11,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use url::Url;
 
+pub use datum::{
+    DatumError, GlobalGeoid, GridUse, HeightOffsets, ToEllipsoidal, VerticalDatum, EGM2008_EPSG,
+    EPSG_TABLE,
+};
 pub use grid::{OffsetGrid, OffsetGridSource};
 pub use world::{WorldGeoid, EGM96_EPSG, NODE_STEP_DEG};
 
@@ -24,6 +29,17 @@ pub enum VerticalReference {
     /// grid of offsets fetched at run time; the world geoid answers outside
     /// it.
     Grid { epsg: u32, source: OffsetGridSource },
+}
+
+impl VerticalReference {
+    /// The datum it designates, in the workspace's one vocabulary.
+    pub fn datum(&self) -> VerticalDatum {
+        match self {
+            Self::Ellipsoid => VerticalDatum::Ellipsoidal,
+            Self::Egm96 => VerticalDatum::Geoid(GlobalGeoid::Egm96),
+            Self::Grid { epsg, .. } => VerticalDatum::GridDefined { epsg: *epsg },
+        }
+    }
 }
 
 /// Why a fetch failed: the host's words.
@@ -287,6 +303,23 @@ mod tests {
         let flat = block_on(VerticalModel::new(&VerticalReference::Ellipsoid, &server));
         assert_eq!(flat.expect("ellipsoid").ellipsoidal(3.0, 45.0, 12.5), 12.5);
         assert_eq!(server.asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// A catalogue's reference names its datum in the one vocabulary.
+    #[test]
+    fn a_reference_names_its_datum() {
+        assert_eq!(
+            VerticalReference::Ellipsoid.datum(),
+            VerticalDatum::Ellipsoidal
+        );
+        assert_eq!(
+            VerticalReference::Egm96.datum(),
+            VerticalDatum::Geoid(GlobalGeoid::Egm96)
+        );
+        assert_eq!(
+            reference().datum(),
+            VerticalDatum::GridDefined { epsg: 5720 }
+        );
     }
 
     /// A grid whose bytes do not fit its description, one that cannot be

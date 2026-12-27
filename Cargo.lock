@@ -10214,6 +10214,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tuile-core",
+ "tuile-geoid",
  "tuile-raster",
  "tuile-raster-bake",
  "tuile-tape",
@@ -10851,6 +10852,7 @@ dependencies = [
  "image",
  "tempfile",
  "tiff",
+ "tuile-geoid",
  "tuile-raster",
  "weezl",
 ]
@@ -10868,6 +10870,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.1.8+spec-1.1.0",
+ "tuile-geoid",
  "tuile-raster",
  "tuile-terrain",
  "tuile-tile-server",

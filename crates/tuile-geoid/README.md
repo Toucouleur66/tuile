@@ -6,6 +6,15 @@
 Heights given above a geoid or a national vertical datum, made heights
 above the WGS84 ellipsoid — the heights Tuile draws.
 
+- [`VerticalDatum`] — the workspace's one vocabulary of what heights are
+  measured from: ellipsoidal, a global geoid ([`GlobalGeoid`]: EGM96,
+  computed here, or EGM2008, read from a grid), or a datum designated by
+  its EPSG code and defined by a grid of offsets ("ellipsoidal height =
+  stated height + grid(lon, lat)"). EPSG vertical codes map onto it through
+  [`EPSG_TABLE`]; any other code is refused, naming it.
+  [`ToEllipsoidal`] converts, in `f64`, reading the grid through
+  [`HeightOffsets`] — which a grid reader implements — and refuses a place
+  where the grid has no value rather than add nothing.
 - [`VerticalReference`] — what a relief's heights are measured from: the
   ellipsoid, the EGM96 geoid (EPSG:5773), or a datum designated by its EPSG
   code and given as a grid of offsets ([`OffsetGridSource`], whose layout
@@ -50,4 +59,6 @@ assert!((h - 117.16).abs() < 0.5, "{h}");
 ## Where it sits
 
 Depends on no other crate of the workspace. Used by `tuile-catalogue`,
-which designates a relief's vertical reference.
+which designates a relief's vertical reference, by `tuile-raster`, which
+reports the datum a GeoTIFF states and reads a grid of offsets, and by
+`tuile-raster-bake`, which makes the heights it bakes ellipsoidal.
