@@ -16,7 +16,7 @@ publish = false
 workspace = true
 
 [dependencies]
-tuile-scene = { version = "0.19.0", path = ".." }
+tuile-scene = { version = "0.20.0", path = ".." }
 
 # The bindings exist for the browser and Node only. Gated rather than optional,
 # like tuile-web: a native build compiles the crate empty.

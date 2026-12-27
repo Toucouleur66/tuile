@@ -29,11 +29,11 @@ thiserror = { workspace = true }
 # its tuning refuses values outside of (`tuning`), its RFC 3339 reader
 # (`clock`) and the parameters a compiled scene is mapped to (`engine`).
 # Wasm-clean, no renderer: its GPU side is behind a feature not enabled here.
-tuile-atmosphere = { version = "0.19.0", path = "../tuile-atmosphere" }
+tuile-atmosphere = { version = "0.20.0", path = "../tuile-atmosphere" }
 # The WGS 84 conversions a camera is evaluated with (`geo`: a place to the
 # Earth-centred frame and back, the local level), and the f64 vectors they
 # work in. Both are already below `tuile-atmosphere`: wasm-clean, no runtime.
-tuile-core = { version = "0.19.0", path = "../tuile-core" }
+tuile-core = { version = "0.20.0", path = "../tuile-core" }
 glam = { workspace = true }
 # The YAML 1.2 event parser the strict profile is read through (`read`).
 # Pure Rust, no unsafe in its parser, builds for wasm32. Pre-1.0: see the
