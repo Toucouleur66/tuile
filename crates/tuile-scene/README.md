@@ -125,15 +125,29 @@ the camera in shown seconds after the first picture. Every other operator of
 the design is known by name and refused as not in this version; the algebra
 lands in [`expr::Expr`], which is `non_exhaustive` for that.
 
-**The camera** is one span: a `pose` (an eye, a heading, a pitch, each an
-expression), or a `follow` (a subject, a heading and pitch at which it is
-looked at, a distance; the eye stands back along them). Three operators are
-read only where they mean something:
+**The parts read by several others** are named once, in `define` — a line, a
+line `timed` by stops, a place, with a `name` or none — and read with `{ ref:
+name }`. A document keeps its references as written; the compiled scene holds
+what they name.
+
+**The camera** is a span, or several one after another in `then`. A span is a
+`pose` (an eye, a heading, a pitch, each an expression), or a `follow` (a
+subject, a heading and pitch at which it is looked at, a distance; the eye
+stands back along them). A span of `then` ends at its `until`: a chapter of
+`time.chapters`, or a shown second. The last one's is the film's length.
+`blend_s` is the shown seconds a span takes over from the one before, from the
+instant it starts, a cut when left out; `clear: { clearance_m }` raises the
+eye to its clearance over the ground the engine draws, and never lowers it.
+Four operators are read only where they mean something:
 
 - `turn`, in a heading: `{ turn: { from_deg, start_s, rate_deg_s } }`, or
   `turns` with `over_s`. The heading follows `from_deg` (any angle
   expression) until `start_s`, then turns from wherever it is, unwrapped:
-  one turn and a half is 540°.
+  one turn and a half is 540°. In a span of `then`, `start_s` left out is the
+  span's start, and `from_deg` left out the heading the span before ends
+  with, read once when the scene is compiled.
+- `course`, in a heading: `{ course: { of: <timed line>, over_m } }`, the way
+  the line is travelled, read over `over_m` metres of it.
 - `timed`, in a place: `{ timed: { of: { line: [[lon, lat, height_m], …] },
   stops: [[along, when], …] } }`. `along` is a share of the line (0 to 1) or
   `{ along_m }`; `when` is scene seconds after `time.at` or a date. The
@@ -146,6 +160,17 @@ read only where they mean something:
 
 [`ResolvedScene::view_at`](compile::ResolvedScene) evaluates the camera at a
 shown second into a [`View`]: the eye, the heading, the pitch, the field.
+`view_over` is the same view over the host's ground, with its clearance.
+
+**The route and the names** are layers. A `trail` draws a timed line of
+`define` up to the scene's clock, `width_px` wide. A `text` writes, at a place
+of `define`, words or `{ get: name }`, `size_px` tall. Neither a `text` layer
+nor a place's `name` is ever required, and none is made up: a place with no
+name is a place like any other, and a layer that reads the name it has not
+writes nothing. `visible` left out draws the layer throughout; `{ from:
+<chapter or shown second>, for_s }` draws it for a time of the film, and for a
+`text`, `{ near: { ref }, within_m, for_s }` each time a timed line comes
+within a distance of its place, on the map.
 
 A **module** is declared, never run: `{ module: { from: { url }, digest:
 "sha256:…", implements: <interface>, params: { name: type } }, with: { name:
@@ -260,13 +285,15 @@ flat`, which belongs to the renderers' lighting, not to the atmosphere crate.
 
 ## Not in this version
 
-`chapters`; `needs`, `define` and `import`; a camera of more than one span
-(`then`, hands, `clear`, `blend_s`), a camera-wide `look_at` and a pose's
-`looks_at`, a pose's roll, a height above the ground; a `turn` with no
-`from_deg` (it needs the span before it); a timed line's `law`, `start`,
+A chapter at a date of the scene; `needs` and `import`; a definition other
+than a line, a timed line or a place; a span left to a hand, a blend, a field
+or a clearance of one span, a clearance smoothed over time; a camera-wide
+`look_at` and a pose's `looks_at`, a pose's roll, a height above the ground; a
+timed line's `law`, `start`,
 `arrive`, `between` and `scale`, its `heights` and points without a height;
-an event lasting a time of the film; layer
-kinds other than `imagery` and `tileset`, a layer's opacity and
+a tileset shown for a time of the film; sizes in lines
+of the picture (`width_ln`, `size_ln`) or on the ground (`width_m`); layer
+kinds other than `imagery`, `tileset`, `trail` and `text`, a layer's opacity and
 `accept`, an imagery layer's visibility; the providers `archive`, `inline`, `tile-service`,
 `host` and `collection`, an imagery layer from a TileJSON
 address and a relief from elevation tiles; every operator but `keys`; the domains of section 4 beyond
