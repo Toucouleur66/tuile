@@ -1027,15 +1027,21 @@ impl LutAtmosphere {
             let mut sums = MeterSums::default();
             let ground_radius = frame_radius + at.height.max(0.0);
             let top = frame_radius + self.params.thickness;
+            #[cfg(test)]
+            let mut nodes: Vec<(Seen, f64, DVec3)> = Vec::new();
             for m in metering {
                 match *m {
                     Metered::Ground { eye, point } => {
                         let g = tuile_core::geo::ecef_to_geodetic(point);
                         let v = ground_seen(eye, point, g.height, enu_frame(g).z_axis);
+                        #[cfg(test)]
+                        nodes.push((v, 1.0, (point - eye).normalize()));
                         sums.add(&v, 1.0, epsilon, wanted);
                     }
                     Metered::Sky { eye, direction } => {
                         let (v, weight) = sky_seen(eye, direction);
+                        #[cfg(test)]
+                        nodes.push((v, weight, direction));
                         sums.add(&v, weight, epsilon, wanted);
                     }
                     Metered::Cell(cell) => {
@@ -1051,6 +1057,8 @@ impl LutAtmosphere {
                                     (v, ww * w)
                                 }
                             };
+                            #[cfg(test)]
+                            nodes.push((v, w, cell.direction(theta)));
                             sums.add(&v, w, epsilon, wanted);
                         }
                     }
@@ -1077,6 +1085,8 @@ impl LutAtmosphere {
             metered = metered.map(|v| v * geometric / mean);
             read = Some(MeterRead {
                 sums,
+                #[cfg(test)]
+                nodes,
                 here: level_seen,
                 epsilon,
                 wanted,
@@ -1459,9 +1469,12 @@ pub fn metering(
 /// worked out, its floor ε and the luminance daylight is metered at.
 // Read only by the measurement of the meter's laws (`meter_laws`).
 #[cfg_attr(not(test), allow(dead_code))]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct MeterRead {
     sums: MeterSums,
+    /// Every node read: its light, its weight and the way to it.
+    #[cfg(test)]
+    nodes: Vec<(Seen, f64, DVec3)>,
     here: Seen,
     epsilon: f64,
     wanted: f64,

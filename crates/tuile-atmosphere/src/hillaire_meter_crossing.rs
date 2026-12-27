@@ -40,11 +40,26 @@ struct Shown {
     /// The metered light over daylight's, in stops.
     metered: f64,
     white: [f64; 3],
-    /// The share of the frame in daylight.
-    day: f64,
-    /// What the whole frame's log-average alone would make of it, in stops
-    /// over daylight's: the night's meter.
-    night: f64,
+    /// The share of the frame that is ground the sun is up on.
+    sunlit: f64,
+    /// Of that ground, the share shown at display white or over it.
+    burnt: f64,
+}
+
+/// The way up of the ground met from `eye`, about the sphere's centre, along
+/// `direction`; none where that is the sky.
+fn ground_under(eye: DVec3, direction: DVec3, radius: f64) -> Option<DVec3> {
+    let b = eye.dot(direction);
+    let under = b * b - (eye.length_squared() - radius * radius);
+    (under >= 0.0 && b < 0.0).then(|| (eye + direction * (-b - under.sqrt())).normalize())
+}
+
+/// The display level, before the highlights are rolled off, of ground of the
+/// meter's grey under a light of one, exposed by `stops` over daylight's.
+fn shown_ground(stops: f64) -> f64 {
+    let look = crate::SkyLook::default();
+    METER_REFLECTANCE / f64::from(look.calibration.reflectance)
+        * (f64::from(look.exposure_ev) + stops).exp2()
 }
 
 /// The picture from `height` over `lon` degrees east.
@@ -73,13 +88,23 @@ fn shown(height: f64, lon: f64) -> Shown {
     let (light, read) = model().light_metered(model(), ground, moment, &rays, calibration());
     let i = light.illumination;
     let read = read.expect("metered");
-    let floor = f64::from(ReferenceIllumination::NIGHT_FLOOR);
-    let night = read.sums.log_average(&read.here, read.epsilon).exp() / read.wanted;
+    let shown = shown_ground(f64::from(i.exposure_offset_ev_under(&calibration().camera)));
+    let (mut frame, mut sunlit, mut burnt) = (0.0, 0.0, 0.0);
+    for &(seen, w, direction) in &read.nodes {
+        frame += w;
+        let up = ground_under(eye - sphere.centre, direction, sphere.radius);
+        if up.is_some_and(|up| up.dot(moment.to_sun_ecef) > 0.0) {
+            sunlit += w;
+            if luminance_of(seen.light) * shown >= 1.0 {
+                burnt += w;
+            }
+        }
+    }
     Shown {
         metered: f64::from(i.ev100 - DAYLIGHT_EV100),
         white: i.white_balance().map(f64::from),
-        day: read.sums.day_share(&read.here, read.wanted),
-        night: (night + floor).log2(),
+        sunlit: sunlit / frame,
+        burnt: if sunlit > 0.0 { burnt / sunlit } else { 0.0 },
     }
 }
 
@@ -121,13 +146,13 @@ fn cross(height: f64, east: f64) {
         night.metered < -20.0 && day.metered > -1.0,
         "from the night into the day: {night:?} to {day:?}"
     );
-    // A slice of day under a hundredth of the frame: 0.7 % of the glide, and
-    // so of the twenty-five stops it crosses here.
-    for s in crossing.iter().filter(|s| s.day < 0.01) {
+    // Ground of the meter's grey keeps its colours wherever the sun is up on
+    // more than a sliver, a hundredth, of the frame.
+    for s in crossing.iter().filter(|s| s.sunlit > 0.01) {
         assert!(
-            (s.metered - s.night).abs() <= 0.25,
-            "{height} m, {east:+}: a slice of day moves the exposure from {} stops: {s:?}",
-            s.night
+            s.burnt <= 0.0,
+            "{height} m, {east:+}: {:.0} % of the sunlit ground is white: {s:?}",
+            100.0 * s.burnt
         );
     }
     let steepest = (0..steps)
