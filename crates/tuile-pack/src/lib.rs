@@ -408,7 +408,7 @@ struct StoredTile {
     refs: Option<Box<TileRefs>>,
 }
 
-/// The compressed payloads, written to a file as they are produced.
+/// The compressed payloads, spilled as they are produced.
 ///
 /// # Why there is only one of these
 ///
@@ -430,24 +430,97 @@ struct StoredTile {
 /// removed on purpose. Two paths mean the short one is the one the tests
 /// exercise and the long one is the one that runs in anger — which is the
 /// arrangement that let the peak go unnoticed in the first place.
+///
+/// So there is one sink, and what differs from a host to another is only where
+/// its bytes rest ([`Spill`]): offsets, digest and errors are computed here for
+/// every one of them.
 struct BlobSink {
-    file: std::io::BufWriter<std::fs::File>,
-    path: std::path::PathBuf,
+    spill: Box<dyn Spill + Send>,
     len: u64,
     /// FNV-1a folded in as the bytes go past, because `blob_digest` is over
     /// the whole blob and there is no longer a whole blob to hash.
     digest: u64,
 }
 
-impl BlobSink {
+/// Where a pack's blob rests between a tile's arrival and the pack's end:
+/// a file on a machine that has one ([`PackWriter::new`]), nowhere for a pack that
+/// has no payload ([`NoPayload`]).
+pub trait Spill {
+    /// Takes `bytes` after those already taken.
+    fn push(&mut self, bytes: &[u8]) -> std::io::Result<()>;
+
+    /// Hands everything taken to `out`, in order, gives up the storage, and
+    /// says how many bytes that was. Never by holding them all at once: not
+    /// holding the blob is what a spill is for.
+    fn drain_into(self: Box<Self>, out: &mut dyn std::io::Write) -> std::io::Result<u64>;
+}
+
+/// The spill of a pack that carries no payload ([`Content::References`]): it
+/// holds nothing, and refuses the first byte. What a host without a disk
+/// bakes through, its memory bounded by what it cannot be given.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoPayload;
+
+impl Spill for NoPayload {
+    fn push(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        Err(std::io::Error::other(
+            "this pack is written without storage for payloads: only references into the \
+             tile store can go into it",
+        ))
+    }
+
+    fn drain_into(self: Box<Self>, _out: &mut dyn std::io::Write) -> std::io::Result<u64> {
+        Ok(0)
+    }
+}
+
+/// A spill in a file beside the pack.
+struct FileSpill {
+    file: std::io::BufWriter<std::fs::File>,
+    path: std::path::PathBuf,
+}
+
+impl FileSpill {
     fn create(path: std::path::PathBuf) -> std::io::Result<Self> {
         let file = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&path)?);
-        Ok(Self {
-            file,
-            path,
+        Ok(Self { file, path })
+    }
+}
+
+impl Spill for FileSpill {
+    fn push(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        self.file.write_all(bytes)
+    }
+
+    /// Read back a megabyte at a time and removed. Never mapped, never
+    /// slurped: the point of spilling was to stop holding the blob, and
+    /// slurping it here would give every byte back at the worst moment.
+    fn drain_into(self: Box<Self>, out: &mut dyn std::io::Write) -> std::io::Result<u64> {
+        use std::io::Write as _;
+        let Self { mut file, path } = *self;
+        file.flush()?;
+        drop(file);
+        let mut source = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(&path)?);
+        let copied = std::io::copy(&mut source, out)?;
+        drop(source);
+        // Best effort: a leftover temporary is untidy; a failed bake that also
+        // fails to clean up is not worse than the failure.
+        let _ = std::fs::remove_file(&path);
+        Ok(copied)
+    }
+}
+
+impl BlobSink {
+    fn new(spill: Box<dyn Spill + Send>) -> Self {
+        Self {
+            spill,
             len: 0,
             digest: FNV_OFFSET,
-        })
+        }
     }
 
     fn len(&self) -> u64 {
@@ -455,8 +528,7 @@ impl BlobSink {
     }
 
     fn push(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        use std::io::Write as _;
-        self.file.write_all(bytes)?;
+        self.spill.push(bytes)?;
         self.len += bytes.len() as u64;
         self.digest = fnv1a_fold(self.digest, bytes);
         Ok(())
@@ -467,21 +539,8 @@ impl BlobSink {
     }
 
     /// Hands the blob to `out` and gives up its storage.
-    ///
-    /// Read back a megabyte at a time and removed. Never mapped, never
-    /// slurped: the point of spilling was to stop holding the blob, and
-    /// slurping it here would give every byte back at the worst moment.
-    fn drain_into(mut self, out: &mut dyn std::io::Write) -> std::io::Result<u64> {
-        use std::io::Write as _;
-        self.file.flush()?;
-        drop(self.file);
-        let mut source =
-            std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(&self.path)?);
-        let copied = std::io::copy(&mut source, out)?;
-        drop(source);
-        // Best effort: a leftover temporary is untidy; a failed bake that also
-        // fails to clean up is not worse than the failure.
-        let _ = std::fs::remove_file(&self.path);
+    fn drain_into(self, out: &mut dyn std::io::Write) -> std::io::Result<u64> {
+        let copied = self.spill.drain_into(out)?;
         if copied != self.len {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
@@ -524,7 +583,22 @@ impl PackWriter {
         render_origin: [f64; 3],
         blob_path: impl Into<std::path::PathBuf>,
     ) -> std::io::Result<Self> {
-        Ok(Self {
+        let spill = FileSpill::create(blob_path.into())?;
+        Ok(Self::with_spill(
+            scene_digest,
+            render_origin,
+            Box::new(spill),
+        ))
+    }
+
+    /// A writer that keeps its blob in `spill` while it fills: what
+    /// [`PackWriter::new`] is with a file, for a host that has none.
+    pub fn with_spill(
+        scene_digest: impl Into<String>,
+        render_origin: [f64; 3],
+        spill: Box<dyn Spill + Send>,
+    ) -> Self {
+        Self {
             scene_digest: scene_digest.into(),
             // The honest default. A writer that says nothing about how it
             // culled has to be assumed to have culled the usual way, and
@@ -538,14 +612,14 @@ impl PackWriter {
             frame_night: Vec::new(),
             night_drapes: Vec::new(),
             night_index: std::collections::HashMap::new(),
-            blob: BlobSink::create(blob_path.into())?,
+            blob: BlobSink::new(spill),
             spill_error: None,
             content: Content::Embedded,
             terrain_layer: String::new(),
             imagery_layer: String::new(),
             night_layer: String::new(),
             substitute_layers: Vec::new(),
-        })
+        }
     }
 
     /// States how the selection was culled while this was baked.
@@ -787,7 +861,7 @@ impl PackWriter {
     pub fn finish_to(self, path: impl AsRef<std::path::Path>) -> std::io::Result<u64> {
         let path = path.as_ref();
         let mut file = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
-        let written = self.write(&mut file)?;
+        let written = self.finish_into(&mut file)?;
         use std::io::Write as _;
         file.flush()?;
         Ok(written)
@@ -881,9 +955,10 @@ impl FrameWriter<'_> {
 }
 
 impl PackWriter {
-    /// The one serialiser. `finish` and `finish_to` are the two ways to point
-    /// it somewhere.
-    fn write(mut self, out: &mut dyn std::io::Write) -> std::io::Result<u64> {
+    /// Writes the pack into `out` and says how many bytes that was: the one
+    /// serialiser, which [`PackWriter::finish_to`] points at a file. Nothing
+    /// is flushed: `out` is the caller's.
+    pub fn finish_into(mut self, out: &mut dyn std::io::Write) -> std::io::Result<u64> {
         // A blob that could not be written is a pack with holes in it, and it
         // would pass every check a reader makes — the table would describe
         // payloads that are not there. It fails here, once, with the error
@@ -1993,6 +2068,51 @@ mod tests {
             "le blob n'a que {on_disk} octets sur disque : le writer le retient \
              encore, et le pic est reparti pour croître avec le film"
         );
+    }
+
+    /// A pack of references finished into memory, through a spill that holds
+    /// nothing, is the file the same bake writes through its spill on disk:
+    /// where the blob rests is no part of a pack.
+    #[test]
+    fn a_pack_of_references_needs_no_storage_and_is_the_same_bytes() {
+        let filled = |mut w: PackWriter| {
+            let mut tile = a_tile(7, 3);
+            tile.refs = Some(TileRefs {
+                terrain: StoreTile {
+                    level: 3,
+                    x: 1,
+                    y: 2,
+                    digest: 0xfeed,
+                },
+                skirt_height: 12.5,
+                imagery: Vec::new(),
+                composed_side: 256,
+            });
+            w = w.with_content(Content::References, "terrain", "imagery");
+            w.frame(1, a_view(0.0), [tile]);
+            w
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("p.tuilepack");
+        filled(PackWriter::new("s", [0.0; 3], dir.path().join("blob")).expect("spill"))
+            .finish_to(&path)
+            .expect("finish_to");
+        let mut bytes = Vec::new();
+        let said = filled(PackWriter::with_spill("s", [0.0; 3], Box::new(NoPayload)))
+            .finish_into(&mut bytes)
+            .expect("finish_into");
+        assert_eq!(said, bytes.len() as u64);
+        assert_eq!(bytes, std::fs::read(&path).expect("read"));
+    }
+
+    /// And a tile with a payload is an error there, never a pack short of it.
+    #[test]
+    fn a_payload_with_nowhere_to_rest_fails_the_pack() {
+        let mut w = PackWriter::with_spill("s", [0.0; 3], Box::new(NoPayload));
+        w.frame(1, a_view(0.0), [a_tile(7, 100)]);
+        let mut bytes = Vec::new();
+        assert!(w.finish_into(&mut bytes).is_err());
+        assert!(bytes.is_empty(), "nothing was written before the refusal");
     }
 
     /// Une tuile en attente ne coûte que ses métadonnées.

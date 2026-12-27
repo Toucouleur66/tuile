@@ -58,26 +58,8 @@ use futures_util::StreamExt;
 
 use crate::{concat, RunStore, StoreError};
 
-/// Frames `first..=last`.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub struct Stretch {
-    pub first: u32,
-    pub last: u32,
-}
-
-impl Stretch {
-    pub fn frames(&self) -> u64 {
-        u64::from(self.last - self.first) + 1
-    }
-}
-
-impl std::fmt::Display for Stretch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}-{}", self.first, self.last)
-    }
-}
+/// The cut, which is a film's wherever it is made: see [`tuile_film::parts`].
+pub use tuile_film::parts::{Lane, Stretch};
 
 /// What to produce.
 #[derive(Debug, Clone)]
@@ -110,8 +92,8 @@ impl Order {
     pub fn of(frames: Stretch) -> Self {
         Self {
             frames,
-            pack_frames: 450,
-            part_frames: 450,
+            pack_frames: tuile_film::parts::PART_FRAMES,
+            part_frames: tuile_film::parts::PART_FRAMES,
             at_once: 1,
             tries: 3,
             step_timeout: None,
@@ -121,13 +103,6 @@ impl Order {
             task: None,
         }
     }
-}
-
-/// One pack and the parts rendered from it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Lane {
-    pub pack: Stretch,
-    pub parts: Vec<Stretch>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -182,28 +157,8 @@ pub fn plan(order: &Order) -> Result<Vec<Lane>, ProduceError> {
     if order.pack_frames == 0 || order.part_frames == 0 {
         return Err(ProduceError::Order("a pack or a part of no frame".into()));
     }
-    let cut = |within: Stretch, by: u32| -> Vec<Stretch> {
-        let mut out = Vec::new();
-        let mut at = within.first;
-        loop {
-            let end = at.saturating_add(by - 1).min(within.last);
-            out.push(Stretch {
-                first: at,
-                last: end,
-            });
-            if end == within.last {
-                return out;
-            }
-            at = end + 1;
-        }
-    };
-    Ok(cut(order.frames, order.pack_frames)
-        .into_iter()
-        .map(|pack| Lane {
-            pack,
-            parts: cut(pack, order.part_frames),
-        })
-        .collect())
+    tuile_film::parts::lanes(order.frames, order.pack_frames, order.part_frames)
+        .ok_or_else(|| ProduceError::Order("a cut of no frame".into()))
 }
 
 /// A step of the production.

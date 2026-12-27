@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use tuile_core::content::{DecodedMesh, DecodedTileContent, DrapeContent};
+use tuile_core::offload::{self, Offload};
 use tuile_core::source::{DrapeReach, LoadError, Loaded, TileId, TileLoader};
 
 use crate::ground::Kept;
@@ -98,6 +99,8 @@ impl KeptTile {
 /// the session keeps of each handed over beside them.
 pub(crate) struct Shedding {
     inner: Arc<dyn TileLoader>,
+    /// Where the meshes are shed: work of the CPU's.
+    work: Arc<dyn Offload>,
     /// What was kept of each tile loaded and not yet delivered.
     handed: Mutex<HashMap<TileId, KeptTile>>,
     /// Whether the session keeps the ground ([`crate::Session::keep_ground`]):
@@ -114,9 +117,10 @@ pub(crate) struct Shedding {
 }
 
 impl Shedding {
-    pub(crate) fn new(inner: Arc<dyn TileLoader>) -> Self {
+    pub(crate) fn new(inner: Arc<dyn TileLoader>, work: Arc<dyn Offload>) -> Self {
         Self {
             inner,
+            work,
             handed: Mutex::new(HashMap::new()),
             keep_ground: AtomicBool::new(false),
             keep_meshes: AtomicBool::new(false),
@@ -149,15 +153,15 @@ impl Shedding {
     }
 
     /// What is kept of `content`'s first mesh, and the content with every
-    /// mesh shed — on the finish pool, the work being the CPU's.
+    /// mesh shed.
     async fn shed(
+        &self,
         tile: TileId,
         mut content: DecodedTileContent,
         keep: bool,
         meshes: bool,
     ) -> (DecodedTileContent, Option<KeptTile>) {
-        let (done, result) = tokio::sync::oneshot::channel();
-        crate::session::finish_pool().spawn(move || {
+        offload::run(&*self.work, move || {
             let origin = content.local_origin_ecef;
             // Skirts that came apart from the surface: counted as the walls
             // they would have been, and kept as what they hang from.
@@ -176,9 +180,9 @@ impl Shedding {
                 .filter(|_| keep)
                 .map(|first| KeptTile::of_owned(tile, origin, first, skirts, meshes));
             drop(let_go);
-            let _ = done.send((content, kept));
-        });
-        result.await.expect("shedding a tile's meshes panicked")
+            (content, kept)
+        })
+        .await
     }
 
     /// `tile`'s ground, read again from the store: the tile loaded again,
@@ -191,7 +195,7 @@ impl Shedding {
         };
         content.meshes.first()?;
         let meshes = self.keep_meshes.load(Ordering::SeqCst);
-        Self::shed(tile, content, true, meshes).await.1
+        self.shed(tile, content, true, meshes).await.1
     }
 }
 
@@ -206,7 +210,7 @@ impl TileLoader for Shedding {
         #[cfg(test)]
         let keep = keep && !self.hand_nothing.load(Ordering::SeqCst);
         let meshes = self.keep_meshes.load(Ordering::SeqCst);
-        let (content, kept) = Self::shed(id, content, keep, meshes).await;
+        let (content, kept) = self.shed(id, content, keep, meshes).await;
         if let (Some(kept), Ok(mut handed)) = (kept, self.handed.lock()) {
             handed.insert(id, kept);
         }
@@ -387,7 +391,7 @@ mod tests {
     fn a_shed_tile_is_charged_as_it_was_and_its_ground_handed_over() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let whole = relief();
-        let shedding = Shedding::new(Arc::new(Relief));
+        let shedding = Shedding::new(Arc::new(Relief), offload::inline());
         shedding.keep_ground(true);
         let Ok(Loaded::Content(shed)) = runtime.block_on(shedding.load(tile())) else {
             unreachable!("the relief loads");
@@ -423,7 +427,7 @@ mod tests {
     #[test]
     fn nothing_is_handed_over_when_no_ground_is_kept() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let shedding = Shedding::new(Arc::new(Relief));
+        let shedding = Shedding::new(Arc::new(Relief), offload::inline());
         let Ok(Loaded::Content(shed)) = runtime.block_on(shedding.load(tile())) else {
             unreachable!("the relief loads");
         };
@@ -438,8 +442,8 @@ mod tests {
     fn a_tile_whose_skirts_came_apart_is_shed_as_the_whole_tile() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let (whole, apart) = (
-            Shedding::new(Arc::new(Relief)),
-            Shedding::new(Arc::new(ReliefApart)),
+            Shedding::new(Arc::new(Relief), offload::inline()),
+            Shedding::new(Arc::new(ReliefApart), offload::inline()),
         );
         whole.keep_ground(true);
         apart.keep_ground(true);

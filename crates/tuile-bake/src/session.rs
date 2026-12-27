@@ -5,140 +5,29 @@
 //!
 //! Everything the C ABI exposes is a thin projection of what is here, so this
 //! module is testable in plain Rust without going through the boundary.
+//!
+//! The shell of the bake's engine (`engine.rs`): a tokio runtime its loads run on, a
+//! thread for its server, a pool its tiles are finished on, a bound on a
+//! frame's time, and the environment's knobs.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
+use tuile_core::budget::BudgetConfig;
+use tuile_core::offload::{Job, Offload};
+use tuile_core::source::{TileLoader, TileTree};
+use tuile_core::traversal::{Config, ViewStateParams};
+
+use crate::engine::{Engine, Means};
 use crate::Cancel;
 
-use glam::DVec3;
-use tuile_core::budget::{BudgetConfig, DrawItem, Generation, ResourceId, Role};
-use tuile_core::content::{DecodedMesh, DecodedTileContent, DrapeContent};
-use tuile_core::drive::SceneState;
-use tuile_core::protocol::{
-    AheadView, ClientMessage, GeometryStream, Reach, ResourceContent, ServerMessage, StreamError,
+pub use crate::engine::{budget_settings, casting_view, pose_view, GroundMemory, SessionConfig};
+pub(crate) use crate::tile::TextureMemo;
+#[cfg(test)]
+pub(crate) use crate::tile::{
+    dress_for, finish_dressed_as, finish_tile, finish_tile_as, finish_tile_from, Shape, TileNight,
 };
-use tuile_core::runtime::in_process_with;
-use tuile_core::source::{TileId, TileLoader, TileTree};
-use tuile_core::traversal::{Config, ViewState, ViewStateParams};
-
-use crate::shed::KeptTile;
-
-/// What a renderer must decide before the first frame.
-#[derive(Debug, Clone)]
-pub struct SessionConfig {
-    pub traversal: Config,
-    /// The budget the session's geometry server runs on:
-    /// [`BudgetConfig::batch`] — unbounded, exact, never cancelling what a
-    /// frame needs. A frame is answered when the server says every mesh and
-    /// drape it needs is held (`frame_ready`, I13); a load that takes longer
-    /// than its `load_timeout` or fails ends the session with the reason
-    /// (`FailurePolicy::EndSession`): a bake never ships a hole. The
-    /// timeout is 120 s by default and the host's to set — here, or by
-    /// `TUILE_LOAD_TIMEOUT_S` — to cover its client's retry envelope.
-    /// [`exact_budget`] applies the environment's knobs to it.
-    pub budget: BudgetConfig,
-    /// Longest a single frame may take to become ready.
-    ///
-    /// The outer bound, over the budget's per-load `load_timeout`: a frame
-    /// of thousands of loads that each arrive in time can still take a
-    /// long while, and a node that stopped must be told from one that is
-    /// working. This turns a frame that never becomes ready into a
-    /// reported failure.
-    pub frame_timeout: Duration,
-    /// Longest dropping the session waits, in all, for the work it started
-    /// to stop: its geometry server to end — which aborts the loads still
-    /// in flight — then its runtime's tasks. Default
-    /// [`SessionConfig::TEARDOWN_TIMEOUT`].
-    ///
-    /// A bake whose frame failed drops its session to return the failure:
-    /// a load that cannot be stopped (code that never yields, a blocking
-    /// call) would otherwise hold that return for ever. Past this bound the
-    /// session says how much it left running, and lets it go: what is left
-    /// keeps running on its own threads until it ends or the process does.
-    pub teardown_timeout: Duration,
-    /// Whether a frame that converged but lost tiles along the way is an error.
-    ///
-    /// Default `true`, and it should stay true anywhere the output is kept. A
-    /// failed tile does not leave a hole: its ancestor stands in, so the frame
-    /// renders plausibly at the wrong level of detail. That is the worst kind of
-    /// defect — invisible until someone compares two frames rendered on
-    /// different machines.
-    pub fail_on_tile_errors: bool,
-    /// Names the data this session serves, and scopes every asset URI it hands
-    /// out. See [`Frame::texture_uri`] for why it exists and why it is a name
-    /// rather than a counter.
-    ///
-    /// It must be stable for the same sources and distinct for different ones.
-    /// [`Session::globe`] derives it from the ion asset ids; a host wiring its
-    /// own sources chooses its own, and choosing badly means one session's
-    /// textures answering another's requests.
-    pub dataset: String,
-    /// Largest side of the per-tile imagery mosaic baked before the boundary.
-    ///
-    /// Draped imagery crosses the ABI as one owned texture per tile
-    /// ([`tuile_core::raster::bake_imagery`]) — a Hydra host authors one
-    /// `UsdUVTexture` per tile and knows nothing about layers. This caps the
-    /// bake; the bake itself picks the finest layer's scale below it.
-    pub bake_max_size: u32,
-    /// What each tile is finished into. See [`Finish`].
-    pub finish: Finish,
-    /// What the session keeps, in bytes, of what frames leave behind: once
-    /// a frame is ready, everything the frame did not need is let go — both
-    /// copies, the session's and the server's — down to this
-    /// (`ClientMessage::ReleaseBeyond`, deterministic: the same flight lets
-    /// go of the same resources). A frame never waits on less for it —
-    /// nothing a frame needs is ever let go — so this bounds a long
-    /// flight's memory, never a frame's; what was let go is loaded again
-    /// when a later frame needs it. `None` keeps everything.
-    /// `TUILE_BAKE_KEEP_GIB` when the environment says.
-    pub release_beyond: Option<u64>,
-    /// The host's word that the work is no longer wanted ([`Cancel`]):
-    /// looked at before every frame and listened to while one waits on its
-    /// loads. Raised, every frame fails with [`FrameError::Cancelled`] and
-    /// the session is good for nothing but being dropped. Never raised by
-    /// default.
-    pub cancel: Cancel,
-    /// The fallback specification the session's geometry server runs under:
-    /// which imagery layers' far tiles are draped from a substitute
-    /// (`docs/explorations/imagery-layer-substitution.md`). None, the
-    /// default, substitutes nothing; a rule names a substitute only where
-    /// the globe was opened with one (`GlobeConfig::substitute`).
-    /// Batch decides it from each frame alone: the near level of the frame.
-    pub fallbacks: tuile_core::budget::FallbackSpec,
-}
-
-/// What a session makes of a tile once its content has arrived.
-///
-/// A renderer is handed geometry and a picture. A bake that writes a pack
-/// which only *refers* to the tile store is handed neither: such a pack names
-/// each tile, its drape, and where both come from in the store, and whoever
-/// renders it reads the terrain and the imagery there. Composing a mosaic and
-/// encoding it to PNG for that pack is the cost of a frame — CPU, and the
-/// memory of every picture held until the film is over — spent on bytes
-/// nothing ever reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Finish {
-    /// The mesh and the drape's mosaic, composed and encoded: what a renderer
-    /// draws, and what a pack that carries its tiles stores.
-    #[default]
-    Pictures,
-    /// The tile's identity only — its drape's fingerprint and what it refers
-    /// to in the tile store. Nothing is composed, nothing encoded, and the
-    /// mesh and the imagery are let go as soon as they have been named. The
-    /// selection, the drapes and the fetches are exactly those of
-    /// [`Finish::Pictures`]; a frame's tiles then carry no geometry, so this
-    /// is for a pack by reference and nothing that draws.
-    Identity,
-}
-
-impl SessionConfig {
-    /// [`SessionConfig::teardown_timeout`]'s default: ten seconds. A load
-    /// that answers is aborted in microseconds once the server ends; this
-    /// is for one that cannot be.
-    pub const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-}
+pub use crate::tile::{EncodedTexture, Finish, Frame, FrameError, TileGeometry};
 
 impl Default for SessionConfig {
     fn default() -> Self {
@@ -158,7 +47,7 @@ impl Default for SessionConfig {
             // sitting in `wait` until the platform kills it with no reason
             // attached.
             frame_timeout: Duration::from_secs(900),
-            teardown_timeout: Self::TEARDOWN_TIMEOUT,
+            teardown_timeout: SessionConfig::TEARDOWN_TIMEOUT,
             fail_on_tile_errors: true,
             // Deliberately not "" — an empty dataset would collapse the URI to
             // `tuile:///tile/...`, which resolves but scopes nothing.
@@ -177,317 +66,9 @@ impl Default for SessionConfig {
     }
 }
 
-/// Why a frame did not produce geometry.
-#[derive(Debug, thiserror::Error)]
-pub enum FrameError {
-    #[error("frame did not converge within {0:?}")]
-    TimedOut(Duration),
-    #[error("the geometry server hung up")]
-    ServerGone,
-    #[error("{count} tile(s) failed to load; first: {first}")]
-    TilesFailed { count: usize, first: String },
-    /// The selection named tiles whose content the session never received.
-    ///
-    /// Unreachable while the eager contract holds, and loud on purpose if it
-    /// ever stops: the server sends a tile's `Content` **once per residency**,
-    /// so a consumer that keeps its own residency and drops a tile has no way
-    /// to ask for it again — it would simply render a hole.
-    #[error("{count} selected tile(s) had no content; first: {first:?}")]
-    MissingContent { count: usize, first: TileId },
-    #[error("encoding a texture: {0}")]
-    TextureEncode(String),
-    /// A thread panicked while holding the frame's encode map. Only reachable
-    /// if something above already went wrong, but the boundary must not turn it
-    /// into a second panic.
-    #[error("the frame's texture cache was left poisoned")]
-    Poisoned,
-    /// The host raised the session's [`Cancel`]: the frame was given up,
-    /// before it started or while it waited on its loads.
-    #[error("the bake was cancelled")]
-    Cancelled,
-}
-
-impl TextureKey {
-    /// The drape's fingerprint. Zero for a texture the tile owns rather than
-    /// one we composed.
-    pub(crate) fn drape(&self) -> u64 {
-        self.drape
-    }
-}
-
-/// One tile's geometry, ready to hand to a renderer.
-///
-/// Positions are f32 **relative to `origin_ecef`** — the anti-jitter protocol.
-/// A consumer places the tile with a double-precision transform built from
-/// `origin_ecef` and its own render origin; going through f32 for that
-/// subtraction is exactly what the protocol exists to avoid.
-#[derive(Debug)]
-pub struct TileGeometry {
-    pub tile: TileId,
-    pub origin_ecef: DVec3,
-    pub content: DecodedTileContent,
-    /// What this tile's baked mosaic is keyed by in the session's memo, when
-    /// it has one. Computed before the bake so a repeat can be recognised.
-    pub(crate) baked: Option<TextureKey>,
-    /// The baked texture, when an earlier frame already produced it.
-    ///
-    /// Held as an `Arc` rather than looked up again on demand: the memo
-    /// evicts, and a frame that promised a texture must be able to hand out
-    /// its bytes however long it lives.
-    pub(crate) memoized: Option<Arc<EncodedTexture>>,
-    /// Where the tile comes from in the tile store, when the session's
-    /// source notes it: the terrain tile its mesh was built from, and the
-    /// imagery tiles of its drape with their placement.
-    pub(crate) refs: Option<tuile_pack::TileRefs>,
-    /// What is left of the mesh when the tile was finished by identity
-    /// ([`Finish::Identity`]): its counts, which a pack by reference records
-    /// beside each tile. `None` for a tile that still has its mesh.
-    pub(crate) shape: Option<Shape>,
-    /// The night drape it wears ([`tuile_planetary::NIGHT_LAYER`]), kept
-    /// apart from its ground: `None` for none.
-    pub(crate) night: Option<TileNight>,
-}
-
-/// A finished tile's night drape, as a pack records it: on its own, by its
-/// identity, beside the tile's ground ([`tuile_pack::NightWorn`]).
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum TileNight {
-    /// Withheld by the loader: the pack holds it under this identity.
-    Held(u64),
-    /// An ancestor's, withheld by the loader: made from the ancestor's
-    /// record the pack holds, through `uv`, under `drape`.
-    HeldThrough {
-        drape: u64,
-        ancestor: tuile_pack::HeldNight,
-        uv: tuile_core::budget::UvTransform,
-    },
-    /// Its tiles, named in the night layer's store, under this identity.
-    Placed {
-        drape: u64,
-        placements: Vec<tuile_pack::ImageryPlacement>,
-    },
-    /// Its tiles, which the source noted nothing of: there is nothing to
-    /// refer to, and a pack must refuse it.
-    Unnamed(u64),
-}
-
-impl TileNight {
-    /// The identity it is recorded under.
-    pub(crate) fn drape(&self) -> u64 {
-        match self {
-            TileNight::Held(drape) | TileNight::Unnamed(drape) => *drape,
-            TileNight::Placed { drape, .. } | TileNight::HeldThrough { drape, .. } => *drape,
-        }
-    }
-}
-
-/// The size of a mesh that was let go, and its base colour.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Shape {
-    pub vertex_count: u32,
-    pub index_count: u32,
-    pub base_color_factor: [f32; 4],
-}
-
-impl TileGeometry {
-    /// One tile as a pack hands it over: geometry already decoded, texture
-    /// already encoded, nothing left to bake.
-    ///
-    /// The drape travels through a `TextureKey` rather than a field of its
-    /// own, because that is what the key *is* — (tile, drape, index) — and a
-    /// second place to put it is a second place for the two to disagree. The
-    /// texture is `memoized`, which is exactly the path a live session takes
-    /// for a drape an earlier frame already baked: `Frame::texture_png` hands
-    /// it back untouched and nothing is re-encoded.
-    pub(crate) fn packed(
-        tile: TileId,
-        origin_ecef: DVec3,
-        content: DecodedTileContent,
-        drape: u64,
-        memoized: Option<Arc<EncodedTexture>>,
-    ) -> Self {
-        Self {
-            tile,
-            origin_ecef,
-            content,
-            baked: Some(TextureKey {
-                tile,
-                drape,
-                texture_index: 0,
-            }),
-            memoized,
-            refs: None,
-            shape: None,
-            night: None,
-        }
-    }
-
-    /// The identity of the night drape it wears, when it wears one.
-    pub(crate) fn night_drape(&self) -> Option<u64> {
-        self.night.as_ref().map(TileNight::drape)
-    }
-
-    /// What the baked mosaic on this tile was composed from, or `0` when the
-    /// tile carries no drape of ours.
-    ///
-    /// Crossing the boundary so the consumer can tell "the same tile, redraped"
-    /// from "the same tile, unchanged" with an integer compare — the one
-    /// distinction that decides whether a kept prim needs its material dirtied.
-    ///
-    /// Public because a bake needs it for the same reason a renderer does, and
-    /// for one more: it is half of a tile's identity in a pre-baked pack. A
-    /// pack that deduplicated on the id alone would hand the last frame of a
-    /// shot the imagery of the first.
-    pub fn drape(&self) -> u64 {
-        self.baked.map_or(0, |key| key.drape())
-    }
-}
-
-/// A texture, as the renderer will ask for it.
-#[derive(Debug)]
-pub struct EncodedTexture {
-    /// The `tuile://` URI a material points at, and the key the host's asset
-    /// resolver will be handed back.
-    pub uri: String,
-    /// PNG bytes.
-    pub png: Vec<u8>,
-}
-
-/// What makes one tile's texture unique across frames.
-///
-/// Identity alone is not enough. The same tile is re-draped at a different
-/// imagery level when the camera moves, and serving the previous drape would
-/// pin the ground at the sharpness of a frame that is gone. What decides the
-/// pixels is the set of layers that went into the bake — so that is what
-/// decides the key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct TextureKey {
-    tile: TileId,
-    /// Hash of the drape: every layer coordinate, in order, plus the bake
-    /// size. Zero for a texture the tile owns rather than one we composed.
-    drape: u64,
-    texture_index: usize,
-}
-
-/// Baked, encoded textures kept **between** frames.
-///
-/// The reason this exists, measured on the farm: a camera orbit re-selects
-/// almost the same tiles every frame, and without a memo each one is re-baked
-/// (a 2048² mosaic composed from its layers) and re-encoded to PNG — around
-/// sixty seconds of pure CPU per frame, on a GPU that draws it in
-/// milliseconds. With it, only tiles that are new or re-draped pay.
-///
-/// Bounded on purpose. This holds megabytes per tile and a long shot visits
-/// thousands: `TUILE_TEXTURE_MEMO_MB` (default 1024) caps it, and the
-/// least-recently-used entries go first. Eviction is safe at any moment
-/// because every frame holds an `Arc` to the textures it handed out.
-#[derive(Debug)]
-pub(crate) struct TextureMemo {
-    inner: Mutex<MemoInner>,
-    budget_bytes: usize,
-}
-
-#[derive(Debug, Default)]
-struct MemoInner {
-    entries: HashMap<TextureKey, (Arc<EncodedTexture>, u64)>,
-    bytes: usize,
-    clock: u64,
-}
-
 impl Default for TextureMemo {
     fn default() -> Self {
         Self::new(env_knob("TUILE_TEXTURE_MEMO_MB", 1024_usize).max(1) * 1024 * 1024)
-    }
-}
-
-impl TextureMemo {
-    pub(crate) fn new(budget_bytes: usize) -> Self {
-        Self {
-            inner: Mutex::new(MemoInner::default()),
-            budget_bytes,
-        }
-    }
-
-    /// The texture for `key`, if it is still held. Marks it as just used.
-    pub(crate) fn get(&self, key: TextureKey) -> Option<Arc<EncodedTexture>> {
-        // A poisoned memo degrades to a miss: it costs a re-bake, and that is
-        // strictly better than failing a render over a cache.
-        let mut inner = self.inner.lock().ok()?;
-        inner.clock += 1;
-        let clock = inner.clock;
-        let (entry, used) = inner.entries.get_mut(&key)?;
-        *used = clock;
-        Some(Arc::clone(entry))
-    }
-
-    /// Records `entry` under `key`, evicting the oldest entries if the budget
-    /// is exceeded.
-    pub(crate) fn insert(&self, key: TextureKey, entry: &Arc<EncodedTexture>) {
-        let Ok(mut inner) = self.inner.lock() else {
-            return;
-        };
-        inner.clock += 1;
-        let clock = inner.clock;
-        let size = entry.png.len();
-        if inner
-            .entries
-            .insert(key, (Arc::clone(entry), clock))
-            .is_none()
-        {
-            inner.bytes += size;
-        }
-        if inner.bytes <= self.budget_bytes {
-            return;
-        }
-        // Bulk-evict down to 80 % rather than one entry at a time: the sort is
-        // paid once instead of on every insert while a big frame streams in.
-        let mut ages: Vec<(u64, TextureKey)> = inner
-            .entries
-            .iter()
-            .map(|(k, (_, used))| (*used, *k))
-            .collect();
-        ages.sort_unstable_by_key(|(used, _)| *used);
-        let target = self.budget_bytes * 4 / 5;
-        for (_, key) in ages {
-            if inner.bytes <= target {
-                break;
-            }
-            if let Some((entry, _)) = inner.entries.remove(&key) {
-                inner.bytes -= entry.png.len();
-            }
-        }
-    }
-}
-
-/// A converged answer for one camera.
-pub struct Frame {
-    /// Tiles in traversal order.
-    ///
-    /// Ordered on purpose: the driver also returns a `HashMap`, whose iteration
-    /// order is seeded per process, so a consumer that walked it would emit
-    /// prims in a different order on every run — and a farm comparing two
-    /// renders of the same frame would see a difference that is not there.
-    pub tiles: Vec<Arc<TileGeometry>>,
-    /// Textures encoded so far, keyed by (tile index, texture index).
-    ///
-    /// Filled on demand and never evicted, because the C boundary hands out
-    /// borrows that stay valid until the frame is freed. Encoding is deferred
-    /// rather than done up front for the ordinary reason: a renderer asks for
-    /// the textures it will actually sample, which after frustum and material
-    /// culling is rarely all of them.
-    encoded: Mutex<HashMap<(usize, usize), Arc<EncodedTexture>>>,
-    /// Textures kept across frames. The per-frame map above is what keeps a
-    /// handed-out borrow alive; this is what stops the work being redone.
-    memo: Arc<TextureMemo>,
-    /// Scopes this frame's asset URIs. See [`Frame::texture_uri`].
-    dataset: Arc<str>,
-}
-
-impl std::fmt::Debug for Frame {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Frame")
-            .field("tiles", &self.tiles.len())
-            .finish_non_exhaustive()
     }
 }
 
@@ -495,139 +76,6 @@ impl Frame {
     /// Builds a frame from its tiles, with nothing encoded yet.
     pub fn new(dataset: impl Into<Arc<str>>, tiles: Vec<Arc<TileGeometry>>) -> Self {
         Self::with_memo(dataset, tiles, Arc::new(TextureMemo::default()))
-    }
-
-    /// Builds a frame that shares a session's texture memo.
-    pub(crate) fn with_memo(
-        dataset: impl Into<Arc<str>>,
-        tiles: Vec<Arc<TileGeometry>>,
-        memo: Arc<TextureMemo>,
-    ) -> Self {
-        Self {
-            tiles,
-            encoded: Mutex::new(HashMap::new()),
-            memo,
-            dataset: dataset.into(),
-        }
-    }
-
-    /// What scopes this frame's asset URIs.
-    pub fn dataset(&self) -> &str {
-        &self.dataset
-    }
-
-    /// The URI under which a tile's texture is published.
-    ///
-    /// Defined here, in one place, because both sides must agree: the material
-    /// a consumer authors names this string and the asset resolver is handed it
-    /// back verbatim. Deriving it independently on each side is how they drift
-    /// and every texture silently resolves to nothing.
-    ///
-    /// # Why the dataset is in the path
-    ///
-    /// A [`TileId`] is unique **within one tree**, not globally. Two sessions —
-    /// two ion assets, or a terrain-only globe beside a textured one — hand out
-    /// the same ids for different tiles, and a resolver keyed on the id alone
-    /// would serve one session's texture to the other. Silently: the bytes are
-    /// a valid PNG, so nothing errors, and the wrong imagery simply appears.
-    ///
-    /// # Why a name and not a counter
-    ///
-    /// The dataset is derived from what the session reads — for an ion globe,
-    /// its asset ids — rather than assigned from a counter at open time. A
-    /// counter depends on the order sessions happen to be opened, so two farm
-    /// nodes rendering the same frame would emit different asset paths for
-    /// identical data, and a comparison would report a difference that is not
-    /// there. Same reason `BulkFrame.selected` is iterated rather than its
-    /// `HashMap`.
-    /// # Why the drape is in the name
-    ///
-    /// A tile keeps its id when the camera moves, but its imagery does not: it
-    /// is re-draped at another level and the pixels change underneath. With a
-    /// name that ignored that, every asset cache between here and the renderer
-    /// would go on serving the picture it already had — the tile would render,
-    /// plausibly, at yesterday's sharpness. Naming the bytes rather than the
-    /// slot makes a re-drape a different asset, which is the only way a cache
-    /// can be right by construction.
-    pub fn texture_uri(dataset: &str, tile: TileId, texture: usize, drape: u64) -> String {
-        format!(
-            "tuile://{dataset}/tile/{}/texture/{texture}.{drape:016x}.png",
-            tile.0
-        )
-    }
-
-    /// The PNG for one tile's texture, encoding it on first request.
-    ///
-    /// Returns `None` for an out-of-range index. The `Arc` is what makes the
-    /// borrow handed across the C boundary safe: the bytes live as long as the
-    /// frame, whatever the caller does with the map afterwards.
-    pub fn texture_png(
-        &self,
-        tile_index: usize,
-        texture_index: usize,
-    ) -> Result<Option<Arc<EncodedTexture>>, FrameError> {
-        let Some(tile) = self.tiles.get(tile_index) else {
-            return Ok(None);
-        };
-
-        let key = (tile_index, texture_index);
-        if let Some(hit) = self
-            .encoded
-            .lock()
-            .map_err(|_| FrameError::Poisoned)?
-            .get(&key)
-        {
-            return Ok(Some(Arc::clone(hit)));
-        }
-
-        // Already baked and encoded by an earlier frame: the bake was skipped,
-        // so this is the only copy that exists.
-        if texture_index == 0 {
-            if let Some(hit) = &tile.memoized {
-                let mut map = self.encoded.lock().map_err(|_| FrameError::Poisoned)?;
-                return Ok(Some(Arc::clone(
-                    map.entry(key).or_insert_with(|| Arc::clone(hit)),
-                )));
-            }
-        }
-
-        let Some(texture) = tile.content.textures.get(texture_index) else {
-            return Ok(None);
-        };
-
-        // Encoded outside the lock: this is milliseconds of CPU per texture,
-        // and holding the map while it runs would serialise every other tile's
-        // encode behind it for no reason.
-        let rgba8 = texture.rgba8().ok_or_else(|| {
-            FrameError::TextureEncode("block-compressed texels cannot be written as PNG".into())
-        })?;
-        let mut png = Vec::new();
-        image::write_buffer_with_format(
-            &mut std::io::Cursor::new(&mut png),
-            rgba8,
-            texture.width,
-            texture.height,
-            image::ColorType::Rgba8,
-            image::ImageFormat::Png,
-        )
-        .map_err(|e| FrameError::TextureEncode(e.to_string()))?;
-
-        let entry = Arc::new(EncodedTexture {
-            uri: Self::texture_uri(&self.dataset, tile.tile, texture_index, tile.drape()),
-            png,
-        });
-
-        // Another thread may have won the race; keep whichever landed first so
-        // every caller sees one buffer at one address.
-        let mut map = self.encoded.lock().map_err(|_| FrameError::Poisoned)?;
-        let entry = Arc::clone(map.entry(key).or_insert_with(|| Arc::clone(&entry)));
-        drop(map);
-        // Offered to the next frame. Only a baked drape is worth keeping: a
-        // texture the tile owns is decoded from its own content anyway.
-        if let (0, Some(baked)) = (texture_index, tile.baked) {
-            self.memo.insert(baked, &entry);
-        }
-        Ok(Some(entry))
     }
 }
 
@@ -643,51 +91,13 @@ impl std::fmt::Debug for Session {
     }
 }
 
-/// A live session over one tile source: the streaming half.
+/// A live session over one tile source: the engine, and what it runs on.
 pub(crate) struct Live {
     /// Declared before the runtime, so dropped before it: the server hears
     /// its client hang up and ends, aborting the loads in flight, before
     /// the runtime is torn down ([`BoundedRuntime`]).
-    stream: tuile_core::protocol::InProcessStream,
+    engine: Engine,
     runtime: BoundedRuntime,
-    config: SessionConfig,
-    /// The ground's heights as the resident terrain gives them, when the
-    /// source keeps them (a globe does). See [`Session::heights`].
-    heights: Option<Arc<tuile_terrain::TerrainHeights>>,
-    /// What each tile is made from, when the source notes it (a globe does).
-    provenance: Option<Arc<tuile_planetary::Provenance>>,
-    /// Baked, encoded textures kept across frames. See [`TextureMemo`].
-    textures: Arc<TextureMemo>,
-    /// What the consumer holds of the stream: each mesh and drape as the
-    /// server delivered it.
-    ///
-    /// The server sends a resource's `Content` **once per residency** and
-    /// never again — the invariant the whole streaming protocol is built on.
-    /// So what came is kept here, exactly as the interactive viewer keeps
-    /// it: filled by `Content`, emptied by `Evict`, everything else survives.
-    held: Held,
-    /// Each drawn tile, finished from the mesh and the drapes it wears, with
-    /// that dressing: a tile drawn again in the same dressing is not
-    /// finished again.
-    resident: HashMap<TileId, Finished>,
-    /// The consumer's view of the selection, rebuilt from the server's
-    /// messages and **kept across frames**.
-    scene: SceneState,
-    /// Monotone, one per frame. Echoed back on every `Select`, which is how a
-    /// selection is known to answer the current camera rather than the
-    /// previous one.
-    generation: u64,
-    /// What is kept of every resident tile's terrain, when the session is
-    /// asked to keep it ([`Session::keep_ground`]): what
-    /// [`Session::ground`] draws the ground from, whatever `finish` lets go.
-    grounds: Option<Grounds>,
-    /// The loader's side of a session that finishes by identity: its meshes
-    /// shed as they load, the ground kept of each handed over by tile
-    /// ([`crate::shed`]). `None` for a session that keeps its meshes.
-    shedding: Option<Arc<crate::shed::Shedding>>,
-    /// The ground last drawn, tile by tile, prepared and held for
-    /// stitching: a tile selected again is not prepared again.
-    drawer: crate::drawer::GroundDrawer,
     /// Kept alive for as long as the session: dropping it ends the server.
     _server: std::thread::JoinHandle<()>,
 }
@@ -823,13 +233,13 @@ impl Session {
 
     pub(crate) fn set_heights(&mut self, heights: Arc<tuile_terrain::TerrainHeights>) {
         if let Source::Live(live) = &mut self.0 {
-            live.heights = Some(heights);
+            live.engine.heights = Some(heights);
         }
     }
 
     pub(crate) fn set_provenance(&mut self, provenance: Arc<tuile_planetary::Provenance>) {
         if let Source::Live(live) = &mut self.0 {
-            live.provenance = Some(provenance);
+            live.engine.provenance = Some(provenance);
         }
     }
 
@@ -842,7 +252,7 @@ impl Session {
     /// a packed session and for a live one over a source that keeps no heights.
     pub fn heights(&self) -> Option<Arc<tuile_terrain::TerrainHeights>> {
         match &self.0 {
-            Source::Live(live) => live.heights.clone(),
+            Source::Live(live) => live.engine.heights.clone(),
             Source::Packed(_) => None,
         }
     }
@@ -853,10 +263,7 @@ impl Session {
     /// session.
     pub fn keep_ground(&mut self) {
         if let Source::Live(live) = &mut self.0 {
-            live.grounds.get_or_insert_with(Grounds::default);
-            if let Some(shedding) = &live.shedding {
-                shedding.keep_ground(false);
-            }
+            live.engine.keep_ground();
         }
     }
 
@@ -867,13 +274,7 @@ impl Session {
     #[doc(hidden)]
     pub fn keep_ground_and_meshes(&mut self) {
         if let Source::Live(live) = &mut self.0 {
-            live.grounds
-                .get_or_insert_with(Grounds::default)
-                .as_it_came
-                .get_or_insert_with(HashMap::new);
-            if let Some(shedding) = &live.shedding {
-                shedding.keep_ground(true);
-            }
+            live.engine.keep_ground_and_meshes();
         }
     }
 
@@ -887,34 +288,10 @@ impl Session {
         &self,
         how: tuile_film::ground::Prepare,
     ) -> Option<tuile_film::ground::Ground> {
-        let Source::Live(live) = &self.0 else {
-            return None;
-        };
-        let grounds = live.grounds.as_ref()?;
-        let meshes = grounds.as_it_came.as_ref()?;
-        let mut stitching = tuile_film::stitching::Stitching::default();
-        let mut keys = Vec::new();
-        for tile in &drawn_tiles(&live.scene) {
-            let (Some((origin, mesh)), true) = (meshes.get(tile), grounds.kept.contains_key(tile))
-            else {
-                continue;
-            };
-            let key = tuile_film::TileKey {
-                id: tile.0,
-                drape: 0,
-            };
-            let mesh = tuile_film::stitching::encoded(mesh, origin.to_array(), [1.0; 4]);
-            let mesh = tuile_film::ground::prepared(mesh, how).0;
-            let source = live
-                .resident
-                .get(tile)
-                .and_then(|f| f.geometry.refs.as_ref())
-                .map(|refs| u32::from(refs.terrain.level));
-            stitching.enter(key, source, &mesh);
-            keys.push(key);
+        match &self.0 {
+            Source::Live(live) => live.engine.ground_as_it_came(how),
+            Source::Packed(_) => None,
         }
-        stitching.frame(&keys);
-        Some(tuile_film::ground::Ground::of(&stitching, &keys))
     }
 
     /// The ground the last frame's selection draws, as a film's renderer
@@ -944,13 +321,10 @@ impl Session {
         &mut self,
         how: tuile_film::ground::Prepare,
     ) -> Option<tuile_film::ground::Ground> {
-        let selected = self.selected_ground()?;
-        let Source::Live(live) = &mut self.0 else {
-            return None;
-        };
-        let ground = live.drawer.ground(&selected, how);
-        tracing::debug!(memory = ?self.ground_memory(), "ground");
-        Some(ground)
+        match &mut self.0 {
+            Source::Live(live) => live.engine.ground(how),
+            Source::Packed(_) => None,
+        }
     }
 
     /// The last frame's selection, frozen for its ground: each selected
@@ -959,27 +333,10 @@ impl Session {
     /// after — exactly as [`Self::ground`] would have now. `None` where
     /// [`Self::ground`] answers none.
     pub fn selected_ground(&self) -> Option<crate::drawer::Selected> {
-        let Source::Live(live) = &self.0 else {
-            return None;
-        };
-        let grounds = live.grounds.as_ref()?;
-        Some(crate::drawer::Selected::new(
-            drawn_tiles(&live.scene)
-                .into_iter()
-                .filter_map(|tile| {
-                    let (_, kept) = grounds.kept.get(&tile)?;
-                    Some(crate::drawer::SelectedTile {
-                        tile,
-                        kept: Arc::clone(kept),
-                        source: live
-                            .resident
-                            .get(&tile)
-                            .and_then(|f| f.geometry.refs.as_ref())
-                            .map(|refs| u32::from(refs.terrain.level)),
-                    })
-                })
-                .collect(),
-        ))
+        match &self.0 {
+            Source::Live(live) => live.engine.selected_ground(),
+            Source::Packed(_) => None,
+        }
     }
 
     /// What the last frame converged on, as one number: its selected tiles,
@@ -988,9 +345,7 @@ impl Session {
     /// for a packed session.
     pub fn selection_digest(&self) -> Option<u64> {
         match &self.0 {
-            Source::Live(live) => Some(tuile_core::determinism::digest(
-                drawn_tiles(&live.scene).iter().map(|t| t.0),
-            )),
+            Source::Live(live) => Some(live.engine.selection_digest()),
             Source::Packed(_) => None,
         }
     }
@@ -1000,18 +355,10 @@ impl Session {
     /// the last [`Self::ground`] built on them. `None` where
     /// [`Self::ground`] answers none.
     pub fn ground_memory(&self) -> Option<GroundMemory> {
-        let Source::Live(live) = &self.0 else {
-            return None;
-        };
-        let grounds = live.grounds.as_ref()?;
-        let (prepared_tiles, prepared_bytes) = live.drawer.prepared();
-        Some(GroundMemory {
-            kept_tiles: grounds.kept.len(),
-            kept_bytes: grounds.kept.values().map(|(_, k)| k.heap_bytes()).sum(),
-            prepared_tiles,
-            prepared_bytes,
-            drawn_bytes: live.drawer.built(),
-        })
+        match &self.0 {
+            Source::Live(live) => live.engine.ground_memory(),
+            Source::Packed(_) => None,
+        }
     }
 
     /// Resolves one frame for the given views.
@@ -1075,28 +422,10 @@ impl Session {
     /// arrive changes (`ClientMessage::Ahead`). Nothing for a packed
     /// session, which loads nothing.
     pub fn ahead(&mut self, views: Vec<ViewStateParams>) -> Result<(), FrameError> {
-        let Source::Live(live) = &mut self.0 else {
-            return Ok(());
-        };
-        // Certain, every one; a batch has no clock, so each is due in its
-        // order, a microsecond after the one before.
-        let views: Vec<AheadView> = views
-            .into_iter()
-            .zip(1u64..)
-            .map(|(v, order)| AheadView::certain(v.into(), order))
-            .collect();
-        if live
-            .stream
-            .send(ClientMessage::Ahead {
-                views,
-                reach: Reach::default(),
-                model: 0,
-            })
-            .is_err()
-        {
-            return Err(hung_up(&mut live.stream));
+        match &mut self.0 {
+            Source::Live(live) => live.engine.ahead(views),
+            Source::Packed(_) => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -1110,186 +439,19 @@ pub(crate) fn frames_ahead() -> usize {
 /// [`frames_ahead`]'s default.
 const FRAMES_AHEAD: usize = 8;
 
-/// The frames a bake announces at the frame `index` of its sequence
-/// ([`Session::ahead`]): every second one of the next [`frames_ahead`] —
-/// a frame's tiles are its neighbours', and the session's pass over the
-/// views ahead costs as many views as it is given — renewed each half of
-/// that, so that the pass runs again only when the frames ahead moved on.
-/// `None` where the frames announced last still hold.
+/// The frames a bake announces at the frame `index` of its sequence:
+/// [`crate::stages::coming`], [`frames_ahead`] of them.
 pub(crate) fn announced(index: usize, len: usize) -> Option<std::ops::Range<usize>> {
-    let ahead = frames_ahead();
-    index
-        .is_multiple_of((ahead / 2).max(1))
-        .then(|| (index + 1).min(len)..(index + 1 + ahead).min(len))
+    crate::stages::coming(frames_ahead(), index, len)
 }
 
-/// The bytes the ground a camera is kept over takes
-/// ([`Session::ground_memory`]): vertices and indices, not the maps' own.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct GroundMemory {
-    /// Every resident tile's terrain, as kept for [`Session::ground`].
-    pub kept_tiles: usize,
-    pub kept_bytes: usize,
-    /// The tiles last drawn, as prepared (skirts, smoothing) and held for
-    /// stitching, with each tile as grounds read it, cut into cells — kept
-    /// from one ground to the next.
-    pub prepared_tiles: usize,
-    pub prepared_bytes: usize,
-    /// The ground it returned: its tiles as heights are read off them, with
-    /// their cells. The stitching keeps them and the ground shares them, so
-    /// they are in `prepared_bytes` too.
-    pub drawn_bytes: usize,
-}
+/// The pool tiles are finished on, as the engine is lent it.
+struct FinishPool;
 
-/// What is kept of the resident tiles' terrain ([`Session::keep_ground`]).
-#[derive(Default)]
-struct Grounds {
-    /// Each tile's, with the arrival of the mesh it was kept from — a tile
-    /// that came again is told from the one before it — shared with the
-    /// grounds being built of it ([`Session::selected_ground`]).
-    kept: HashMap<TileId, (u64, Arc<crate::ground::Kept>)>,
-    /// Each tile's mesh as it came, when asked
-    /// ([`Session::keep_ground_and_meshes`]).
-    as_it_came: Option<HashMap<TileId, (DVec3, Arc<DecodedMesh>)>>,
-}
-
-/// What the session holds of the stream, kept across frames: each mesh and
-/// drape with the arrival it came by and the generation it was delivered
-/// at, until the server evicts it.
-#[derive(Default)]
-struct Held {
-    meshes: HashMap<TileId, (u64, Arc<DecodedTileContent>)>,
-    drapes: HashMap<ResourceId, (u64, Arc<DrapeContent>)>,
-    /// The generation each held resource came with: what a `Cancel` names.
-    gens: HashMap<ResourceId, Generation>,
-    /// Counts the deliveries, so that a resource that came again is told
-    /// from the one before it.
-    arrivals: u64,
-    /// The ground kept of each held mesh that was shed as it loaded, handed
-    /// over by the loader ([`crate::shed::Shedding::take`]) when it was
-    /// delivered.
-    ground: HashMap<TileId, KeptTile>,
-}
-
-impl Held {
-    /// Takes in one delivery; returns the bytes it is acknowledged with.
-    fn deliver(&mut self, resource: ResourceId, gen: Generation, content: ResourceContent) -> u64 {
-        self.arrivals += 1;
-        self.gens.insert(resource, gen);
-        match content {
-            ResourceContent::Mesh(mesh) => {
-                let bytes = mesh.cost().gpu.0;
-                self.meshes.insert(resource.tile(), (self.arrivals, mesh));
-                bytes
-            }
-            ResourceContent::Drape(drape) => {
-                let bytes = drape.cost().gpu.0;
-                self.drapes.insert(resource, (self.arrivals, drape));
-                bytes
-            }
-            // A bake draws no sea, and never says it does: the order is
-            // acknowledged at its estimate and kept nowhere.
-            ResourceContent::Sea(order) => order.cost().gpu.0,
-        }
+impl Offload for FinishPool {
+    fn submit(&self, job: Job) {
+        finish_pool().spawn(job);
     }
-
-    /// Lets one resource go.
-    fn forget(&mut self, resource: ResourceId) {
-        self.gens.remove(&resource);
-        match resource {
-            ResourceId::Mesh(tile) => {
-                self.meshes.remove(&tile);
-                self.ground.remove(&tile);
-            }
-            ResourceId::Drape { .. } => {
-                self.drapes.remove(&resource);
-            }
-            // A bake holds no sea of its own: it is derived where it is drawn.
-            ResourceId::Sea { .. } => {}
-        }
-    }
-
-    /// What a draw item is made of, as held: its mesh's arrival and each
-    /// worn drape's. `None` while one of them is not held.
-    fn dressing(&self, item: &DrawItem) -> Option<Dressing> {
-        let (mesh, _) = self.meshes.get(&item.mesh.tile())?;
-        let drapes = item
-            .drapes
-            .iter()
-            .map(|c| self.drapes.get(&c.resource).map(|(a, _)| (c.resource, *a)))
-            .collect::<Option<Vec<_>>>()?;
-        Some(Dressing {
-            mesh: *mesh,
-            drapes,
-        })
-    }
-}
-
-/// What a finished tile was finished from: the arrival of its mesh and of
-/// each drape it wears. Two equal dressings make the same tile.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Dressing {
-    mesh: u64,
-    drapes: Vec<(ResourceId, u64)>,
-}
-
-/// A drawn tile, finished, with the dressing it was finished from.
-struct Finished {
-    dressing: Dressing,
-    geometry: Arc<TileGeometry>,
-}
-
-/// The tiles a frame draws: every drawn mesh but a fallback (a coarser
-/// ancestor standing in for ground that is not its own), in the draw set's
-/// order — by tile.
-fn drawn_tiles(scene: &SceneState) -> Vec<TileId> {
-    drawn_items(scene).map(|item| item.mesh.tile()).collect()
-}
-
-fn drawn_items(scene: &SceneState) -> impl Iterator<Item = &DrawItem> {
-    scene
-        .draw()
-        .items
-        .iter()
-        .filter(|item| item.role != Role::Fallback)
-}
-
-/// A tape pose as the traversal's own camera.
-///
-/// One conversion, in one place. It was written out by hand at every call
-/// site, and a consumer that transcribes four vectors is a consumer that can
-/// transcribe them wrongly — the failure being a pack that answers no camera,
-/// which costs a whole execution to discover.
-pub fn pose_view(pose: &tuile_tape::Frame, viewport: (f64, f64)) -> ViewStateParams {
-    ViewStateParams::perspective(
-        glam::DVec3::from_array(pose.position),
-        glam::DVec3::from_array(pose.direction),
-        glam::DVec3::from_array(pose.up),
-        glam::dvec2(viewport.0, viewport.1),
-        pose.fovy,
-    )
-}
-
-/// A tape pose as the traversal's camera, with what casts a shadow into
-/// it when there is a sun (`to_sun`, a unit vector toward it from the
-/// Earth's centre): the camera's view carrying
-/// [`tuile_core::traversal::Casting`], its reach the one a film draws
-/// shadows to from that eye ([`tuile_core::sun_map::shadow_reach`]).
-pub fn casting_view(
-    pose: &tuile_tape::Frame,
-    viewport: (f64, f64),
-    to_sun: Option<glam::DVec3>,
-) -> ViewStateParams {
-    let mut view = pose_view(pose, viewport);
-    view.casting = to_sun.map(|to_sun| {
-        let eye = glam::DVec3::from_array(pose.position);
-        tuile_core::traversal::Casting {
-            to_sun,
-            reach: tuile_core::sun_map::shadow_reach(tuile_core::geo::ecef_to_geodetic(eye).height),
-            priced_at: None,
-        }
-    });
-    view
 }
 
 impl Live {
@@ -1330,38 +492,14 @@ impl Live {
     ) -> std::io::Result<Self> {
         let traversal = exact_traversal(config.traversal.clone());
         let budget = exact_budget(config.budget.clone());
-        // Every knob that can move a selection, once, at the top of the
-        // stream. A run that differs because it was configured differently is
-        // not the bug worth chasing, and this is what tells the two apart
-        // before any time is spent.
-        tuile_core::det!(
-            "config",
-            max_sse = traversal.maximum_screen_space_error,
-            cull = traversal.cull,
-            horizon = traversal.horizon_culling,
-            uniform = traversal.uniform_detail,
-            uniform_radius = traversal.uniform_detail_radius,
-            forbid_holes = traversal.forbid_holes,
-            policy = tuile_core::determinism::dbg(budget.policy),
-            pinned_level = tuile_core::determinism::dbg(budget.pinned_level),
-            imagery_cap = budget.imagery_cap(),
-            max_drape_side = budget.max_drape_side,
-            in_flight = tuile_core::determinism::dbg(budget.max_in_flight),
-            local_reads = budget.max_local_reads,
-            occluder = tree.occluder().map(|o| o.radius),
-            bake_max = config.bake_max_size,
-        );
-        // Said once per session, because both halves of a cull can be right on
-        // their own and still not be joined: the traversal can be told to cull
-        // against an occluder the tree never offers, and the only symptom is a
-        // selection that reaches the far side of the planet with nothing in
-        // the logs to say why.
-        tracing::info!(
-            cull = traversal.cull,
-            horizon_culling = traversal.horizon_culling,
-            occluder = ?tree.occluder(),
-            "traversal culling"
-        );
+        let bound = config.teardown_timeout;
+        let means = Means {
+            textures: Arc::new(TextureMemo::default()),
+            drawer: crate::drawer::GroundDrawer::new(),
+            work: Arc::new(FinishPool),
+            watch: Arc::new(crate::progress::ProcessWatch),
+        };
+        let (engine, server) = Engine::open(tree, loader, config, traversal, budget, means)?;
         // Loads run as tasks on the session's runtime: they advance while the
         // server traverses, and arrivals ready together are answered by one
         // pass. What a frame settles on does not depend on the order they land
@@ -1369,24 +507,7 @@ impl Live {
         // not what a pass drew while tiles were on their way.
         let spawn = tuile_core::runtime::Spawn::Tokio(runtime.handle().clone());
         tracing::info!(loads = ?spawn, "where the session's loads run");
-        // A session that names its tiles holds none of their meshes: they
-        // are shed as they load, and the ground it keeps handed over.
-        let shedding = (config.finish == Finish::Identity)
-            .then(|| Arc::new(crate::shed::Shedding::new(loader.clone())));
-        let loader: Arc<dyn TileLoader> = match &shedding {
-            Some(shedding) => shedding.clone(),
-            None => loader,
-        };
-        let (stream, server) = in_process_with(tree, loader, traversal, budget)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
         let server = server.with_spawn(spawn);
-        // The fallback specification before the first frame, when there is
-        // one: a session without sends nothing it did not send before.
-        if !config.fallbacks.is_none() {
-            stream
-                .send(ClientMessage::Fallbacks(config.fallbacks.clone()))
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
-        }
 
         // The server runs on its own runtime handle so a frame call can block
         // the calling thread — which is what Hydra's cook wants — without
@@ -1401,668 +522,34 @@ impl Live {
                 handle.block_on(server.run());
                 let _ = ended.send(());
             })?;
-        let runtime = BoundedRuntime {
-            runtime: Some(runtime),
-            server_ended,
-            bound: config.teardown_timeout,
-        };
-
         Ok(Self {
-            stream,
-            runtime,
-            config,
-            heights: None,
-            provenance: None,
-            textures: Arc::new(TextureMemo::default()),
-            held: Held::default(),
-            resident: HashMap::new(),
-            scene: SceneState::default(),
-            generation: 0,
-            grounds: None,
-            shedding,
-            drawer: crate::drawer::GroundDrawer::new(),
+            engine,
+            runtime: BoundedRuntime {
+                runtime: Some(runtime),
+                server_ended,
+                bound,
+            },
             _server: server_thread,
         })
     }
 
-    /// Resolves one frame for the given views, blocking until it converges.
-    ///
-    /// Multiple views are a union, not a choice: stereo pairs must share one
-    /// selection or the eyes drift apart at LOD boundaries.
+    /// Resolves one frame for the given views, blocking until it converges
+    /// or [`SessionConfig::frame_timeout`] has passed.
     pub fn frame(&mut self, views: Vec<ViewStateParams>) -> Result<Frame, FrameError> {
-        // The view this frame is a function of, printed before anything reads
-        // it and in a form that round-trips. When two runs disagree about an
-        // image, the first thing to rule out is that they were handed
-        // different cameras — and ruling it out by argument rather than by
-        // measurement is how a whole afternoon went into the wrong suspect.
-        for v in &views {
-            // Component by component rather than as one Debug string: a
-            // camera that drifted in its third decimal is a different camera,
-            // and a diff should say which axis moved.
-            tuile_core::det!(
-                "view",
-                gen = self.generation + 1,
-                pos_x = v.position.x,
-                pos_y = v.position.y,
-                pos_z = v.position.z,
-                dir_x = v.direction.x,
-                dir_y = v.direction.y,
-                dir_z = v.direction.z,
-                up_x = v.up.x,
-                up_y = v.up.y,
-                up_z = v.up.z,
-                fovy = v.fovy_rad,
-                vp_w = v.viewport_px.x,
-                vp_h = v.viewport_px.y,
-            );
-        }
-        // Given up before it starts: nothing is sent, nothing loaded.
-        if self.config.cancel.is_cancelled() {
-            return Err(FrameError::Cancelled);
-        }
         // Where the frame is, for whoever asks while it waits: the lane goes
         // back to idle when the frame returns, by whichever way.
         let _selecting = crate::progress::InPhase::new(
             crate::progress::Lane::Main,
             crate::progress::Phase::Select,
         );
-        let views: Vec<ViewState> = views.into_iter().map(Into::into).collect();
-
-        // One camera, one generation. The server echoes it on every `Select`,
-        // and until the echo catches up a selection may still describe the
-        // previous camera — it keeps traversing as tiles land, so a stale
-        // `Select` can arrive *and* look complete.
-        self.generation += 1;
-        let generation = self.generation;
-        if self
-            .stream
-            .send(ClientMessage::ViewerState { views, generation })
-            .is_err()
-        {
-            return Err(hung_up(&mut self.stream));
-        }
-
-        let timeout = self.config.frame_timeout;
-        let finisher = Finisher {
-            memo: Arc::clone(&self.textures),
-            dataset: self.config.dataset.clone(),
-            bake_max_size: self.config.bake_max_size,
-            finish: self.config.finish,
-            provenance: self.provenance.clone(),
-            shedding: self.shedding.clone(),
-            max_visits: u64::from(self.config.traversal.max_visits),
-        };
-        // Destructured so the pump can borrow the pieces it needs while the
-        // runtime is borrowed too.
+        let timeout = self.engine.config.frame_timeout;
         let Self {
-            stream,
-            runtime,
-            held,
-            resident,
-            scene,
-            grounds,
-            ..
+            engine, runtime, ..
         } = self;
-        let mut errors: Vec<(Option<TileId>, String)> = Vec::new();
-
-        // A frame waits on its loads for as long as they take — minutes, on
-        // a cold store — and a host that gave up is not kept waiting for
-        // them: the wait ends when the flag is raised, the frame half
-        // converged, and the session with it ([`SessionConfig::cancel`]).
-        let cancel = self.config.cancel.clone();
-        let pumped = runtime.block_on(async {
-            tokio::select! {
-                pumped = tokio::time::timeout(
-                    timeout,
-                    converge(
-                        stream,
-                        scene,
-                        held,
-                        resident,
-                        grounds.as_mut(),
-                        &finisher,
-                        generation,
-                        &mut errors,
-                    ),
-                ) => Some(pumped),
-                () = cancel.cancelled() => None,
-            }
-        });
-        let Some(pumped) = pumped else {
-            return Err(FrameError::Cancelled);
-        };
-        match pumped {
-            Ok(Ok(())) => {}
-            // The stream closing on us is normally "the server went away", and
-            // was reported as exactly that — which is useless when the server
-            // has just told us, in the message before it stopped, which
-            // resource it could not load and why. A load failure ENDS a batch
-            // session (`FailurePolicy::EndSession`), so this is the ordinary
-            // path for it, and the reason has to survive the closure.
-            Ok(Err(_closed)) if !errors.is_empty() => {}
-            // Ended on a send the server no longer heard (an `Ack`), its
-            // reason still unread in the stream: [`hung_up`] reads it.
-            Ok(Err(_closed)) => return Err(hung_up(stream)),
-            Err(_elapsed) => return Err(FrameError::TimedOut(timeout)),
-        }
-
-        let drawn = drawn_tiles(&self.scene);
-        tuile_core::det!(
-            "converged",
-            gen = generation,
-            selected = drawn.len(),
-            sel_digest = tuile_core::determinism::digest(drawn.iter().map(|t| t.0)),
-            resident = self.resident.len(),
-            errors = errors.len(),
-            deferred = self.scene.stats().deferred_subtrees,
-            gaps = self.scene.stats().gaps,
-        );
-        if self.config.fail_on_tile_errors && !errors.is_empty() {
-            let first = errors
-                .first()
-                .map(|(_, message)| message.clone())
-                .unwrap_or_default();
-            return Err(FrameError::TilesFailed {
-                count: errors.len(),
-                first,
-            });
-        }
-
-        // The draw set, resolved against what is finished. A drawn tile with
-        // no finished geometry is not a tile to skip — it is the batch
-        // contract broken (I13: a frame is ready only when everything it
-        // draws is held).
-        let mut missing: Option<TileId> = None;
-        let mut missing_count = 0usize;
-        let tiles: Vec<Arc<TileGeometry>> = drawn
-            .iter()
-            .filter_map(|tile| match self.resident.get(tile) {
-                Some(finished) => Some(Arc::clone(&finished.geometry)),
-                None => {
-                    missing_count += 1;
-                    missing.get_or_insert(*tile);
-                    None
-                }
-            })
-            .collect();
-        if let Some(first) = missing {
-            return Err(FrameError::MissingContent {
-                count: missing_count,
-                first,
-            });
-        }
-
-        let reused = tiles.iter().filter(|t| t.memoized.is_some()).count();
-        crate::progress::progress().frame_done();
-        tracing::info!(
-            frame = crate::progress::progress().frame_number(),
-            tiles = tiles.len(),
-            reused,
-            resident = self.resident.len(),
-            "frame resolved (reused = drapes already baked by an earlier frame)"
-        );
-
-        // The frame is whole: what it did not need may go now, down to what
-        // the session keeps — announced back as evictions, taken in at the
-        // next frame. Its tiles are held by the frame itself meanwhile.
-        if let Some(bytes) = self.config.release_beyond {
-            if self
-                .stream
-                .send(ClientMessage::ReleaseBeyond { bytes })
-                .is_err()
-            {
-                return Err(hung_up(&mut self.stream));
-            }
-        }
-        Ok(Frame::with_memo(
-            self.config.dataset.as_str(),
-            tiles,
-            Arc::clone(&self.textures),
-        ))
+        runtime
+            .block_on(async { tokio::time::timeout(timeout, engine.frame(views)).await })
+            .unwrap_or(Err(FrameError::TimedOut(timeout)))
     }
-}
-
-/// Why a session whose server no longer hears it ended: the failure the
-/// server named before it went, or, when it named none, that it hung up.
-///
-/// A load failure ends a batch session (`FailurePolicy::EndSession`): the
-/// server says which resource failed and why, then stops. A send that finds
-/// it gone races that stop — the server can end before the consumer's
-/// first word, on a load it started of its own — and the hang-up is then
-/// the failure's consequence, never to be returned in its place.
-///
-/// The one place a frame ends on a closed stream: every such path comes
-/// here, and nothing else says the server hung up.
-fn hung_up(stream: &mut tuile_core::protocol::InProcessStream) -> FrameError {
-    let said = said_before_leaving(stream);
-    match said.first() {
-        Some((_, first)) => FrameError::TilesFailed {
-            count: said.len(),
-            first: first.clone(),
-        },
-        None => FrameError::ServerGone,
-    }
-}
-
-/// The failures a server that no longer hears its consumer named before it
-/// went, read from what it sent, without waiting.
-///
-/// Nothing is missed by not waiting: a server sends everything it says
-/// before its loop ends, and drops its end of the stream only then — so
-/// once a send has failed, all it said is already in the stream.
-fn said_before_leaving(
-    stream: &mut tuile_core::protocol::InProcessStream,
-) -> Vec<(Option<TileId>, String)> {
-    use futures_util::FutureExt;
-    let mut said = Vec::new();
-    while let Some(Some(message)) = stream.next_message().now_or_never() {
-        if let ServerMessage::Error { resource, message } = message {
-            said.push((resource.map(|r| r.tile()), message));
-        }
-    }
-    said
-}
-
-/// How the session finishes a tile: everything a finish needs that is the
-/// session's rather than the tile's.
-struct Finisher {
-    /// The traversal's bound on nodes visited, to tell progress whether a
-    /// selection reached it. Read by nothing that decides.
-    max_visits: u64,
-    memo: Arc<TextureMemo>,
-    dataset: String,
-    bake_max_size: u32,
-    finish: Finish,
-    provenance: Option<Arc<tuile_planetary::Provenance>>,
-    /// Where a shed mesh's ground is read again ([`crate::shed`]).
-    shedding: Option<Arc<crate::shed::Shedding>>,
-}
-
-/// A tile finished on the pool: the tile, the dressing it was finished
-/// from, the result, and its ground when one is kept.
-type Finishing = (TileId, Dressing, TileGeometry, Option<KeptTile>);
-
-/// Drives one frame to readiness on a stream that outlives it.
-///
-/// Three conditions, all necessary: the server reports the frame ready
-/// (`frame_ready`: every mesh and drape it draws is held, I13), the draw set
-/// it reports answers the camera just sent — waiting only on the first
-/// renders the previous camera's ground whenever a stale `Select` lands
-/// first — and every drawn tile is finished from the dressing it is drawn
-/// in.
-#[allow(clippy::too_many_arguments)]
-async fn converge(
-    stream: &mut tuile_core::protocol::InProcessStream,
-    scene: &mut SceneState,
-    held: &mut Held,
-    resident: &mut HashMap<TileId, Finished>,
-    mut grounds: Option<&mut Grounds>,
-    finisher: &Finisher,
-    generation: u64,
-    errors: &mut Vec<(Option<TileId>, String)>,
-) -> Result<(), StreamError> {
-    // Finishing a tile — composing its 2048² mosaic and encoding it — is the
-    // cost of a frame, and it used to run inline on the thread that also
-    // receives the stream: frame 1 of a bake spent 106 s composing 273
-    // drapes on one core of eight. It runs on a dedicated pool of one thread
-    // per core, while the pump keeps receiving.
-    //
-    // Each tile's result does not depend on any other's: only the order
-    // tiles are finished in changes, and `resident` is a map.
-    let mut finishing: tokio::task::JoinSet<Finishing> = tokio::task::JoinSet::new();
-    // The dressing each tile's latest finish was started from: a finish that
-    // comes back from an older one is not taken in.
-    let mut started: HashMap<TileId, Dressing> = HashMap::new();
-    loop {
-        let ready = scene.generation() >= generation && scene.frame_ready();
-        if ready {
-            // Every drawn tile, from what it is drawn in.
-            for item in drawn_items(scene) {
-                start_finish(
-                    item,
-                    held,
-                    resident,
-                    &mut started,
-                    grounds.as_deref(),
-                    finisher,
-                    &mut finishing,
-                );
-            }
-            if finishing.is_empty() {
-                return Ok(());
-            }
-        }
-        // What this wait is on, for whoever asks while it lasts: a message of
-        // the server, or a tile finished on the pool.
-        crate::progress::progress().set_finishing(finishing.len() as u64);
-        let _waiting = tuile_tile_server::waits::waiting(
-            if ready {
-                "converge.finish"
-            } else {
-                "converge.message"
-            },
-            format!("generation {generation}, {} finishing", finishing.len()),
-        );
-        tokio::select! {
-            finished = finishing.join_next(), if !finishing.is_empty() => {
-                match finished {
-                    Some(Ok((tile, dressing, geometry, kept))) => {
-                        if started.get(&tile) == Some(&dressing) {
-                            started.remove(&tile);
-                            if let (Some(grounds), Some(kept)) = (grounds.as_deref_mut(), kept) {
-                                if let (Some(meshes), Some(mesh)) =
-                                    (grounds.as_it_came.as_mut(), kept.as_it_came)
-                                {
-                                    meshes.insert(tile, (kept.kept.origin(), mesh));
-                                }
-                                grounds.kept.insert(tile, (dressing.mesh, kept.kept));
-                            }
-                            resident.insert(tile, Finished { dressing, geometry: Arc::new(geometry) });
-                        }
-                    }
-                    // A panicking finish is a bug, not a missing tile to wait
-                    // for: say so and let the frame fail rather than hang.
-                    Some(Err(e)) => errors.push((None, format!("finishing a tile: {e}"))),
-                    None => {}
-                }
-            }
-            message = stream.next_message(), if !ready => {
-                let Some(message) = message else {
-                    return Err(StreamError::Closed);
-                };
-                scene.apply(&message);
-                {
-                    let stats = scene.stats();
-                    crate::progress::progress().pump(crate::progress::PumpStats {
-                        visited: u64::from(stats.visited),
-                        max_visits: finisher.max_visits,
-                        selected: u64::from(stats.selected),
-                        requested: u64::from(stats.requested),
-                        resident: resident.len() as u64,
-                        finishing: finishing.len() as u64,
-                    });
-                }
-                // The pump's own view of convergence, message by message.
-                // `ready` is the condition that ENDS a frame, so a run that
-                // saw it one message earlier than another kept a different
-                // selection — and that is invisible from anywhere else.
-                tuile_core::det!(
-                    "pump",
-                    gen_seen = scene.generation(),
-                    gen_want = generation,
-                    complete = scene.frame_ready(),
-                    selected = scene.draw().items.len(),
-                    resident = resident.len(),
-                );
-                match message {
-                    // Once per residency, and never again — so this is the only
-                    // moment a resource can be taken in. Acknowledged at once
-                    // with what holding it costs: the budget counts it held.
-                    ServerMessage::Content { resource, gen, content, .. } => {
-                        // The ground its loader kept, taken beside it — or
-                        // none, for a mesh the server sent again without
-                        // loading it: that one is read again when kept.
-                        if let (ResourceId::Mesh(tile), Some(shedding)) = (resource, &finisher.shedding) {
-                            match shedding.take(tile) {
-                                Some(kept) => held.ground.insert(tile, kept),
-                                None => held.ground.remove(&tile),
-                            };
-                        }
-                        let bytes = held.deliver(resource, gen, content);
-                        stream.send(ClientMessage::Ack { resource, gen, bytes })?;
-                    }
-                    // Delivered, not yet taken in for good: dropped.
-                    ServerMessage::Cancel { resources } => {
-                        for (resource, gen) in resources {
-                            if held.gens.get(&resource) == Some(&gen) {
-                                held.forget(resource);
-                            }
-                        }
-                    }
-                    ServerMessage::Evict { resources } => {
-                        for resource in resources {
-                            held.forget(resource);
-                            if let ResourceId::Mesh(tile) = resource {
-                                resident.remove(&tile);
-                                started.remove(&tile);
-                                if let Some(grounds) = grounds.as_deref_mut() {
-                                    grounds.kept.remove(&tile);
-                                    if let Some(meshes) = grounds.as_it_came.as_mut() {
-                                        meshes.remove(&tile);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ServerMessage::Error { resource, message } => {
-                        errors.push((resource.map(|r| r.tile()), message));
-                    }
-                    // Started early: a tile drawn exactly, in drapes of its
-                    // own, is finished while the rest of the frame loads. A
-                    // dressing that changes before the frame is ready is
-                    // finished again; the texture memo spares a repeat.
-                    ServerMessage::Select { generation: answered, .. } if answered >= generation => {
-                        for item in drawn_items(scene) {
-                            let own = item.role == Role::Exact
-                                && item.drapes.iter().all(|c| {
-                                    c.resource.tile() == item.mesh.tile()
-                                        && c.uv == tuile_core::budget::UvTransform::IDENTITY
-                                });
-                            if own {
-                                start_finish(item, held, resident, &mut started, grounds.as_deref(), finisher, &mut finishing);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-
-/// Starts finishing `item` on the pool, unless it is finished, or being
-/// finished, from the dressing it is drawn in.
-fn start_finish(
-    item: &DrawItem,
-    held: &Held,
-    resident: &HashMap<TileId, Finished>,
-    started: &mut HashMap<TileId, Dressing>,
-    grounds: Option<&Grounds>,
-    finisher: &Finisher,
-    finishing: &mut tokio::task::JoinSet<Finishing>,
-) {
-    let tile = item.mesh.tile();
-    let Some(dressing) = held.dressing(item) else {
-        return;
-    };
-    if resident.get(&tile).is_some_and(|f| f.dressing == dressing)
-        || started.get(&tile) == Some(&dressing)
-    {
-        return;
-    }
-    let Some((_, mesh)) = held.meshes.get(&tile) else {
-        return;
-    };
-    let mesh = Arc::clone(mesh);
-    let drapes: HashMap<ResourceId, Arc<DrapeContent>> = item
-        .drapes
-        .iter()
-        .filter_map(|c| {
-            held.drapes
-                .get(&c.resource)
-                .map(|(_, d)| (c.resource, Arc::clone(d)))
-        })
-        .collect();
-    // The ground is kept once per mesh that came, whatever it wears: handed
-    // over by a loader that shed the mesh, read again when it handed none,
-    // or kept here from the mesh as it came.
-    let keep_ground =
-        grounds.is_some_and(|g| g.kept.get(&tile).map(|(a, _)| *a) != Some(dressing.mesh));
-    let keep_meshes = keep_ground && grounds.is_some_and(|g| g.as_it_came.is_some());
-    let ground = if !keep_ground {
-        GroundFrom::None
-    } else if let Some(kept) = held.ground.get(&tile) {
-        GroundFrom::Handed(kept.clone())
-    } else if mesh.meshes.is_empty() {
-        match &finisher.shedding {
-            Some(shedding) if !mesh.shed.is_empty() => GroundFrom::Reread(Arc::clone(shedding)),
-            _ => GroundFrom::None,
-        }
-    } else {
-        GroundFrom::Build
-    };
-    started.insert(tile, dressing.clone());
-    let item = item.clone();
-    let memo = Arc::clone(&finisher.memo);
-    let dataset = finisher.dataset.clone();
-    let provenance = finisher.provenance.clone();
-    let (bake_max_size, finish) = (finisher.bake_max_size, finisher.finish);
-    finishing.spawn(async move {
-        let reread = match &ground {
-            GroundFrom::Reread(shedding) => shedding.reread(tile).await,
-            _ => None,
-        };
-        let (done, result) = tokio::sync::oneshot::channel();
-        finish_pool().spawn(move || {
-            // The ground a camera is kept over, before a finish by identity
-            // lets the mesh go. Kept on the pool, beside the finish, rather
-            // than on the thread that receives the stream.
-            let kept = match ground {
-                GroundFrom::None => None,
-                GroundFrom::Handed(kept) => Some(kept),
-                GroundFrom::Reread(_) => reread,
-                GroundFrom::Build => mesh
-                    .meshes
-                    .first()
-                    .map(|first| KeptTile::of(tile, mesh.local_origin_ecef, first, keep_meshes)),
-            };
-            let dressed = dress_for(&mesh, &item, &drapes, finish);
-            let geometry = finish_dressed_as(
-                &memo,
-                &dataset,
-                tile,
-                dressed,
-                bake_max_size,
-                provenance.as_deref(),
-                finish,
-            );
-            let _ = done.send((geometry, kept));
-        });
-        let (geometry, kept) = result.await.expect("a tile finish panicked");
-        (tile, dressing, geometry, kept)
-    });
-}
-
-/// A tile dressed for a bake: the ground's drapes worn on its content as
-/// [`tuile_core::drive::dress`] wears them, and the night layer's
-/// ([`tuile_planetary::NIGHT_LAYER`]) kept apart — not the ground's
-/// picture, never composed into it, recorded on its own
-/// ([`tuile_pack::NightWorn`]).
-pub(crate) struct Dressed {
-    pub(crate) content: DecodedTileContent,
-    pub(crate) night: Option<NightDressed>,
-}
-
-/// The night drape a tile wears, as it was delivered.
-pub(crate) enum NightDressed {
-    /// Withheld: the pack holds it under this identity.
-    Held(u64),
-    /// An ancestor's, withheld: the pack holds it as the ancestor's,
-    /// recorded for the tile under `drape` from that record, through `uv`.
-    HeldThrough {
-        drape: u64,
-        ancestor: tuile_pack::HeldNight,
-        uv: tuile_core::budget::UvTransform,
-    },
-    /// Its tiles, placed in the tile's uv square — an ancestor's through
-    /// the uv the budget chose it with — under this identity.
-    Worn {
-        drape: u64,
-        layers: Vec<tuile_core::raster::ImageryLayer>,
-    },
-}
-
-/// The identity a night drape is recorded under, worn through `uv`: the
-/// drape's own — the very number the loader asks the pack about before it
-/// composes the drape ([`tuile_planetary::GlobeOptions::held_drape`]) — for
-/// a tile's own drape; mixed with `uv` for an ancestor's, whose placements
-/// are another tile's.
-fn night_key(identity: u64, uv: tuile_core::budget::UvTransform) -> u64 {
-    if uv == tuile_core::budget::UvTransform::IDENTITY {
-        return identity;
-    }
-    uv.scale.iter().chain(&uv.offset).fold(identity, |h, v| {
-        (h ^ v.to_bits()).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-/// `item`'s drapes on `mesh`, as [`Dressed`]: a tile only named is dressed
-/// without a copy of its meshes.
-pub(crate) fn dress_for(
-    mesh: &DecodedTileContent,
-    item: &DrawItem,
-    drapes: &HashMap<ResourceId, Arc<DrapeContent>>,
-    finish: Finish,
-) -> Dressed {
-    let is_night = |r: &ResourceId| r.layer() == Some(tuile_planetary::NIGHT_LAYER);
-    let ground: HashMap<ResourceId, Arc<DrapeContent>> = drapes
-        .iter()
-        .filter(|&(r, _)| !is_night(r))
-        .map(|(r, d)| (*r, Arc::clone(d)))
-        .collect();
-    let content = match finish {
-        Finish::Identity => tuile_core::drive::dress_named(mesh, item, &ground),
-        Finish::Pictures => tuile_core::drive::dress(mesh, item, &ground),
-    };
-    // One night layer, so one night drape at most.
-    let night = item
-        .drapes
-        .iter()
-        .filter(|choice| is_night(&choice.resource))
-        .find_map(|choice| drapes.get(&choice.resource).map(|d| (choice, d)))
-        .map(|(choice, drape)| night_dressed(choice.resource.tile(), choice.uv, drape));
-    Dressed { content, night }
-}
-
-/// `drape`, `owner`'s night drape, as a tile wears it through `uv`:
-/// withheld, its own is the pack's record and an ancestor's is made from
-/// the ancestor's record; delivered, its tiles placed in the tile's uv
-/// square.
-fn night_dressed(
-    owner: TileId,
-    uv: tuile_core::budget::UvTransform,
-    drape: &DrapeContent,
-) -> NightDressed {
-    let key = night_key(drape.identity, uv);
-    if !drape.withheld {
-        return NightDressed::Worn {
-            drape: key,
-            layers: drape.tiles.iter().filter_map(|l| l.through(uv)).collect(),
-        };
-    }
-    if uv == tuile_core::budget::UvTransform::IDENTITY {
-        return NightDressed::Held(key);
-    }
-    NightDressed::HeldThrough {
-        drape: key,
-        ancestor: tuile_pack::HeldNight {
-            tile: owner.0,
-            drape: drape.identity,
-        },
-        uv,
-    }
-}
-
-/// Where a finished tile's ground comes from.
-enum GroundFrom {
-    /// Nowhere: none is kept, or it is kept already.
-    None,
-    /// Its loader kept it and handed it over.
-    Handed(KeptTile),
-    /// Its mesh was shed and nothing was handed over: read again.
-    Reread(Arc<crate::shed::Shedding>),
-    /// Its mesh came whole: kept from it.
-    Build,
 }
 
 /// The pool tiles are finished on: one thread per core (unless
@@ -2206,431 +693,6 @@ pub fn exact_budget(mut budget: BudgetConfig) -> BudgetConfig {
     budget
 }
 
-/// What of a budget decides what a frame contains, as one line: the
-/// policy, the floor, how far imagery may climb above its terrain and the
-/// size of a drape. Its throughput settings (loads in flight, local reads,
-/// timeouts) decide how fast, never what, and are left out.
-pub fn budget_settings(budget: &BudgetConfig) -> String {
-    format!(
-        "policy={:?} pinned={:?} imagery_cap={} drape_side={} imagery_px={}",
-        budget.policy,
-        budget.pinned_level,
-        budget.imagery_cap(),
-        budget.max_drape_side,
-        budget.imagery_tile_px,
-    )
-}
-
-/// One decoded tile, made boundary-ready.
-///
-/// Draped imagery is baked to a single owned texture here — before anything
-/// crosses the ABI — so the host sees `textures` and a `base_color_texture`
-/// index and never the layer stack. Without this, every ion terrain tile
-/// crosses with `textures` empty and `base_color_texture == -1`.
-#[cfg(test)]
-fn finish_tile(
-    memo: &TextureMemo,
-    dataset: &str,
-    tile: TileId,
-    decoded: DecodedTileContent,
-    bake_max_size: u32,
-) -> TileGeometry {
-    finish_tile_from(memo, dataset, tile, decoded, bake_max_size, None)
-}
-
-/// Where a decoded tile comes from in the tile store: its terrain tile, and
-/// the imagery tiles of its drape as they are stacked.
-///
-/// `None` when the source noted nothing of this tile, or of one of its
-/// layers: a reference that names half of what a tile is made from is worse
-/// than none, since it reads as complete.
-fn refs_of(
-    provenance: &tuile_planetary::Provenance,
-    tile: TileId,
-    decoded: &DecodedTileContent,
-    bake_max_size: u32,
-) -> Option<tuile_pack::TileRefs> {
-    use tuile_pack::{StoreTile, TileRefs};
-    use tuile_planetary::ImagerySet;
-    let (level, x, y) = tile.terrain_coord();
-    // By the tile and by the centre of this mesh: a tile can be built twice
-    // in a session, from two places, and this is one of the two.
-    let origin = provenance.terrain(
-        tuile_terrain::TileCoord::new(level, x, y),
-        decoded.local_origin_ecef.to_array(),
-    )?;
-    let imagery = decoded
-        .imagery
-        .iter()
-        .map(|layer| {
-            // A substitute's tile is named in the substitute's store: the
-            // level's top bit, the digest its lane noted.
-            let set = if layer.source & tuile_core::raster::SUBSTITUTE_SOURCE != 0 {
-                ImagerySet::Substitute
-            } else {
-                ImagerySet::Source
-            };
-            placement_of(provenance, set, layer)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(TileRefs {
-        terrain: StoreTile {
-            level: u8::try_from(origin.source.level).ok()?,
-            x: u32::try_from(origin.source.x).ok()?,
-            y: u32::try_from(origin.source.y).ok()?,
-            digest: origin.digest,
-        },
-        skirt_height: origin.skirt_height as f32,
-        composed_side: tuile_core::raster::composed_side(&decoded.imagery, bake_max_size),
-        imagery,
-    })
-}
-
-/// A tile's night drape as a pack records it: its tiles named in the night
-/// layer's store, as they lie.
-fn night_of(
-    provenance: Option<&tuile_planetary::Provenance>,
-    dressed: Option<NightDressed>,
-) -> Option<TileNight> {
-    Some(match dressed? {
-        NightDressed::Held(drape) => TileNight::Held(drape),
-        NightDressed::HeldThrough {
-            drape,
-            ancestor,
-            uv,
-        } => TileNight::HeldThrough {
-            drape,
-            ancestor,
-            uv,
-        },
-        NightDressed::Worn { drape, layers } => provenance
-            .and_then(|p| {
-                layers
-                    .iter()
-                    .map(|l| placement_of(p, tuile_planetary::ImagerySet::Night, l))
-                    .collect::<Option<Vec<_>>>()
-            })
-            .map_or(TileNight::Unnamed(drape), |placements| TileNight::Placed {
-                drape,
-                placements,
-            }),
-    })
-}
-
-/// Where `layer`, a tile of the imagery set `set`, lies on its terrain tile
-/// and what it is in its store: `None` when its lane noted nothing of it.
-/// A substitute's level carries [`tuile_pack::StoreTile::SUBSTITUTE`] and
-/// its place in the pack's list of substitutes: the loader's one
-/// substitute lane is the first.
-fn placement_of(
-    provenance: &tuile_planetary::Provenance,
-    set: tuile_planetary::ImagerySet,
-    layer: &tuile_core::raster::ImageryLayer,
-) -> Option<tuile_pack::ImageryPlacement> {
-    use tuile_pack::StoreTile;
-    let level = u8::try_from(layer.coord.level).ok().filter(|l| *l < 32)?;
-    Some(tuile_pack::ImageryPlacement {
-        tile: StoreTile {
-            level: match set {
-                tuile_planetary::ImagerySet::Substitute => StoreTile::substitute_level(level, 0),
-                _ => level,
-            },
-            x: u32::try_from(layer.coord.x).ok()?,
-            y: u32::try_from(layer.coord.y).ok()?,
-            digest: provenance.imagery_of(set, layer.coord)?,
-        },
-        coverage: layer.coverage,
-        translation: layer.translation,
-        scale: layer.scale,
-    })
-}
-
-/// [`finish_tile`], noting where the tile comes from when `provenance` knows.
-#[cfg(test)]
-fn finish_tile_from(
-    memo: &TextureMemo,
-    dataset: &str,
-    tile: TileId,
-    decoded: DecodedTileContent,
-    bake_max_size: u32,
-    provenance: Option<&tuile_planetary::Provenance>,
-) -> TileGeometry {
-    finish_tile_as(
-        memo,
-        dataset,
-        tile,
-        decoded,
-        bake_max_size,
-        provenance,
-        Finish::Pictures,
-    )
-}
-
-/// [`finish_dressed_as`] of a tile wearing no night drape.
-#[cfg(test)]
-pub(crate) fn finish_tile_as(
-    memo: &TextureMemo,
-    dataset: &str,
-    tile: TileId,
-    decoded: DecodedTileContent,
-    bake_max_size: u32,
-    provenance: Option<&tuile_planetary::Provenance>,
-    finish: Finish,
-) -> TileGeometry {
-    finish_dressed_as(
-        memo,
-        dataset,
-        tile,
-        Dressed {
-            content: decoded,
-            night: None,
-        },
-        bake_max_size,
-        provenance,
-        finish,
-    )
-}
-
-/// A tile as the session keeps it, dressed with a night drape or not,
-/// finished as `finish` says.
-///
-/// Timed whatever the mode, into `finish_seconds`: an identity finish is the
-/// cheap end of the same series, and a pack by reference reading near zero
-/// there is the measurement, not a gap in it.
-pub(crate) fn finish_dressed_as(
-    memo: &TextureMemo,
-    dataset: &str,
-    tile: TileId,
-    dressed: Dressed,
-    bake_max_size: u32,
-    provenance: Option<&tuile_planetary::Provenance>,
-    finish: Finish,
-) -> TileGeometry {
-    tuile_core::metrics::metrics().finish_seconds.time(|| {
-        finished_as(
-            memo,
-            dataset,
-            tile,
-            dressed,
-            bake_max_size,
-            provenance,
-            finish,
-        )
-    })
-}
-
-/// [`finish_dressed_as`], untimed.
-fn finished_as(
-    memo: &TextureMemo,
-    dataset: &str,
-    tile: TileId,
-    dressed: Dressed,
-    bake_max_size: u32,
-    provenance: Option<&tuile_planetary::Provenance>,
-    finish: Finish,
-) -> TileGeometry {
-    let Dressed {
-        content: mut decoded,
-        night,
-    } = dressed;
-    // Before the layers are composed and gone: they are what a reference
-    // into the tile store is made of.
-    let refs = provenance.and_then(|p| refs_of(p, tile, &decoded, bake_max_size));
-    let night = night_of(provenance, night);
-    if tracing::enabled!(tracing::Level::DEBUG) && !decoded.imagery.is_empty() {
-        let mut levels: Vec<u32> = decoded.imagery.iter().map(|l| l.coord.level).collect();
-        levels.sort_unstable();
-        levels.dedup();
-        tracing::debug!(
-            tile = tile.0,
-            layers = decoded.imagery.len(),
-            ?levels,
-            "draped imagery before bake"
-        );
-    }
-    // A drape the loader withheld names itself; nothing else can name it,
-    // because its layers were never fetched and `drape_key` reads the layers.
-    //
-    // This is the demand side of `withheld_drape`'s contract. Ignoring it here
-    // would give the tile a drape of zero, which the pack would store as "this
-    // tile has no imagery" — real terrain, no picture, no error anywhere.
-    let withheld = decoded.withheld_drape;
-    let baked = withheld
-        .map(|drape| TextureKey {
-            tile,
-            drape,
-            texture_index: 0,
-        })
-        .or_else(|| drape_key(tile, &decoded, bake_max_size));
-    if finish == Finish::Identity {
-        // Named — its drape from its layers, its references from the record
-        // of what was fetched — and that is all a pack by reference keeps.
-        // The layers, the mesh and any texture go now rather than at the end
-        // of the film: they are megabytes a tile, and nothing will read them.
-        let origin_ecef = decoded.local_origin_ecef;
-        // Its first mesh, held or shed: what a pack by reference records.
-        let shape = decoded
-            .meshes
-            .first()
-            .map(|m| tuile_core::content::ShedMesh::of(m, decoded.local_origin_ecef))
-            .or_else(|| decoded.shed.first().copied())
-            .map(|mesh| Shape {
-                vertex_count: mesh.vertex_count,
-                index_count: mesh.index_count,
-                base_color_factor: mesh.base_color_factor,
-            });
-        decoded.shed.clear();
-        decoded.imagery.clear();
-        decoded.textures.clear();
-        decoded.meshes.clear();
-        return TileGeometry {
-            tile,
-            origin_ecef,
-            content: decoded,
-            baked,
-            memoized: None,
-            refs,
-            shape,
-            night,
-        };
-    }
-    // A frame handed to a host renderer is drawn as given, with no stitch
-    // between its tiles: the skirts that came apart from the surface
-    // (`tuile_terrain::to_ground`) are hung back under it.
-    tuile_terrain::hang_apart(&mut decoded);
-    let memoized = baked.and_then(|key| memo.get(key));
-    match &memoized {
-        // The same tile under the same drape was baked and encoded by an
-        // earlier frame: skip both. This is where the sixty seconds went — an
-        // orbit re-selects nearly the same tiles every frame, and composing a
-        // 2048² mosaic then PNG-encoding it, per tile, per frame, is the
-        // whole cost of a frame the GPU draws in milliseconds.
-        Some(_) => {
-            decoded.imagery.clear();
-            for mesh in &mut decoded.meshes {
-                mesh.material.base_color_texture = Some(0);
-            }
-        }
-        // Withheld: there is nothing to compose — the layers were never
-        // fetched — but the material must still point at texture 0, because
-        // that is where the drape the consumer holds will be bound.
-        None if withheld.is_some() => {
-            for mesh in &mut decoded.meshes {
-                mesh.material.base_color_texture = Some(0);
-            }
-        }
-        None => tuile_core::raster::bake_imagery(&mut decoded, bake_max_size),
-    }
-    // Composée, encodée, et la mosaïque brute s'en va — dans la foulée, pas à
-    // la demande.
-    //
-    // C'est ce qui a tué deux cuissons à 20 km (19 septembre 2026, statut 137,
-    // zéro frame). Une frame en vrac ne rend la main que lorsque TOUTES ses
-    // tuiles sont résidentes, et une tuile fraîchement cuite gardait sa
-    // mosaïque en RGBA brut : 2048², soit seize mébioctets, multipliés par le
-    // nombre de tuiles de la frame. À 90 km la frame 1 en sélectionne 444 —
-    // sept gibioctets, ça passait. À 20 km l'imagerie descend de deux niveaux
-    // et la sélection enfle d'autant : le conteneur meurt avant la première
-    // frame.
-    //
-    // Le PNG du même contenu pèse quelques mébioctets. Encoder tout de suite
-    // échange donc du CPU — qu'on paie de toute façon, puisque CHAQUE tuile
-    // d'une cuisson finit dans le pack — contre un facteur cinq à huit sur la
-    // mémoire résidente.
-    //
-    // Et ça unifie les deux branches : sur un succès de mémo la tuile ne
-    // portait déjà que son PNG, et c'est aussi la forme exacte que produit le
-    // lecteur de pack (`packed.rs`). Une seule forme de tuile résidente, quelle
-    // que soit sa provenance.
-    let memoized = memoized.or_else(|| encode_baked(memo, dataset, tile, &mut decoded, baked));
-    TileGeometry {
-        tile,
-        origin_ecef: decoded.local_origin_ecef,
-        content: decoded,
-        baked,
-        memoized,
-        refs,
-        shape: None,
-        night,
-    }
-}
-
-/// Encodes the mosaic just baked into `decoded`, and removes it from the tile.
-///
-/// Returns `None` when there is nothing to encode — no baked drape, or no
-/// texture where one was expected — and in that case the tile keeps whatever
-/// it had, so a failure here costs sharpness, never ground.
-///
-/// An encode that fails is **not** an error either: the raw texture stays where
-/// it is and [`Frame::texture_png`] will try again on demand, exactly as before
-/// this existed. Losing a render over a PNG encoder would be a poor trade for
-/// memory.
-fn encode_baked(
-    memo: &TextureMemo,
-    dataset: &str,
-    tile: TileId,
-    decoded: &mut DecodedTileContent,
-    baked: Option<TextureKey>,
-) -> Option<Arc<EncodedTexture>> {
-    let baked = baked?;
-    let texture = decoded.textures.first()?;
-    let rgba8 = texture.rgba8()?;
-    let mut png = Vec::new();
-    image::write_buffer_with_format(
-        &mut std::io::Cursor::new(&mut png),
-        rgba8,
-        texture.width,
-        texture.height,
-        image::ColorType::Rgba8,
-        image::ImageFormat::Png,
-    )
-    .ok()?;
-    let entry = Arc::new(EncodedTexture {
-        uri: Frame::texture_uri(dataset, tile, 0, baked.drape),
-        png,
-    });
-    memo.insert(baked, &entry);
-    // The tile now carries its texture in encoded form only. The material keeps
-    // pointing at index 0, which is what a memo hit leaves behind too — and
-    // what `Frame::texture_png` resolves through `memoized`.
-    decoded.textures.clear();
-    for mesh in &mut decoded.meshes {
-        mesh.material.base_color_texture = Some(0);
-    }
-    Some(entry)
-}
-
-/// The memo key for a tile's baked mosaic, or `None` when there is nothing to
-/// bake.
-///
-/// The guard mirrors [`tuile_core::raster::bake_imagery`]'s own, plus one: the
-/// tile must own no texture of its own, so the baked mosaic is unambiguously
-/// texture 0 — which is what lets a memo hit stand in for content that was
-/// never composed at all.
-///
-/// The ground's alone: a night drape is recorded apart ([`TileNight`]).
-fn drape_key(tile: TileId, content: &DecodedTileContent, bake_max_size: u32) -> Option<TextureKey> {
-    if content.imagery.is_empty()
-        || !content.textures.is_empty()
-        || content.meshes.iter().any(|m| m.uvs.is_none())
-        || content.shed.iter().any(|m| !m.uvs)
-    {
-        return None;
-    }
-    // The same function the loader runs over the coords it is ABOUT to
-    // request, and it has to be the same one: the loader withholds a drape by
-    // recognising the identity this produces. Two implementations of one hash
-    // would agree until the day one of them was edited.
-    Some(TextureKey {
-        tile,
-        drape: tuile_core::raster::drape_identity(
-            content.imagery.iter().map(|layer| layer.coord),
-            bake_max_size,
-        ),
-        texture_index: 0,
-    })
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
 
@@ -2647,7 +709,10 @@ pub(crate) mod tests {
     }
 
     use super::*;
-    use tuile_core::content::DecodedTexture;
+    use glam::DVec3;
+    use tuile_core::content::{DecodedTexture, DecodedTileContent};
+    use tuile_core::protocol::{ClientMessage, GeometryStream};
+    use tuile_core::source::TileId;
 
     /// A frame holding one tile with one small opaque texture.
     fn frame_with_a_texture() -> Frame {
@@ -3556,7 +1621,12 @@ pub(crate) mod tests {
             let Source::Live(live) = &session.0 else {
                 unreachable!("live");
             };
-            let shedding = Arc::clone(live.shedding.as_ref().expect("a session by identity sheds"));
+            let shedding = Arc::clone(
+                live.engine
+                    .shedding
+                    .as_ref()
+                    .expect("a session by identity sheds"),
+            );
             shedding
                 .hand_nothing
                 .store(hand_nothing, std::sync::atomic::Ordering::SeqCst);
@@ -3836,7 +1906,7 @@ pub(crate) mod tests {
             })
             .collect();
         let held = match &session.0 {
-            Source::Live(live) => live.held.meshes.len(),
+            Source::Live(live) => live.engine.held.meshes.len(),
             Source::Packed(_) => unreachable!("a live session"),
         };
         (
@@ -4424,7 +2494,8 @@ pub(crate) mod tests {
         let Source::Live(live) = &session.0 else {
             unreachable!("a session over a tree is live")
         };
-        live.stream
+        live.engine
+            .stream
             .send(ClientMessage::ViewerState {
                 views: vec![a_view().into()],
                 generation: 0,

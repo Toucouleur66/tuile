@@ -63,6 +63,8 @@ async-trait = { workspace = true }
 bytes = { workspace = true }
 # Several tiles asked of a source at once.
 futures-util = { workspace = true }
+# A tile's finish, answered from wherever it was handed to run.
+futures-channel = { workspace = true }
 image = { workspace = true }
 # `time` for the frame deadline: a bulk frame blocks, and an unbounded block
 # on a farm node is indistinguishable from a hang.

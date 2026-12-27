@@ -504,15 +504,35 @@ impl Progress {
     }
 }
 
-/// What the pump of a frame reports after each message.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PumpStats {
-    pub visited: u64,
-    pub max_visits: u64,
-    pub selected: u64,
-    pub requested: u64,
-    pub resident: u64,
-    pub finishing: u64,
+pub use crate::watch::PumpStats;
+
+/// The process's record of a session's frames: its [`progress`], and its
+/// waits ([`tuile_tile_server::waits`]).
+pub(crate) struct ProcessWatch;
+
+impl crate::watch::Watch for ProcessWatch {
+    fn finishing(&self, tiles: u64) {
+        progress().set_finishing(tiles);
+    }
+
+    fn pump(&self, stats: PumpStats) {
+        progress().pump(stats);
+    }
+
+    fn waits(&self, site: &'static str, detail: String) -> Box<dyn std::any::Any> {
+        Box::new(tuile_tile_server::waits::waiting(site, detail))
+    }
+
+    fn resolved(&self, frame: crate::watch::Resolved) {
+        progress().frame_done();
+        tracing::info!(
+            frame = progress().frame_number(),
+            tiles = frame.tiles,
+            reused = frame.reused,
+            resident = frame.resident,
+            "frame resolved (reused = drapes already baked by an earlier frame)"
+        );
+    }
 }
 
 /// The process's progress.
