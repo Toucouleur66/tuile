@@ -626,7 +626,9 @@ pub struct HostFrame<'a> {
     /// sheets are charged to the graphics budget with the frame; where the
     /// device has no texture unit left for them, where the budget has no
     /// room, or where they are not sheets it can place, they are refused,
-    /// logged, and the ground drawn as without them.
+    /// logged, and the ground drawn as without them. Other sheets are drawn
+    /// once they are on the GPU, a few frames after they are stated. A film
+    /// has no such field yet.
     pub paint: &'a mut Option<tuile_wgpu::GroundPaint>,
     /// Cast shadows ([`tuile_wgpu::Shadows`]): the ground shaded where
     /// other ground stands between it and the sun, read off a map of the

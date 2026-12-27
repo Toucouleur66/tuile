@@ -33,7 +33,7 @@ pub enum OverlayDepth {
     /// ground beside it is under, where every other mesh reads alike by day
     /// and by night. With no normals it is lit as a thin round thing is, on
     /// the side the eye sees. The interactive viewer lights it so; a film
-    /// draws it as [`OverlayDepth::Terrain`] still.
+    /// refuses the frame, by name: it lights no mesh so yet.
     Scene,
     /// Never hidden: what must stay readable whatever stands before it.
     Always,

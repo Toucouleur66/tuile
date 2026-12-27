@@ -2907,6 +2907,11 @@ impl FilmGpu {
             if let Some(fault) = mesh.fault() {
                 return Err(FilmGpuError::Overlay(fault));
             }
+            if mesh.depth == OverlayDepth::Scene {
+                return Err(FilmGpuError::Overlay(
+                    "a film does not light a mesh by its scene: state its colours as seen, tested against the terrain",
+                ));
+            }
             if mesh.indices.is_empty() || !mesh.eyes.shows(shot.eye) {
                 continue;
             }

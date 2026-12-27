@@ -1186,8 +1186,10 @@ fn a_frame_without_overlays_is_the_frame_it_was() {
 /// anything is drawn.
 #[test]
 fn a_faulty_overlay_is_refused() {
-    let mut mesh = band_behind(0.0).overlay(MAGENTA, OverlayDepth::Terrain);
-    mesh.indices[5] = 4;
+    let mut past = band_behind(0.0).overlay(MAGENTA, OverlayDepth::Terrain);
+    past.indices[5] = 4;
+    // One this film would draw as something else is refused too.
+    let lit_by_the_scene = band_behind(0.0).overlay(MAGENTA, OverlayDepth::Scene);
     let Some((device, queue)) = device() else {
         eprintln!("no GPU adapter: skipped");
         return;
@@ -1203,10 +1205,12 @@ fn a_faulty_overlay_is_refused() {
         },
     );
     let camera = FrameCamera::of(&view(), 64.0 / 48.0);
-    assert!(matches!(
-        film.render_with(&camera, &[], &[mesh]),
-        Err(tuile_film_gpu::FilmGpuError::Overlay(_))
-    ));
+    for mesh in [past, lit_by_the_scene] {
+        assert!(matches!(
+            film.render_with(&camera, &[], &[mesh]),
+            Err(tuile_film_gpu::FilmGpuError::Overlay(_))
+        ));
+    }
 }
 
 /// What `present` makes of a radiance under a look with no contrast and no
