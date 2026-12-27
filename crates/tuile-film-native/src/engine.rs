@@ -484,7 +484,7 @@ const LATER_FIELDS: [&str; 14] = [
     // The air's refractivity at the Earth's (`tuile_atmosphere::refraction`):
     // the name a film had before the medium carried it.
     ", refractivity: 0.000287, refractivity_scale_height: 9600.0",
-    ", camera: CameraResponse { follows: 0.75, night_depth_ev: 3.0, white_adaptation: 0.35, meter_reflectance: 0.18, meter_floor: 1.0 }",
+    ", camera: CameraResponse { follows: 0.75, night_depth_ev: 3.0, white_adaptation: 0.35, meter_reflectance: 0.18, meter_floor: 1.0, meter_day_share: 0.2 }",
     // The veil's bound at its default, no bound (`tuile_atmosphere::veil`),
     // and its release, which a film without a bound never reads.
     ", veil_bound: 0.0",

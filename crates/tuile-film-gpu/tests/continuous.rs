@@ -7,6 +7,8 @@
 //!
 //! - a climb from 10 km to 36 000 km at sunset keeps its limb in every
 //!   frame, and its light never jumps from one frame to the next;
+//! - a camera carried from the night into the day keeps the night's ground
+//!   as it is from one frame to the next;
 //! - two segments of a film rendered by two processes join without a seam:
 //!   a frame is the same to the byte whether its segment began with it or
 //!   long before it.
@@ -364,5 +366,119 @@ fn the_pic_du_midi_at_sunset_through_the_film() {
             .filter(|p| p[0].max(p[1]).max(p[2]) < 2)
             .count();
         assert_eq!(black, 0, "{name}: black pixels");
+    }
+}
+
+/// How high the camera carried into the day is, in metres.
+const PAN_HEIGHT: f64 = 3.0e6;
+
+/// The view over `lon` degrees east from [`PAN_HEIGHT`] over the 25th
+/// parallel, north, the limb in the frame.
+fn over(lon: f64) -> BakedView {
+    let g = Geodetic {
+        lon: lon.to_radians(),
+        lat: 25f64.to_radians(),
+        height: PAN_HEIGHT,
+    };
+    let enu = enu_frame(g);
+    let down = 59f64.to_radians();
+    let forward = enu.y_axis * down.cos() - enu.z_axis * down.sin();
+    BakedView {
+        position: geodetic_to_ecef(g).to_array(),
+        direction: forward.to_array(),
+        up: enu.x_axis.cross(forward).to_array(),
+        viewport_px: [f64::from(WIDTH), f64::from(HEIGHT)],
+        fovy_rad: 50f64.to_radians(),
+    }
+}
+
+/// The mean colour, in levels, of nine pixels square of `picture` about where
+/// `view` shows the ground at `lon`, `lat`, degrees.
+fn patch(picture: &[u8], view: &BakedView, lon: f64, lat: f64) -> [f64; 3] {
+    let point = geodetic_to_ecef(Geodetic {
+        lon: lon.to_radians(),
+        lat: lat.to_radians(),
+        height: 0.0,
+    });
+    let [forward, up] = [view.direction, view.up].map(DVec3::from_array);
+    let to = point - DVec3::from_array(view.position);
+    let focal = f64::from(HEIGHT) / 2.0 / (view.fovy_rad / 2.0).tan();
+    let across = to.dot(forward.cross(up)) / to.dot(forward) * focal;
+    let over = to.dot(up) / to.dot(forward) * focal;
+    let x = (f64::from(WIDTH) / 2.0 + across) as usize;
+    let y = (f64::from(HEIGHT) / 2.0 - over) as usize;
+    let mut sum = [0.0; 3];
+    for j in y - 4..=y + 4 {
+        for i in x - 4..=x + 4 {
+            let at = (j * WIDTH as usize + i) * 4;
+            for c in 0..3 {
+                sum[c] += f64::from(picture[at + c]);
+            }
+        }
+    }
+    sum.map(|s| s / 81.0)
+}
+
+/// The most a patch of night ground may change from one frame to the next,
+/// in levels of any channel: it goes from the night's exposure to the day's
+/// by some seventeen levels in some seventy frames, a quarter of a level
+/// each and thrice that where it goes fastest, and each frame's is rounded
+/// to a level.
+const MOST_LEVELS_A_FRAME: f64 = 2.0;
+
+/// A camera 3 000 km up carried from the night into the day, a fiftieth of
+/// its height a frame, the day's edge entering by the side of its frame: a
+/// patch of ground deep in the night, seen by two frames in a row, has the
+/// same colour in both. And a frame seen again on the way back is the same
+/// to the byte. The meter gave itself whole to the first sunlit ground: the
+/// night's ground lost ten levels in one frame, and five in the next.
+#[test]
+#[ignore = "slow: gpu: a camera carried from the night into the day, ~40 s under a software adapter"]
+fn a_night_carried_into_the_day_keeps_its_ground_from_one_frame_to_the_next() {
+    let Some(mut film) = film() else {
+        assert!(
+            std::env::var("TUILE_REQUIRE_GPU").is_err(),
+            "TUILE_REQUIRE_GPU is set and there is no usable adapter"
+        );
+        eprintln!("skipping GPU test: no usable adapter");
+        return;
+    };
+    let tiles = keys(2 * 64);
+    // 2026-12-27T02:22Z: the day's edge 55 degrees east on the equator.
+    let instant = 1_798_338_120.0;
+    let step = (PAN_HEIGHT / 50.0 / 6.371e6 / 25f64.to_radians().cos()).to_degrees();
+    let views: Vec<BakedView> = (0..100).map(|i| over(10.0 + step * f64::from(i))).collect();
+    let pictures: Vec<Vec<u8>> = views
+        .iter()
+        .map(|view| shoot(&mut film, view, instant, &tiles))
+        .collect();
+    // Ground 8 degrees west of the eye and 10 north of it, in the frame of
+    // both.
+    let ground = |i: usize, seen_by: usize| {
+        let lon = 10.0 + step * i as f64 - 8.0;
+        patch(&pictures[seen_by], &views[seen_by], lon, 35.0)
+    };
+    let apart = |a: [f64; 3], b: [f64; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f64::max);
+    let mut worst = 0.0f64;
+    for i in 1..views.len() {
+        let (before, after) = (ground(i - 1, i - 1), ground(i - 1, i));
+        worst = worst.max(apart(before, after));
+        assert!(
+            apart(before, after) <= MOST_LEVELS_A_FRAME,
+            "frame {i}: the night's ground goes from {before:.1?} to {after:.1?}"
+        );
+    }
+    eprintln!("the night's ground: at most {worst:.2} levels a frame");
+    // The crossing was made: the night's exposure and the day's differ.
+    let (night, day) = (ground(0, 0), ground(99, 99));
+    assert!(
+        apart(night, day) > 5.0 * MOST_LEVELS_A_FRAME,
+        "the frame was exposed for the night, then for the day: {night:.1?}, {day:.1?}"
+    );
+    for i in (0..views.len()).rev().step_by(10) {
+        assert!(
+            shoot(&mut film, &views[i], instant, &tiles) == pictures[i],
+            "frame {i} is another picture on the way back"
+        );
     }
 }
