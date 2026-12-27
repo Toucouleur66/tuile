@@ -53,9 +53,27 @@ impl Pace {
     }
 }
 
+/// Whether the next turn waits for the link: the waves are all that moves
+/// (`only_waves`), the person did nothing since the last turn (`acted`), and
+/// the frame before still waits for the terminal (`waiting`). Drawn anyway,
+/// it would replace that frame unshown, at the engine's full rate, for as
+/// long as the sea is in view — a slow link turned into heat. What the
+/// person does and what loads is never held: there the newest frame wins.
+pub fn waves_wait(only_waves: bool, acted: bool, waiting: bool) -> bool {
+    only_waves && !acted && waiting
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_waves_wait_for_the_link() {
+        assert!(waves_wait(true, false, true));
+        assert!(!waves_wait(true, false, false), "the link keeps up");
+        assert!(!waves_wait(true, true, true), "a gesture is drawn at once");
+        assert!(!waves_wait(false, false, true), "so is what loads");
+    }
 
     #[test]
     fn a_cap_spaces_frames_and_no_cap_never_waits() {

@@ -117,6 +117,10 @@ pub(crate) const IMAGERY_COMPRESSION_KEY: &str = "imagery_compression";
 /// boolean, off by default (`crate::lighting`).
 pub(crate) const LIGHTING_KEY: &str = "lighting";
 
+/// The key of the phone's settings switch that draws the procedural sea: a
+/// boolean, off by default (`crate::sea`).
+pub(crate) const SEA_KEY: &str = "procedural_sea";
+
 /// The real one.
 pub(crate) struct Machine;
 
@@ -329,6 +333,13 @@ pub(crate) fn compression_file(host: &dyn Host) -> Option<PathBuf> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn lighting_file(host: &dyn Host) -> Option<PathBuf> {
     Some(support_dir(host)?.join("lighting"))
+}
+
+/// Where the sea a person chose is kept for the next session: its name
+/// (`on`, `on,swell=3`); none when it is the default, off.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sea_file(host: &dyn Host) -> Option<PathBuf> {
+    Some(support_dir(host)?.join("sea"))
 }
 
 /// The file a token is read from, and the one a person is told to create.

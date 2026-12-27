@@ -174,6 +174,8 @@ The log is logcat, under the tag `tuile`: `adb logcat -s tuile`.
   (`src/menu/handheld.rs`, `left_out`): *Centre on Current Location* (no
   location service yet), *Save Snapshot* and *Record Session* (their files
   would land in the application's private directory, which nobody can open).
+- **Procedural sea**: *View › Procedural Sea* in that menu, off by default;
+  the choice is kept.
 - **Attribution and notices**: a caption over the bottom of the view, drawn
   by the activity in a popup window that takes no touch. **Alerts** ("cannot
   start yet", "no GPU") are the system's dialogs.

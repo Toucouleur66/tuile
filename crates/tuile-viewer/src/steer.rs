@@ -26,7 +26,7 @@
 //! | `tuile://goto?…&time=&timeOffset=&timeRate=` | also sets the scene's clock, as `--time`, `--time-offset` and `--time-rate` do: see below |
 //! | `tuile://north` | north up, about the point at the centre of the view |
 //! | `tuile://here` | centres on the current location (the system still asks the person) |
-//! | `tuile://view?freeze=on\|off&wireframe=on\|off&labels=on\|off&lighting=on\|off&diagnostic=normal\|unlit\|coverage\|geometry\|levels\|lag\|cap` | the display switches, and the diagnostic view `D` cycles; `labels` writes each tile's terrain and imagery levels on it (`T12 · I11→13`) and outlines the tiles, over the real picture and its imagery; the level views `levels`, `lag` and `cap` write them too, over their colours; `lighting` lights the ground by the sun and draws the air over it, or draws the imagery as sampled — off by default, kept for the next session (`crate::lighting`) |
+//! | `tuile://view?freeze=on\|off&wireframe=on\|off&labels=on\|off&lighting=on\|off&sea=on\|off&diagnostic=normal\|unlit\|coverage\|geometry\|levels\|lag\|cap` | the display switches, and the diagnostic view `D` cycles; `labels` writes each tile's terrain and imagery levels on it (`T12 · I11→13`) and outlines the tiles, over the real picture and its imagery; the level views `levels`, `lag` and `cap` write them too, over their colours; `lighting` lights the ground by the sun and draws the air over it, or draws the imagery as sampled — off by default, kept for the next session (`crate::lighting`); `sea` draws the procedural sea where the terrain says water — off by default, kept for the next session, and `on,swell=3,wind=240` states it (`crate::sea`) |
 //! | `tuile://tileset?asset=<n>&show=on\|off` | one of the host's 3D Tiles tilesets drawn over the globe, or not |
 //! | `tuile://imagery?name=<key>` | drapes another of the host's imagery layers; `name=next` takes the one after the present |
 //! | `tuile://compression?mode=off\|auto\|bc7\|astc` | how the imagery is held on the GPU, from now on and for the next session: `off` RGBA8, `auto` the best block format the device holds; every drape is prepared again in the new form, the old one drawn until its replacement is up |
@@ -303,6 +303,9 @@ pub(crate) enum Command {
     /// Light the ground, or draw it as sampled: the viewer's setting
     /// (`crate::lighting`), kept for the next session.
     Lighting(crate::lighting::Lighting),
+    /// Draw the procedural sea, or the imagery's water: the viewer's setting
+    /// (`crate::sea`), kept for the next session.
+    Sea(crate::sea::Sea),
     /// How finely the ground is chosen, against the profile's own rule: 2 is
     /// each tile as from half as far. Only a page asks it
     /// (`WebViewer::detail`).
@@ -775,6 +778,9 @@ pub(crate) fn parse_url_among(
                             "off" => Ok(Command::Lighting(crate::lighting::Lighting::Off)),
                             _ => Err(format!("lighting is on or off, not {text:?}")),
                         };
+                    }
+                    if *key == "sea" {
+                        return crate::sea::Sea::named(text).map(Command::Sea);
                     }
                     let on = match *text {
                         "on" => true,
@@ -1825,6 +1831,27 @@ mod tests {
             ])
         );
         assert!(parse_url(&url("view?lighting=dim")).is_err());
+        let sea = crate::sea::Sea::default();
+        assert_eq!(
+            parse_url(&url("view?sea=on")),
+            Ok(vec![Command::Sea(sea.turned(true))])
+        );
+        assert_eq!(
+            parse_url(&url("view?sea=off&lighting=on")),
+            Ok(vec![
+                Command::Sea(sea),
+                Command::Lighting(crate::lighting::Lighting::On)
+            ])
+        );
+        assert_eq!(
+            parse_url(&url("view?sea=on,swell=3,wind=240")),
+            Ok(vec![Command::Sea(crate::sea::Sea {
+                drawn: true,
+                swell: 3.0,
+                wind_bearing_deg: 240.0
+            })])
+        );
+        assert!(parse_url(&url("view?sea=rough")).is_err());
         for wrong in [
             "tileset",
             "tileset?asset=7",

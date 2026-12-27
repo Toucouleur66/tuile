@@ -985,6 +985,18 @@ impl PreparedTile {
         self.origin_ecef
     }
 
+    /// Whether the tile's own mask says there is water on it: a sea stated
+    /// is drawn there.
+    pub fn has_water(&self) -> bool {
+        self.sea.is_some()
+    }
+
+    /// Whether its source said where the water is at all. A tile without a
+    /// mask draws no sea, wherever it lies.
+    pub fn has_water_mask(&self) -> bool {
+        self.masked
+    }
+
     /// A sphere round everything the tile draws — its centre from `from`
     /// (ECEF) and its radius, metres — with room for what stitching moves
     /// its edges by. What the sun's map is fitted to

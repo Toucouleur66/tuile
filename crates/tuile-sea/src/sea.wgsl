@@ -516,8 +516,13 @@ fn sea_compose(p: vec2f, depth: f32, fp: f32, s: SeaSurface, local: vec3f, has_l
     // one blue, a square each.
     var body = mix(mix(deep, local * 1.1, has_local), deep, far);
     body = mix(body, ground, veil);
-    body *= 0.90 + 0.22 * sea_vnoise(p / 380.0 + t * 0.004);
-    body *= 0.80 + 0.20 * s.state;
+    // The tones that drift over the water, and with less than the whole of
+    // the waves shown (`SeaField::strength`), as much of them: at none, the
+    // one tone they are about, wherever the anchor is.
+    let shown = sea.params.y;
+    var tone = (0.90 + 0.22 * sea_vnoise(p / 380.0 + t * 0.004)) * (0.80 + 0.20 * s.state);
+    if (shown < 1.0) { tone = mix(1.02, tone, shown); }
+    body *= tone;
     // Gust streaks read darker, slicks lighter.
     body *= mix(1.0, 1.10 - 0.32 * s.gust, sea.wind.x);
     // The slope facing the sun.
@@ -559,7 +564,7 @@ fn sea_compose(p: vec2f, depth: f32, fp: f32, s: SeaSurface, local: vec3f, has_l
     // what showed instead — the lace and the bands laid texel by texel,
     // the depth being the texel's — was a row of white squares along the
     // beach.
-    let shore_foam = (lace + bands) * (1.0 - smoothstep(1.0, 3.0, fp));
+    let shore_foam = (lace + bands) * (1.0 - smoothstep(1.0, 3.0, fp)) * min(shown, 1.0);
     let foam = clamp(shore_foam + lip, 0.0, 1.0);
     let foam_col = vec3f(0.80, 0.84, 0.86) * (0.82 + 0.18 * web) * (sun_col * max(sun.z, 0.0) * 0.9 + vec3f(0.30, 0.36, 0.44));
     col = mix(col, foam_col, foam);

@@ -126,6 +126,39 @@ pub(crate) fn lighting_kept() -> Option<crate::lighting::Lighting> {
         .and_then(|text| crate::lighting::Lighting::named(&text).ok())
 }
 
+/// Keeps `sea`, what the person last asked of the sea, for the next session:
+/// a file in the application's support directory, removed for the default
+/// (off) — and, on a phone, the switch of its settings page, which the next
+/// launch reads first.
+pub(crate) fn keep_sea(sea: crate::sea::Sea) {
+    host::keep_switch(host::SEA_KEY, sea.is_on());
+    if let Some(file) = host::sea_file(&host::Machine) {
+        keep_sea_in(&file, sea);
+    }
+}
+
+fn keep_sea_in(file: &std::path::Path, sea: crate::sea::Sea) {
+    if sea == crate::sea::Sea::default() {
+        let _ = std::fs::remove_file(file);
+        return;
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(file, format!("{}\n", sea.name()));
+}
+
+/// The sea the last session left, if it left one: a file that does not read
+/// as one is no choice at all.
+pub(crate) fn sea_kept() -> Option<crate::sea::Sea> {
+    sea_kept_in(&host::sea_file(&host::Machine)?)
+}
+
+fn sea_kept_in(file: &std::path::Path) -> Option<crate::sea::Sea> {
+    let text = std::fs::read_to_string(file).ok()?;
+    crate::sea::Sea::named(&text).ok()
+}
+
 /// The 3D Tiles tilesets the last session left switched on. A file that
 /// does not read as asset numbers is no choice at all.
 pub(crate) fn tilesets_kept_on() -> Vec<i64> {
@@ -305,6 +338,7 @@ fn session(
         record,
         tilesets,
         lighting,
+        sea,
         tileset_filter,
         steep_faces,
     ) = match invocation {
@@ -319,6 +353,7 @@ fn session(
             record,
             tilesets,
             lighting,
+            sea,
             tileset_filter,
             steep_faces,
             ..
@@ -333,6 +368,7 @@ fn session(
             record,
             tilesets,
             lighting,
+            sea,
             tileset_filter,
             steep_faces,
         ),
@@ -386,6 +422,7 @@ fn session(
             compression,
             encode_level,
             lighting,
+            sea,
             clock,
             scene: taken.opened.clone(),
         },
@@ -589,6 +626,8 @@ fn session(
         imagery_compression: compression,
         imagery_encode_level: encode_level,
         lighting,
+        sea: scene.sea,
+        // A desktop has it in the menu.
         record,
         tilesets: offered,
         tilesets_on: on.clone(),
@@ -633,4 +672,27 @@ fn session(
     drop(rt);
     outcome?;
     Ok(())
+}
+
+#[cfg(test)]
+mod sea_tests {
+    use super::*;
+    use crate::sea::Sea;
+
+    /// What the person chose is what the next session reads, state and all;
+    /// the default leaves nothing behind.
+    #[test]
+    fn the_sea_chosen_is_read_back_by_the_next_session() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let file = dir.path().join("not-made-yet").join("sea");
+        assert_eq!(sea_kept_in(&file), None);
+        let on = Sea::default().turned(true);
+        for sea in [on, Sea { swell: 3.5, ..on }] {
+            keep_sea_in(&file, sea);
+            assert_eq!(sea_kept_in(&file), Some(sea));
+        }
+        keep_sea_in(&file, Sea::default());
+        assert!(!file.exists());
+        assert_eq!(sea_kept_in(&file), None);
+    }
 }

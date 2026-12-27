@@ -29,6 +29,7 @@ use crate::embed::ViewerHost;
 use crate::steer::{Command, Goto, Request};
 
 pub use crate::lighting::Lighting;
+pub use crate::sea::{Sea, SeaShown};
 pub use tuile_atmosphere::ClockSettings;
 pub use tuile_wgpu::{adapter_summary, AdapterChoice, ImageryCompression};
 
@@ -151,6 +152,8 @@ pub struct OffscreenStart {
     pub adapter: AdapterChoice,
     /// Whether the ground is lit: off unless asked, as in every viewer.
     pub lighting: Lighting,
+    /// The procedural sea: off unless asked, as in every viewer.
+    pub sea: Sea,
     /// The instant the scene is lit for, and how it runs.
     pub clock: ClockSettings,
     pub imagery_compression: ImageryCompression,
@@ -178,6 +181,7 @@ impl std::fmt::Debug for OffscreenStart {
             .field("size", &self.size)
             .field("adapter", &self.adapter)
             .field("lighting", &self.lighting)
+            .field("sea", &self.sea)
             .finish_non_exhaustive()
     }
 }
@@ -292,6 +296,7 @@ pub fn from_command_line(
         encode_level,
         clock,
         lighting,
+        sea,
         ..
     } = invocation
     else {
@@ -316,6 +321,7 @@ pub fn from_command_line(
             compression,
             encode_level,
             lighting,
+            sea,
             clock,
             scene: taken.opened.clone(),
         },
@@ -345,6 +351,7 @@ pub fn from_command_line(
         scale: 1.0,
         adapter: AdapterChoice::Preferred,
         lighting: scene.lighting,
+        sea: scene.sea,
         clock: scene.clock,
         imagery_compression: scene.compression,
         imagery_encode_level: scene.encode_level,
@@ -486,6 +493,7 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         imagery_compression: start.imagery_compression,
         imagery_encode_level: start.imagery_encode_level,
         lighting: start.lighting,
+        sea: start.sea,
         record: Default::default(),
         // The run's, and a switch never kept: a run leaves the person's
         // choice alone.
@@ -927,6 +935,29 @@ impl OffscreenViewer {
             "{}://tileset?asset={asset}&show={show}",
             crate::steer::scheme()
         ))
+    }
+
+    /// What there is of the procedural sea, for a status line.
+    pub fn sea(&self) -> SeaShown {
+        self.app.sea_shown()
+    }
+
+    /// Switches the procedural sea on or off, whichever it is not: the same
+    /// `view?sea=` link the window's menu and a script send.
+    pub fn switch_sea(&mut self) -> Result<(), String> {
+        let sea = if self.sea() == SeaShown::Off {
+            Sea::ON
+        } else {
+            Sea::OFF
+        };
+        self.apply_link(&format!("{}://view?sea={sea}", crate::steer::scheme()))
+    }
+
+    /// Whether the last turn's picture would change for one reason only, the
+    /// waves moving: nothing the person did, nothing that loads. A front end
+    /// whose link is slow may leave such a frame out.
+    pub fn only_waves_move(&self) -> bool {
+        self.app.waves_only()
     }
 
     /// Carries out a steering link (`tuile://goto?…`, any action a link can

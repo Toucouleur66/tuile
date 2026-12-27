@@ -376,6 +376,7 @@ fn film_of(
             time: 0.0,
             deep: SeaField::DEEP,
             gusts: SeaField::GUSTS,
+            strength: 1.0,
         }));
     }
     let water = WaterMask::Uniform(WaterMask::WATER);

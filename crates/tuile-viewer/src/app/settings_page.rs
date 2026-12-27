@@ -13,6 +13,7 @@
 
 use crate::host::{Host, Machine};
 use crate::lighting::Lighting;
+use crate::sea::Sea;
 use crate::steer::Command;
 
 /// The page's switches, as last read; `None` for one never touched.
@@ -20,6 +21,8 @@ use crate::steer::Command;
 pub(super) struct Page {
     lighting: Option<Lighting>,
     compression: Option<tuile_wgpu::ImageryCompression>,
+    /// The procedural sea, on or off: the page has no word on its state.
+    sea: Option<bool>,
 }
 
 impl Page {
@@ -33,11 +36,15 @@ impl Page {
             lighting: said(crate::host::LIGHTING_KEY).and_then(|v| Lighting::named(&v).ok()),
             compression: said(crate::host::IMAGERY_COMPRESSION_KEY)
                 .and_then(|v| tuile_wgpu::compression_named(&v).ok()),
+            sea: said(crate::host::SEA_KEY)
+                .and_then(|v| Sea::named(&v).ok())
+                .map(Sea::is_on),
         }
     }
 
-    /// What the person changed on the page since it read `before`.
-    fn changes(&self, before: &Self) -> Vec<Command> {
+    /// What the person changed on the page since it read `before`, in a
+    /// session whose sea is `sea`.
+    fn changes(&self, before: &Self, sea: Sea) -> Vec<Command> {
         let lighting = self
             .lighting
             .filter(|_| self.lighting != before.lighting)
@@ -46,7 +53,11 @@ impl Page {
             .compression
             .filter(|_| self.compression != before.compression)
             .map(Command::Compression);
-        lighting.into_iter().chain(compression).collect()
+        let sea = self
+            .sea
+            .filter(|_| self.sea != before.sea)
+            .map(|on| Command::Sea(sea.turned(on)));
+        lighting.into_iter().chain(compression).chain(sea).collect()
     }
 }
 
@@ -56,7 +67,7 @@ impl super::App {
     pub(super) fn follow_the_settings_page(&mut self) {
         let now = Page::read();
         let before = std::mem::replace(&mut self.page, now);
-        for command in now.changes(&before) {
+        for command in now.changes(&before, self.views.sea) {
             self.apply(command);
         }
     }
@@ -98,17 +109,41 @@ mod tests {
         let lit = page(&[("lighting", "1"), ("imagery_compression", "off")]);
         let both = page(&[("lighting", "1"), ("imagery_compression", "auto")]);
         let untouched = page(&[]);
-        assert_eq!(dark.changes(&dark), []);
-        assert_eq!(untouched.changes(&dark), []);
-        assert_eq!(lit.changes(&dark), [Command::Lighting(Lighting::On)]);
-        assert_eq!(dark.changes(&lit), [Command::Lighting(Lighting::Off)]);
+        assert_eq!(dark.changes(&dark, Sea::default()), []);
+        assert_eq!(untouched.changes(&dark, Sea::default()), []);
         assert_eq!(
-            lit.changes(&untouched).len(),
+            lit.changes(&dark, Sea::default()),
+            [Command::Lighting(Lighting::On)]
+        );
+        assert_eq!(
+            dark.changes(&lit, Sea::default()),
+            [Command::Lighting(Lighting::Off)]
+        );
+        assert_eq!(
+            lit.changes(&untouched, Sea::default()).len(),
             2,
             "touched for the first time"
         );
         let auto = Command::Compression(tuile_wgpu::ImageryCompression::Auto);
-        assert_eq!(both.changes(&lit), [auto]);
+        assert_eq!(both.changes(&lit, Sea::default()), [auto]);
         assert_eq!(page(&[("lighting", "dim")]), untouched, "unreadable");
+    }
+
+    /// The sea switched on the page is switched in the session, and so in
+    /// the menu, which marks the session's; its state stays as chosen.
+    #[test]
+    fn the_seas_switch_turns_the_session_s_sea() {
+        let (off, on) = (
+            page(&[("procedural_sea", "0")]),
+            page(&[("procedural_sea", "1")]),
+        );
+        let rough = Sea {
+            swell: 3.0,
+            ..Sea::default()
+        };
+        assert_eq!(on.changes(&off, rough), [Command::Sea(rough.turned(true))]);
+        assert_eq!(on.changes(&on, rough), []);
+        let running = rough.turned(true);
+        assert_eq!(off.changes(&on, running), [Command::Sea(rough)]);
     }
 }

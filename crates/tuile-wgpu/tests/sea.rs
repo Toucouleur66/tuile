@@ -310,6 +310,50 @@ fn the_gusts_mark_the_sea_and_none_leave_it_plain() {
     );
 }
 
+/// The sum over the picture of how far each channel moved.
+fn moved(a: &[u8], b: &[u8]) -> u64 {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum()
+}
+
+/// **At no strength the anchor and the time leave no trace**: the water is
+/// still drawn, and moving either moves no pixel, which is when a viewer
+/// that follows the eye may move them. At full strength both do.
+#[test]
+fn a_sea_of_no_strength_is_the_same_wherever_it_is_anchored() {
+    let Some(gpu) = gpu() else { return };
+    let renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let water = prepare(
+        &gpu,
+        &quad(Some(WaterMask::Uniform(WaterMask::WATER))),
+        ORIGIN,
+    );
+    let drawn = |strength: f64, metres: f64, time: f64| {
+        let field = SeaField {
+            strength,
+            anchor: ORIGIN + DVec3::new(metres, 0.4 * metres, 0.0),
+            ..sea_at(time)
+        };
+        render(&gpu, &renderer, &water, Some(&field), 1.0)
+    };
+    // One 8-bit step a channel at most: the frame at the anchor turns by a
+    // ten-thousandth of a degree over these metres.
+    let flat = drawn(0.0, 0.0, 3.0);
+    let elsewhere = drawn(0.0, 777.0, 1000.0);
+    let worst = flat
+        .iter()
+        .zip(&elsewhere)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
+    assert!(worst <= Some(1), "a flat sea moved by {worst:?}");
+    let [r, g, b, _] = centre(&flat);
+    assert!(b > r && b > g, "and it is still the sea: {:?}", [r, g, b]);
+    let (here, there) = (drawn(1.0, 0.0, 3.0), drawn(1.0, 777.0, 1000.0));
+    assert!(moved(&here, &there) > 10_000, "waves do move with both");
+}
+
 #[test]
 fn a_frame_that_states_no_sea_leaves_a_water_tile_as_its_imagery() {
     let Some(gpu) = gpu() else { return };

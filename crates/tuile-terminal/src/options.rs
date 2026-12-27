@@ -129,7 +129,7 @@ ACCESS TOKEN, first found wins:
 
 {KEYS}
 The viewer's flags follow (--lon --lat --altitude --heading --pitch,
---terrain-url, --imagery-template, --lighting…):
+--terrain-url, --imagery-template, --lighting, --sea…):
 ";
 
 /// The usage text: [`USAGE`] with its KEYS section written from the table

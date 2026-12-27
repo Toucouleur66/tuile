@@ -612,6 +612,8 @@ impl Headless {
                 // renderer's whole picture, and the viewers' default (off) is
                 // a person's choice, not a scenario's.
                 lighting: crate::lighting::Lighting::On,
+                // And no sea of the viewer's own, for the same reason.
+                sea: crate::sea::Sea::default(),
                 // A stated instant, held unless a scene sets its pace: two
                 // runs of a scenario are lit alike.
                 clock: tuile_atmosphere::ClockSettings {

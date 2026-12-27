@@ -43,8 +43,9 @@ pub(super) struct Busy {
     pub touching: bool,
     /// The loading indicator is on screen, and turning.
     pub indicator: bool,
-    /// Something the host states moves on a clock of its own — a sea — and
-    /// the picture changes with no camera or tile doing anything.
+    /// Something moves on a clock of its own — a sea, a host's or the
+    /// viewer's — and the picture changes with no camera or tile doing
+    /// anything.
     pub animating: bool,
     /// Tiles reached the GPU this frame.
     pub uploaded: usize,
@@ -67,6 +68,16 @@ pub(super) struct Busy {
 }
 
 impl Busy {
+    /// Whether the sea is all that moves: nothing the person does, nothing
+    /// that loads or settles.
+    pub(super) fn only_animating(&self) -> bool {
+        let still = Self {
+            animating: false,
+            ..*self
+        };
+        self.animating && !still.any()
+    }
+
     fn any(&self) -> bool {
         self.moving
             || self.touching
@@ -187,6 +198,9 @@ pub(super) struct Settings {
     pub atmosphere: tuile_wgpu::Atmosphere,
     pub air: tuile_atmosphere::AerialAir,
     pub air_shown: bool,
+    /// The sea, a host's or the viewer's own: another time, anchor or state
+    /// is another picture.
+    pub sea: Option<tuile_sea::SeaField>,
     /// The diagnostic view, the labels forced and the wireframe.
     pub view: (usize, bool, bool),
 }
@@ -477,9 +491,50 @@ mod tests {
                 atmosphere,
                 air: tuile_atmosphere::AirTuning::default().viewer,
                 air_shown: true,
+                sea: None,
                 view: (0, false, false),
             },
         }
+    }
+
+    /// The sea alone moving is told apart from everything else that is busy.
+    #[test]
+    fn waves_alone_are_told_apart_from_the_rest() {
+        let waves = Busy {
+            animating: true,
+            ..Busy::default()
+        };
+        assert!(waves.only_animating());
+        assert!(!Busy::default().only_animating());
+        assert!(!Busy {
+            moving: true,
+            ..waves
+        }
+        .only_animating());
+        assert!(!Busy {
+            uploaded: 1,
+            ..waves
+        }
+        .only_animating());
+    }
+
+    /// A sea on, moved on and taken off is each another picture; the same
+    /// sea, over a still view, is not.
+    #[test]
+    fn a_sea_that_moves_draws_a_frame_and_a_still_one_does_not() {
+        let mut repaint = Repaint::default();
+        let mut now = picture();
+        repaint.shown(now.clone());
+        let mut sea = tuile_sea::SeaField::at(camera().position);
+        for _ in 0..3 {
+            sea.time += 0.016;
+            now.settings.sea = Some(sea);
+            assert!(repaint.due(&now), "the waves moved");
+            repaint.shown(now.clone());
+            assert!(!repaint.due(&now), "and now they are at rest");
+        }
+        now.settings.sea = None;
+        assert!(repaint.due(&now), "the imagery is back");
     }
 
     /// A still view is drawn once and then not again: the same picture,

@@ -44,7 +44,7 @@ pub const WAVES: usize = 16;
 pub const LONG_WAVES: usize = 10;
 
 /// A stated sea.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SeaField {
     /// The waves' origin, ECEF metres: the east-north-up frame there is
     /// what the waves are laid in. A shot's own, stated once for it.
@@ -68,6 +68,12 @@ pub struct SeaField {
     /// the whitecaps gather — a texture that survives any pixel footprint,
     /// so a sea seen from far is never one even nappe.
     pub gusts: f64,
+    /// How much of the waves is shown, 0 to 1: 1 is the sea as stated; at 0
+    /// the water is one flat sheet — no wave, gust, foam nor patch of tone —
+    /// whose picture depends on neither the time nor where the anchor
+    /// stands, so that a host may move either while nothing can be seen
+    /// moving. In between, everything the waves draw fades together.
+    pub strength: f64,
 }
 
 impl SeaField {
@@ -87,6 +93,7 @@ impl SeaField {
             time: 0.0,
             deep: Self::DEEP,
             gusts: Self::GUSTS,
+            strength: 1.0,
         }
     }
 
@@ -196,6 +203,17 @@ impl WaveTable {
         }
     }
 
+    /// The longest train's wavelength, metres: past half of it a pixel
+    /// resolves no wave at all.
+    pub fn longest(&self) -> f64 {
+        let slowest = self
+            .waves
+            .iter()
+            .map(|w| f64::from(w[2]))
+            .fold(f64::INFINITY, f64::min);
+        std::f64::consts::TAU / slowest
+    }
+
     /// Each train's phase at `time`: its own at the epoch, less what its
     /// dispersion `ω = √(g k)` has run through — in f64, wrapped, so that
     /// an hour of sea costs the shader nothing in precision.
@@ -230,8 +248,8 @@ pub struct SeaUniform {
     pub up: [f32; 4],
     /// The anchor from the render origin; w: 1 when there is a sea to draw.
     pub anchor: [f32; 4],
-    /// Time (seconds from the epoch), the swell's gain (1: the table
-    /// carries the state), the chop, whether crests foam.
+    /// Time (seconds from the epoch), the waves' gain
+    /// ([`SeaField::strength`]; the table carries the state), the chop, whether crests foam.
     pub params: [f32; 4],
     /// The foam normalisation, the breaking threshold, the ripple, a
     /// typical crest height.
@@ -284,6 +302,7 @@ impl SeaUniform {
             [v.x, v.y, v.z, w]
         };
         let phases = table.phases_at(field.time);
+        let strength = field.strength.clamp(0.0, 1.0) as f32;
         let mut rows = [[0.0f32; 4]; WAVES / 4];
         for (row, chunk) in rows.iter_mut().zip(phases.as_chunks::<4>().0) {
             *row = *chunk;
@@ -295,14 +314,14 @@ impl SeaUniform {
             anchor: v4(field.anchor - view.origin, 1.0),
             params: [
                 field.time as f32,
-                1.0,
+                strength,
                 table.chop,
                 f32::from(u8::from(field.lips)),
             ],
             foam: [
                 table.foam_norm,
                 table.foam_th,
-                table.ripple,
+                table.ripple * strength,
                 table.crest_norm,
             ],
             look: [
@@ -311,7 +330,7 @@ impl SeaUniform {
                 field.deep[2],
                 trains.clamp(1, WAVES as u32) as f32,
             ],
-            wind: [field.gusts.clamp(0.0, 1.0) as f32, 0.0, 0.0, 0.0],
+            wind: [field.gusts.clamp(0.0, 1.0) as f32 * strength, 0.0, 0.0, 0.0],
             waves: table.waves,
             phases: rows,
         }
@@ -891,15 +910,36 @@ mod tests {
         );
         assert!(u.is_on());
         assert_eq!(SeaUniform::of(&f, &view, 8).look[3], 8.0);
-        let plain = SeaField {
-            gusts: 0.0,
-            ..f.clone()
-        };
+        let plain = SeaField { gusts: 0.0, ..f };
         assert_eq!(SeaUniform::of(&plain, &view, 8).wind[0], 0.0);
         assert_eq!(
             std::mem::size_of::<SeaUniform>(),
             8 * 16 + WAVES * 16 + (WAVES / 4) * 16
         );
+    }
+
+    /// The strength fades everything that moves, and leaves a sea to draw.
+    #[test]
+    fn no_strength_packs_a_flat_sea_and_a_whole_one_the_field_as_stated() {
+        let view = SeaView {
+            origin: field().anchor,
+            eye: field().anchor,
+        };
+        let packed = |strength| {
+            let f = SeaField {
+                strength,
+                ..field()
+            };
+            SeaUniform::of(&f, &view, 16)
+        };
+        let flat = packed(0.0);
+        assert!(flat.is_on(), "the water is still drawn");
+        assert_eq!(
+            (flat.params[1], flat.foam[2], flat.wind[0]),
+            (0.0, 0.0, 0.0)
+        );
+        assert_eq!(packed(1.0), SeaUniform::of(&field(), &view, 16));
+        assert_eq!(packed(0.5).foam[2], 0.5 * packed(1.0).foam[2]);
     }
 
     #[test]

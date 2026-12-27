@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use tuile_viewer::offscreen::{self, Asked, OffscreenStart, OffscreenViewer};
+use tuile_viewer::offscreen::{self, Asked, OffscreenStart, OffscreenViewer, SeaShown};
 use tuile_viewer::ViewerHost;
 
 use crate::chrome::{self, Placed, StatsMode};
@@ -20,7 +20,7 @@ use crate::encode::Encoder;
 use crate::input::{gesture_in, Gesture, PanelAction};
 use crate::options::{usage, Options};
 use crate::output::{Output, TerminalSize};
-use crate::pace::Pace;
+use crate::pace::{waves_wait, Pace};
 use crate::screen::{Guard, ProcessModes};
 use crate::stats::{EngineSplit, FrameTimes, Stats};
 use crate::writer::{Done, Job, Picked, Writer};
@@ -103,6 +103,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         help: false,
         placed: Placed::new(output, measure(&answers), options.max_size, options.stats),
         credits: String::new(),
+        sea: SeaShown::Off,
         panel: None,
         listing: Listing::default(),
         budget: BudgetUi::default(),
@@ -143,6 +144,7 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         spare: Vec::new(),
         adapter,
         captures: Captures::new(options.captures.clone()),
+        acted: false,
     };
     // The links of the command line, in order, as the window carries out a
     // link it opens; one it cannot do ends the session before it shows
@@ -167,8 +169,11 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         }
         refresh_credits(&mut viewer, &mut ui, &mut stream, &measured)?;
         refresh_panel(&mut viewer, &mut ui, &mut stream, &measured);
+        refresh_sea(&viewer, &mut ui, &mut stream);
         stream.noted(&ui);
-        if stream.pace.due(Instant::now()) {
+        let held = stream.holds_the_waves(viewer.only_waves_move());
+        if !held && stream.pace.due(Instant::now()) {
+            stream.acted = false;
             match viewer.turn() {
                 Some(picture) => stream.send(picture, &ui),
                 None => stream.gap.add_turn(viewer.split()),
@@ -180,11 +185,15 @@ fn run(options: &Options, mut start: OffscreenStart) -> anyhow::Result<()> {
         }
         let waiting = Instant::now();
         // A frame just drawn means the next is due: no wait for input in
-        // between, unless a cap holds it back.
-        let sleep = stream
-            .pace
-            .until_due(Instant::now())
-            .unwrap_or_else(|| viewer.wake());
+        // between, unless a cap holds it back — or the waves, the link.
+        let sleep = if held {
+            viewer.refresh()
+        } else {
+            stream
+                .pace
+                .until_due(Instant::now())
+                .unwrap_or_else(|| viewer.wake())
+        };
         crossterm::event::poll(sleep)?;
         stream.gap.poll += waiting.elapsed();
     };
@@ -311,6 +320,8 @@ struct Ui {
     /// Whose pictures these are, as the application says: shown under the
     /// picture in every mode.
     credits: String,
+    /// What there is of the procedural sea, for the status line.
+    sea: SeaShown,
     /// The panel open under the picture, if any: one at a time.
     panel: Option<Panel>,
     /// What the panel lists, and what is marked in it.
@@ -558,6 +569,7 @@ fn carry_out(
     {
         return;
     }
+    stream.acted = true;
     let layout = ui.placed.layout;
     let at = |cell: (u16, u16)| layout.pixel_of(cell.0, cell.1);
     let centre = (
@@ -614,6 +626,11 @@ fn carry_out(
             relayout(viewer, ui, stream, measured);
         }
         Gesture::Capture => stream.capture(ui),
+        Gesture::Sea => {
+            if let Err(why) = viewer.switch_sea() {
+                tracing::warn!("the sea was not switched: {why}");
+            }
+        }
         Gesture::Stats => {
             ui.asked = ui.asked.next();
             place(viewer, ui, measured);
@@ -808,6 +825,25 @@ fn refresh_credits(
     Ok(())
 }
 
+/// What the status line says of the sea, when it changed: switched by the
+/// key or a link, or found to have no water to be drawn on.
+fn refresh_sea(viewer: &OffscreenViewer, ui: &mut Ui, stream: &mut Stream) {
+    let sea = viewer.sea();
+    if sea != ui.sea {
+        ui.sea = sea;
+        stream.show(ui, false);
+    }
+}
+
+/// The sea in the status line.
+fn sea_text(sea: SeaShown) -> &'static str {
+    match sea {
+        SeaShown::Off => "sea off",
+        SeaShown::On => "sea on",
+        SeaShown::NoWaterMask => "sea on, but this terrain has no water mask",
+    }
+}
+
 /// The action a link names, for a message or the log: never its query.
 fn link_action(link: &str) -> String {
     let rest = link.split_once(':').map_or(link, |(_, rest)| rest);
@@ -833,6 +869,8 @@ struct Stream {
     spare: Vec<Vec<u8>>,
     adapter: String,
     captures: Captures,
+    /// The person did something since the last turn.
+    acted: bool,
 }
 
 /// The frames saved as PNGs: where, how many, and what the status line says
@@ -869,16 +907,24 @@ impl Captures {
 }
 
 impl Stream {
+    /// Whether the next turn is held back until the terminal has taken the
+    /// frame that waits (`waves_wait`): with `only_waves`, all that would be
+    /// drawn is the waves a moment on.
+    fn holds_the_waves(&self, only_waves: bool) -> bool {
+        waves_wait(only_waves, self.acted, self.writer.waiting())
+    }
+
     /// The status line's text.
-    fn status_text(&self) -> String {
+    fn status_text(&self, sea: SeaShown) -> String {
         if let Some((notice, at)) = &self.captures.notice {
             if at.elapsed() < NOTICE_FOR {
                 return notice.clone();
             }
         }
         format!(
-            "{} · {} · ? help · q quits",
+            "{} · {} · {} · ? help · q quits",
             self.output.name(),
+            sea_text(sea),
             self.stats.status()
         )
     }
@@ -905,7 +951,7 @@ impl Stream {
                 cursor: ui.cursor,
                 numbered: panel.numbered(),
             }),
-            status: self.status_text(),
+            status: self.status_text(ui.sea),
             report: self.report(ui),
             help: ui.help,
             help_was_up,
@@ -1070,9 +1116,12 @@ mod tests {
     use crate::stats::FrameTimes;
 
     fn stream() -> Stream {
+        stream_to(Vec::new())
+    }
+
+    fn stream_to(out: impl std::io::Write + Send + 'static) -> Stream {
         Stream {
-            writer: Writer::spawn(Encoder::new(Output::ApcGraphics), Vec::new(), None)
-                .expect("thread"),
+            writer: Writer::spawn(Encoder::new(Output::ApcGraphics), out, None).expect("thread"),
             output: Output::ApcGraphics,
             pace: Pace::new(None),
             stats: Stats::default(),
@@ -1082,7 +1131,112 @@ mod tests {
             spare: Vec::new(),
             adapter: "a test adapter".to_owned(),
             captures: Captures::new(None),
+            acted: false,
         }
+    }
+
+    /// A terminal at the end of a slow link: each write takes its time.
+    struct SlowLink(Duration);
+
+    impl std::io::Write for SlowLink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            std::thread::sleep(self.0);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn ui() -> Ui {
+        let size = TerminalSize {
+            cols: 12,
+            rows: 8,
+            pixels: None,
+        };
+        Ui {
+            asked: StatsMode::Compact,
+            help: false,
+            placed: Placed::new(Output::ApcGraphics, size, None, StatsMode::Compact),
+            credits: String::new(),
+            sea: SeaShown::On,
+            panel: None,
+            listing: Listing::default(),
+            budget: BudgetUi::default(),
+            cursor: 0,
+        }
+    }
+
+    /// One frame of the loop's, as `run` hands it over.
+    fn hand_a_frame(stream: &mut Stream, ui: &Ui) {
+        let job = Job {
+            rgba: Some(vec![9; 4 * 4 * 4]),
+            size: (4, 4),
+            ..stream.job(ui, false)
+        };
+        stream.pace.note(Instant::now());
+        stream.hand_over(job);
+    }
+
+    /// **A sea in view is sent as fast as the link takes it, and no faster**:
+    /// over half a second of waves to a slow terminal, no frame is drawn to
+    /// be thrown away, none piles up, and the frames keep coming.
+    #[test]
+    fn waves_go_at_the_links_pace_and_never_queue() {
+        let mut stream = stream_to(SlowLink(Duration::from_millis(30)));
+        let ui = ui();
+        let end = Instant::now() + Duration::from_millis(600);
+        let mut drawn = 0u64;
+        while Instant::now() < end {
+            if !stream.holds_the_waves(true) {
+                hand_a_frame(&mut stream, &ui);
+                drawn += 1;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(stream.stats.dropped, 0, "{drawn} drawn");
+        assert!(drawn >= 3, "the waves keep coming: {drawn}");
+        stream.finish().expect("the writer ends");
+        assert_eq!(stream.stats.frames, drawn, "each one was shown");
+        // A gesture does not wait for the link: the newest frame wins.
+        let mut stream = stream_to(SlowLink(Duration::from_millis(200)));
+        hand_a_frame(&mut stream, &ui);
+        while stream.writer.waiting() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        hand_a_frame(&mut stream, &ui);
+        assert!(stream.holds_the_waves(true));
+        stream.acted = true;
+        assert!(!stream.holds_the_waves(true));
+    }
+
+    /// `--max-fps` holds the waves as it holds everything: a frame is due
+    /// only once the cap's interval has passed.
+    #[test]
+    fn waves_keep_to_the_frame_rate_asked() {
+        let mut stream = stream();
+        stream.pace = Pace::new(Some(20.0));
+        let ui = ui();
+        let end = Instant::now() + Duration::from_millis(500);
+        let mut drawn = 0;
+        while Instant::now() < end {
+            if !stream.holds_the_waves(true) && stream.pace.due(Instant::now()) {
+                hand_a_frame(&mut stream, &ui);
+                drawn += 1;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!((2..=11).contains(&drawn), "{drawn} frames in half a second");
+    }
+
+    /// The status line says whether the sea is on, and why there is none.
+    #[test]
+    fn the_status_line_says_the_state_of_the_sea() {
+        let stream = stream();
+        assert!(stream.status_text(SeaShown::Off).contains("sea off"));
+        assert!(stream.status_text(SeaShown::On).contains("sea on ·"));
+        let none = stream.status_text(SeaShown::NoWaterMask);
+        assert!(none.contains("no water mask"), "{none}");
     }
 
     /// No frame, no report; with frames, the output, the adapter and a line

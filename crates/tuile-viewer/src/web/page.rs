@@ -150,6 +150,8 @@ fn start_viewer_with(
     // Whether the ground is lit: what the page said, else what the person
     // last chose in the menu, else off — the desktop's order.
     let lighting = options.lighting(|| super::system::lighting_kept(&options.name));
+    // The procedural sea, in the same order.
+    let sea = options.sea(|| super::system::sea_kept(&options.name));
     let handheld = options.profile == ProfileChoice::Handheld;
     let (profile, held) =
         Profile::for_a_page(handheld, options.device_memory, options.gpu_memory_mib);
@@ -231,6 +233,8 @@ fn start_viewer_with(
         imagery_compression: compression,
         imagery_encode_level: options.imagery_encode_level,
         lighting,
+        sea,
+        // The page's menu has it, on a phone too.
         // A page has no file to record into from the start: a recording is
         // asked for ([`WebViewer::record`]), made in memory, and handed back
         // as bytes. Its pictures are a page's: few and small.
@@ -413,6 +417,18 @@ impl WebViewer {
     pub fn imagery(&self, layer: &str) -> Result<(), JsError> {
         if self.current() {
             crate::desktop::queue(Request::Imagery(layer.to_owned()));
+        }
+        self.wake(Wake::Poke(self.id))
+    }
+
+    /// Draws the procedural sea where the terrain says water (`on`), or the
+    /// imagery's own water (`off`), from now on and for the next session —
+    /// as the menu's View > Procedural Sea does. `on,swell=3,wind=240` says
+    /// its state too.
+    pub fn sea(&self, mode: &str) -> Result<(), JsError> {
+        let sea = crate::sea::Sea::named(mode).map_err(|why| JsError::new(&why))?;
+        if self.current() {
+            crate::desktop::queue(Request::Do(Command::Sea(sea)));
         }
         self.wake(Wake::Poke(self.id))
     }

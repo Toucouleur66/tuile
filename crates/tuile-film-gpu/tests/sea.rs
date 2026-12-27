@@ -144,6 +144,7 @@ fn sea_at(time: f64) -> SeaField {
         time,
         deep: SeaField::DEEP,
         gusts: SeaField::GUSTS,
+        strength: 1.0,
     }
 }
 

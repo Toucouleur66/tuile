@@ -31,14 +31,11 @@ pub(super) struct Pacing {
     /// its target, so it is never apart from it; it is moving when it is
     /// apart from where it was drawn a frame ago.
     pub(super) last_camera: Option<tuile_camera::GlobeCamera>,
-    /// The clock of what the host stated last frame — its sea's time — so
-    /// a frame that moves it counts as a change on screen even with the eye
+    /// The sea of the last frame, a host's or the viewer's own, so that a
+    /// frame that moves it counts as a change on screen even with the eye
     /// and every tile still.
-    pub(super) last_stated: StatedClocks,
+    pub(super) last_sea: Option<tuile_sea::SeaField>,
 }
-
-/// The time of the host's sea, `None` where it states none.
-pub(super) type StatedClocks = Option<f64>;
 
 /// Whether two cameras differ by more than easing residue: a millimetre
 /// of position, or a direction or up that is not the same vector.
