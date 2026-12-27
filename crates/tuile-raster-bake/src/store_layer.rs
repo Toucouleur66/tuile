@@ -17,6 +17,40 @@
 //! is deeper, and goes down to `max_level`: a client has a coarse tile of the
 //! layer to draw while the fine ones load.
 //!
+//! ```toml
+//! [[layer]]
+//! name = "survey"
+//! role = "terrain"
+//! # source, licence, attribution, min_level, max_level, inputs, vertical, grid
+//! vertices_per_side = 39      # see VERTICES_PER_SIDE
+//! normals_over_m = 12.0       # see NORMALS_OVER_M
+//!
+//! [layer.surface]             # roofs and rock over the bare ground, high up
+//! inputs = ["surface.tif"]    # in the layer's own datum
+//! from_m = 2350.0
+//! to_m = 2500.0
+//!
+//! [layer.fill]                # a coarser model in the holes and at the rim
+//! inputs = ["coarse.tif"]
+//! vertical = "egm2008"
+//! grid = "undulations.tif"
+//! blend_m = 200.0
+//! ```
+//!
+//! **A hole is never guessed.** Where no input has data, a tile whose
+//! vertices or slopes would need it is not made, and the document does not
+//! list it: a client cuts it from the coarser tile above, as for any tile a
+//! terrain does not have. `fill` is how a description says what stands there
+//! instead: a coarser model of the same ground, which also takes over
+//! smoothly at the bounds, so that the layer meets the terrain around it
+//! without a step the size of the two models' disagreement
+//! ([`tuile_terrain::Inset`]).
+//!
+//! **A tile's header spans the ground beneath it.** A summit between two
+//! vertices of a coarse tile is in its header, not in its mesh: a client
+//! bounds the finer tiles by it before they are there, and one that rose out
+//! of those bounds would be culled while on screen.
+//!
 //! **Named by what it is made of.** The layer's name in the store is
 //! `<name>-<digest>`, the digest taken over everything its tiles depend on
 //! ([`identity`]): the description, the bytes of every input and of the
@@ -39,18 +73,46 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use object_store::ObjectStore;
-use tuile_terrain::{AvailabilityRange, GeoRect, HeightfieldSource, LayerJson, TileCoord};
+use tuile_terrain::{
+    HeightfieldSource, Heights, Inset, LayerJson, Outside, TileCoord, DEFAULT_INSET_BLEND_M,
+};
 use tuile_tile_server::{catalog, document, Grid, LayerDef, StoreConfig, TileStore};
 
 use crate::bake::{
-    check, parallel, plan_memory, sha256_file, BakeOptions, Dem, DemHeights, Description,
-    LayerDescription,
+    check, plan_memory, sha256_file, BakeOptions, Dem, DemHeights, DemInputs, Description,
+    FillDescription, LayerDescription, SurfaceDescription, Uncovered,
 };
 use crate::corridor::{digest_of, is_key, Bounds, Role};
+
+mod pyramid;
+
+pub use pyramid::Departure;
+use pyramid::{Departures, Missing, Pyramid};
 
 /// Part of a layer's identity: raised when the bake makes other tiles from
 /// the same inputs, so that they are another layer.
 pub const TILES_VERSION: u32 = 1;
+
+/// Vertices along a tile's side unless the description says otherwise.
+///
+/// A tile weighs as the square of it in the graphics budget: at 77, the
+/// vertices of the made-up terrains, a view of fine relief costs 3.8 times
+/// what it does at 39. A level at 39 is, sample for sample, the level above
+/// at 77: the detail is the same one level further down, and the choice is
+/// how much of it a client holds at a given screen-space error. Measured on a
+/// made-up ridge, 95 % of the ground lies within twice the error the level
+/// states at 39, and within that error at 77.
+pub const VERTICES_PER_SIDE: usize = 39;
+
+/// The ground distance the lighting's slopes are taken over, metres, unless
+/// the description says otherwise: the same light at every level whose
+/// vertices are closer than that, so that rock and snow do not flicker as a
+/// view goes from one level to the next.
+pub const NORMALS_OVER_M: f64 = 12.0;
+
+/// Places a side at which a tile is compared with the deepest level, for the
+/// report ([`Departure`]): a few in a hundred of its vertices.
+const COMPARED_PER_SIDE: usize = 16;
 
 /// The level of the store's zones for a baked relief: a tile of 0.044°, some
 /// 5 km by 3.4 at 45°. A survey is read a valley at a time, and a zone holds
@@ -62,15 +124,19 @@ pub const ZONE_LEVEL: u8 = 12;
 const CONTENT_TYPE: &str = "application/vnd.quantized-mesh";
 
 /// What baking a layer into a store did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     /// The layer was whole already: nothing was read but the inputs' bytes.
     AlreadyThere,
     Baked {
         tiles: u64,
+        /// Tiles inside the bounds not made: a hole reaches them.
+        missing: u64,
         /// The meshes' bytes, before and after compression.
         mesh_bytes: u64,
         stored_bytes: u64,
+        /// How far each level lies from the deepest.
+        departures: Vec<Departure>,
     },
 }
 
@@ -144,6 +210,7 @@ impl Job {
         }
         let bounds = layer.bounds.unwrap_or(desc.bounds);
         bounds.check(&format!("layer {name}"))?;
+        check_detail(layer)?;
         let pyramid =
             Pyramid::within(bounds.rect(), layer.min_level, layer.max_level).ok_or_else(|| {
                 format!(
@@ -175,8 +242,8 @@ impl Job {
             });
         }
         job.list_in_catalog(bucket.as_ref(), &name).await?;
-        let outcome = job.fill(bucket, &name).await?;
-        let layer = job.document();
+        let (outcome, missing) = job.fill(bucket, &name).await?;
+        let layer = job.document(&missing)?;
         document::write(bucket.as_ref(), &name, Bytes::from(layer.to_json()))
             .await
             .map_err(said)?;
@@ -226,7 +293,7 @@ impl Job {
         self: &Arc<Self>,
         bucket: &Arc<dyn ObjectStore>,
         name: &str,
-    ) -> Result<Outcome, String> {
+    ) -> Result<(Outcome, Missing), String> {
         let store = TileStore::open(Arc::clone(bucket), StoreConfig::default())
             .await
             .map_err(said)?;
@@ -259,61 +326,188 @@ impl Job {
         drop(tiles);
         let made = making.await.map_err(said)?;
         refused?;
-        made?;
+        let (missing, departures) = made?;
         store.flush_all().await.map_err(said)?;
-        Ok(Outcome::Baked {
+        let outcome = Outcome::Baked {
             tiles: count,
+            missing: missing.count(),
             mesh_bytes: mesh_bytes.load(Ordering::Relaxed),
             stored_bytes,
-        })
+            departures,
+        };
+        Ok((outcome, missing))
     }
 
-    /// Every tile of the pyramid, made and handed to `take`.
+    /// Every tile of the pyramid the survey has the ground of, made and
+    /// handed to `take`; says which are missing, and how far the levels lie
+    /// from the deepest.
     fn make(
         &self,
         take: &(dyn Fn(TileCoord, Vec<u8>) -> Result<(), String> + Sync),
-    ) -> Result<(), String> {
-        let inputs = self.layer.inputs.len() + usize::from(self.layer.grid.is_some());
-        let plan = plan_memory(&self.options, inputs, 0)?;
-        let dem = Dem::open(&self.layer, &self.base, plan.cache_per_input_bytes)?;
-        let heights = Arc::new(DemHeights::new(
-            &dem,
-            self.bounds.rect(),
-            self.options.max_supersample,
-        ));
-        let source = HeightfieldSource::new(Arc::clone(&heights), self.layer.max_level);
-        let count = usize::try_from(self.pyramid.count()).map_err(said)?;
-        parallel(count, self.options.jobs, &|i| {
-            let at = self
-                .pyramid
-                .tile(i as u64)
-                .ok_or_else(|| format!("tile {i} is not of the pyramid"))?;
-            let mesh = source
-                .tile(at)
-                .map_err(|e| format!("terrain {}/{}/{}: {e}", at.level, at.x, at.y))?;
-            if let Some(why) = heights.take_failure() {
+    ) -> Result<(Missing, Vec<Departure>), String> {
+        let relief = Relief::open(&self.layer, &self.bounds, &self.base, &self.options)?;
+        let source = HeightfieldSource {
+            vertices_per_side: vertices_per_side(&self.layer),
+            normal_reach_m: normals_over_m(&self.layer),
+            outside: Outside::NoSuchTile,
+            ..HeightfieldSource::new(Arc::clone(&relief.heights), self.layer.max_level)
+        };
+        let departures = Departures::new();
+        let missing = self.pyramid.walk(self.options.jobs, &|at, beneath| {
+            let made = source.relief(at, beneath);
+            if let Some(tile) = &made {
+                departures.add(at.level, &source.departures(tile, COMPARED_PER_SIDE));
+            }
+            if let Some(why) = relief.failure() {
                 return Err(format!(
-                    "terrain layer {}: tile {}/{}/{} cannot be baked whole: {why}",
+                    "terrain layer {}: tile {}/{}/{}: {why}",
                     self.layer.name, at.level, at.x, at.y
                 ));
             }
-            take(at, mesh)
-        })
+            let Some(tile) = made else {
+                return Ok(None);
+            };
+            take(at, tile.bytes)?;
+            Ok(Some(tile.range))
+        })?;
+        Ok((missing, departures.by_level()))
     }
 
-    /// The layer's `layer.json`.
-    fn document(&self) -> LayerJson {
-        LayerJson {
-            minzoom: self.pyramid.first_level(),
-            available: self.pyramid.available(),
+    /// The layer's `layer.json`; refused when it holds no tile at all.
+    fn document(&self, missing: &Missing) -> Result<LayerJson, String> {
+        let available = self.pyramid.available(missing);
+        let first = available
+            .iter()
+            .position(|ranges| !ranges.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "layer {}: no tile inside its bounds has all its ground in the inputs",
+                    self.layer.name
+                )
+            })?;
+        Ok(LayerJson {
+            minzoom: u32::try_from(first).map_err(said)?,
+            available,
             attribution: Some(self.layer.attribution.clone()),
             ..LayerJson::for_footprint(
                 self.bounds.rect(),
                 self.layer.max_level,
                 &["octvertexnormals"],
             )
+        })
+    }
+}
+
+/// A layer's heights: the survey, its surface over it, its fill under it.
+struct Relief {
+    heights: Arc<dyn Heights>,
+    /// The models read, for what went wrong reading them.
+    read: Vec<Arc<DemHeights>>,
+}
+
+impl Relief {
+    fn open(
+        layer: &LayerDescription,
+        bounds: &Bounds,
+        base: &Path,
+        options: &BakeOptions,
+    ) -> Result<Self, String> {
+        let plan = plan_memory(options, inputs_of(layer).count(), 0)?;
+        let cache = plan.cache_per_input_bytes;
+        let heights = |dem: &Dem| {
+            DemHeights::new(dem, bounds.rect(), options.max_supersample, Uncovered::Hole)
+        };
+        let mut survey = heights(&Dem::open(layer.dem(), base, cache)?);
+        if let Some(surface) = &layer.surface {
+            let files = Dem::open(surface_dem(layer, surface), base, cache)?.files;
+            survey = survey.with_surface(&files, surface);
+        }
+        let survey = Arc::new(survey);
+        let Some(fill) = &layer.fill else {
+            return Ok(Self {
+                heights: Arc::clone(&survey) as Arc<dyn Heights>,
+                read: vec![survey],
+            });
+        };
+        let name = format!("{}, its fill", layer.name);
+        let coarse = Arc::new(heights(&Dem::open(fill_dem(&name, fill), base, cache)?));
+        let blend_m = fill.blend_m.unwrap_or(DEFAULT_INSET_BLEND_M);
+        let inset = Inset::new(Arc::clone(&survey), Arc::clone(&coarse)).with_blend_m(blend_m);
+        Ok(Self {
+            heights: Arc::new(inset),
+            read: vec![survey, coarse],
+        })
+    }
+
+    /// Why a height could not be read, if one could not: never a hole.
+    fn failure(&self) -> Option<String> {
+        self.read.iter().find_map(|heights| heights.take_failure())
+    }
+}
+
+fn surface_dem<'a>(layer: &'a LayerDescription, surface: &'a SurfaceDescription) -> DemInputs<'a> {
+    DemInputs {
+        inputs: &surface.inputs,
+        ..layer.dem()
+    }
+}
+
+fn fill_dem<'a>(name: &'a str, fill: &'a FillDescription) -> DemInputs<'a> {
+    DemInputs {
+        name,
+        inputs: &fill.inputs,
+        vertical: fill.vertical.as_deref(),
+        grid: fill.grid.as_ref(),
+    }
+}
+
+/// Every file a layer is made of, in the order its identity counts them.
+fn inputs_of(layer: &LayerDescription) -> impl Iterator<Item = &PathBuf> {
+    let surface = layer.surface.iter().flat_map(|s| &s.inputs);
+    let fill = layer
+        .fill
+        .iter()
+        .flat_map(|f| f.inputs.iter().chain(&f.grid));
+    layer
+        .inputs
+        .iter()
+        .chain(&layer.grid)
+        .chain(surface)
+        .chain(fill)
+}
+
+fn vertices_per_side(layer: &LayerDescription) -> usize {
+    layer.vertices_per_side.unwrap_or(VERTICES_PER_SIDE)
+}
+
+fn normals_over_m(layer: &LayerDescription) -> f64 {
+    layer.normals_over_m.unwrap_or(NORMALS_OVER_M)
+}
+
+/// Refuses numbers no tile can be made with.
+fn check_detail(layer: &LayerDescription) -> Result<(), String> {
+    let refused = |why: String| Err(format!("layer {}: {why}", layer.name));
+    // A quantized mesh numbers its vertices in 16 bits up to 256 a side.
+    let vertices = vertices_per_side(layer);
+    if !(2..=256).contains(&vertices) {
+        return refused(format!("vertices_per_side is 2 to 256, not {vertices}"));
+    }
+    let normals = normals_over_m(layer);
+    if !(normals.is_finite() && normals >= 0.0) {
+        return refused(format!("normals_over_m is a distance, not {normals}"));
+    }
+    if let Some(s) = &layer.surface {
+        if s.inputs.is_empty() || !s.from_m.is_finite() || !s.to_m.is_finite() || s.from_m > s.to_m
+        {
+            return refused("surface has inputs, and from_m no higher than to_m".into());
         }
     }
+    if let Some(f) = &layer.fill {
+        if f.inputs.is_empty() || f.blend_m.is_some_and(|m| !(m.is_finite() && m >= 0.0)) {
+            return refused("fill has inputs, and blend_m is a distance".into());
+        }
+    }
+    Ok(())
 }
 
 /// Everything a layer's tiles depend on, as text: the same text is the same
@@ -325,8 +519,20 @@ pub fn identity(
     options: &BakeOptions,
 ) -> Result<String, String> {
     let sha = |p: &PathBuf| sha256_file(&base.join(p)).map(|(sha, _)| sha);
-    let inputs: Vec<String> = layer.inputs.iter().map(sha).collect::<Result<_, _>>()?;
-    let grid = layer.grid.as_ref().map(sha).transpose()?;
+    let inputs: Vec<String> = inputs_of(layer).map(sha).collect::<Result<_, _>>()?;
+    // How many of them are each model's: the same files in other roles are
+    // another layer.
+    let surface = layer.surface.as_ref().map(
+        |s| serde_json::json!({ "inputs": s.inputs.len(), "from_m": s.from_m, "to_m": s.to_m }),
+    );
+    let fill = layer.fill.as_ref().map(|f| {
+        serde_json::json!({
+            "inputs": f.inputs.len(),
+            "vertical": f.vertical,
+            "grid": f.grid.is_some(),
+            "blend_m": f.blend_m.unwrap_or(DEFAULT_INSET_BLEND_M),
+        })
+    });
     Ok(serde_json::json!({
         "tiles_version": TILES_VERSION,
         "name": layer.name,
@@ -337,66 +543,15 @@ pub fn identity(
         "max_level": layer.max_level,
         "bounds": bounds,
         "vertical": layer.vertical,
-        "inputs": inputs,
-        "grid": grid,
+        "grid": layer.grid.is_some(),
+        "surface": surface,
+        "fill": fill,
+        "files": inputs,
         "max_supersample": options.max_supersample,
-        "vertices_per_side": tuile_terrain::heightfield::DEFAULT_VERTICES_PER_SIDE,
+        "vertices_per_side": vertices_per_side(layer),
+        "normals_over_m": normals_over_m(layer),
     })
     .to_string())
-}
-
-/// The tiles baked: at each level, those lying wholly inside the bounds.
-struct Pyramid {
-    /// The levels that have one, shallowest first.
-    levels: Vec<(u32, AvailabilityRange)>,
-}
-
-impl Pyramid {
-    /// `None` when no tile of `min..=max` fits inside `rect`.
-    fn within(rect: GeoRect, min: u32, max: u32) -> Option<Self> {
-        let levels: Vec<_> = (min..=max)
-            .filter_map(|level| Some((level, AvailabilityRange::within(rect, level)?)))
-            .collect();
-        (!levels.is_empty()).then_some(Self { levels })
-    }
-
-    fn first_level(&self) -> u32 {
-        self.levels.first().map_or(0, |(level, _)| *level)
-    }
-
-    fn count(&self) -> u64 {
-        self.levels.iter().map(|(_, r)| r.count()).sum()
-    }
-
-    /// Tile `i` of the pyramid, the shallowest level first.
-    fn tile(&self, mut i: u64) -> Option<TileCoord> {
-        for (level, r) in &self.levels {
-            if i < r.count() {
-                let across = r.end_x - r.start_x + 1;
-                return Some(TileCoord::new(
-                    *level,
-                    r.start_x + i % across,
-                    r.start_y + i / across,
-                ));
-            }
-            i -= r.count();
-        }
-        None
-    }
-
-    /// `available[level]`, as a `layer.json` lists it.
-    fn available(&self) -> Vec<Vec<AvailabilityRange>> {
-        let last = self.levels.last().map_or(0, |(level, _)| *level);
-        (0..=last)
-            .map(|level| {
-                self.levels
-                    .iter()
-                    .filter(|(l, _)| *l == level)
-                    .map(|(_, r)| *r)
-                    .collect()
-            })
-            .collect()
-    }
 }
 
 async fn put(store: &TileStore, name: &str, at: TileCoord, packed: Bytes) -> Result<(), String> {

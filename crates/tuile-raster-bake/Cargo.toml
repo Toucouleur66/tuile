@@ -43,6 +43,8 @@ object_store = { version = "0.14.2", default-features = false, optional = true }
 tokio = { workspace = true, features = ["sync", "rt"], optional = true }
 
 [dev-dependencies]
+# The made-up reliefs of tuile-terrain's test support: libm's sin/cos.
+libm = { workspace = true }
 # This crate with its `store` feature, for its own tests: a workspace test run
 # names no feature.
 tuile-raster-bake = { path = ".", features = ["store"] }

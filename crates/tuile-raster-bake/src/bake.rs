@@ -139,6 +139,49 @@ pub struct LayerDescription {
     /// Terrain: the grid of the datum's height above the ellipsoid, when
     /// `vertical` reads one ([`VerticalDatum::grid_use`]).
     pub grid: Option<PathBuf>,
+    /// Terrain baked into a store: a surface model laid over the ground
+    /// high up. See `store_layer`.
+    pub surface: Option<SurfaceDescription>,
+    /// Terrain baked into a store: a coarser model in the holes and at the
+    /// rim. See `store_layer`.
+    pub fill: Option<FillDescription>,
+    /// Terrain baked into a store: vertices along a tile's side.
+    pub vertices_per_side: Option<usize>,
+    /// Terrain baked into a store: the ground distance the lighting's slopes
+    /// are taken over, metres.
+    pub normals_over_m: Option<f64>,
+}
+
+/// The surface model of a survey (roofs, rock towers, canopy), over its bare
+/// ground from one height up.
+///
+/// A model of the bare ground drops what stands on it, and above the trees
+/// that is rock: a summit loses its towers. Lower down it is what one wants,
+/// for a surface model draws a forest as a lumpy plateau.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceDescription {
+    /// Rasters of the surface, in the layer's own datum.
+    pub inputs: Vec<PathBuf>,
+    /// Ground at this height or lower is the bare ground's, metres in the
+    /// layer's datum.
+    pub from_m: f64,
+    /// Ground at this height or higher is the surface's, a smooth step
+    /// between the two.
+    pub to_m: f64,
+}
+
+/// A coarser model of the same ground, under a survey.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FillDescription {
+    pub inputs: Vec<PathBuf>,
+    /// What its heights are measured from: as the layer's `vertical`.
+    pub vertical: Option<String>,
+    pub grid: Option<PathBuf>,
+    /// Metres inside the bounds over which the survey gives way to it:
+    /// [`tuile_terrain::DEFAULT_INSET_BLEND_M`] when left out.
+    pub blend_m: Option<f64>,
 }
 
 impl Description {
@@ -161,11 +204,11 @@ fn described_datum(layer: &str, vertical: Option<&str>) -> Result<VerticalDatum,
 
 /// Each input's own statement of its datum, held to the description's.
 fn check_inputs_datum(
-    layer: &LayerDescription,
+    layer: DemInputs<'_>,
     files: &[Arc<GeoTiff>],
     described: VerticalDatum,
 ) -> Result<(), String> {
-    for (file, path) in files.iter().zip(&layer.inputs) {
+    for (file, path) in files.iter().zip(layer.inputs) {
         let at =
             |e: tuile_geoid::DatumError| format!("layer {}: {}: {e}", layer.name, path.display());
         if let Some(stated) = file.vertical_datum().map_err(at)? {
@@ -358,16 +401,51 @@ pub(crate) struct DemHeights {
     /// The DEM's finest pixel, degrees (for the box average's sample count).
     pixel_deg: f64,
     max_sub: u32,
+    surface: Option<Surface>,
+    uncovered: Uncovered,
     failure: Mutex<Option<String>>,
 }
 
+/// What a place no input covers is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Uncovered {
+    /// The end of the bake, naming the place.
+    Refused,
+    /// A hole: NaN, never a height.
+    #[cfg_attr(
+        not(feature = "store"),
+        allow(dead_code, reason = "a store's layer alone is baked with it")
+    )]
+    Hole,
+}
+
+/// The surface model over a survey's ground: see [`SurfaceDescription`].
+struct Surface {
+    rasters: Vec<Arc<dyn Raster>>,
+    from_m: f64,
+    to_m: f64,
+}
+
+impl Surface {
+    /// The height over ground at `ground` metres. Where the surface has no
+    /// data the ground stands: it was measured.
+    fn over(&self, lon: f64, lat: f64, ground: f64) -> Result<f64, String> {
+        let t = (ground - self.from_m) / (self.to_m - self.from_m);
+        if t <= 0.0 {
+            return Ok(ground);
+        }
+        let mut h = [0.0f32];
+        if sample_first(&self.rasters, lon, lat, &mut h)?.is_none() {
+            return Ok(ground);
+        }
+        let t = t.min(1.0);
+        Ok(ground + t * t * (3.0 - 2.0 * t) * (f64::from(h[0]) - ground))
+    }
+}
+
 impl DemHeights {
-    pub(crate) fn new(dem: &Dem, footprint: GeoRect, max_sub: u32) -> Self {
-        let rasters: Vec<Arc<dyn Raster>> = dem
-            .files
-            .iter()
-            .map(|f| f.clone() as Arc<dyn Raster>)
-            .collect();
+    pub(crate) fn new(dem: &Dem, footprint: GeoRect, max_sub: u32, uncovered: Uncovered) -> Self {
+        let rasters = as_rasters(&dem.files);
         let pixel_deg = rasters
             .iter()
             .map(|r| pixel_degrees(r.as_ref()))
@@ -378,8 +456,28 @@ impl DemHeights {
             footprint,
             pixel_deg,
             max_sub: max_sub.max(1),
+            surface: None,
+            uncovered,
             failure: Mutex::new(None),
         }
+    }
+
+    /// The same relief with `surface`, read from `files`, over its ground.
+    #[cfg_attr(
+        not(feature = "store"),
+        allow(dead_code, reason = "a store's layer alone is baked with it")
+    )]
+    pub(crate) fn with_surface(
+        mut self,
+        files: &[Arc<GeoTiff>],
+        surface: &SurfaceDescription,
+    ) -> Self {
+        self.surface = Some(Surface {
+            rasters: as_rasters(files),
+            from_m: surface.from_m,
+            to_m: surface.to_m,
+        });
+        self
     }
 
     fn fail(&self, message: String) {
@@ -390,32 +488,40 @@ impl DemHeights {
         self.failure.lock().expect("failure").take()
     }
 
-    fn point(&self, lon: f64, lat: f64) -> Option<f64> {
+    /// The height at a place, or `None` where no input covers it.
+    fn point(&self, lon: f64, lat: f64) -> Result<Option<f64>, String> {
         let mut h = [0.0f32];
-        match sample_first(&self.rasters, lon, lat, &mut h) {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                self.fail(format!("no DEM input covers lon {lon:.6}, lat {lat:.6}"));
-                return None;
-            }
-            Err(e) => {
-                self.fail(e);
-                return None;
-            }
+        if sample_first(&self.rasters, lon, lat, &mut h)?.is_none() {
+            return Ok(None);
         }
-        match self.vertical.ellipsoidal(lon, lat, f64::from(h[0])) {
-            Ok(height) => Some(height),
-            Err(e) => {
-                self.fail(e.to_string());
-                None
-            }
-        }
+        let ground = f64::from(h[0]);
+        let stated = match &self.surface {
+            Some(surface) => surface.over(lon, lat, ground)?,
+            None => ground,
+        };
+        self.vertical
+            .ellipsoidal(lon, lat, stated)
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
 }
 
 impl Heights for DemHeights {
     fn height(&self, lon_deg: f64, lat_deg: f64) -> f64 {
-        self.point(lon_deg, lat_deg).unwrap_or(0.0)
+        match (self.point(lon_deg, lat_deg), self.uncovered) {
+            (Ok(Some(height)), _) => height,
+            (Ok(None), Uncovered::Hole) => f64::NAN,
+            (Ok(None), Uncovered::Refused) => {
+                self.fail(format!(
+                    "no DEM input covers lon {lon_deg:.6}, lat {lat_deg:.6}"
+                ));
+                0.0
+            }
+            (Err(why), _) => {
+                self.fail(why);
+                0.0
+            }
+        }
     }
 
     fn footprint(&self) -> GeoRect {
@@ -455,6 +561,39 @@ fn pixel_degrees(r: &dyn Raster) -> f64 {
     }
 }
 
+fn as_rasters(files: &[Arc<GeoTiff>]) -> Vec<Arc<dyn Raster>> {
+    files.iter().map(|f| f.clone() as Arc<dyn Raster>).collect()
+}
+
+/// What a description says of one model of the ground.
+#[derive(Clone, Copy)]
+pub(crate) struct DemInputs<'a> {
+    /// What it is, in an error: the layer, or the layer's fill.
+    pub(crate) name: &'a str,
+    pub(crate) inputs: &'a [PathBuf],
+    pub(crate) vertical: Option<&'a str>,
+    pub(crate) grid: Option<&'a PathBuf>,
+}
+
+impl LayerDescription {
+    /// Whether it says what only a store's layer is baked with.
+    fn is_a_store_s(&self) -> bool {
+        self.surface.is_some()
+            || self.fill.is_some()
+            || self.vertices_per_side.is_some()
+            || self.normals_over_m.is_some()
+    }
+
+    pub(crate) fn dem(&self) -> DemInputs<'_> {
+        DemInputs {
+            name: &self.name,
+            inputs: &self.inputs,
+            vertical: self.vertical.as_deref(),
+            grid: self.grid.as_ref(),
+        }
+    }
+}
+
 /// A terrain layer's inputs, opened, with what makes their heights
 /// ellipsoidal.
 pub(crate) struct Dem {
@@ -469,16 +608,16 @@ pub(crate) struct Dem {
 impl Dem {
     /// Opens the inputs of terrain layer `l`, each cache of `cache` bytes,
     /// their datum stated by the description and held to the files' own.
-    pub(crate) fn open(l: &LayerDescription, base: &Path, cache: u64) -> Result<Self, String> {
+    pub(crate) fn open(l: DemInputs<'_>, base: &Path, cache: u64) -> Result<Self, String> {
         let mut limit = 0;
-        let files = open_inputs(base, &l.inputs, cache, &mut limit)?;
-        let described = described_datum(&l.name, l.vertical.as_deref())?;
+        let files = open_inputs(base, l.inputs, cache, &mut limit)?;
+        let described = described_datum(l.name, l.vertical)?;
         check_inputs_datum(l, &files, described)?;
         if files.iter().any(|f| f.channels() != 1) {
             return Err(format!("layer {}: a DEM has one channel", l.name));
         }
         let at = |e: tuile_geoid::DatumError| format!("layer {}: {e}", l.name);
-        let grid = match described.check_grid(l.grid.as_ref()).map_err(at)? {
+        let grid = match described.check_grid(l.grid).map_err(at)? {
             None => None,
             Some(p) => open_inputs(base, std::slice::from_ref(p), cache, &mut limit)?
                 .into_iter()
@@ -511,6 +650,7 @@ fn bake_terrain(
         dem,
         layer.bounds.rect(),
         options.max_supersample,
+        Uncovered::Refused,
     ));
     let source = HeightfieldSource::new(heights.clone(), layer.max_level);
     let coords: Vec<TileCoord> = source
@@ -814,7 +954,7 @@ pub(crate) fn check(desc: &Description) -> Result<(), String> {
     Ok(())
 }
 
-fn open_inputs(
+pub(crate) fn open_inputs(
     base: &Path,
     paths: &[PathBuf],
     cache: u64,
@@ -840,6 +980,13 @@ pub fn bake(
 ) -> Result<BakeReport, String> {
     let desc = Description::parse(description)?;
     check(&desc)?;
+    if let Some(l) = desc.layers.iter().find(|l| l.is_a_store_s()) {
+        return Err(format!(
+            "layer {}: `surface`, `fill`, `vertices_per_side` and `normals_over_m` are a store \
+             layer's: a corridor's terrain has none",
+            l.name
+        ));
+    }
     let total_inputs: usize = desc
         .layers
         .iter()
@@ -925,7 +1072,7 @@ fn bake_into(
         let spool = SpoolFile::create(staging.join(format!(".{}.spool", l.name)))?;
         let all: Vec<Arc<GeoTiff>> = match l.role {
             Role::Terrain => {
-                let dem = Dem::open(l, base, plan.cache_per_input_bytes)?;
+                let dem = Dem::open(l.dem(), base, plan.cache_per_input_bytes)?;
                 limit += dem.cache_limit_bytes;
                 bake_terrain(&layer, &dem, options, &spool)?;
                 dem.files.into_iter().chain(dem.grid).collect()
@@ -937,8 +1084,7 @@ fn bake_into(
                         return Err(format!("layer {}: an image has 1, 3 or 4 channels", l.name));
                     }
                 }
-                let rasters: Vec<Arc<dyn Raster>> =
-                    files.iter().map(|f| f.clone() as Arc<dyn Raster>).collect();
+                let rasters = as_rasters(&files);
                 bake_imagery(&layer, &rasters, options, &spool)?;
                 files
             }
