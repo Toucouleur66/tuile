@@ -1333,16 +1333,8 @@ impl MeterCell {
     /// between it and its top, of radius `top`; nothing past it. A cell of
     /// no extent is its one line.
     pub fn nodes(&self, ground: f64, top: f64) -> Vec<(f64, f64, Piece)> {
-        let limb = if self.distance > ground {
-            (ground / self.distance).asin()
-        } else {
-            std::f64::consts::PI
-        };
-        let edge = if self.distance > top {
-            (top / self.distance).asin()
-        } else {
-            f64::INFINITY
-        };
+        let limb = half_angle(ground, self.distance).unwrap_or(PI);
+        let edge = half_angle(top, self.distance).unwrap_or(f64::INFINITY);
         let width = self.to - self.from;
         if width <= 1e-12 {
             let piece = if self.from < limb {
@@ -1379,6 +1371,12 @@ impl MeterCell {
         }
         out
     }
+}
+
+/// Half the angle a sphere of `radius` fills from `distance` off its centre,
+/// in radians; none from inside it.
+pub(crate) fn half_angle(radius: f64, distance: f64) -> Option<f64> {
+    (distance > radius).then(|| (radius / distance).asin())
 }
 
 /// What a camera at `eye` (ECEF) meters: a grid of twenty-four by fourteen

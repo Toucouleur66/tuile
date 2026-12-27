@@ -51,7 +51,10 @@ struct LightInputs {
     extras_w: vec4f,
     // The meter's cells: towards the centre of the ground's sphere, in the
     // eye's frame, w its distance; x: the ground's radius, y: the top of
-    // the air's.
+    // the air's; z, w: half the angle each fills from the eye, past any
+    // cell's from inside it. The CPU's, not worked out here: an `asin` is
+    // good to 1e-4 radians on some devices, and the ground nearest the limb,
+    // the first the twilight reaches, is misplaced with it.
     meter_toward: vec4f,
     meter_radii: vec4f,
     // The eye's frame, ECEF: its east, north and up.
@@ -370,11 +373,8 @@ fn light_meter(k: u32, j: u32) -> MeterShare {
     let toward = light_in.meter_toward.xyz;
     let distance = light_in.meter_toward.w;
     let ground_radius = light_in.meter_radii.x;
-    let top = light_in.meter_radii.y;
-    var limb = ATMOSPHERE_PI;
-    if (distance > ground_radius) { limb = asin(ground_radius / distance); }
-    var edge = 1e30;
-    if (distance > top) { edge = asin(top / distance); }
+    let limb = light_in.meter_radii.z;
+    let edge = light_in.meter_radii.w;
     let a = textureLoad(light_rays, vec2i(i32(j), 0), 0);
     let across = a.xyz;
     let start = a.w;

@@ -29,13 +29,16 @@
 //! into the frame's [`AtmosphereUniform`] on the GPU, over the geometry the
 //! CPU wrote: nothing is read back in the frame's loop.
 
+use std::f32::consts::PI;
 use std::sync::OnceLock;
 
 use glam::{DMat3, DVec3};
 use tuile_core::geo::{ecef_to_geodetic, enu_frame, Geodetic};
 
 use crate::gpu::{AtmosphereGpu, AtmosphereUniform, SkyViewPass, LUT_FORMAT};
-use crate::hillaire::{Calibration, Metered, Moment, NIGHT_SKY_ALBEDO, NIGHT_TINT, NIGHT_WHITE};
+use crate::hillaire::{
+    half_angle, Calibration, Metered, Moment, NIGHT_SKY_ALBEDO, NIGHT_TINT, NIGHT_WHITE,
+};
 use crate::illumination::{ReferenceIllumination, DAYLIGHT_EV100};
 use crate::{AtmosphereFrame, AtmosphereParams, LutAtmosphere, Moonlight, SkyLight};
 
@@ -322,6 +325,7 @@ impl FrameLightInputs {
         let sphere = AtmosphereFrame::at(at);
         let to_centre = sphere.centre - eye;
         let distance = to_centre.length();
+        let (ground_radius, top) = (sphere.radius + height, sphere.radius + params.thickness);
         let toward = to_centre / distance.max(1e-9);
         let mut rays = vec![[0.0f32; 4]; 2 * METER_RAYS];
         let counted = metering.len().min(METER_RAYS);
@@ -380,10 +384,10 @@ impl FrameLightInputs {
             extras_w: [extras_w[0], extras_w[1], extras_w[2], 0.0],
             meter_toward: v3(local * toward, distance),
             meter_radii: [
-                (sphere.radius + height) as f32,
-                (sphere.radius + params.thickness) as f32,
-                0.0,
-                0.0,
+                ground_radius as f32,
+                top as f32,
+                half_angle(ground_radius, distance).map_or(PI, |a| a as f32),
+                half_angle(top, distance).map_or(1e30, |a| a as f32),
             ],
             eye_x: v3(eye_frame.x_axis, 0.0),
             eye_y: v3(eye_frame.y_axis, 0.0),
