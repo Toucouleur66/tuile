@@ -53,8 +53,7 @@ impl Cancel {
     /// Done when the flag is raised: at once if it is already.
     pub async fn cancelled(&self) {
         loop {
-            let raising = self.0.raising.notified();
-            tokio::pin!(raising);
+            let mut raising = std::pin::pin!(self.0.raising.notified());
             // Registered before the flag is read: a raise between the read
             // and the wait is not missed.
             raising.as_mut().enable();

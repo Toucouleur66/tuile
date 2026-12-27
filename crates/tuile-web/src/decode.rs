@@ -32,6 +32,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_time::{Duration, Instant};
 
+use crate::host::{clear_timeout, set_timeout};
 use crate::schedule::{Dispatch, Queued, Scheduler};
 
 /// How long a decode worker may take to load before its jobs are decoded
@@ -253,7 +254,7 @@ struct Slot {
     running: Option<InFlight>,
     /// The start timeout, cleared when the slot is retired so it never fires
     /// on a listener that is gone.
-    timeout: i32,
+    timeout: Option<i32>,
     _heard: Closure<dyn FnMut(web_sys::MessageEvent)>,
     _failed: Closure<dyn FnMut(web_sys::Event)>,
     _late: Closure<dyn FnMut()>,
@@ -440,7 +441,9 @@ fn lose(index: usize, generation: u64, why: &str) {
             return (None, Vec::new());
         };
         slot.worker.terminate();
-        clear_timeout(slot.timeout);
+        if let Some(timeout) = slot.timeout {
+            clear_timeout(timeout);
+        }
         tracing::warn!(index, "a decode worker failed: {why}");
         let running = slot.running.take();
         pool.retired.push(slot);
@@ -546,29 +549,4 @@ pub fn hardware_concurrency() -> Option<f64> {
 /// The scope a decode worker answers from.
 fn worker_scope() -> web_sys::DedicatedWorkerGlobalScope {
     js_sys::global().unchecked_into()
-}
-
-/// A timer on whichever scope the pool lives in: the page's, or the
-/// geometry server's worker.
-fn set_timeout(callback: &js_sys::Function, ms: i32) -> i32 {
-    let global = js_sys::global();
-    match global.dyn_ref::<web_sys::Window>() {
-        Some(window) => window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(callback, ms)
-            .unwrap_or(0),
-        None => global
-            .unchecked_into::<web_sys::WorkerGlobalScope>()
-            .set_timeout_with_callback_and_timeout_and_arguments_0(callback, ms)
-            .unwrap_or(0),
-    }
-}
-
-fn clear_timeout(handle: i32) {
-    let global = js_sys::global();
-    match global.dyn_ref::<web_sys::Window>() {
-        Some(window) => window.clear_timeout_with_handle(handle),
-        None => global
-            .unchecked_into::<web_sys::WorkerGlobalScope>()
-            .clear_timeout_with_handle(handle),
-    }
 }

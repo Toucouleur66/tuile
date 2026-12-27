@@ -16,8 +16,6 @@ pub struct ImageryIn<'a> {
     pub y: u32,
     /// As the store holds it: an encoded picture.
     pub bytes: &'a [u8],
-    /// The store has renewed it since the pack was baked.
-    pub renewed: bool,
     /// The grade its level is composed with.
     pub grade: Grade,
 }

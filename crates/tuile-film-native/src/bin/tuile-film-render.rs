@@ -871,8 +871,8 @@ async fn main() -> Result<(), Error> {
     }
     println!();
     println!(
-        "tiles: {} from the store, {} from the pack, {} source tiles renewed since the bake",
-        done.tiles_from_store, done.tiles_from_pack, done.renewed,
+        "tiles: {} from the store, {} from the pack",
+        done.tiles_from_store, done.tiles_from_pack,
     );
     println!(
         "drapes: {} kept from a smaller level, their tiles being far; {} entered again larger, their tiles come closer",

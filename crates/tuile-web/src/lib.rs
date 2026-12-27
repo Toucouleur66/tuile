@@ -13,6 +13,8 @@ pub mod wire;
 #[cfg(target_arch = "wasm32")]
 pub mod decode;
 #[cfg(target_arch = "wasm32")]
+pub mod host;
+#[cfg(target_arch = "wasm32")]
 pub mod post;
 #[cfg(target_arch = "wasm32")]
 mod transport;

@@ -96,7 +96,6 @@ fn the_meter_finds_the_step_between_two_sources_and_which_levels_are_one() {
             x,
             y,
             bytes: &flat(grey),
-            renewed: false,
             grade: Default::default(),
         });
     };

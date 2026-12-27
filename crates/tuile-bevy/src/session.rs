@@ -215,8 +215,8 @@ async fn bring_up(plan: Plan) -> Result<Started, String> {
         started,
     } = assemble(plan, Arc::new(tuile_web::decode::WebDecode)).await?;
     let server = server
-        .with_breather(1, Arc::new(crate::web::breathe))
-        .with_clock(crate::web::clock());
+        .with_breather(1, Arc::new(tuile_web::host::breathe))
+        .with_clock(tuile_web::host::clock());
     tuile_web::decode::follow(server.load_ranks());
     wasm_bindgen_futures::spawn_local(async move {
         server.run().await;

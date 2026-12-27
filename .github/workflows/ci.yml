@@ -313,7 +313,10 @@ jobs:
           -p tuile-film-gpu
           -p tuile-ui
           -p tuile-film
+          -p tuile-pack
           -p tuile-bevy
+      # The bake's core, without the binary and the shell a machine has.
+      - run: cargo check --target wasm32-unknown-unknown --lib -p tuile-bake
       # The viewer's web shell, its transport and its renderer, as the
       # browser builds them: no native build ever compiles that code.
       - run: cargo clippy --target wasm32-unknown-unknown -p tuile-viewer -p tuile-web -p tuile-wgpu -p tuile-bevy -p tuile-scene-web -- -D warnings
@@ -338,6 +341,12 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: cargo test --target wasm32-unknown-unknown -p tuile-pnts --test compressed
+      # A film baked in WebAssembly: the pack is the one the native job makes
+      # of it, byte for byte (the same file, the same recorded digest).
+      - name: a pack baked in wasm is the native one
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: cargo test --target wasm32-unknown-unknown -p tuile-bake --test hosted_identity
       - run: packages/tuile-viewer/build.sh --dev
       - working-directory: examples/web-viewer-vite
         run: |

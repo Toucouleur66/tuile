@@ -25,8 +25,6 @@
 //! Without workers the decoding runs on the page's thread: slower to
 //! converge, never a hole.
 
-use std::sync::Arc;
-
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -66,25 +64,4 @@ pub fn start_decode_workers(script: &str, most: Option<u32>) {
     .into_js_value()
     .unchecked_into::<js_sys::Function>();
     tuile_web::decode::start(make, count);
-}
-
-/// A pause on the page's timer, between two bursts of the server's work: a
-/// macrotask, so a frame and the input queued behind the burst go first.
-pub(crate) fn breathe() -> tuile_core::runtime::Pause {
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Some(window) = web_sys::window() {
-            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 0);
-        }
-    });
-    Box::pin(async move {
-        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-    })
-}
-
-/// The server's clock: `performance.now()`.
-pub(crate) fn clock() -> tuile_core::runtime::Clock {
-    let origin = web_time::Instant::now();
-    Arc::new(move || {
-        tuile_core::budget::Micros(origin.elapsed().as_micros().min(u128::from(u64::MAX)) as u64)
-    })
 }

@@ -1737,12 +1737,13 @@ impl<T: TerrainSource + 'static, I: ImageryProvider + 'static> PlanetaryLoader<T
     /// `L + offset`, clamped to what it serves.
     fn level_offset(&self, scheme: &raster::TilingScheme, lat: f64) -> i64 {
         let lat_factor = match scheme.projection {
-            raster::Projection::WebMercator => lat.cos(),
+            raster::Projection::WebMercator => libm::cos(lat),
             raster::Projection::Geographic => 1.0,
         };
         let level_zero = WGS84_A * std::f64::consts::TAU * lat_factor
             / (f64::from(scheme.tile_size) * scheme.root_tiles_x as f64);
-        (level_zero / self.texel_l0()).max(1e-12).log2().round() as i64
+        // libm, the same bits on every target: a pack's drapes hang on it.
+        libm::log2((level_zero / self.texel_l0()).max(1e-12)).round() as i64
     }
 
     /// The provider's level for the budget's imagery level `level` over a

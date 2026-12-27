@@ -20,7 +20,7 @@ nothing else.
 | crate | shared, in wasm and native | native shell (Mac and farm) | page shell | today |
 |---|---|---|---|---|
 | `tuile-core`, `tuile-planetary`, `tuile-terrain`, `tuile-atmosphere`, `tuile-scene`, `tuile-overlay` | all | — | — | shared already; the viewers use them |
-| `tuile-bake` | `engine`, `tile`, `stages`, `watch`, `shed`, `drawer`, `cancel`, and the driver | `session` (runtime, pool, time limit, environment), `globe`'s clients, tiles, files, binary | in `tuile-web` | step 2 cuts the core out; **the driver is still native only** |
+| `tuile-bake` | `engine`, `tile`, `stages`, `watch`, `shed`, `drawer`, `cancel`, and the driver | `session` (runtime, pool, time limit, environment), `globe`'s clients, tiles, files, binary | in `tuile-web` | step 2 cuts the core out; step 3 makes the driver one (section 3) |
 | `tuile-pack` | all; where a payload rests is the caller's (`Spill`) | a file | none (`NoPayload`) | done in step 2 |
 | `tuile-film` | cut, cursor, stitching, looks, overlays, the job | — | — | shared; in CI's wasm list |
 | `tuile-film-gpu` | the passes, **and the frame loop, once moved there** | — | — | passes shared; no page runs them since 2026-10-17 |
@@ -111,13 +111,15 @@ runs inline. The decoding is what goes to the workers, as it does in the viewer.
 **One driver.** Step 2 leaves `bake_frames` as it is, three threads around the
 shared stages, so that the packs can be compared with nothing else changed. A
 page cannot run it, and a second driver would break the rule. Step 3 replaces it
-with one async driver in the core: it converges a frame, submits its tiles to
-`Offload`, writes what is ready in order, and never has more than 8 frames
-waiting. The machine runs it with `block_on`, the page with `spawn_local`. The
-cost is public: `PoseSource::pose(&mut Session)` blocks today and becomes async
-over the engine. A scene document needs none of that: it gives every pose
-before the bake (`ResolvedScene::view_at`), once its ground clearance has been
-asked (`ground_wanted`, `over_ground`).
+with one async driver in the core (`driver.rs`): it converges a frame, submits
+its tiles to `Offload`, writes what is ready in order, and never has more than 8
+frames waiting. It asks its shell for each frame through one private trait,
+`Shots`. The machine blocks on it inside `bake_frames`, whose signature and
+`PoseSource` stay as they are: a host's pose source is asked between two frames,
+on the thread that has the session, as before. A page polls the same driver
+beside the geometry server, in one future (`hosted::bake_over`), with every pose
+known before the bake: a scene document gives them (`ResolvedScene::view_at`),
+once its ground clearance has been asked (`ground_wanted`, `over_ground`).
 
 ## 4. The store seen from a page
 
@@ -299,7 +301,7 @@ pictures are laid at the join, "never in the render". Section 11.
 
 | risk | why | answer |
 |---|---|---|
-| wasm and native packs differ | `hypot`, `log2`, `exp2` come from the platform in `pose.rs` (63, 274, 544), `traversal.rs` (1117–1125), `sun_map.rs` (164), `raster.rs` (332), `planetary/lib.rs` (1745) | `libm`, as `geo` does. It may move the last bit natively: `bake_identity` decides, and a moved digest is reported before going on |
+| wasm and native packs differ | `hypot`, `log2`, `exp2` come from the platform. What reaches a pack by reference: the traversal's memory (`FootprintKey`), the imagery level of a rectangle (`raster.rs`) and of a tile (`planetary/lib.rs`). What does not, and stays: preloading (`pose.rs`), the sun's map (`sun_map.rs`), a skirt's depth (`mesh.rs`) | `libm` for the first, as `geo` does. It may move the last bit natively: `bake_identity` decides, and a moved digest is reported before going on |
 | a tab's memory | 0.4 + 1.2 GiB (est.) for one part at 1080p, and other tabs count | one part at once is always enough; the page's own texture bound |
 | Cache Storage evicted mid-film | the browser's right | fetched again, digest checked |
 | a tab in the background | timers slowed to one a second or less | work driven by messages, not timers; measure |

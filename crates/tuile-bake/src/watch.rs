@@ -30,6 +30,34 @@ pub(crate) struct Resolved {
     pub resident: usize,
 }
 
+/// What the driver of a bake is at, beside converging its frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum At {
+    /// Nothing of its own.
+    Idle,
+    /// Waiting for a frame to be written, before handing over another.
+    WriteSlot,
+    /// Waiting for the last frames to be written.
+    WriterJoin,
+    /// A frame is being written into the pack.
+    Writing,
+    /// It is written: the pack waits for the next one.
+    Written,
+}
+
+impl At {
+    /// The name a wait there is known by.
+    pub(crate) fn site(self) -> &'static str {
+        match self {
+            At::Idle => "bake.idle",
+            At::WriteSlot => "bake.write-slot",
+            At::WriterJoin => "bake.writer-join",
+            At::Writing => "bake.writing",
+            At::Written => "bake.written",
+        }
+    }
+}
+
 /// Whoever is told what a bake is at.
 pub(crate) trait Watch: Send + Sync {
     /// So many tiles are being finished.
@@ -41,4 +69,19 @@ pub(crate) trait Watch: Send + Sync {
     fn waits(&self, site: &'static str, detail: String) -> Box<dyn Any>;
     /// A frame is resolved.
     fn resolved(&self, frame: Resolved);
+    /// The driver is at something else.
+    fn at(&self, at: At);
+}
+
+/// Nobody: a bake that says nothing of itself.
+pub(crate) struct Silent;
+
+impl Watch for Silent {
+    fn finishing(&self, _: u64) {}
+    fn pump(&self, _: PumpStats) {}
+    fn waits(&self, _: &'static str, _: String) -> Box<dyn Any> {
+        Box::new(())
+    }
+    fn resolved(&self, _: Resolved) {}
+    fn at(&self, _: At) {}
 }

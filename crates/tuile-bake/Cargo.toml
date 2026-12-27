@@ -33,32 +33,14 @@ path = "src/main.rs"
 # are trying to trust. It is built when someone is measuring, not always.
 profiling = ["dep:pprof", "dep:tikv-jemallocator", "dep:jemalloc_pprof"]
 
+# What the bake's core needs: it compiles wherever tuile-core does, a browser
+# included (`src/lib.rs` says which modules it is).
 [dependencies]
 # sin/cos/atan2 with the same bits on every target, as tuile-core's `geo`.
 libm = { workspace = true }
 glam = { workspace = true }
 tracing = { workspace = true }
-# The phase and wait gauges of a bake, on the facade the engine's metrics use.
-metrics = "0.24"
-tracing-subscriber = { workspace = true }
-# The session, the globe, and the sources behind it. This is the one place that
-# holds an ion token in the whole split pipeline.
-#
-# The globe's sources. A session is source-agnostic; assembling *this* globe is
-# not, and somebody has to do it — see `globe.rs`.
-#
-# None of this used to be here: the session lived in `tuile-hydra`, so a bake
-# linked a crate named after one particular OpenUSD host to produce a container
-# that no host is named in. The dependency graph said the pack was a Hydra
-# artefact. It is not.
-tuile-cesium-ion = { version = "0.20.0", path = "../tuile-cesium-ion" }
-tuile-bing = { version = "0.20.0", path = "../tuile-bing" }
 tuile-planetary = { version = "0.20.0", path = "../tuile-planetary" }
-tuile-native-fetchers = { version = "0.20.0", path = "../tuile-native-fetchers" }
-# A film's substitute, read from a file in the viewer's vocabulary.
-toml = "1.1"
-# The open sources' tile addresses (`open`), and an origin's "no such tile".
-url = { workspace = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }
 # Several tiles asked of a source at once.
@@ -66,26 +48,54 @@ futures-util = { workspace = true }
 # A tile's finish, answered from wherever it was handed to run.
 futures-channel = { workspace = true }
 image = { workspace = true }
-# `time` for the frame deadline: a bulk frame blocks, and an unbounded block
-# on a farm node is indistinguishable from a hang.
-tokio = { workspace = true, features = ["time", "sync"] }
-# The pool tiles are finished on (composed, encoded): one thread per core,
-# bounded at the source rather than behind a semaphore.
+# `sync` alone, for a cancel heard by every wait on it: no runtime, no timer,
+# and nothing of the system's, so it is the same code in a browser.
+tokio = { version = "1", default-features = false, features = ["sync"] }
+# The ground's tiles prepared side by side, and on a machine the pools a bake
+# works on. Without threads it runs them in turn, where it is called.
 rayon = "1"
 thiserror = { workspace = true }
-tuile-core = { version = "0.20.0", path = "../tuile-core", features = ["rt-tokio"] }
-# The engine's metrics on a Prometheus endpoint, when `TUILE_METRICS_ADDR`
-# asks for one (`memory::export_metrics_if_asked`).
-tuile-metrics = { version = "0.20.0", path = "../tuile-metrics" }
+tuile-core = { version = "0.20.0", path = "../tuile-core" }
 # The ground a film draws, for a camera kept over it (`Session::ground`).
 tuile-film = { version = "0.20.0", path = "../tuile-film" }
 tuile-pack = { version = "0.20.0", path = "../tuile-pack" }
 tuile-tape = { version = "0.20.0", path = "../tuile-tape" }
+tuile-terrain = { version = "0.20.0", path = "../tuile-terrain" }
+
+# What its shell on a machine adds: a runtime, files, sources over HTTP, the
+# tile store.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The phase and wait gauges of a bake, on the facade the engine's metrics use.
+metrics = "0.24"
+tracing-subscriber = { workspace = true }
+# The globe's sources. A session is source-agnostic; assembling *this* globe is
+# not, and somebody has to do it — see `globe.rs`. This is the one place that
+# holds an ion token in the whole split pipeline.
+#
+# None of this used to be here: the session lived in `tuile-hydra`, so a bake
+# linked a crate named after one particular OpenUSD host to produce a container
+# that no host is named in. The dependency graph said the pack was a Hydra
+# artefact. It is not.
+tuile-cesium-ion = { version = "0.20.0", path = "../tuile-cesium-ion" }
+tuile-bing = { version = "0.20.0", path = "../tuile-bing" }
+tuile-native-fetchers = { version = "0.20.0", path = "../tuile-native-fetchers" }
+# A film's substitute, read from a file in the viewer's vocabulary.
+toml = "1.1"
+# The open sources' tile addresses (`open`), and an origin's "no such tile".
+url = { workspace = true }
+# The driver, waited for by the thread that asked for a bake.
+pollster = { workspace = true }
+# `time` for the frame deadline: a bulk frame blocks, and an unbounded block
+# on a farm node is indistinguishable from a hang.
+tokio = { workspace = true, features = ["time", "sync"] }
+tuile-core = { version = "0.20.0", path = "../tuile-core", features = ["rt-tokio"] }
+# The engine's metrics on a Prometheus endpoint, when `TUILE_METRICS_ADDR`
+# asks for one (`memory::export_metrics_if_asked`).
+tuile-metrics = { version = "0.20.0", path = "../tuile-metrics" }
 # Source tiles kept once, on the bucket every bake and the tile server share.
 # The binary opens it (`TUILE_TILES_BUCKET`); the library only sees the
 # engine's `ContentStore`.
 tuile-tile-server = { version = "0.20.0", path = "../tuile-tile-server" }
-tuile-terrain = { version = "0.20.0", path = "../tuile-terrain" }
 # The bucket, a store on a disk, and the global tier (`TUILE_TILES_GLOBAL`).
 object_store = { version = "0.14.2", default-features = false, features = ["fs", "aws", "gcp"] }
 
@@ -104,14 +114,20 @@ tikv-jemallocator = { version = "0.7", features = [
 jemalloc_pprof = { version = "0.9", features = ["flamegraph"], optional = true }
 
 [dev-dependencies]
+# The identity probes' pack digests, natively and in wasm.
+sha2 = "0.11"
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+# The pack baked in wasm (`tests/hosted_identity.rs`), under node.
+wasm-bindgen-test = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = { workspace = true }
 # The memory bench's table (`tests/bake_memory.rs`): Parquet, never CSV.
 arrow-array = "58.4.0"
 parquet = { version = "58.4.0", default-features = false, features = ["arrow", "snap"] }
 # Where the bench's bytes were allocated (`tests/bake_memory_sites.rs`).
 dhat = "0.3"
-# The identity probe's pack digest (`tests/bake_identity.rs`).
-sha2 = "0.11"
 # The projection probe (`examples/projection_probe.rs`) runs on its own
 # runtime; a substitute's tile server in the tests is a local socket.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }

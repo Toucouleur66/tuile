@@ -19,9 +19,11 @@ use std::time::Duration;
 use tuile_bing::{BingImageryProvider, BingMetadata};
 use tuile_cesium_ion::{tms::TmsImagery, AssetEndpoint, IonClient, IonTerrainSource};
 use tuile_core::offload;
-use tuile_core::texels::{ImageryPlan, StoredPlan};
 use tuile_native_fetchers::{NativeHttp, RetryConfig, TransportConfig};
-use tuile_planetary::{globe_with_provenance, GlobeOptions, Held, ImageryPlanHandle, LayerBudget};
+use tuile_planetary::{globe_with_provenance, GlobeWithProvenance, Held};
+
+use crate::assembly::source_namespace;
+use crate::assembly::{imagery_of, terrain_of, Cache, Cached, Making, NoImagery};
 
 /// Where a globe's tiles come from, when the host brings its own sources:
 /// defined beside the crossing it feeds, and re-exported here because this is
@@ -174,19 +176,6 @@ impl std::fmt::Debug for TileCache {
     }
 }
 
-/// The cache namespace of a source asset: `asset-1` for the terrain asset 1.
-/// A tile store names its layers the same way.
-pub fn source_namespace(asset_id: i64) -> String {
-    format!("asset-{asset_id}")
-}
-
-/// The source asset a namespace names: the inverse of [`source_namespace`].
-/// A pack of references records its two sources this way, as the layers of
-/// the tile store its tiles came through.
-pub fn asset_of_namespace(namespace: &str) -> Option<i64> {
-    namespace.strip_prefix("asset-")?.parse().ok()
-}
-
 impl GlobeConfig {
     /// The common case: World Terrain draped with Bing Aerial.
     pub fn new(ion_token: impl Into<String>) -> Self {
@@ -301,156 +290,21 @@ impl GlobeConfig {
             None => format!("ion-{}-noimagery", self.terrain_asset_id),
         }
     }
-}
 
-/// Stands in for an imagery provider when there is to be no imagery.
-///
-/// `globe()` is generic over a provider and there is no null implementation to
-/// hand it, so terrain-only would otherwise mean resolving Bing and then
-/// throwing the result away — a network round trip and a set of credentials for
-/// data nothing reads.
-///
-/// Its fetch is unreachable rather than empty: with `no_imagery` set the loader
-/// never drapes, so a call here would mean the option stopped being honoured,
-/// and an error naming that is worth more than a blank texture that quietly
-/// looks like a missing tile.
-struct NoImagery;
+    /// Where its source tiles are kept, when they are.
+    fn cache(&self) -> Cache {
+        self.tile_cache.clone().map(|c| c.0)
+    }
 
-#[async_trait::async_trait]
-impl tuile_core::raster::ImageryProvider for NoImagery {
-    fn tiling_scheme(&self) -> tuile_core::raster::TilingScheme {
-        // Never consulted for draping; shaped to be obviously inert if it is.
-        tuile_core::raster::TilingScheme {
-            projection: tuile_core::raster::Projection::Geographic,
-            root_tiles_x: 2,
-            root_tiles_y: 1,
-            tile_size: 1,
-            minimum_level: 0,
-            maximum_level: 0,
+    /// How its globe is made, as this machine is set.
+    fn making(&self) -> Making {
+        Making {
+            max_level: max_level(),
+            held_drape: self.held_drape.clone(),
+            composed_at: self.session.bake_max_size,
+            finish: self.session.finish,
         }
     }
-
-    async fn fetch_tile_bytes(
-        &self,
-        coord: tuile_core::raster::ImageryCoord,
-    ) -> Result<tuile_core::fetch::Fetched<bytes::Bytes>, tuile_core::raster::RasterError> {
-        Err(tuile_core::raster::RasterError::Image(format!(
-            "imagery is disabled for this session, but {coord:?} was requested"
-        )))
-    }
-}
-
-/// A source, behind the tile cache or not — one type either way, so the globe
-/// is assembled by the same code in both cases.
-enum Cached<T, C> {
-    Direct(T),
-    Through(C),
-}
-
-impl<T: tuile_terrain::TerrainSource> Cached<T, tuile_terrain::CachedTerrain<T>> {
-    fn wrap_terrain(
-        inner: T,
-        cache: Option<Arc<dyn tuile_core::storage::ContentStore>>,
-        asset: i64,
-    ) -> Self {
-        match cache {
-            Some(c) => Cached::Through(tuile_terrain::CachedTerrain::new(
-                inner,
-                c,
-                source_namespace(asset),
-            )),
-            None => Cached::Direct(inner),
-        }
-    }
-}
-
-impl<P: tuile_core::raster::ImageryProvider> Cached<P, tuile_core::raster::CachedImagery<P>> {
-    fn wrap_imagery(
-        inner: P,
-        cache: Option<Arc<dyn tuile_core::storage::ContentStore>>,
-        asset: i64,
-    ) -> Self {
-        match cache {
-            Some(c) => Cached::Through(tuile_core::raster::CachedImagery::new(
-                inner,
-                c,
-                source_namespace(asset),
-            )),
-            None => Cached::Direct(inner),
-        }
-    }
-
-    /// [`Self::wrap_imagery`], under a namespace of its own: a source that
-    /// is not a catalog's asset.
-    fn wrap_imagery_as(
-        inner: P,
-        cache: Option<Arc<dyn tuile_core::storage::ContentStore>>,
-        namespace: String,
-    ) -> Self {
-        match cache {
-            Some(c) => Cached::Through(tuile_core::raster::CachedImagery::new(inner, c, namespace)),
-            None => Cached::Direct(inner),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl<T: tuile_terrain::TerrainSource, C: tuile_terrain::TerrainSource> tuile_terrain::TerrainSource
-    for Cached<T, C>
-{
-    async fn fetch_tile(
-        &self,
-        coord: tuile_terrain::TileCoord,
-    ) -> Result<tuile_core::fetch::Fetched<Vec<u8>>, tuile_terrain::TerrainSourceError> {
-        match self {
-            Cached::Direct(s) => s.fetch_tile(coord).await,
-            Cached::Through(s) => s.fetch_tile(coord).await,
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl<P: tuile_core::raster::ImageryProvider, C: tuile_core::raster::ImageryProvider>
-    tuile_core::raster::ImageryProvider for Cached<P, C>
-{
-    fn tiling_scheme(&self) -> tuile_core::raster::TilingScheme {
-        match self {
-            Cached::Direct(p) => p.tiling_scheme(),
-            Cached::Through(p) => p.tiling_scheme(),
-        }
-    }
-
-    async fn fetch_tile_bytes(
-        &self,
-        coord: tuile_core::raster::ImageryCoord,
-    ) -> Result<tuile_core::fetch::Fetched<bytes::Bytes>, tuile_core::raster::RasterError> {
-        match self {
-            Cached::Direct(p) => p.fetch_tile_bytes(coord).await,
-            Cached::Through(p) => p.fetch_tile_bytes(coord).await,
-        }
-    }
-
-    async fn fetch_tile_stamp(
-        &self,
-        coord: tuile_core::raster::ImageryCoord,
-    ) -> tuile_core::storage::Stamp {
-        match self {
-            Cached::Direct(p) => p.fetch_tile_stamp(coord).await,
-            Cached::Through(p) => p.fetch_tile_stamp(coord).await,
-        }
-    }
-}
-
-/// Whether this globe's tiles are named and never drawn: a session that
-/// finishes its tiles by identity composes no drape, so a tile the store can
-/// describe need not be downloaded (see `GlobeOptions::imagery_by_stamp`),
-/// and lights no mesh, so no terrain tile's normals are decoded
-/// (`GlobeOptions::decode_normals`) — the render decodes the store's bytes
-/// again, normals and all. (Every terrain tile's skirts come apart from its
-/// surface — `tuile_terrain::to_ground` — and a bake that draws its frames
-/// hangs them back: `tile::finished_as`.)
-fn names_only(config: &GlobeConfig) -> bool {
-    config.session.finish == crate::session::Finish::Identity
 }
 
 /// The substitute imagery of `config`, cached under its own namespace, or
@@ -482,11 +336,7 @@ async fn substitute_of(
                 layer.provider(&http, None).map_err(GlobeError::Sources)?
             }
         };
-    let cached = Cached::wrap_imagery_as(
-        Held(provider),
-        config.tile_cache.clone().map(|c| c.0),
-        substitute.namespace(),
-    );
+    let cached = Cached::imagery(Held(provider), config.cache(), substitute.namespace());
     Ok(Some(tuile_planetary::SubstituteImagery(Arc::new(cached))))
 }
 
@@ -494,11 +344,8 @@ async fn substitute_of(
 /// namespace, or `None` when it names none.
 fn night_of(config: &GlobeConfig) -> Option<tuile_planetary::NightImagery> {
     let night = config.night.as_ref()?;
-    let cached = Cached::wrap_imagery(
-        Held(Arc::clone(&night.provider)),
-        config.tile_cache.clone().map(|c| c.0),
-        night.asset,
-    );
+    let provider = Held(Arc::clone(&night.provider));
+    let cached = Cached::imagery(provider, config.cache(), source_namespace(night.asset));
     Some(tuile_planetary::NightImagery(Arc::new(cached)))
 }
 
@@ -521,70 +368,28 @@ async fn bake_http(config: &GlobeConfig) -> Result<NativeHttp, GlobeError> {
 ///
 /// A near-transcription of what the example apps do, and deliberately so: the
 /// value here is that it happens behind the boundary, not that it is different.
-async fn resolve(
-    config: &GlobeConfig,
-) -> Result<
-    (
-        Box<dyn tuile_core::source::TileTree>,
-        Arc<dyn tuile_core::source::TileLoader>,
-        Arc<tuile_terrain::TerrainHeights>,
-        Arc<tuile_planetary::Provenance>,
-    ),
-    GlobeError,
-> {
-    // Not a budget — the count of imagery layers one drape may CARRY. The
-    // loader silently drops layers past it and the ground reverts to the
-    // coarse capture exactly where tiles straddle worst: measured as an
-    // exposure checkerboard across the whole frame, absent from the viewer
-    // over the same data. The bake runs on the CPU, where a layer costs a
-    // loop iteration and not a per-fragment fetch, so the ceiling applies.
-    let imagery_slots = LayerBudget::default();
-    imagery_slots.set_unbounded();
+async fn resolve(config: &GlobeConfig) -> Result<GlobeWithProvenance, GlobeError> {
+    let making = config.making();
     // The host's own sources: the same globe, the same options, the same
     // cache in front — and nothing resolved here.
-    if let Some(sources) = &config.sources {
-        let cache = || config.tile_cache.clone().map(|c| c.0);
-        let (layer, terrain) = sources
-            .0
-            .terrain(config.terrain_asset_id)
+    if let Some(SourcesHandle(sources)) = &config.sources {
+        let (layer, terrain) = terrain_of(&**sources, config.terrain_asset_id, config.cache())
             .await
             .map_err(GlobeError::Sources)?;
-        let terrain = Cached::wrap_terrain(Held(terrain), cache(), config.terrain_asset_id);
-        let options = |no_imagery| GlobeOptions {
-            no_imagery,
-            max_level: max_level(),
-            imagery_slots: imagery_slots.clone(),
-            deterministic_floor: true,
-            held_drape: config.held_drape.clone(),
-            composed_at: config.session.bake_max_size,
-            imagery_by_stamp: names_only(config),
-            // A bake never compresses: its textures are written out as PNG, and
-            // a tile stored compressed is unpacked to RGBA8.
-            imagery_plan: ImageryPlanHandle::new(ImageryPlan::RGBA8),
-            stored_imagery: StoredPlan::OFF,
-            tones: Default::default(),
-            decode_normals: !names_only(config),
-            substitute: None,
-            night: None,
-            imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
-            imagery_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
-            mesh_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
+        let Some(asset) = config.imagery_asset_id else {
+            let bare = making.bare();
+            let pool = decode_pool();
+            return Ok(globe_with_provenance(terrain, NoImagery, layer, bare, pool));
         };
-        return Ok(match config.imagery_asset_id {
-            None => globe_with_provenance(terrain, NoImagery, layer, options(true), decode_pool()),
-            Some(asset) => {
-                let imagery = sources
-                    .0
-                    .imagery(asset)
-                    .await
-                    .map_err(GlobeError::Sources)?;
-                let imagery = Cached::wrap_imagery(Held(imagery), cache(), asset);
-                let mut options = options(false);
-                options.substitute = substitute_of(config, Some(&sources.0), None).await?;
-                options.night = night_of(config);
-                globe_with_provenance(terrain, imagery, layer, options, decode_pool())
-            }
-        });
+        let imagery = imagery_of(&**sources, asset, config.cache())
+            .await
+            .map_err(GlobeError::Sources)?;
+        let substitute = substitute_of(config, Some(sources), None).await?;
+        let options = making.draped(substitute, night_of(config));
+        let pool = decode_pool();
+        return Ok(globe_with_provenance(
+            terrain, imagery, layer, options, pool,
+        ));
     }
 
     // One pooled, cached transport drives ion and Bing both, so they share a
@@ -609,11 +414,7 @@ async fn resolve(
         .map_err(|e| GlobeError::Ion(e.to_string()))?;
     // Through the tile cache when there is one: a tile any earlier run fetched
     // is read from it, and every tile fetched now is offered to it.
-    let terrain = Cached::wrap_terrain(
-        terrain,
-        config.tile_cache.clone().map(|c| c.0),
-        config.terrain_asset_id,
-    );
+    let terrain = Cached::terrain(terrain, config.cache(), config.terrain_asset_id);
 
     // Terrain only: a valid mode, and the one to reach for when the geometry
     // looks wrong and a texture is the last thing you want on top of it.
@@ -622,76 +423,21 @@ async fn resolve(
         // thread polling the server, and `globe()`'s inline offload would put
         // every tile's decode on that same thread — measured at sixty-four
         // loads in flight and one core busy.
-        let (tree, loader, heights, provenance) = globe_with_provenance(
-            terrain,
-            NoImagery,
-            layer,
-            GlobeOptions {
-                no_imagery: true,
-                max_level: max_level(),
-                imagery_slots: imagery_slots.clone(),
-                deterministic_floor: true,
-                held_drape: config.held_drape.clone(),
-                composed_at: config.session.bake_max_size,
-                imagery_by_stamp: names_only(config),
-                // A bake never compresses: its textures are written out as PNG, and
-                // a tile stored compressed is unpacked to RGBA8.
-                imagery_plan: ImageryPlanHandle::new(ImageryPlan::RGBA8),
-                stored_imagery: StoredPlan::OFF,
-                tones: Default::default(),
-                decode_normals: !names_only(config),
-                substitute: None,
-                // No imagery, no drape: nothing for a night layer to lie on.
-                night: None,
-                imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
-                imagery_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
-                mesh_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
-            },
-            decode_pool(),
-        );
-        return Ok((tree, loader, heights, provenance));
+        let (bare, pool) = (making.bare(), decode_pool());
+        return Ok(globe_with_provenance(terrain, NoImagery, layer, bare, pool));
     };
 
     // An imagery of the host's over ion's terrain: asked of it, as a
     // host's sources are, and cached the same way.
-    if let Some(sources) = &config.imagery_sources {
-        let imagery = sources
-            .0
-            .imagery(imagery_asset_id)
+    if let Some(SourcesHandle(sources)) = &config.imagery_sources {
+        let imagery = imagery_of(&**sources, imagery_asset_id, config.cache())
             .await
             .map_err(GlobeError::Sources)?;
-        let imagery = Cached::wrap_imagery(
-            Held(imagery),
-            config.tile_cache.clone().map(|c| c.0),
-            imagery_asset_id,
-        );
-        let substitute = substitute_of(config, Some(&sources.0), None).await?;
-        let options = GlobeOptions {
-            no_imagery: false,
-            max_level: max_level(),
-            imagery_slots,
-            deterministic_floor: true,
-            held_drape: config.held_drape.clone(),
-            composed_at: config.session.bake_max_size,
-            imagery_by_stamp: names_only(config),
-            // A bake never compresses: its textures are written out as PNG, and
-            // a tile stored compressed is unpacked to RGBA8.
-            imagery_plan: ImageryPlanHandle::new(ImageryPlan::RGBA8),
-            stored_imagery: StoredPlan::OFF,
-            tones: Default::default(),
-            decode_normals: !names_only(config),
-            substitute,
-            night: night_of(config),
-            imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
-            imagery_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
-            mesh_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
-        };
+        let substitute = substitute_of(config, Some(sources), None).await?;
+        let options = making.draped(substitute, night_of(config));
+        let pool = decode_pool();
         return Ok(globe_with_provenance(
-            terrain,
-            imagery,
-            layer,
-            options,
-            decode_pool(),
+            terrain, imagery, layer, options, pool,
         ));
     }
 
@@ -705,35 +451,11 @@ async fn resolve(
         _ => return Err(GlobeError::NotImagery(imagery_asset_id)),
     };
 
-    let options = GlobeOptions {
-        no_imagery: false,
-        max_level: max_level(),
-        imagery_slots,
-        // On, and not a knob. Everything else in this crate is exact by
-        // construction — `exact_traversal` refuses stand-ins and forbids
-        // holes for the same reason — and a coarse layer chosen from
-        // whatever a bounded cache happens to hold is the last decision
-        // here that depends on how fast tiles arrived. It was measured
-        // re-draping 16 of 80 identically selected tiles between two runs
-        // of one frame.
-        deterministic_floor: true,
-        held_drape: config.held_drape.clone(),
-        composed_at: config.session.bake_max_size,
-        imagery_by_stamp: names_only(config),
-        // A bake never compresses: its textures are written out as PNG, and
-        // a tile stored compressed is unpacked to RGBA8.
-        imagery_plan: ImageryPlanHandle::new(ImageryPlan::RGBA8),
-        stored_imagery: StoredPlan::OFF,
-        tones: Default::default(),
-        decode_normals: !names_only(config),
-        // A template's layer over ion's imagery; an asset is a host's, and
-        // refused here.
-        substitute: substitute_of(config, None, Some(http.as_ref())).await?,
-        night: night_of(config),
-        imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
-        imagery_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
-        mesh_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
-    };
+    // A template's layer over ion's imagery; an asset is a host's, and
+    // refused here.
+    let substitute = substitute_of(config, None, Some(http.as_ref())).await?;
+    let options = making.draped(substitute, night_of(config));
+    let namespace = source_namespace(imagery_asset_id);
 
     // Ce que l'endpoint est, et non ce qu'on espère qu'il soit.
     //
@@ -743,16 +465,12 @@ async fn resolve(
     // un asset qui n'est pas Bing. `externalType` absent veut dire
     // TileMapService, exactement la branche par défaut de cesium-native
     // (`IonRasterOverlay.cpp`, le `else` après `BING`).
-    let (tree, loader, heights, provenance) = match endpoint.external_type.as_deref() {
+    Ok(match endpoint.external_type.as_deref() {
         None => {
             let tms = TmsImagery::from_endpoint(ion, imagery_asset_id as u64, endpoint)
                 .await
                 .map_err(|e| GlobeError::Imagery(e.to_string()))?;
-            let tms = Cached::wrap_imagery(
-                tms,
-                config.tile_cache.clone().map(|c| c.0),
-                imagery_asset_id,
-            );
+            let tms = Cached::imagery(tms, config.cache(), namespace);
             globe_with_provenance(terrain, tms, layer, options, decode_pool())
         }
         Some("BING") => {
@@ -769,11 +487,7 @@ async fn resolve(
             let bing = BingImageryProvider::from_metadata_url(Arc::clone(&http), &metadata_url)
                 .await
                 .map_err(|e| GlobeError::Bing(e.to_string()))?;
-            let bing = Cached::wrap_imagery(
-                bing,
-                config.tile_cache.clone().map(|c| c.0),
-                imagery_asset_id,
-            );
+            let bing = Cached::imagery(bing, config.cache(), namespace);
             globe_with_provenance(terrain, bing, layer, options, decode_pool())
         }
         Some(kind) => {
@@ -782,8 +496,7 @@ async fn resolve(
                 kind: kind.to_string(),
             })
         }
-    };
-    Ok((tree, loader, heights, provenance))
+    })
 }
 
 /// An imagery asset, opened and not yet asked for a tile: what it is, as
@@ -1037,7 +750,7 @@ mod tests {
 
     /// The mesh a globe's loader hands over for tile 0/0/0, under `finish`.
     #[allow(clippy::panic, reason = "a test asserting by panicking")]
-    fn loaded(finish: crate::session::Finish) -> tuile_core::content::DecodedMesh {
+    fn loaded(finish: crate::Finish) -> tuile_core::content::DecodedMesh {
         let mut config = GlobeConfig::new("");
         config.sources = Some(SourcesHandle(Arc::new(Lit)));
         config.imagery_asset_id = None;
@@ -1068,7 +781,7 @@ mod tests {
     /// gets, bit for bit — the same vertices, so the same counts in its pack.
     #[test]
     fn a_bake_by_identity_decodes_no_normals() {
-        use crate::session::Finish;
+        use crate::Finish;
         let (named, drawn) = (loaded(Finish::Identity), loaded(Finish::Pictures));
         assert_eq!(
             drawn.normals.as_ref().map(Vec::len),
@@ -1146,6 +859,7 @@ mod tests {
         let config = GlobeConfig::new("token");
         assert_eq!(config.terrain_asset_id, CESIUM_WORLD_TERRAIN);
         // A source's name in a pack is its asset, both ways.
+        use crate::asset_of_namespace;
         assert_eq!(asset_of_namespace(&source_namespace(3954)), Some(3954));
         assert_eq!(asset_of_namespace("imagery"), None);
         assert_eq!(config.imagery_asset_id, Some(BING_AERIAL));

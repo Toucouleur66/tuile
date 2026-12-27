@@ -25,7 +25,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
 use tuile_core::content::{DecodedMesh, DecodedTileContent, DrapeContent};
 use tuile_core::offload::{self, Offload};
 use tuile_core::source::{DrapeReach, LoadError, Loaded, TileId, TileLoader};
@@ -199,7 +198,8 @@ impl Shedding {
     }
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl TileLoader for Shedding {
     async fn load(&self, id: TileId) -> Result<Loaded, LoadError> {
         let content = match self.inner.load(id).await? {
@@ -259,6 +259,7 @@ impl TileLoader for Shedding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
     use tuile_core::content::{DecodedMesh, MaterialDesc};
     use tuile_terrain::{to_ground, GeographicTilingScheme, Header, QuantizedMesh, TileCoord};
 

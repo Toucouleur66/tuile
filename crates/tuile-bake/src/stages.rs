@@ -6,8 +6,8 @@
 //! Three stages, each a function of what it is handed — [`Selecting`] in
 //! the frames' order, [`ToReady::make`] on any thread in any order,
 //! [`InOrder`] in their order again — and nothing here that waits, times or
-//! opens a file. What moves the frames from one to the next is the shell's:
-//! threads and channels on a machine ([`crate::bake::bake_frames`]).
+//! opens a file. What moves the frames from one to the next is the driver
+//! (`driver.rs`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -19,6 +19,7 @@ use crate::tile::TileNight;
 use crate::{Frame, HeldDrape, TileGeometry};
 
 /// How a pack is named.
+#[derive(Clone)]
 pub enum SceneName {
     /// The caller knows the scene: every pose was known before the bake.
     Given(String),
@@ -89,19 +90,18 @@ impl PackContent {
 }
 
 /// What is baked: the range, the picture, and what the pack says and holds.
-#[derive(Clone, Copy)]
-pub(crate) struct Order<'a> {
+pub(crate) struct Order {
     pub first: u32,
     pub last: u32,
     pub viewport: (f64, f64),
-    pub scene: &'a SceneName,
+    pub scene: SceneName,
     /// How the selection was culled, written into the pack.
-    pub culling: &'a str,
-    pub content: &'a PackContent,
-    pub packed: &'a PackedMirror,
+    pub culling: String,
+    pub content: PackContent,
+    pub packed: PackedMirror,
 }
 
-impl Order<'_> {
+impl Order {
     /// Refuses a range that is not one of frames.
     pub(crate) fn checked(self) -> Result<Self, String> {
         if self.first == 0 || self.first > self.last {
@@ -112,7 +112,16 @@ impl Order<'_> {
         }
         Ok(self)
     }
+
+    /// How many frames it is.
+    pub(crate) fn frames(&self) -> usize {
+        (self.last - self.first) as usize + 1
+    }
 }
+
+/// How many frames ahead of the one it converges a bake announces, unless
+/// its shell says otherwise.
+pub(crate) const FRAMES_AHEAD: usize = 8;
 
 /// The frames announced at the frame `index` of a sequence of `len`, `ahead`
 /// of them: a frame's tiles are its neighbours', and the session's pass over
@@ -135,8 +144,8 @@ pub(crate) struct Took {
 
 /// The first stage: frames as they converge, one after the other, and what
 /// the pack will hold once all of them are written.
-pub(crate) struct Selecting<'a> {
-    order: Order<'a>,
+pub(crate) struct Selecting {
+    pub order: Arc<Order>,
     /// What the pack will hold once every frame selected so far is written:
     /// the writer's index, ahead of it.
     will_hold: HashSet<(u64, u64)>,
@@ -148,9 +157,9 @@ pub(crate) struct Selecting<'a> {
     pub selections: Vec<u64>,
 }
 
-impl<'a> Selecting<'a> {
-    pub(crate) fn new(order: Order<'a>) -> Self {
-        let frames = (order.last - order.first) as usize + 1;
+impl Selecting {
+    pub(crate) fn new(order: Arc<Order>) -> Self {
+        let frames = order.frames();
         Self {
             order,
             will_hold: HashSet::new(),
@@ -175,7 +184,7 @@ impl<'a> Selecting<'a> {
         // The loader is told of each record as soon as it is chosen, by
         // the identity it asks about before it composes the drape again:
         // the ground's, and the night drape's.
-        let packed = self.order.packed;
+        let packed = &self.order.packed;
         let hold = |set: &mut HashSet<(u64, u64)>, key: (u64, u64)| {
             let new = set.insert(key);
             if new {
@@ -213,7 +222,7 @@ impl<'a> Selecting<'a> {
 
     /// The name of the scene baked: given, or taken over the poses baked.
     pub(crate) fn scene(&self) -> String {
-        match self.order.scene {
+        match &self.order.scene {
             SceneName::Given(scene) => scene.clone(),
             SceneName::OfPoses { settings } => {
                 digest_of_scene(&self.poses, self.order.viewport, settings)
@@ -276,25 +285,25 @@ impl ToReady {
 ///
 /// `open` opens the pack, for a scene and a render origin: where its
 /// payload rests until it is finished is the shell's to say.
-pub(crate) struct InOrder<'a, O> {
-    order: Order<'a>,
+pub(crate) struct InOrder<O> {
+    order: Arc<Order>,
     open: O,
     writer: Option<PackWriter>,
     waiting: BTreeMap<u32, Ready>,
     next: u32,
 }
 
-impl<'a, O> InOrder<'a, O>
+impl<O> InOrder<O>
 where
     O: FnMut(String, [f64; 3]) -> Result<PackWriter, String>,
 {
-    pub(crate) fn new(order: Order<'a>, open: O) -> Self {
+    pub(crate) fn new(order: Arc<Order>, open: O) -> Self {
         Self {
+            next: order.first,
             order,
             open,
             writer: None,
             waiting: BTreeMap::new(),
-            next: order.first,
         }
     }
 
@@ -323,14 +332,14 @@ where
         let writer = match &mut self.writer {
             Some(writer) => writer,
             None => {
-                let scene = match self.order.scene {
+                let scene = match &self.order.scene {
                     SceneName::Given(scene) => scene.clone(),
                     SceneName::OfPoses { .. } => String::new(),
                 };
-                let content = self.order.content;
+                let content = &self.order.content;
                 self.writer.insert(
                     (self.open)(scene, ready.origin)?
-                        .culling(self.order.culling)
+                        .culling(&self.order.culling)
                         .with_content(
                             content.content,
                             &content.terrain_layer,

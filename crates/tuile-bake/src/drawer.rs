@@ -111,18 +111,13 @@ struct Entered {
     used: u64,
 }
 
-/// The bytes of tiles a drawer keeps beyond the last ground's, unless
-/// `TUILE_GROUND_PARKED_MIB` says: 256 MiB.
-const PARKED_MIB: usize = 256;
-
 /// Builds the grounds of frames' selections, keeping what it prepared.
 ///
 /// A tile is prepared (skirts, smoothing) once and kept while it is drawn;
 /// one the selection lets go is kept a while too — a bake's selections
 /// move back and forth over the same ground, and a tile that comes back is
 /// then neither prepared nor drawn again — within a budget of bytes
-/// (`TUILE_GROUND_PARKED_MIB`, default 256), the least recently drawn let
-/// go first. A tile that comes back changed is prepared again.
+/// ([`Self::with_parked_budget`]), the least recently drawn let go first. A tile that comes back changed is prepared again.
 pub struct GroundDrawer {
     how: Option<Prepare>,
     stitching: Stitching,
@@ -134,18 +129,7 @@ pub struct GroundDrawer {
     built: usize,
 }
 
-impl Default for GroundDrawer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl GroundDrawer {
-    pub fn new() -> Self {
-        let mib = crate::session::count_knob("TUILE_GROUND_PARKED_MIB").unwrap_or(PARKED_MIB);
-        Self::with_parked_budget(mib << 20)
-    }
-
     /// A drawer keeping at most `bytes` of tiles beyond each ground's.
     pub fn with_parked_budget(bytes: usize) -> Self {
         Self {

@@ -14,6 +14,7 @@ use wasm_bindgen_futures::JsFuture;
 use tuile_cesium_ion::{HttpResponse, IonError, IonHttp};
 use tuile_core::fetch::{Credential, FetchError, Fetched, TileFetcher};
 
+use crate::host::{after, clear_timeout, set_timeout};
 use crate::patience;
 
 /// `fetch` from whichever global this code is running under.
@@ -46,38 +47,6 @@ fn js_message(value: &JsValue) -> String {
                 .map(|e| String::from(e.message()))
         })
         .unwrap_or_else(|| format!("{value:?}"))
-}
-
-/// The global scope's timers, from whichever global this runs under.
-fn set_timeout(callback: &js_sys::Function, millis: i32) -> Option<i32> {
-    let global = js_sys::global();
-    if let Some(window) = global.dyn_ref::<web_sys::Window>() {
-        return window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(callback, millis)
-            .ok();
-    }
-    global
-        .dyn_ref::<web_sys::WorkerGlobalScope>()?
-        .set_timeout_with_callback_and_timeout_and_arguments_0(callback, millis)
-        .ok()
-}
-
-fn clear_timeout(handle: i32) {
-    let global = js_sys::global();
-    if let Some(window) = global.dyn_ref::<web_sys::Window>() {
-        window.clear_timeout_with_handle(handle);
-    } else if let Some(worker) = global.dyn_ref::<web_sys::WorkerGlobalScope>() {
-        worker.clear_timeout_with_handle(handle);
-    }
-}
-
-/// Waits `pause` on the global scope's clock.
-async fn sleep(pause: std::time::Duration) {
-    let millis = i32::try_from(pause.as_millis()).unwrap_or(i32::MAX);
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        let _ = set_timeout(&resolve, millis);
-    });
-    let _ = JsFuture::from(promise).await;
 }
 
 /// One attempt's `fetch`, aborted when its time is up — and when it is
@@ -144,7 +113,7 @@ async fn get(
         match patience::again(asker, attempt, ended) {
             Some(pause) => {
                 tracing::debug!(%url, attempt, ?ended, "asking again");
-                sleep(pause).await;
+                after(pause).await;
                 attempt += 1;
             }
             None => return outcome,

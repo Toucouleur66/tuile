@@ -27,7 +27,8 @@ use tuile_tile_server::{
 };
 
 use crate::bake::packed_tile;
-use crate::session::{finish_tile_as, Finish, Frame, TextureMemo};
+use crate::session::{finish_tile_as, Frame, TextureMemo};
+use crate::Finish;
 
 const LAYER: &str = "imagery";
 const BAKE_SIZE: u32 = 2048;

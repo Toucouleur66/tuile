@@ -505,12 +505,13 @@ impl Progress {
 }
 
 pub use crate::watch::PumpStats;
+use crate::watch::{At, Resolved, Watch};
 
 /// The process's record of a session's frames: its [`progress`], and its
 /// waits ([`tuile_tile_server::waits`]).
 pub(crate) struct ProcessWatch;
 
-impl crate::watch::Watch for ProcessWatch {
+impl Watch for ProcessWatch {
     fn finishing(&self, tiles: u64) {
         progress().set_finishing(tiles);
     }
@@ -523,7 +524,7 @@ impl crate::watch::Watch for ProcessWatch {
         Box::new(tuile_tile_server::waits::waiting(site, detail))
     }
 
-    fn resolved(&self, frame: crate::watch::Resolved) {
+    fn resolved(&self, frame: Resolved) {
         progress().frame_done();
         tracing::info!(
             frame = progress().frame_number(),
@@ -532,6 +533,17 @@ impl crate::watch::Watch for ProcessWatch {
             resident = frame.resident,
             "frame resolved (reused = drapes already baked by an earlier frame)"
         );
+    }
+
+    fn at(&self, at: At) {
+        let (lane, phase) = match at {
+            At::Idle => (Lane::Main, Phase::Idle),
+            At::WriteSlot => (Lane::Main, Phase::WriteSlot),
+            At::WriterJoin => (Lane::Main, Phase::WriterJoin),
+            At::Writing => (Lane::Writer, Phase::Writing),
+            At::Written => (Lane::Writer, Phase::WriterWait),
+        };
+        progress().enter(lane, phase);
     }
 }
 

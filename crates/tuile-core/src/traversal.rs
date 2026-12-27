@@ -1127,15 +1127,17 @@ impl FootprintKey {
         };
         // A hundredth of that, at least a quarter of a metre, on a
         // logarithmic grid so that nearby distances share their quantum.
-        let quantum = (16.0 * (0.01 * away).max(0.25).log2()).round();
-        let q = (quantum / 16.0).exp2();
+        // libm, as `crate::geo`: what a pack selects is read off this grid,
+        // and is the same on every target.
+        let quantum = (16.0 * libm::log2((0.01 * away).max(0.25))).round();
+        let q = libm::exp2(quantum / 16.0);
         let cell = |v: f64| (v / q).round() as i64;
         let normal = |n: DVec3| [n.x, n.y, n.z].map(|c| (c * 512.0).round() as i32);
         FootprintKey {
             quantum: quantum as i32,
             position: [cell(p.x), cell(p.y), cell(p.z)],
             planes: view.frustum().planes.map(|pl| normal(pl.normal)),
-            focal: (16.0 * view.focal_px().max(1e-9).log2()).round() as i32,
+            focal: (16.0 * libm::log2(view.focal_px().max(1e-9))).round() as i32,
         }
     }
 }

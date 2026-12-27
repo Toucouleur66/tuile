@@ -40,7 +40,7 @@ pub use meter::LightMeter;
 pub use nvenc::{NvencCodec, NvencFilm};
 pub use observe::{Ahead, FrameOut, ImageryIn, Observer, Origin, SkyOut, TileIn, Timings};
 pub use reference::{Reference, SetAgainst};
-pub use render::{render, AbsentTiles, Order, Tone};
+pub use render::{render, AbsentTiles, Order, RenewedTile, Tone};
 pub use seams::SeamLog;
 pub use sink::{Av1Film, Nothing, Pictures, Sink};
 pub use source::{Counting, Film, Reads, Sources};

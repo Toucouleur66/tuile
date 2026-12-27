@@ -36,6 +36,16 @@ pub const IMAGERY: &str = "imagery";
 const LEVEL: u32 = 13;
 const IMAGERY_LEVEL: u32 = 16;
 
+/// The layer of which the store has renewed one tile since the pack was
+/// baked, if one has: a tile of the last column, which the last frame alone
+/// draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renewed {
+    Nothing,
+    Terrain,
+    Imagery,
+}
+
 /// The size of the film.
 #[derive(Debug, Clone, Copy)]
 pub struct Shape {
@@ -53,6 +63,7 @@ pub struct Shape {
     pub composed_side: u32,
     /// How high the camera flies, in metres.
     pub height: f64,
+    pub renewed: Renewed,
 }
 
 impl Shape {
@@ -68,6 +79,7 @@ impl Shape {
             viewport: (96, 64),
             composed_side: 32,
             height: 9000.0,
+            renewed: Renewed::Nothing,
         }
     }
 
@@ -266,12 +278,15 @@ pub async fn write(dir: &std::path::Path, shape: Shape) -> Written {
             let rect = scheme.tile_rect(coord);
             let (mx, my) = mercator(rect.west, rect.north);
             let cells = shape.cells;
+            // The pack names other bytes than the store holds.
+            let last = (column, row) == (columns - 1, 0);
+            let aged = |layer| u64::from(last && shape.renewed == layer);
             let mut imagery = Vec::new();
             for j in 0..cells {
                 for i in 0..cells {
                     let (ix, iy) = (mx + i, my + j);
                     let bytes = imagery_tile(ix, iy);
-                    let digest = tuile_film::from_store::digest(&bytes);
+                    let digest = tuile_film::from_store::digest(&bytes) ^ aged(Renewed::Imagery);
                     imagery_bytes += bytes.len() as u64;
                     store
                         .put(IMAGERY, IMAGERY_LEVEL as u8, ix, iy, Bytes::from(bytes))
@@ -298,7 +313,7 @@ pub async fn write(dir: &std::path::Path, shape: Shape) -> Written {
                     level: from.level as u8,
                     x: from.x as u32,
                     y: from.y as u32,
-                    digest: tuile_film::from_store::digest(&terrain),
+                    digest: tuile_film::from_store::digest(&terrain) ^ aged(Renewed::Terrain),
                 },
                 skirt_height: 50.0,
                 imagery,
