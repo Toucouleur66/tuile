@@ -933,4 +933,47 @@ fn a_films_views_have_the_same_bits_everywhere() {
     assert_eq!(seen, RECORDED, "{seen:#x?}");
 }
 
-const RECORDED: [[u64; 5]; 6] = [[0; 5]; 6];
+const RECORDED: [[u64; 5]; 6] = [
+    [
+        0x4018c5a54347575f,
+        0x4046ead7ce085b6d,
+        0x4098614f402b2603,
+        0x40536ae668457260,
+        0x4044d1406982eb6c,
+    ],
+    [
+        0x4018d5634b7cd9ef,
+        0x4046eb30c055ddad,
+        0x409ab9a2ac13bc33,
+        0x4053e6cc28facee6,
+        0x40460f041eede0f8,
+    ],
+    [
+        0x4018e47fa9e3a68d,
+        0x4046eb66fad20d5b,
+        0x409ed5b384712900,
+        0x40543cdbf78b0c74,
+        0x40485a958ba7ed53,
+    ],
+    [
+        0x4018f421e3c7d6b7,
+        0x4046eba2ff49af30,
+        0x40a13a2f2545df7f,
+        0x4052f6300a01065a,
+        0x4052305ba36747f8,
+    ],
+    [
+        0x4018f0f6fb51bb9b,
+        0x4046ec169ed1074e,
+        0x40a50a5be2311e9c,
+        0x405a8051575db955,
+        0x404d007324bd5350,
+    ],
+    [
+        0x4018fdfe962c331c,
+        0x4046ee8d8d3eb8e2,
+        0x40a8f4b02dce41b4,
+        0x40628cd2aae89f47,
+        0x403fc2f7e209b327,
+    ],
+];
