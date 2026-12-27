@@ -134,6 +134,20 @@ impl Layout {
     }
 }
 
+/// The first of `said` that is a measure of a text area of `cols` × `rows`
+/// cells, in the order they are asked. A size that gives a cell less than
+/// two pixels each way is none: a terminal reached over a network may report
+/// a text area of one pixel. It is taken as not said.
+pub fn first_measure(cols: u16, rows: u16, said: [Option<(u32, u32)>; 3]) -> Option<(u32, u32)> {
+    said.into_iter()
+        .flatten()
+        .find(|&(w, h)| w >= 2 * u32::from(cols) && h >= 2 * u32::from(rows))
+}
+
+/// The pixels of a cell taken for a terminal that shows pixels and does not
+/// say how many a cell has.
+const UNSAID_CELL: (u32, u32) = (10, 20);
+
 /// The layout of `output` on `terminal`: every row but the status line, at
 /// the terminal's own pixels for a pixel protocol (two pixels a cell for
 /// cells, or when the terminal does not say its pixels), no larger than
@@ -146,6 +160,9 @@ pub fn layout(output: Output, terminal: TerminalSize, largest: Option<(u32, u32)
             f64::from(w) / f64::from(terminal.cols.max(1)),
             f64::from(h) / f64::from(terminal.rows.max(1)),
         ),
+        // A pixel protocol whose terminal does not say its pixels: a cell
+        // of an ordinary size, which the terminal scales to its own.
+        (true, _) => (f64::from(UNSAID_CELL.0), f64::from(UNSAID_CELL.1)),
         _ => (
             f64::from(HALF_BLOCK_PIXELS.0),
             f64::from(HALF_BLOCK_PIXELS.1),
@@ -189,6 +206,40 @@ fn fit_within(size: (u32, u32), largest: Option<(u32, u32)>) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terminal over a network said its text area was one pixel, and was
+    /// sent frames of one pixel: that is no measure, the next source is.
+    #[test]
+    fn a_text_area_of_a_pixel_is_not_a_measure() {
+        let one = Some((1, 1));
+        assert_eq!(first_measure(60, 40, [one, None, None]), None);
+        assert_eq!(
+            first_measure(60, 40, [one, Some((0, 0)), Some((600, 800))]),
+            Some((600, 800))
+        );
+        let first = Some((1200, 1600));
+        assert_eq!(
+            first_measure(60, 40, [first, Some((600, 800)), None]),
+            first
+        );
+    }
+
+    /// With no measure, a pixel protocol still gets a picture finer than
+    /// its cells, in the shape of ordinary ones; half-blocks are unchanged.
+    #[test]
+    fn a_pixel_protocol_with_no_measure_is_sent_a_picture_all_the_same() {
+        let terminal = TerminalSize {
+            cols: 60,
+            rows: 41,
+            pixels: None,
+        };
+        for output in [Output::ApcGraphics, Output::Sixel] {
+            let (w, h) = layout(output, terminal, None).frame;
+            assert!(w >= 60 * 4 && h >= 40 * 8, "{output:?}: {w}x{h}");
+        }
+        let cells = layout(Output::HalfBlocks(Colours::True), terminal, None);
+        assert_eq!(cells.frame, (60, 80));
+    }
 
     #[test]
     fn cells_are_two_pixels_tall_and_leave_the_status_line() {

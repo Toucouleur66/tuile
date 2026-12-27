@@ -114,6 +114,16 @@ pub(super) fn credit_line(imagery: Option<&str>, surfaces: Option<String>) -> St
     parts.join("  ·  ")
 }
 
+/// What the bar in the frame says: `text`, or nothing — so no bar at all —
+/// for a host that writes the credits itself beside the picture.
+fn bar_text(text: String, drawn: bool) -> String {
+    if drawn {
+        text
+    } else {
+        String::new()
+    }
+}
+
 pub(super) fn view_of(frame: (f64, f64), bar: u32) -> (f64, f64) {
     let (w, h) = frame;
     if bar == 0 || f64::from(bar) >= h {
@@ -123,6 +133,12 @@ pub(super) fn view_of(frame: (f64, f64), bar: u32) -> (f64, f64) {
 }
 
 impl App {
+    /// Whether the credits bar is drawn into the frame: on unless a host
+    /// that writes [`App::credits_text`] itself takes it out.
+    pub(crate) fn set_credits_bar(&mut self, drawn: bool) {
+        self.credits_bar = drawn;
+    }
+
     /// Lays the credits bar out for this frame, from what the tilesets'
     /// last frame drew. Before anything reads the viewport.
     pub(super) fn lay_out_the_credits(&mut self) {
@@ -142,6 +158,7 @@ impl App {
                 format!("{line}  ·  {text}")
             };
         }
+        let text = bar_text(text, self.credits_bar);
         let Some(active) = self.active.as_ref() else {
             return;
         };
@@ -177,6 +194,22 @@ impl App {
 mod tests {
 
     /// The imagery draped is credited in the bar, before the 3D Tiles.
+    /// A host that writes the credits itself has no bar, and its picture
+    /// the whole frame; any other keeps the bar and its words.
+    #[test]
+    fn a_host_that_writes_the_credits_has_no_bar_in_its_frame() {
+        let frame = (600, 400);
+        let height = |drawn| {
+            let mut credits = Credits::default();
+            let text = bar_text("somebody's imagery".to_owned(), drawn);
+            credits.lay_out(&text, frame, (0.0, 0.0, 0.0, 0.0), 1.0);
+            credits.height()
+        };
+        assert!(height(true) > 0);
+        assert_eq!(height(false), 0);
+        assert_eq!(view_of((600.0, 400.0), height(false)), (600.0, 400.0));
+    }
+
     #[test]
     fn the_imagery_is_credited_before_the_tiles() {
         assert_eq!(
