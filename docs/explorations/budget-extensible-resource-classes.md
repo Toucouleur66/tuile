@@ -817,9 +817,10 @@ layer, so the digests of before are unchanged.
 - **Dependent** (§2.4, `derives_from`): a sea goes with its drape, in the same step (I-S1).
 - **Wanted** by a tile whose need carries `Need.water`, for each base drape it wears or
   stands in with once the drape and its mesh are drawable (`Urgency::Sea`, anticipation
-  precedence, fits or waits), an ancestor's at its own urgency; a candidate's only when
-  `BudgetConfig::sea_preload` asks (off by default: in the coastal backward passes 128 of
-  343 derivations were candidates' seas, one of them ever worn).
+  precedence, fits or waits); an ancestor's or a candidate's, at its own urgency, only when
+  `BudgetConfig::sea_preload` asks (both off by default: in the coastal backward passes 128
+  of 343 derivations were candidates' seas, one of them ever worn, and the ancestors' seas
+  held the room of the ones worn).
 - **Shed** while the device strains (`Budget::sheds_optional`): no sea wanted, worn or
   protected, so the sweep takes them first; they come back when it eases. Seas never
   coarsen the detail (I-S4).
