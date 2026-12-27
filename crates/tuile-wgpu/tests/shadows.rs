@@ -164,6 +164,19 @@ fn render_shapes(
     uniform: &ViewUniform,
     shapes: &[OverlayMesh],
 ) -> Vec<u8> {
+    render_on(gpu, renderer, tile, strength, uniform, shapes, SIDE)
+}
+
+/// [`render_shapes`], the sun's map `side` texels across.
+fn render_on(
+    gpu: &GpuContext,
+    renderer: &mut TileRenderer,
+    tile: &tuile_wgpu::PreparedTile,
+    strength: Option<f32>,
+    uniform: &ViewUniform,
+    shapes: &[OverlayMesh],
+    side: u32,
+) -> Vec<u8> {
     let origin = tile.origin_ecef();
     let mut overlay = WorldOverlayRenderer::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
     overlay
@@ -175,7 +188,7 @@ fn render_shapes(
     );
     renderer.set_view(&gpu.queue, uniform);
     // The map is held while shadows are asked for, and let go of after.
-    renderer.hold_shadow_map(gpu, strength.map(|_| one_map(SIDE)));
+    renderer.hold_shadow_map(gpu, strength.map(|_| one_map(side)));
     // The sun's view is from the render origin, what the tile's positions
     // and the shader's `world` are from: here the scene's origin, not the
     // eye above it (the viewer draws from its eye, and fits from it).
@@ -728,6 +741,73 @@ fn a_flat_shape_casts_and_is_shaded_only_where_it_asks() {
     }
 }
 
+/// How far across, metres, the edge of the shadow of a wall `height` metres
+/// high passes from a tenth of the light to nine tenths, looked at from
+/// close: the picture is a quarter of a metre of the floor about it.
+fn edge_width(gpu: &GpuContext, renderer: &mut TileRenderer, height: f32) -> f32 {
+    const ACROSS: f32 = 0.25;
+    let mut content = scene(true);
+    for at in &mut content.meshes[1].positions {
+        at[2] *= height / 2.0;
+    }
+    let walled = prepare(gpu, &content, ORIGIN);
+    let edge = -height * TO_SUN.x / TO_SUN.z;
+    let mut uniform = view();
+    let eye = Vec3::new(edge, 0.0, DISTANCE);
+    let field = 2.0 * (ACROSS / 2.0 / DISTANCE).atan();
+    let proj = glam::camera::rh::proj::directx::perspective(field, 1.0, 0.1, 100.0);
+    let look = glam::camera::rh::view::look_at_mat4(eye, eye - Vec3::Z, Vec3::Y);
+    uniform.view_proj = (proj * look).to_cols_array();
+    uniform.atmosphere.eye = [eye.x, eye.y, eye.z, 0.0];
+    let mut shares = |strength| {
+        let pixels = render_on(gpu, renderer, &walled, strength, &uniform, &[], 4 * SIDE);
+        let row = (SIZE / 2 * SIZE * 4) as usize;
+        let row = pixels[row..].as_chunks::<4>().0.iter().take(SIZE as usize);
+        row.map(|p| linear(p[0])).collect::<Vec<f32>>()
+    };
+    let (lit, shaded) = (shares(None), shares(Some(1.0)));
+    let kept: Vec<f32> = shaded.iter().zip(&lit).map(|(s, l)| s / l).collect();
+    // West of the edge the sun reaches, east of it the wall stands before it.
+    let (full, dark) = (kept[0], kept[SIZE as usize - 1]);
+    assert!(full > 0.98 && dark < 0.6, "no edge: {full} to {dark}");
+    let between = |k: &&f32| (0.1..0.9).contains(&((**k - dark) / (full - dark)));
+    kept.iter().filter(between).count() as f32 * ACROSS / SIZE as f32
+}
+
+/// **A shadow's edge is as soft as the sun is wide at the distance of what
+/// casts it.** The sun's disk, half a degree across, spreads the edge of a
+/// wall's shadow over that angle times the way from the wall's top, laid on
+/// the floor. For a wall two metres high its tenth-to-nine-tenths width is
+/// held between half and twice that of the disk; a wall a quarter as high
+/// has an edge less than half as wide, down to the map's own texel.
+#[test]
+fn a_shadows_edge_widens_with_the_distance_of_its_caster() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let compares_only = gpu.device.adapter_info().backend == wgpu::Backend::Gl;
+    if compares_only || !renderer.shadows_available() {
+        eprintln!("SKIP: this device's ground stage does not read the sun's map as depths");
+        return;
+    }
+    let (tall, low) = (
+        edge_width(&gpu, &mut renderer, 2.0),
+        edge_width(&gpu, &mut renderer, 0.5),
+    );
+    // The sun's radius, 16 minutes of arc, at the wall's top; on the floor,
+    // longer by the sun's sine; a disk's light passes from a tenth to nine
+    // tenths over 1.37 of its radius.
+    let sine = TO_SUN.normalize().z;
+    let expected = 1.37 * (16.0f32 / 60.0).to_radians().tan() * (2.0 / sine) / sine;
+    assert!(
+        (0.5 * expected..2.0 * expected).contains(&tall),
+        "{tall} m wide, {expected} expected"
+    );
+    assert!(
+        low < 0.5 * tall,
+        "a low wall's edge {low} m, a tall one's {tall}"
+    );
+}
+
 /// The [`scene`] on the equator, level there: a piece of the map, where
 /// it is otherwise at the pole and on none. With the uniform that
 /// looks down on it as [`view`] does on the other.
@@ -785,7 +865,7 @@ fn a_hosts_colour_is_the_grounds_own_where_its_sheet_lies() {
         return;
     }
     let mut draw = |strength: Option<f32>| {
-        let paint = strength.map(&paint);
+        let paint = strength.map(paint);
         let asked = paint.as_ref().map(|paint| (paint, origin));
         renderer.set_paint(&gpu, asked).expect("sheets it can lay");
         let held = renderer.paint_bytes();
