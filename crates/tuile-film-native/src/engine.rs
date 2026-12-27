@@ -12,7 +12,7 @@ use tuile_bake::tiles::Tiles;
 use tuile_farm::produce::{Failed, Host, Stretch};
 use tuile_repository::Objects;
 
-use crate::render::{render, AbsentTiles, Order};
+use crate::render::{render, AbsentTiles, Order, RenewedTile};
 use crate::setup::{film_sink, placed_sun};
 use crate::source::{Film, Sources};
 use crate::Error;
@@ -727,9 +727,13 @@ impl Host for Engine {
 
 /// What a render's failure `e` is to the production. Tiles absent from the
 /// store fail for good — the same tiles would be absent on the next try —
-/// each of them said through `say` first, a line apiece; anything else is
-/// worth another try.
+/// each of them said through `say` first, a line apiece. A tile renewed since
+/// the bake fails until its frames are baked again. Anything else is worth
+/// another try.
 fn failed_render(e: &Error, say: &mut dyn FnMut(&str)) -> Failed {
+    if let Some(renewed) = e.downcast_ref::<RenewedTile>() {
+        return Failed::until_baked(renewed.to_string());
+    }
     match e.downcast_ref::<AbsentTiles>() {
         Some(absent) => {
             for line in absent.lines() {
@@ -744,6 +748,7 @@ fn failed_render(e: &Error, say: &mut dyn FnMut(&str)) -> Failed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tuile_farm::produce::Retry;
 
     #[test]
     fn a_render_short_of_tiles_says_each_of_them_and_fails_for_good() {
@@ -759,7 +764,7 @@ mod tests {
         let failed = failed_render(&(Box::new(absent) as Error), &mut |line: &str| {
             said.push(line.to_string())
         });
-        assert!(!failed.again, "the same tiles would be absent again");
+        assert_eq!(failed.retry, Retry::Never, "they would be absent again");
         assert_eq!(
             said,
             [
@@ -774,8 +779,25 @@ mod tests {
         let mut said = Vec::new();
         let other: Error = "the encoder went away".into();
         let failed = failed_render(&other, &mut |line: &str| said.push(line.to_string()));
-        assert!(failed.again);
+        assert_eq!(failed.retry, Retry::Same);
         assert!(said.is_empty());
+    }
+
+    /// A tile renewed since the bake is named, and sends its frames back to
+    /// be baked: rendering the same pack again would meet it again.
+    #[test]
+    fn a_render_that_meets_a_renewed_tile_asks_for_its_bake() {
+        let renewed = RenewedTile {
+            layer: "asset-2".into(),
+            at: (18, 130175, 94701),
+        };
+        let failed = failed_render(&(Box::new(renewed) as Error), &mut |_| {});
+        assert_eq!(failed.retry, Retry::Baked);
+        assert!(
+            failed.why.contains("18/130175/94701 of layer asset-2"),
+            "{}",
+            failed.why
+        );
     }
 
     #[test]

@@ -70,6 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         ),
         composed_side: knob("READ_AHEAD_SIDE", 512),
         height: f64::from(knob("READ_AHEAD_HEIGHT_M", 9000)),
+        renewed: moving::Renewed::Nothing,
     };
     let dir = tempfile::tempdir()?;
     let t = Instant::now();

@@ -181,9 +181,31 @@ impl Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failed {
     pub why: String,
-    /// Whether trying again can end otherwise. A part that names what is not
-    /// there to be read fails the same way every time.
-    pub again: bool,
+    pub retry: Retry,
+}
+
+/// What could make a step that failed end otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retry {
+    /// Trying again.
+    Same,
+    /// Its pack baked again: what the pack refers to has changed since. A
+    /// part is given that once.
+    Baked,
+    /// Nothing: a part that names what is not there to be read fails the
+    /// same way every time.
+    Never,
+}
+
+impl Retry {
+    /// What the journal adds of it.
+    fn said(self) -> &'static str {
+        match self {
+            Retry::Same => "",
+            Retry::Baked => " — not from this pack",
+            Retry::Never => " — not tried again",
+        }
+    }
 }
 
 impl Failed {
@@ -191,7 +213,15 @@ impl Failed {
     pub fn once(why: impl Into<String>) -> Self {
         Self {
             why: why.into(),
-            again: true,
+            retry: Retry::Same,
+        }
+    }
+
+    /// A failure to be met again until the part's pack is baked again.
+    pub fn until_baked(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            retry: Retry::Baked,
         }
     }
 
@@ -199,7 +229,7 @@ impl Failed {
     pub fn for_good(why: impl Into<String>) -> Self {
         Self {
             why: why.into(),
-            again: false,
+            retry: Retry::Never,
         }
     }
 }
@@ -348,15 +378,25 @@ struct Run<'a> {
     scratch: &'a Path,
 }
 
+/// What a step's tries came to.
+enum Tried {
+    /// It ended well, at this try, in so many seconds.
+    Well(u32, f64),
+    /// It would from its pack baked again ([`Retry::Baked`]).
+    Stale,
+    /// It never did.
+    Not,
+}
+
 /// Calls a step on a thread of its own until it ends well and `whole` finds
-/// its output so, at most [`Order::tries`] times. `None` when it never did.
+/// its output so, at most [`Order::tries`] times.
 async fn attempt(
     run: &Run<'_>,
     step: Step,
     frames: Stretch,
     call: impl Fn(Arc<dyn Host>) -> Result<(), Failed> + Clone + Send + 'static,
     whole: impl Fn() -> Result<(), String>,
-) -> Result<Option<(u32, f64)>, ProduceError> {
+) -> Result<Tried, ProduceError> {
     let Run {
         order,
         host,
@@ -397,26 +437,105 @@ async fn attempt(
                     "{} {frames} try {tried}: done in {seconds:.0} s",
                     step.name()
                 ));
-                return Ok(Some((tried, seconds)));
+                return Ok(Tried::Well(tried, seconds));
             }
             Err(failed) => {
                 journal.say(&format!(
                     "{} {frames} try {tried}: failed after {seconds:.0} s — {}{}",
                     step.name(),
                     failed.why,
-                    if failed.again {
-                        ""
-                    } else {
-                        " — not tried again"
-                    }
+                    failed.retry.said()
                 ));
-                if !failed.again {
-                    break;
+                match failed.retry {
+                    Retry::Same => {}
+                    Retry::Baked => return Ok(Tried::Stale),
+                    Retry::Never => return Ok(Tried::Not),
                 }
             }
         }
     }
-    Ok(None)
+    Ok(Tried::Not)
+}
+
+/// Removes a scratch file: written, put in the store, and gone.
+fn gone(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+/// Bakes the pack of `frames` and puts it at its key: whether it did.
+async fn baked(run: &Run<'_>, frames: Stretch) -> Result<bool, ProduceError> {
+    let baking = run.scratch.join(format!("{frames}.tuilepack"));
+    let (out, found) = (baking.clone(), baking.clone());
+    let tried = attempt(
+        run,
+        Step::Bake,
+        frames,
+        move |host| {
+            gone(&out);
+            host.bake(frames, &out)
+        },
+        move || match std::fs::metadata(&found) {
+            Ok(m) if m.len() > 0 => Ok(()),
+            Ok(_) => Err("an empty pack".into()),
+            Err(e) => Err(format!("no pack: {e}")),
+        },
+    )
+    .await;
+    if !matches!(tried, Ok(Tried::Well(..))) {
+        gone(&baking);
+        return tried.map(|_| false);
+    }
+    // At its key only now: a pack found there is a pack baked whole.
+    let put = run.store.put(&baking, &run.keys.pack(frames)).await;
+    gone(&baking);
+    put?;
+    Ok(true)
+}
+
+/// Renders `part` from the pack at `pack` into `segment`.
+async fn rendered(
+    run: &Run<'_>,
+    pack: Stretch,
+    part: Stretch,
+    segment: &Path,
+) -> Result<Tried, ProduceError> {
+    let from = run.keys.pack(pack);
+    let (out, found) = (segment.to_path_buf(), segment.to_path_buf());
+    attempt(
+        run,
+        Step::Render,
+        part,
+        move |host| {
+            gone(&out);
+            host.render(part, &from, &out)
+        },
+        move || match concat::count_frames(&found) {
+            Ok(frames) if frames == part.frames() => Ok(()),
+            Ok(frames) => Err(format!("{frames} frames of {}", part.frames())),
+            Err(e) => Err(e.to_string()),
+        },
+    )
+    .await
+}
+
+/// [`rendered`]; and when the pack is found to be of tiles that have
+/// changed, once more from that pack baked again. Its whole stretch is baked,
+/// for the part that failed as for any: where a pack begins is the film's
+/// ([`tuile_film::parts`]). The parts already done are kept.
+async fn render_or_bake_again(
+    run: &Run<'_>,
+    pack: Stretch,
+    part: Stretch,
+    segment: &Path,
+) -> Result<Tried, ProduceError> {
+    let tried = rendered(run, pack, part, segment).await?;
+    if !matches!(tried, Tried::Stale) {
+        return Ok(tried);
+    }
+    match baked(run, pack).await? {
+        true => rendered(run, pack, part, segment).await,
+        false => Ok(Tried::Not),
+    }
 }
 
 /// One lane: the pack if a part needs it, then the parts not yet done. Gives
@@ -445,59 +564,17 @@ async fn work(run: &Run<'_>, lane: &Lane) -> Result<Vec<Stretch>, ProduceError> 
         }
     };
     stopped().await?;
-    // Written here, put in the store, and gone.
-    let gone = |path: &Path| {
-        let _ = std::fs::remove_file(path);
-    };
     let pack = keys.pack(lane.pack);
-    if order.bake_again || !store.exists(&pack).await? {
-        let baking = scratch.join(format!("{}.tuilepack", lane.pack));
-        let (frames, out, found) = (lane.pack, baking.clone(), baking.clone());
-        let baked = attempt(
-            run,
-            Step::Bake,
-            lane.pack,
-            move |host| {
-                let _ = std::fs::remove_file(&out);
-                host.bake(frames, &out)
-            },
-            move || match std::fs::metadata(&found) {
-                Ok(m) if m.len() > 0 => Ok(()),
-                Ok(_) => Err("an empty pack".into()),
-                Err(e) => Err(format!("no pack: {e}")),
-            },
-        )
-        .await;
-        if !matches!(baked, Ok(Some(_))) {
-            gone(&baking);
-            return baked.map(|_| wanted);
-        }
-        // At its key only now: a pack found there is a pack baked whole.
-        let put = store.put(&baking, &pack).await;
-        gone(&baking);
-        put?;
+    let there = !order.bake_again && store.exists(&pack).await?;
+    if !there && !baked(run, lane.pack).await? {
+        return Ok(wanted);
     }
     let mut missing = Vec::new();
     for part in wanted {
         stopped().await?;
         let segment = scratch.join(format!("{part}.mp4"));
-        let (from, out, found) = (pack.clone(), segment.clone(), segment.clone());
-        let rendered = attempt(
-            run,
-            Step::Render,
-            part,
-            move |host| {
-                let _ = std::fs::remove_file(&out);
-                host.render(part, &from, &out)
-            },
-            move || match concat::count_frames(&found) {
-                Ok(frames) if frames == part.frames() => Ok(()),
-                Ok(frames) => Err(format!("{frames} frames of {}", part.frames())),
-                Err(e) => Err(e.to_string()),
-            },
-        )
-        .await;
-        let Ok(Some((tries, seconds))) = rendered else {
+        let rendered = render_or_bake_again(run, lane.pack, part, &segment).await;
+        let Ok(Tried::Well(tries, seconds)) = rendered else {
             gone(&segment);
             rendered?;
             missing.push(part);
@@ -1164,6 +1241,48 @@ mod tests {
             .journal
             .text()
             .contains("tiles the store lacks — not tried again"));
+    }
+
+    /// A tile renewed since the bake: the pack is baked again and that part
+    /// rendered from it, the parts already done kept as they are.
+    #[tokio::test]
+    async fn a_part_whose_pack_has_aged_is_rendered_from_it_baked_again() {
+        let world = World::new();
+        let once = Mutex::new(false);
+        let host = Arc::new(Told {
+            render: Box::new(move |frames, out| {
+                let met = std::mem::replace(&mut *once.lock().expect("lock"), frames.first == 11);
+                match frames.first {
+                    11 if !met => Err(Failed::until_baked("tile 3/4/5 was renewed")),
+                    _ => segment(frames.frames(), out),
+                }
+            }),
+            ..Told::new()
+        });
+        let film = world.made(&order((1, 30)), &host).await.expect("film");
+        assert_eq!(film.frames, 30);
+        assert_eq!(host.asked("bake "), ["1-30", "1-30"]);
+        let from = " from packs/scene-a/1-30.tuilepack";
+        assert_eq!(
+            host.asked("render "),
+            ["1-10", "11-20", "11-20", "21-30"].map(|part| format!("{part}{from}"))
+        );
+        let said = world.journal.text();
+        assert!(said.contains("tile 3/4/5 was renewed"), "{said}");
+    }
+
+    /// Once: a part that meets a renewed tile again is the film's failure.
+    #[tokio::test]
+    async fn a_part_whose_pack_ages_twice_ends_the_film() {
+        let world = World::new();
+        let host = Arc::new(Told {
+            render: Box::new(|_, _| Err(Failed::until_baked("tile 3/4/5 was renewed"))),
+            ..Told::new()
+        });
+        let failed = world.made(&order((1, 10)), &host).await;
+        assert_eq!(missing(&failed.expect_err("aged twice")), [(1, 10)]);
+        assert_eq!(host.asked("bake ").len(), 2);
+        assert_eq!(host.asked("render ").len(), 2);
     }
 
     #[tokio::test]

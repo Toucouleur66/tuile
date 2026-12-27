@@ -69,7 +69,6 @@ struct TileLight {
     /// The tile reduced to `KEPT` a side, as linear RGB.
     kept: Vec<[f32; 3]>,
     grade: Grade,
-    renewed: bool,
     /// Tiles of the film whose drape it is in.
     drapes: u32,
     /// The tile as a film's grade is fitted on it.
@@ -229,7 +228,6 @@ impl Observer for LightMeter {
                 tone,
                 kept,
                 grade: tile.grade,
-                renewed: tile.renewed,
                 drapes: 0,
                 seen: TileSeen::of_rgba8(&rgba, rgba.width(), rgba.height()),
             },
@@ -994,20 +992,18 @@ impl LightMeter {
             )?;
         }
 
-        let mut csv =
-            String::from("level,x,y,drapes,renewed,red,green,blue,stops,stops_as_composed\n");
+        let mut csv = String::from("level,x,y,drapes,red,green,blue,stops,stops_as_composed\n");
         let mut coords: Vec<&Coord> = self.tiles.keys().collect();
         coords.sort();
         for coord in coords {
             let t = &self.tiles[coord];
             writeln!(
                 csv,
-                "{},{},{},{},{},{:.4},{:.4},{:.4},{:.3},{:.3}",
+                "{},{},{},{},{:.4},{:.4},{:.4},{:.3},{:.3}",
                 coord.0,
                 coord.1,
                 coord.2,
                 t.drapes,
-                u8::from(t.renewed),
                 t.tone[0],
                 t.tone[1],
                 t.tone[2],

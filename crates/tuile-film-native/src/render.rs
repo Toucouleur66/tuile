@@ -221,8 +221,6 @@ pub struct Done {
     pub height: u32,
     pub tiles_from_store: u64,
     pub tiles_from_pack: u64,
-    /// Source tiles the store has renewed since the bake.
-    pub renewed: u64,
     /// The first frame rendered, which enters every tile it draws…
     pub opening: Timings,
     /// …and every frame after it, together.
@@ -341,6 +339,41 @@ fn tile_line(layer: &str, (level, x, y): (u8, u32, u32)) -> String {
 fn level_line(layer: &str, level: u8, n: usize) -> String {
     let tiles = if n == 1 { "tile" } else { "tiles" };
     format!("absent from the tile store: {layer} level {level}: {n} {tiles}")
+}
+
+/// A tile the tile store has renewed since the pack was baked: its bytes are
+/// not those the pack's selection was made on. The film is not drawn from
+/// them; its frames are to be baked again over the tile as it is now, and
+/// rendered from that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenewedTile {
+    pub layer: String,
+    /// Its level, x and y.
+    pub at: (u8, u32, u32),
+}
+
+impl std::fmt::Display for RenewedTile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (layer, (level, x, y)) = (&self.layer, self.at);
+        write!(
+            f,
+            "tile {level}/{x}/{y} of layer {layer} was renewed since the pack was baked: \
+             its frames are to be baked again"
+        )
+    }
+}
+
+impl std::error::Error for RenewedTile {}
+
+/// Refuses a tile of `layer` unless it is the one the pack was `baked` from.
+fn as_baked(baked: bool, layer: &str, tile: &tuile_pack::StoreTile) -> Result<(), RenewedTile> {
+    if baked {
+        return Ok(());
+    }
+    Err(RenewedTile {
+        layer: layer.to_owned(),
+        at: (tile.level, tile.x, tile.y),
+    })
 }
 
 /// Store tiles asked for at once.
@@ -1150,7 +1183,7 @@ pub async fn render(
                                 .await
                             {
                                 Some(ready) => {
-                                    done.renewed += u64::from(ready.renewed);
+                                    as_baked(!ready.renewed, terrain_layer, &source)?;
                                     ready.mesh
                                 }
                                 None => {
@@ -1178,9 +1211,7 @@ pub async fn render(
                                                 source.level, source.x, source.y
                                             )
                                         })?;
-                                    if !is_baked(&source, terrain) {
-                                        done.renewed += 1;
-                                    }
+                                    as_baked(is_baked(&source, terrain), terrain_layer, &source)?;
                                     let t = Instant::now();
                                     let mesh = terrain_mesh(tile.id(), &refs, terrain, factor)?;
                                     timings.mesh += ms(t);
@@ -1236,15 +1267,13 @@ pub async fn render(
                                                 in_store.0, in_store.1, in_store.2
                                             )
                                         })?;
-                                    let renewed = !is_baked(&placed.tile, found);
-                                    done.renewed += u64::from(renewed);
+                                    as_baked(is_baked(&placed.tile, found), layer, &placed.tile)?;
                                     let t = Instant::now();
                                     observer.imagery(&ImageryIn {
                                         level: at.0,
                                         x: at.1,
                                         y: at.2,
                                         bytes: found,
-                                        renewed,
                                         grade: Default::default(),
                                     });
                                     timings.observe += ms(t);
