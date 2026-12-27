@@ -54,6 +54,8 @@ tuile/
 │   ├── tuile-film-native/     # a film rendered natively to an mp4
 │   ├── tuile-radiometry/      # radiometric harmonisation of imagery tiles
 │   ├── tuile-mp4/             # H.264 samples into an mp4, in memory
+│   │   — georeferenced rasters
+│   ├── tuile-raster/          # georeferenced rasters read from GeoTIFF files, and the coordinate systems that place them (native)
 │   │   — the flight bench
 │   ├── tuile-bench-run/       # a headless run's frames encoded into its film while drawn, sample n frame n
 │   │   — storage and serving
@@ -94,6 +96,8 @@ tuile-b3dm       → serde_json, thiserror (pure codec, zero I/O)
 tuile-pnts       → serde_json, thiserror (pure codec, zero I/O)
 tuile-overlay    → glam, bytemuck (data and arithmetic: no other tuile crate, no GPU, no I/O; the
                    ground a shape stands on is asked through its `DrawnGround` trait)
+tuile-raster     → tiff (deflate, LZW, JPEG only); flate2, weezl and image behind `test-support` (no other tuile
+                   crate; native only, not built for wasm32)
 tuile-geoid      → egm96 (no default features), async-trait, bytes, url, thiserror (no other tuile
                    crate; its grid fetched through the host's GridFetcher, which holds the cache)
 tuile-core       → tuile-budget (re-exported as `budget`), tuile-overlay (its drawn surface is a `DrawnGround`), tuile-b3dm, serde, glam (f64), gltf, image, texcomp (no GPU feature), bytes,

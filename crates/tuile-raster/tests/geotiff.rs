@@ -6,11 +6,9 @@
 //! georeferencing read as stated; what is not understood refused by name; and
 //! the memory bound held.
 
-mod common;
-
-use common::tiff_writer::{write, Compression, Geo, Layout, Pixels, Predictor};
-use tuile_bench::geotiff::GeoTiff;
-use tuile_bench::raster::{PixelIs, Raster};
+use tuile_raster::geotiff::GeoTiff;
+use tuile_raster::raster::{PixelIs, Raster};
+use tuile_raster::tiff_writer::{write, Compression, Geo, Layout, Pixels, Predictor};
 
 const W: u32 = 70;
 const H: u32 = 50;
@@ -239,7 +237,7 @@ fn the_georeferencing_is_read_as_stated() {
         &lambert,
     );
     let t = GeoTiff::open(&path, BIG).expect("opens");
-    assert!(matches!(t.georef().crs, tuile_bench::crs::Crs::Lambert(_)));
+    assert!(matches!(t.georef().crs, tuile_raster::crs::Crs::Lambert(_)));
     assert_eq!(t.georef().origin_x, 600_000.0);
     assert_eq!(t.georef().pixel_w, 5.0);
     assert_eq!(t.vertical_epsg(), Some(3855));

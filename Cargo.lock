@@ -10201,7 +10201,6 @@ version = "0.20.0"
 dependencies = [
  "axum",
  "bytes",
- "flate2",
  "futures-util",
  "glam 0.33.2",
  "image",
@@ -10210,17 +10209,16 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "tiff",
  "tokio",
  "toml 1.1.8+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "tuile-core",
+ "tuile-raster",
  "tuile-tape",
  "tuile-terrain",
  "tuile-tile-server",
  "url",
- "weezl",
 ]
 
 [[package]]
@@ -10842,6 +10840,18 @@ dependencies = [
  "nalgebra 0.35.0",
  "nalgebra-sparse",
  "petgraph",
+]
+
+[[package]]
+name = "tuile-raster"
+version = "0.20.0"
+dependencies = [
+ "flate2",
+ "image",
+ "tempfile",
+ "tiff",
+ "tuile-raster",
+ "weezl",
 ]
 
 [[package]]

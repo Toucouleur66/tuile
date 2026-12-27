@@ -17,7 +17,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use common::tiff_writer::{write, Compression, Geo, Layout, Pixels, Predictor};
+use tuile_raster::tiff_writer::{write, Compression, Geo, Layout, Pixels, Predictor};
 
 /// The level-8 tiles of a block of 4 × 4: the input covers exactly them.
 const LEVEL: u32 = 8;
