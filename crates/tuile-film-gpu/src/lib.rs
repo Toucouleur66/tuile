@@ -6,6 +6,7 @@
 mod atmosphere;
 mod cover;
 mod frame;
+mod limits;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -46,7 +47,8 @@ const OVERLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// What [`FilmGpu::write_linear`] writes: 32-bit floats, a disc thousands of
 /// times white kept as it is.
 pub const LINEAR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
-/// The side of the sun's map, in texels, where the device allows it.
+/// The side of the sun's map, in texels, on every device: one that draws
+/// smaller textures is refused ([`Settings::fits`]).
 const SHADOW_SIDE: u32 = 4096;
 /// The most maps of the sun a frame draws: one for each sample of a
 /// supersampled pixel, up to this many, each on its grid moved by a
@@ -78,6 +80,8 @@ pub enum FilmGpuError {
     Overlay(&'static str),
     #[error("waiting for the card: {0}")]
     Poll(String),
+    #[error("the sun's map is {0} texels a side and the device draws at most {1}")]
+    ShadowMapTooLarge(u32, u32),
 }
 
 /// The steepest slope to the sun a caster's edges are pushed back for, as
@@ -1449,7 +1453,7 @@ impl FilmGpu {
         // The sun's map, for a look that has shadows; a texel that shades
         // nothing otherwise, since a binding may not be empty.
         let shadow_side = if settings.look.shadow > 0.0 {
-            SHADOW_SIDE.min(device.limits().max_texture_dimension_2d)
+            SHADOW_SIDE
         } else {
             1
         };

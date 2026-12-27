@@ -243,6 +243,9 @@ pub struct SegmentDone {
     pub extract: Option<Fetched>,
     #[serde(default)]
     pub render: RenderTimes,
+    /// What it was drawn on; absent from the receipts of earlier versions.
+    #[serde(default)]
+    pub card: Option<crate::Card>,
 }
 
 /// How often the pack is looked for.
@@ -906,6 +909,7 @@ impl<F: OverlayFactory> Service<F> {
             render_seconds,
             extract,
             render,
+            card: done.card,
         };
         let receipt_path = scratch.path().join("segment.json");
         std::fs::write(&receipt_path, serde_json::to_vec_pretty(&receipt)?)?;

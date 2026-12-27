@@ -214,6 +214,8 @@ impl Default for Order {
 /// What a render did.
 #[derive(Debug, Clone, Default)]
 pub struct Done {
+    /// What it was drawn on.
+    pub card: Option<crate::Card>,
     pub frames: u32,
     pub width: u32,
     pub height: u32,
@@ -651,6 +653,14 @@ pub async fn render(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, None).await?;
     let info = adapter.get_info();
+    let settings = Settings {
+        width,
+        height,
+        supersample: order.supersample.max(1),
+        look,
+    };
+    settings.fits(&adapter.limits())?;
+    let card = crate::Card::of(&info, &adapter.limits(), settings.supersample);
     // Timestamps where the adapter writes them: every pass is then timed by
     // the card's own clock ([`FilmGpu::pass_times`]).
     let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
@@ -673,16 +683,7 @@ pub async fn render(
             ..Default::default()
         })
         .await?;
-    let mut gpu = FilmGpu::new(
-        device,
-        queue,
-        Settings {
-            width,
-            height,
-            supersample: order.supersample.max(1),
-            look,
-        },
-    );
+    let mut gpu = FilmGpu::new(device, queue, settings);
     // Towns lit at night, under a physical atmosphere: the layer of the
     // tile store the film's packs name, its tiles read as any of the
     // store's, put together whole.
@@ -762,6 +763,7 @@ pub async fn render(
     }
 
     let mut done = Done {
+        card: Some(card),
         width: picture_width,
         height: picture_height,
         grade: film_grade.clone(),
