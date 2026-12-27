@@ -237,6 +237,7 @@ impl App {
                 content: self.active.as_ref().map_or(0, |a| a.pump.revision()),
                 overlays: self.overlays_made_of.unwrap_or(0),
                 shapes: self.shapes_revision,
+                shadows: self.shadows,
                 paint: self.paint.as_ref().map(|paint| {
                     let sheets = std::sync::Arc::as_ptr(&paint.sheets);
                     (paint.strength, paint.bounds, sheets as usize)

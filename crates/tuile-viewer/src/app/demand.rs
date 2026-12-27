@@ -197,6 +197,8 @@ pub(super) struct Settings {
     /// The colours a host lays over the ground: how much of each, over
     /// where, and which sheets, by their address.
     pub paint: Option<([f32; tuile_wgpu::PAINT_SHEETS], [f64; 4], usize)>,
+    /// The shadows a host asks for.
+    pub shadows: Option<tuile_wgpu::Shadows>,
     /// The air and its light, as the host and the checkbox leave them.
     pub atmosphere: tuile_wgpu::Atmosphere,
     pub air: tuile_atmosphere::AerialAir,
@@ -492,6 +494,7 @@ mod tests {
                 overlays: 3,
                 shapes: 0,
                 paint: None,
+                shadows: None,
                 atmosphere,
                 air: tuile_atmosphere::AirTuning::default().viewer,
                 air_shown: true,
@@ -592,6 +595,10 @@ mod tests {
             ("a tile landed", Box::new(|p| p.settings.content += 1)),
             ("a control lit", Box::new(|p| p.settings.overlays += 1)),
             ("a host's shape", Box::new(|p| p.settings.shapes += 1)),
+            (
+                "a host's shadows",
+                Box::new(|p| p.settings.shadows = Some(tuile_wgpu::Shadows::default())),
+            ),
             (
                 "a host's colour over the ground",
                 Box::new(|p| p.settings.paint = Some(([0.5, 0.0, 0.0, 0.0], [0.0; 4], 1))),
