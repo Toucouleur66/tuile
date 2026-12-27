@@ -1756,6 +1756,7 @@ mod tests {
             },
             heights,
             anchors: vec![[a0.0, a0.1], [a1.0, a1.1]],
+            ..Default::default()
         };
         let placed_on = |ground: &dyn tuile_overlay::ground::DrawnGround| {
             let mut placer = Placer::default();

@@ -83,6 +83,7 @@ fn stated(places: &[(f64, f64, f64)], heights: Vec<HeightReference>) -> Grounded
         },
         heights,
         anchors: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -436,4 +437,55 @@ fn letting_placed_meshes_go_is_a_change() {
     // Clearing what was never placed changes nothing drawn.
     placer.clear("never");
     assert!(!placer.place(&ground, None));
+}
+
+/// Two quads eastward from longitude 0, each vertex ten metres above the
+/// ground: the second beyond 0.006°.
+fn strip(missing: Missing) -> GroundedMesh {
+    let places = [0.0, 0.003, 0.009].map(|lon| [(lon, 0.0, 10.0), (lon, 0.001, 10.0)]);
+    let mut mesh = on_the_ground(places.as_flattened());
+    mesh.mesh.indices = vec![0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5];
+    mesh.missing = missing;
+    mesh
+}
+
+/// A mesh that may be cut is drawn where there is ground, at its height,
+/// and nowhere else; whole again once the rest of the ground is drawn. One
+/// that waits is not drawn at all.
+#[test]
+fn a_mesh_that_may_be_cut_is_drawn_where_there_is_ground() {
+    let west = |lon: f64, lat: f64| (lon.to_degrees() < 0.006).then(|| slope(lon, lat))?;
+    let mut ground = TestGround::new(west);
+    let mut placer = Placer::default();
+    placer.set("cut", vec![strip(Missing::Cut)]).expect("whole");
+    placer
+        .set("waits", vec![strip(Missing::Wait)])
+        .expect("whole");
+    placer.place(&ground, None);
+    let drawn: Vec<OverlayMesh> = placer.meshes().cloned().collect();
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(drawn[0].fault(), None);
+    assert_eq!(drawn[0].indices, [0, 2, 1, 1, 2, 3]);
+    let places = placed_at(&drawn[0], &ground);
+    for i in &drawn[0].indices {
+        let [lon, lat, h] = places[*i as usize];
+        assert!((h - slope(lon, lat).unwrap() - 10.0).abs() < MM);
+    }
+
+    ground.height = Box::new(slope);
+    ground.version = 2;
+    ground.tiles[0].1 = 2;
+    placer.place(&ground, None);
+    let whole: Vec<usize> = placer.meshes().map(|m| m.indices.len()).collect();
+    assert_eq!(whole, [12, 12]);
+}
+
+/// Cut down to nothing, a mesh draws nothing and does not hold the frame.
+#[test]
+fn a_mesh_with_no_ground_at_all_is_cut_to_nothing() {
+    let ground = TestGround::new(|_, _| None);
+    let mut placer = Placer::default();
+    placer.set("cut", vec![strip(Missing::Cut)]).expect("whole");
+    assert!(placer.place(&ground, None));
+    assert_eq!(placer.meshes().count(), 0);
 }

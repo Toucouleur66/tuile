@@ -321,6 +321,7 @@ fn a_grounded_mesh_stands_on_the_drawn_ground_from_the_kept_copy() {
         },
         heights: vec![HeightReference::Ground; at.len()],
         anchors: Vec::new(),
+        ..Default::default()
     };
     let mut placer = Placer::default();
     placer.set("ribbon", vec![ribbon]).expect("whole");

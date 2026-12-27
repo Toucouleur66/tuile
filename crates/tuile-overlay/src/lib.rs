@@ -5,6 +5,11 @@
 
 pub mod gpu;
 pub mod ground;
+pub mod name;
+pub mod picture;
+pub mod route;
+
+pub use picture::Picture;
 
 /// Which eye of a stereo pair is being drawn.
 ///
