@@ -178,7 +178,9 @@ mod tests {
     #[test]
     fn the_deepest_level_there_is_answers_for_a_deeper_one() {
         let source = source(9, false);
-        let places = [PLACES[0], [120.0, -30.0]];
+        // The other hemisphere: the relief's level-0 tile is a whole
+        // hemisphere, so a place anywhere in the eastern one has ground.
+        let places = [PLACES[0], [-120.0, -30.0]];
         let heights = read(&source, 11, &places);
         let off = (heights[0].expect("ground") - Slope.height(6.05, 45.05)).abs();
         assert!(off < 1.0, "{off} m");
