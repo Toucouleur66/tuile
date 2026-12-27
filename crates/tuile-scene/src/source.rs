@@ -2,7 +2,8 @@
 // Copyright (c) lapoule.dev
 
 //! Where the ground and its pictures come from (section 6): `ground`, and
-//! the `imagery` and `tileset` layers of `layers`.
+//! the layers of `layers`: `imagery` and `tileset`, drawn from a source,
+//! `trail` and `text`, drawn from what `define` holds.
 //!
 //! A source is written where it is used. It has a provider (`from`) and,
 //! at most, the *name* of a credential that the host resolves: never a
@@ -30,6 +31,7 @@
 //! | `tiles` | an imagery layer | a URL template with `{z}`, `{x}` and `{y}`, a tiling scheme, a level range |
 //! | `catalogue` | every place | the id of an entry of the source catalogue the host loaded |
 //! | `asset-service` | every place | an asset service the host configured, by the name the host gave it, and an asset number |
+//! | `ref` | a trail, a text | a name of `define`: the timed line, the place |
 //!
 //! `catalogue` and `asset-service` are resolved by the host: from a
 //! catalogue file or address it reads itself, or from a server that serves
@@ -41,10 +43,14 @@
 use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::de::VariantAccess;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::decode::{self, refuse, Result};
+use crate::brought::Colour;
+use crate::decode::{self, refuse, Result, Shape, Shaped};
+use crate::define::{Definitions, Ref};
+use crate::document::{Chapters, Moment};
 use crate::error::ErrorKind;
 use crate::path::Path;
 
@@ -167,6 +173,9 @@ pub enum Provider {
     /// An asset of an asset service the host configured.
     #[serde(rename = "asset-service")]
     AssetService(AssetService),
+    /// A name of `define`: the timed line a `trail` draws, the place a
+    /// `text` stands at.
+    Ref(String),
 }
 
 /// An asset of an asset service: the service by the name the host gave it
@@ -264,6 +273,12 @@ impl Provider {
     /// What it gives fits what its place needs.
     fn check(&self, path: &Path, gives: Gives) -> Result<()> {
         match (self, gives) {
+            (Provider::Ref(_), _) => refuse(
+                &path.key("ref"),
+                ErrorKind::NotInThisVersion {
+                    what: "a source named in `define`".to_owned(),
+                },
+            ),
             (Provider::Url(_), Gives::Raster) => refuse(
                 &path.key("url"),
                 ErrorKind::NotInThisVersion {
@@ -339,7 +354,7 @@ fn check_credential(name: &str, path: &Path) -> Result<()> {
 }
 
 /// A name: `[A-Za-z0-9._-]`, at least one.
-fn check_identifier(name: &str, path: &Path) -> Result<()> {
+pub(crate) fn check_identifier(name: &str, path: &Path) -> Result<()> {
     if name.is_empty()
         || !name
             .chars()
@@ -398,6 +413,134 @@ pub enum LayerKind {
     /// takes the ground's place, unless it says it stands on the ground
     /// ([`TilesetGround`]); elsewhere the globe shows.
     Tileset,
+    /// A timed line of `define`, drawn up to the scene's clock: the route
+    /// as it is travelled.
+    Trail,
+    /// A text at a place of `define`: its name.
+    Text,
+}
+
+impl LayerKind {
+    fn name(self) -> &'static str {
+        match self {
+            LayerKind::Imagery => "imagery",
+            LayerKind::Tileset => "tileset",
+            LayerKind::Trail => "trail",
+            LayerKind::Text => "text",
+        }
+    }
+}
+
+/// `visible`: whether a layer is drawn, or the event that shows it for a
+/// time of the film. Left out, it is drawn for the whole of it.
+///
+/// An event is the one place where a layer in the world reads the shown
+/// clock: `for_s` is seconds of picture, whatever the pace of the scene.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(untagged)]
+pub enum Visible {
+    /// Drawn, or not.
+    Always(bool),
+    /// `{ near, within_m, for_s }`: from when a timed line comes near.
+    Near(Near),
+    /// `{ from, for_s }`: from an instant of the film.
+    From(During),
+}
+
+/// A `text` shown each time a timed line comes within a distance of its
+/// place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct Near {
+    /// The timed line of `define` that comes near.
+    pub near: Ref,
+    /// Metres between the two places on the map, their heights left out,
+    /// more than zero.
+    pub within_m: f64,
+    /// Seconds of picture it is shown for, more than zero.
+    pub for_s: f64,
+}
+
+/// A layer shown from an instant of the film.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct During {
+    /// A chapter of `time`, or a shown second.
+    pub from: Moment,
+    /// Seconds of picture it is shown for, more than zero.
+    pub for_s: f64,
+}
+
+impl From<bool> for Visible {
+    fn from(drawn: bool) -> Self {
+        Visible::Always(drawn)
+    }
+}
+
+impl<'de> Shaped<'de> for Visible {
+    const NAME: &'static str = "Visible";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::MapWithKey => node.newtype_variant().map(Visible::Near),
+            Shape::Map => node.newtype_variant().map(Visible::From),
+            _ => node.newtype_variant().map(Visible::Always),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Visible {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+/// `text`: what a `text` layer writes.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(untagged)]
+pub enum TextOf {
+    /// These words.
+    Words(String),
+    /// `{ get: name }`: the name of the place, when it has one.
+    Get(Get),
+}
+
+/// `{ get: … }`: a field of what the layer reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct Get {
+    pub get: Field,
+}
+
+/// The fields a layer may read of a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(rename_all = "lowercase")]
+pub enum Field {
+    /// The place's name.
+    Name,
+}
+
+impl<'de> Shaped<'de> for TextOf {
+    const NAME: &'static str = "TextOf";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::Map => node.newtype_variant().map(TextOf::Get),
+            _ => node.newtype_variant().map(TextOf::Words),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TextOf {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
 }
 
 /// What a tileset does to the ground under it: `ground:` of a `tileset`
@@ -433,8 +576,8 @@ pub(crate) fn check_kind(value: &Value, path: &Path) -> Result<()> {
 
 /// Layer kinds of the design that this version does not read.
 const LATER_KINDS: &[&str] = &[
-    "path", "trail", "scatter", "icon", "text", "polygon", "mesh", "column", "arc", "grid",
-    "model", "picture", "card", "sea",
+    "path", "scatter", "icon", "polygon", "mesh", "column", "arc", "grid", "model", "picture",
+    "card", "sea",
 ];
 
 /// One layer of `layers`.
@@ -453,9 +596,10 @@ pub struct Layer {
     /// itself carries (a tileset's, a catalogue entry's) are shown too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attribution: Option<String>,
-    /// A tileset: whether it is drawn; `true` when left out.
+    /// Whether it is drawn, or for a trail and a text the event that shows
+    /// it for a time of the film; drawn throughout when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub visible: Option<bool>,
+    pub visible: Option<Visible>,
     /// A tileset: how finely it is refined, more than 0; 1 when left out.
     /// The screen-space error it is refined to is the host's threshold
     /// divided by `detail`: 2 refines until errors are half as large, 0.5
@@ -466,9 +610,26 @@ pub struct Layer {
     /// (the default) or `kept`, its content standing on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ground: Option<TilesetGround>,
+    /// A trail: its width, in pixels of the picture, more than 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width_px: Option<f64>,
+    /// A text: what it writes. A place with no name to `get` is written
+    /// nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<TextOf>,
+    /// A text: the height of its letters' em, in pixels of the picture,
+    /// more than 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_px: Option<f64>,
+    /// A trail or a text: its colour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colour: Option<Colour>,
 }
 
 pub(crate) const LAYER_LATER: &[(&str, &str)] = &[
+    ("width_m", "a width on the ground, `width_m`,"),
+    ("width_ln", "a width in lines of the picture, `width_ln`,"),
+    ("size_ln", "a size in lines of the picture, `size_ln`,"),
     ("opacity", "a layer's opacity, `opacity`,"),
     (
         "accept",
@@ -479,53 +640,162 @@ pub(crate) const LAYER_LATER: &[(&str, &str)] = &[
 ];
 
 impl Layer {
-    fn check(&self, path: &Path) -> Result<()> {
+    fn check(&self, path: &Path, definitions: &Definitions, chapters: &Chapters) -> Result<()> {
         check_identifier(&self.name, &path.key("name"))?;
-        let gives = match self.kind {
-            LayerKind::Imagery => Gives::Raster,
-            LayerKind::Tileset => Gives::Tileset,
-        };
-        self.from.check(&path.key("from"), gives)?;
-        if self.visible.is_some() && self.kind == LayerKind::Imagery {
-            return refuse(
-                &path.key("visible"),
-                ErrorKind::NotInThisVersion {
-                    what: "an imagery layer's visibility, `visible`,".to_owned(),
-                },
-            );
-        }
+        self.check_from(&path.key("from"), definitions)?;
+        self.check_visible(&path.key("visible"), definitions, chapters)?;
+        self.check_keys(path)?;
         if let Some(detail) = self.detail {
-            let at = path.key("detail");
-            if self.kind != LayerKind::Tileset {
-                return refuse(
-                    &at,
-                    ErrorKind::NotForThisKind {
-                        field: "detail".to_owned(),
-                        kind: "imagery",
-                    },
-                );
-            }
             decode::within(
                 detail,
-                &at,
+                &path.key("detail"),
                 f64::MIN_POSITIVE,
                 f64::MAX,
                 "a tileset's detail, more than 0",
             )?;
         }
-        if self.ground.is_some() && self.kind != LayerKind::Tileset {
-            return refuse(
-                &path.key("ground"),
-                ErrorKind::NotForThisKind {
-                    field: "ground".to_owned(),
-                    kind: "imagery",
-                },
-            );
+        for (key, size) in [("width_px", self.width_px), ("size_px", self.size_px)] {
+            if let Some(size) = size {
+                decode::within(
+                    size,
+                    &path.key(key),
+                    f64::MIN_POSITIVE,
+                    f64::MAX,
+                    "pixels of the picture, more than 0",
+                )?;
+            }
+        }
+        if let Some(colour) = &self.colour {
+            colour.check(&path.key("colour"))?;
         }
         if let Some(credential) = &self.credential {
             check_credential(credential, &path.key("credential"))?;
         }
         Ok(())
+    }
+
+    fn check_from(&self, path: &Path, definitions: &Definitions) -> Result<()> {
+        let read = match self.kind {
+            LayerKind::Imagery => return self.from.check(path, Gives::Raster),
+            LayerKind::Tileset => return self.from.check(path, Gives::Tileset),
+            LayerKind::Trail | LayerKind::Text => match &self.from {
+                Provider::Ref(name) => Ref { name: name.clone() },
+                _ => {
+                    return refuse(
+                        path,
+                        ErrorKind::NotInThisVersion {
+                            what: format!(
+                                "a `{}` layer from anything but a `ref` to `define`",
+                                self.kind.name()
+                            ),
+                        },
+                    )
+                }
+            },
+        };
+        match self.kind {
+            LayerKind::Trail => definitions.series(&read, path).map(|_| ()),
+            _ => definitions.place(&read, path).map(|_| ()),
+        }
+    }
+
+    fn check_visible(
+        &self,
+        path: &Path,
+        definitions: &Definitions,
+        chapters: &Chapters,
+    ) -> Result<()> {
+        let for_s = |for_s: f64| {
+            decode::within(
+                for_s,
+                &path.key("for_s"),
+                f64::MIN_POSITIVE,
+                f64::MAX,
+                "seconds of picture, more than 0",
+            )
+        };
+        match (&self.visible, self.kind) {
+            (None, _) => Ok(()),
+            (Some(_), LayerKind::Imagery) => refuse(
+                path,
+                ErrorKind::NotInThisVersion {
+                    what: "an imagery layer's visibility, `visible`,".to_owned(),
+                },
+            ),
+            (Some(Visible::Always(_)), _) => Ok(()),
+            (Some(_), LayerKind::Tileset) => refuse(
+                path,
+                ErrorKind::NotInThisVersion {
+                    what: "a tileset shown for a time of the film".to_owned(),
+                },
+            ),
+            (Some(Visible::Near(_)), LayerKind::Trail) => refuse(
+                &path.key("near"),
+                ErrorKind::NotForThisKind {
+                    field: "near".to_owned(),
+                    kind: self.kind.name(),
+                },
+            ),
+            (Some(Visible::Near(near)), LayerKind::Text) => {
+                definitions.series(&near.near, &path.key("near"))?;
+                decode::within(
+                    near.within_m,
+                    &path.key("within_m"),
+                    f64::MIN_POSITIVE,
+                    f64::MAX,
+                    "a distance, more than 0",
+                )?;
+                for_s(near.for_s)
+            }
+            (Some(Visible::From(during)), _) => {
+                during.from.shown_s(chapters, &path.key("from"))?;
+                for_s(during.for_s)
+            }
+        }
+    }
+
+    /// The keys a layer's kind does not take, and those it cannot do
+    /// without.
+    fn check_keys(&self, path: &Path) -> Result<()> {
+        use LayerKind::{Imagery, Text, Tileset, Trail};
+        let sourced: &[LayerKind] = &[Imagery, Tileset];
+        let written: [(&'static str, bool, &[LayerKind]); 8] = [
+            ("credential", self.credential.is_some(), sourced),
+            ("attribution", self.attribution.is_some(), sourced),
+            ("detail", self.detail.is_some(), &[Tileset]),
+            ("ground", self.ground.is_some(), &[Tileset]),
+            ("width_px", self.width_px.is_some(), &[Trail]),
+            ("text", self.text.is_some(), &[Text]),
+            ("size_px", self.size_px.is_some(), &[Text]),
+            ("colour", self.colour.is_some(), &[Trail, Text]),
+        ];
+        for (key, stated, kinds) in written {
+            if stated && !kinds.contains(&self.kind) {
+                return refuse(
+                    &path.key(key),
+                    ErrorKind::NotForThisKind {
+                        field: key.to_owned(),
+                        kind: self.kind.name(),
+                    },
+                );
+            }
+        }
+        let required: &[&'static str] = match self.kind {
+            Imagery | Tileset => &[],
+            Trail => &["width_px", "colour"],
+            Text => &["text", "size_px", "colour"],
+        };
+        for (key, stated, _) in written {
+            if !stated && required.contains(&key) {
+                return refuse(path, ErrorKind::Missing { field: key });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether it is drawn at all: only a `visible` of `false` says no.
+    pub fn drawn(&self) -> bool {
+        self.visible != Some(Visible::Always(false))
     }
 
     /// A tileset: whether its content stands for the ground under it, as
@@ -536,11 +806,16 @@ impl Layer {
     }
 
     /// `layers`: each layer at its place, each name once.
-    pub(crate) fn check_list(layers: &[Self], path: &Path) -> Result<()> {
+    pub(crate) fn check_list(
+        layers: &[Self],
+        path: &Path,
+        definitions: &Definitions,
+        chapters: &Chapters,
+    ) -> Result<()> {
         let mut names = BTreeSet::new();
         for (i, layer) in layers.iter().enumerate() {
             let at = path.index(i);
-            layer.check(&at)?;
+            layer.check(&at, definitions, chapters)?;
             if !names.insert(layer.name.as_str()) {
                 return refuse(
                     &at.key("name"),

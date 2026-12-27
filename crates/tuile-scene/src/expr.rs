@@ -25,9 +25,10 @@
 //! scene seconds after `time.at` in the sky and the atmosphere, shown
 //! seconds after the first picture in the look and the camera (section 7).
 //!
-//! The camera reads three operators more, each where its value is read
-//! (`crate::camera`): `turn` where a heading is, `timed` where a place is,
-//! `offset` where a gaze is. Elsewhere they are refused as not read here
+//! The camera reads five operators more, each where its value is read
+//! (`crate::camera`): `turn` and `course` where a heading is, `timed` and
+//! `ref` where a place is, `offset` where a gaze is. Elsewhere they are
+//! refused as not read here
 //! ([`crate::ErrorKind::OperatorNotHere`]). Every other operator of the
 //! design is known by name and refused as not in this version
 //! ([`crate::ErrorKind::OperatorNotInThisVersion`]), so that a document
@@ -49,7 +50,6 @@ use crate::path::Path;
 /// The operators of the language's design (sections 4, 4b, 5 and 5b) that
 /// this version does not evaluate.
 pub const LATER_OPERATORS: &[&str] = &[
-    "ref",
     "of",
     "previous",
     "param",
@@ -96,6 +96,11 @@ pub(crate) const PLACED_OPERATORS: &[(&str, &str)] = &[
         "where a place is read: a pose's `eye`, the subject of `follow`, the point an `offset` starts from",
     ),
     ("offset", "where a gaze is read: `look_at` of `follow`"),
+    (
+        "ref",
+        "where a place or a line is read: a pose's `eye`, the subject of `follow`, the line of `timed`, a layer's `from`",
+    ),
+    ("course", "where a heading is read: `heading_deg` of a pose or of `follow`"),
 ];
 
 /// A value an expression may take: a number, an angle in degrees, a triple

@@ -4,6 +4,7 @@
 //! The document's root, and `time`: its date and its pace.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::de::{Error as _, VariantAccess};
@@ -13,6 +14,7 @@ use serde_json::Value;
 use crate::atmosphere::Atmosphere;
 use crate::camera::Camera;
 use crate::decode::{self, refuse, Result, Shape, Shaped};
+use crate::define::{Define, Definitions};
 use crate::error::{ErrorKind, SceneError};
 use crate::expr::{self, Expr, Key, Keys};
 use crate::look::Look;
@@ -249,8 +251,95 @@ impl Pace {
     }
 }
 
-/// `time`: the scene's clock. This version reads its date, `at`, and its
-/// `pace`: a constant, or keys of the clock.
+/// An instant of the film: a shown second, or the chapter of
+/// `time.chapters` at one.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(untagged)]
+pub enum Moment {
+    /// Seconds of picture after the first one.
+    Shown(f64),
+    /// A name of `time.chapters`.
+    Chapter(String),
+}
+
+/// A moment is a number or a name; the forms a hand would end a span by are
+/// refused by name.
+pub(crate) fn check_moment(value: &Value, path: &Path) -> Result<()> {
+    match value {
+        Value::Object(entries) if entries.contains_key("tap") => refuse(
+            &path.key("tap"),
+            ErrorKind::NotInThisVersion {
+                what: "a span that ends on a tap, `tap`,".to_owned(),
+            },
+        ),
+        Value::Number(_) | Value::String(_) => Ok(()),
+        _ => decode::wrong(path, "a shown second or a chapter's name", value),
+    }
+}
+
+impl<'de> Shaped<'de> for Moment {
+    const NAME: &'static str = "Moment";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::String => node.newtype_variant().map(Moment::Chapter),
+            _ => node.newtype_variant().map(Moment::Shown),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Moment {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+/// The chapters of a document, by name: its shown seconds.
+pub type Chapters = BTreeMap<String, f64>;
+
+impl Moment {
+    /// The shown second, the chapter found in `chapters`.
+    pub(crate) fn shown_s(&self, chapters: &Chapters, path: &Path) -> Result<f64> {
+        match self {
+            Moment::Shown(seconds) => {
+                decode::within(*seconds, path, 0.0, f64::MAX, "a shown second")?;
+                Ok(*seconds)
+            }
+            Moment::Chapter(name) => match chapters.get(name) {
+                Some(seconds) => Ok(*seconds),
+                None => refuse(
+                    path,
+                    ErrorKind::UnknownChapter {
+                        name: name.clone(),
+                        known: chapters.keys().cloned().collect(),
+                    },
+                ),
+            },
+        }
+    }
+}
+
+/// `time`'s form: a chapter is a shown second. A date of the scene is
+/// refused by name: a clock that holds shows one date for a while, and
+/// which of those seconds the chapter is has no answer yet.
+pub(crate) fn check_time(value: &Value, path: &Path) -> Result<()> {
+    let Some(Value::Object(chapters)) = value.get("chapters") else {
+        return Ok(());
+    };
+    match chapters.iter().find(|(_, at)| at.is_string()) {
+        Some((name, _)) => refuse(
+            &path.key("chapters").key(name),
+            ErrorKind::NotInThisVersion {
+                what: "a chapter at a date of the scene".to_owned(),
+            },
+        ),
+        None => Ok(()),
+    }
+}
+
+/// `time`: the scene's clock. This version reads its date, `at`, its
+/// `pace` — a constant, or keys of the clock — and its `chapters`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
@@ -262,9 +351,11 @@ pub struct Time {
     /// shown second (1, real time, by default), or the clock's keys.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pace: Option<Pace>,
+    /// Named instants of the film: shown seconds, by name. A span of the
+    /// camera ends at one, a layer appears at one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chapters: Option<Chapters>,
 }
-
-pub(crate) const TIME_LATER: &[(&str, &str)] = &[("chapters", "`time.chapters`")];
 
 impl Time {
     /// `time.at` as Unix seconds; `None` when it is `now` or left out.
@@ -276,6 +367,11 @@ impl Time {
     }
 
     fn check(&self, path: &Path) -> Result<()> {
+        for (name, shown_s) in self.chapters.iter().flatten() {
+            let at = path.key("chapters").key(name);
+            crate::source::check_identifier(name, &at)?;
+            decode::within(*shown_s, &at, 0.0, f64::MAX, "a shown second")?;
+        }
         match &self.pace {
             Some(Pace::Rate(pace)) => decode::within(
                 *pace,
@@ -305,6 +401,10 @@ pub struct Document {
     pub scene: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<Time>,
+    /// The parts several others read, by name: a line, a timed line, a
+    /// place. Each is read with `{ ref: name }`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub define: Option<Define>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky: Option<Sky>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -313,7 +413,8 @@ pub struct Document {
     pub look: Option<Look>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ground: Option<Ground>,
-    /// Everything drawn, in order. This version reads `imagery` layers.
+    /// Everything drawn, in order: this version reads `imagery`, `tileset`,
+    /// `trail` and `text` layers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers: Option<Vec<Layer>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -378,11 +479,7 @@ impl specta::Type for Authoring {
     }
 }
 
-pub(crate) const ROOT_LATER: &[(&str, &str)] = &[
-    ("needs", "`needs`"),
-    ("define", "`define`"),
-    ("import", "`import`"),
-];
+pub(crate) const ROOT_LATER: &[(&str, &str)] = &[("needs", "`needs`"), ("import", "`import`")];
 
 /// `scene`: the version this model reads.
 fn check_version(value: &Value, path: &Path) -> Result<()> {
@@ -426,6 +523,7 @@ impl Default for Document {
         Self {
             scene: LANGUAGE_VERSION,
             time: None,
+            define: None,
             sky: None,
             atmosphere: None,
             look: None,
@@ -473,14 +571,33 @@ impl Document {
         if let Some(ground) = &self.ground {
             ground.check(&path.key("ground"))?;
         }
+        let definitions = self.definitions(path)?;
         if let Some(layers) = &self.layers {
-            Layer::check_list(layers, &path.key("layers"))?;
+            Layer::check_list(layers, &path.key("layers"), &definitions, &self.chapters())?;
         }
         if let Some(camera) = &self.camera {
-            let at_unix = self.time.as_ref().and_then(Time::at_unix);
-            camera.check(&path.key("camera"), at_unix)?;
+            camera
+                .resolved(&definitions, &self.chapters(), &path.key("camera"))?
+                .check(&path.key("camera"), self.at_unix())?;
         }
         Ok(())
+    }
+
+    fn at_unix(&self) -> Option<f64> {
+        self.time.as_ref().and_then(Time::at_unix)
+    }
+
+    /// `time.chapters`; none when left out.
+    pub(crate) fn chapters(&self) -> Chapters {
+        self.time
+            .as_ref()
+            .and_then(|time| time.chapters.clone())
+            .unwrap_or_default()
+    }
+
+    /// `define`, checked and read.
+    pub(crate) fn definitions(&self, path: &Path) -> Result<Definitions> {
+        Definitions::read(self.define.as_ref(), &path.key("define"), self.at_unix())
     }
 
     /// The document as a tree.
