@@ -18,10 +18,11 @@ use crate::need::Membership;
 use crate::need_state::TileNeed;
 use crate::priority::{PriorityKey, Urgency};
 use crate::sorted::SortedMap;
-use crate::types::{Micros, ResourceId, TileId};
+use crate::tier::Tier;
+use crate::types::{Class, Micros, ResourceId, TileId};
 use crate::Budget;
 
-use super::{Job, Want};
+use super::{Eff, Job, Want};
 
 /// The tiles under ground in view not drawn as themselves, and all above
 /// them (`Budget::under_bare_ground`), kept across steps for their room.
@@ -31,9 +32,14 @@ pub(super) type Bare = hashbrown::HashSet<TileId, foldhash::fast::FixedState>;
 impl Budget {
     /// Sets `d.view_loading` and `d.view_failing`, once the step's starts
     /// and deliveries are in `d`. `jobs` is the work it ranked.
+    ///
+    /// Looks at what is in flight for the view, at what this step started or
+    /// handed over, at what failed, and while an origin is down or a class
+    /// has no slot left at what waits for it: nothing at rest.
     pub(super) fn say_awaited(
         &mut self,
         now: Micros,
+        eff: &Eff,
         jobs: &[(PriorityKey, Job, Want)],
         wants: Wants<'_>,
         tiles: &SortedMap<TileId, TileNeed>,
@@ -85,6 +91,29 @@ impl Budget {
                 if let Some((false, urgency)) = self.awaited_as(r, wants, now) {
                     loading |= is_needed(r, urgency);
                 }
+            }
+            // Due, and no slot for it: those that have them may be loads the
+            // view does not wait for, which end. One refused for want of room
+            // is not told apart while they last, and says nothing once they
+            // have ended.
+            let is_full = |class: Class| self.in_flight[class] >= eff.quota[class];
+            let no_reads = self.local_reads >= eff.local;
+            let any_full = no_reads || Class::ALL.into_iter().any(is_full);
+            for (key, job, w) in jobs.iter().filter(|_| any_full) {
+                if loading {
+                    break;
+                }
+                self.walk(1);
+                let r = key.resource;
+                let class = self.class_of(r, w.class);
+                let is_held = match key.tier {
+                    Tier::Stored => no_reads,
+                    // A derivation waits for a slot and for no origin.
+                    Tier::Derived => is_full(class),
+                    _ => is_full(class) && !self.origin_holds_back(r, class, now),
+                };
+                let has_failed = || arena.find(r).is_some_and(|s| arena.cold(s).has_failed());
+                loading = *job == Job::Load && is_held && !has_failed() && is_needed(r, w.urgency);
             }
             // Not tried itself yet, for its origin's sake: an origin is down
             // only after loads of it failed (an answer "under way" is an
