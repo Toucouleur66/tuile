@@ -16,6 +16,12 @@ gives the bake its cameras, and the render each frame's light, route and
 names. It opens no file, starts no thread and reads no source: it asks its
 host for the heights its camera is held over.
 
+`parts` cuts a film in packs and parts, and `make::make` makes them: over two
+traits, one that bakes a stretch of frames and one that renders a part from
+its pack, it gives the parts in the film's order. A farm, a machine and a page
+implement the two; how many run at once and how often a step is tried are the
+caller's.
+
 ## Where it sits
 
 Depends on `tuile-core`, `tuile-pack`, `tuile-terrain`, `tuile-atmosphere`,

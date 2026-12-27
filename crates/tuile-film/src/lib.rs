@@ -9,6 +9,7 @@ pub mod drape;
 pub mod from_store;
 pub mod ground;
 mod look;
+pub mod make;
 mod mesh;
 mod overlay;
 pub mod parts;
