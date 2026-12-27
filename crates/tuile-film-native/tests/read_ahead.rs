@@ -114,7 +114,7 @@ async fn what_the_next_frames_need_is_made_before_they_need_it() {
     let shape = Shape::small();
     let written = moving::write(dir.path(), shape).await;
     let mut took = Took::default();
-    render(
+    let done = render(
         &written.sources,
         &written.film,
         &order(),
@@ -124,6 +124,14 @@ async fn what_the_next_frames_need_is_made_before_they_need_it() {
     )
     .await
     .expect("render");
+    // The render says what drew it: the receipt two platforms are compared by.
+    let card = done.card.expect("the card is said");
+    assert!(
+        !card.adapter.is_empty() && !card.backend.is_empty(),
+        "{card:?}"
+    );
+    assert_eq!(card.supersample, order().supersample.max(1));
+    assert!(card.limits.texture_side >= 2048, "{card:?}");
     // A tile's mesh and each imagery tile of its drape: no two tiles of
     // the film share one.
     let per_tile = 1 + (shape.cells * shape.cells) as usize;

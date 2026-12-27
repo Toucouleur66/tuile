@@ -5,6 +5,7 @@
 
 pub mod ahead;
 pub mod av1;
+pub mod card;
 pub mod composite;
 pub mod compress;
 pub mod credits;
@@ -32,6 +33,7 @@ pub mod timelapse;
 pub mod videotoolbox;
 
 pub use ahead::ReadAhead;
+pub use card::{Card, CardLimits};
 pub use discs::DiscEnergy;
 pub use meter::LightMeter;
 #[cfg(all(target_os = "linux", feature = "nvenc"))]

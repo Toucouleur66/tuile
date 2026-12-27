@@ -214,6 +214,8 @@ impl Default for Order {
 /// What a render did.
 #[derive(Debug, Clone, Default)]
 pub struct Done {
+    /// What it was drawn on.
+    pub card: Option<crate::Card>,
     pub frames: u32,
     pub width: u32,
     pub height: u32,

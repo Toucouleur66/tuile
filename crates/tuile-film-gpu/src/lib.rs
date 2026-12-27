@@ -6,6 +6,7 @@
 mod atmosphere;
 mod cover;
 mod frame;
+mod limits;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -78,6 +79,8 @@ pub enum FilmGpuError {
     Overlay(&'static str),
     #[error("waiting for the card: {0}")]
     Poll(String),
+    #[error("the sun's map is {0} texels a side and the device draws at most {1}")]
+    ShadowMapTooLarge(u32, u32),
 }
 
 /// The steepest slope to the sun a caster's edges are pushed back for, as
