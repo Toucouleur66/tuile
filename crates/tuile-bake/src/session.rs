@@ -2139,6 +2139,10 @@ pub fn exact_traversal(mut config: Config) -> Config {
     // TUILE_CULL=0 keeps every tile the traversal reaches, however far off
     // screen. Expensive and not a mode to render in — it exists to answer one
     // question: whether ground that is missing was culled.
+    // TUILE_REFINE_HYSTERESIS: 0 makes a tile's level the camera's alone. A
+    // level held from the frame before is let go of where a pack starts, all
+    // of them in one frame.
+    config.refine_hysteresis = env_knob("TUILE_REFINE_HYSTERESIS", config.refine_hysteresis);
     config.cull = env_knob("TUILE_CULL", 1u32) != 0;
     // TUILE_MAX_SSE overrides the manifest's `tuile:maxSse` for a machine-side
     // sweep. The stage stays the authority; this is the knob that says what a

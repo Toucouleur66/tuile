@@ -18,7 +18,7 @@
 // sun's maps it reads (`sun_map_of`).
 //
 // Out of the finest map that holds the point, each handing over to the next
-// one along the last fifth of its reach.
+// one along the last two fifths of its reach.
 fn sunlit(p: vec3f, n: vec3f, xy: vec2u) -> f32 {
     let away = length(p);
     var lit = 0.0;
@@ -28,7 +28,7 @@ fn sunlit(p: vec3f, n: vec3f, xy: vec2u) -> f32 {
         if (away >= reach) { continue; }
         let seen = sunlit_in(c, p, n, xy);
         if (seen < 0.0) { continue; }
-        let share = left * (1.0 - smoothstep(0.8 * reach, reach, away));
+        let share = left * (1.0 - smoothstep(0.6 * reach, reach, away));
         lit += seen * share;
         left -= share;
         if (left <= 0.001) { break; }

@@ -50,8 +50,8 @@ struct Frame {
     earth: vec4f,
     // The nearer maps of the sun, nearest first, as `sun_view_proj` and
     // `shadow`; a reach of 0: no such map.
-    sun_near: array<mat4x4f, 2>,
-    shadow_near: array<vec4f, 2>,
+    sun_near: array<mat4x4f, 3>,
+    shadow_near: array<vec4f, 3>,
 }
 
 // One resident tile, as this frame places it.

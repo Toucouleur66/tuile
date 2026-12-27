@@ -57,7 +57,7 @@ const SUN_MAPS_MAX: u32 = 4;
 /// How far the sun's nearer maps reach from the eye, metres. A frame's one
 /// map spans tens of kilometres, several metres a texel: a tree or a mast
 /// has no shadow in it. Then the frame's own ([`shadow_reach`]).
-const NEAR_REACHES: [f64; 2] = [450.0, 3_000.0];
+const NEAR_REACHES: [f64; 3] = [450.0, 2_500.0, 12_000.0];
 /// The sun's maps by reach (`SUN_CASCADES` in `common.wgsl`).
 const SUN_CASCADES: u32 = 1 + NEAR_REACHES.len() as u32;
 
