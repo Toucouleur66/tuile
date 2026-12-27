@@ -18,50 +18,29 @@ use tuile_core::offload::{Job, Offload};
 use tuile_core::source::{TileLoader, TileTree};
 use tuile_core::traversal::{Config, ViewStateParams};
 
+use crate::drawer::GroundDrawer;
 use crate::engine::{Engine, Means};
-use crate::Cancel;
+use crate::settings::Tuning;
+use crate::stages::FRAMES_AHEAD;
 
-pub use crate::engine::{budget_settings, frame_views, pose_view, GroundMemory, SessionConfig};
+pub use crate::engine::{pose_view, GroundMemory, SessionConfig};
 pub(crate) use crate::tile::TextureMemo;
 #[cfg(test)]
 pub(crate) use crate::tile::{
     dress_for, finish_dressed_as, finish_tile, finish_tile_as, finish_tile_from, Shape, TileNight,
 };
-pub use crate::tile::{EncodedTexture, Finish, Frame, FrameError, TileGeometry};
+pub use crate::tile::{EncodedTexture, Frame, FrameError, TileGeometry};
 
 impl Default for SessionConfig {
     fn default() -> Self {
+        // TUILE_BAKE_MAX caps the baked mosaic's side per job: sharper
+        // shots raise it where the RAM is real, a laptop lowers it.
         Self {
-            traversal: Config::default(),
-            // Each load is bounded by the budget's `load_timeout` (120 s in
-            // `BudgetConfig::batch`): a load that has not answered by then
-            // ends the session, with the resource it was waiting on named
-            // (`FailurePolicy::EndSession`). The store's patient retries
-            // (`RetryConfig::patient`) run inside that bound.
-            budget: BudgetConfig::batch(),
-            // And the frame as a whole by this: thousands of loads that each
-            // answer in time can still take a while, and a node that stopped
-            // must be told from one that is working. Fifteen minutes: the
-            // job is capped at 7200 s for 2880 frames, so one stuck frame
-            // costs an eighth of the run and then *reports*, instead of
-            // sitting in `wait` until the platform kills it with no reason
-            // attached.
-            frame_timeout: Duration::from_secs(900),
-            teardown_timeout: SessionConfig::TEARDOWN_TIMEOUT,
-            fail_on_tile_errors: true,
-            // Deliberately not "" — an empty dataset would collapse the URI to
-            // `tuile:///tile/...`, which resolves but scopes nothing.
-            dataset: "default".into(),
-            // TUILE_BAKE_MAX caps the baked mosaic's side per job: sharper
-            // shots raise it where the RAM is real, a laptop lowers it.
-            bake_max_size: env_knob("TUILE_BAKE_MAX", 2048_u32).clamp(64, 8192),
-            finish: Finish::Pictures,
             release_beyond: std::env::var("TUILE_BAKE_KEEP_GIB")
                 .ok()
                 .and_then(|gib| gib.parse::<f64>().ok())
                 .map(|gib| (gib * f64::from(1u32 << 30)) as u64),
-            cancel: Cancel::new(),
-            fallbacks: tuile_core::budget::FallbackSpec::none(),
+            ..Self::exact(env_knob("TUILE_BAKE_MAX", 2048_u32))
         }
     }
 }
@@ -69,6 +48,25 @@ impl Default for SessionConfig {
 impl Default for TextureMemo {
     fn default() -> Self {
         Self::new(env_knob("TUILE_TEXTURE_MEMO_MB", 1024_usize).max(1) * 1024 * 1024)
+    }
+}
+
+/// The bytes of tiles a drawer keeps beyond the last ground's, unless
+/// `TUILE_GROUND_PARKED_MIB` says: 256 MiB.
+const PARKED_MIB: usize = 256;
+
+impl Default for GroundDrawer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GroundDrawer {
+    /// A drawer keeping, beyond each ground's tiles, what
+    /// `TUILE_GROUND_PARKED_MIB` says of the ones before (default 256).
+    pub fn new() -> Self {
+        let mib = count_knob("TUILE_GROUND_PARKED_MIB").unwrap_or(PARKED_MIB);
+        Self::with_parked_budget(mib << 20)
     }
 }
 
@@ -436,9 +434,6 @@ pub(crate) fn frames_ahead() -> usize {
     count_knob("TUILE_BAKE_AHEAD").unwrap_or(FRAMES_AHEAD)
 }
 
-/// [`frames_ahead`]'s default.
-const FRAMES_AHEAD: usize = 8;
-
 /// The frames a bake announces at the frame `index` of its sequence:
 /// [`crate::stages::coming`], [`frames_ahead`] of them.
 pub(crate) fn announced(index: usize, len: usize) -> Option<std::ops::Range<usize>> {
@@ -495,7 +490,7 @@ impl Live {
         let bound = config.teardown_timeout;
         let means = Means {
             textures: Arc::new(TextureMemo::default()),
-            drawer: crate::drawer::GroundDrawer::new(),
+            drawer: GroundDrawer::new(),
             work: Arc::new(FinishPool),
             watch: Arc::new(crate::progress::ProcessWatch),
         };
@@ -621,36 +616,8 @@ pub(crate) fn count_knob(name: &str) -> Option<usize> {
 /// after every knob above has been read. Computing it over the config before
 /// resolution would give two packs made with different maximum screen-space
 /// errors the same name, and they would answer for each other.
-pub fn exact_traversal(mut config: Config) -> Config {
-    config.forbid_holes = true;
-    // TUILE_CULL=0 keeps every tile the traversal reaches, however far off
-    // screen. Expensive and not a mode to render in — it exists to answer one
-    // question: whether ground that is missing was culled.
-    config.cull = env_knob("TUILE_CULL", 1u32) != 0;
-    // TUILE_MAX_SSE overrides the manifest's `tuile:maxSse` for a machine-side
-    // sweep. The stage stays the authority; this is the knob that says what a
-    // different threshold would have selected, without rewriting the stage and
-    // rebuilding an image for each value.
-    let sse: f64 = env_knob("TUILE_MAX_SSE", 0.0);
-    if sse > 0.0 {
-        config.maximum_screen_space_error = sse;
-    }
-    // The USD decree: the whole frame as fine as its nearest tile, meshes
-    // and imagery both — LOD boundaries are walls across a rendered image.
-    // TUILE_UNIFORM_RADIUS sizes the uniform disc (multiples of the nearest
-    // content distance); 0 disables uniform detail, plain concentric SSE.
-    // TUILE_NO_HORIZON_CULL=1 keeps the far side of the planet, the same
-    // escape hatch the viewer carries. When ground goes missing, each of the
-    // two things that can remove it without being asked has to be switchable
-    // off on its own — and it is also the only way to measure what the cull is
-    // actually worth on a real frame.
-    config.horizon_culling = std::env::var("TUILE_NO_HORIZON_CULL").is_err();
-    let radius: f64 = env_knob("TUILE_UNIFORM_RADIUS", 8.0);
-    config.uniform_detail = radius > 0.0;
-    if config.uniform_detail {
-        config.uniform_detail_radius = radius;
-    }
-    config
+pub fn exact_traversal(config: Config) -> Config {
+    Tuning::of_environment().traversal(config)
 }
 
 /// The budget a bulk frame runs on: `budget` with the environment's knobs.
@@ -667,30 +634,43 @@ pub fn exact_traversal(mut config: Config) -> Config {
 ///
 /// Public for the same reason as [`exact_traversal`]: what decides a
 /// frame's content goes into the name of the scene a pack is the bake of
-/// ([`budget_settings`]).
-pub fn exact_budget(mut budget: BudgetConfig) -> BudgetConfig {
-    if let Ok(raw) = std::env::var("TUILE_PINNED_LEVEL") {
-        match raw.trim().parse::<i64>() {
-            Ok(level) if level >= 0 => budget.pinned_level = u32::try_from(level).ok(),
-            Ok(_) => budget.pinned_level = None,
-            Err(_) => {}
+/// ([`crate::budget_settings`]).
+pub fn exact_budget(budget: BudgetConfig) -> BudgetConfig {
+    Tuning::of_environment().budget(budget)
+}
+
+impl Tuning {
+    /// What this machine's environment changes of a bake.
+    ///
+    /// - `TUILE_CULL=0` keeps every tile the traversal reaches, however far
+    ///   off screen, and `TUILE_NO_HORIZON_CULL` the far side of the planet:
+    ///   diagnoses, not modes to render in.
+    /// - `TUILE_MAX_SSE` overrides the manifest's `tuile:maxSse` for a
+    ///   machine-side sweep, without rewriting the stage and rebuilding an
+    ///   image for each value.
+    /// - `TUILE_UNIFORM_RADIUS` sizes the uniform disc; 0 disables it.
+    /// - The budget's three: see [`exact_budget`].
+    pub fn of_environment() -> Self {
+        let asked = Self::default();
+        let positive = |v: f64| (v > 0.0).then_some(v);
+        let radius = asked.uniform_radius.unwrap_or(0.0);
+        Self {
+            cull: env_knob("TUILE_CULL", 1u32) != 0,
+            horizon_culling: std::env::var("TUILE_NO_HORIZON_CULL").is_err(),
+            maximum_screen_space_error: positive(env_knob("TUILE_MAX_SSE", 0.0)),
+            uniform_radius: positive(env_knob("TUILE_UNIFORM_RADIUS", radius)),
+            pinned_level: parsed::<i64>("TUILE_PINNED_LEVEL").map(|l| u32::try_from(l).ok()),
+            imagery_over_terrain: parsed("TUILE_IMAGERY_BOOST"),
+            load_timeout: parsed::<f64>("TUILE_LOAD_TIMEOUT_S")
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .map(|s| tuile_core::budget::Micros((s * 1e6) as u64)),
         }
     }
-    if let Ok(cap) = std::env::var("TUILE_IMAGERY_BOOST")
-        .unwrap_or_default()
-        .trim()
-        .parse::<u32>()
-    {
-        budget.imagery_over_terrain_cap = cap;
-    }
-    if let Some(seconds) = std::env::var("TUILE_LOAD_TIMEOUT_S")
-        .ok()
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|s| s.is_finite() && *s > 0.0)
-    {
-        budget.load_timeout = tuile_core::budget::Micros((seconds * 1e6) as u64);
-    }
-    budget
+}
+
+/// The environment variable `name`, when it is there and reads as a `T`.
+fn parsed<T: std::str::FromStr>(name: &str) -> Option<T> {
+    std::env::var(name).ok()?.trim().parse().ok()
 }
 
 #[cfg(test)]
@@ -709,6 +689,7 @@ pub(crate) mod tests {
     }
 
     use super::*;
+    use crate::{Cancel, Finish};
     use glam::DVec3;
     use tuile_core::content::{DecodedTexture, DecodedTileContent};
     use tuile_core::protocol::{ClientMessage, GeometryStream};

@@ -20,14 +20,20 @@
 //! taken over the poses actually baked, once the last one is in
 //! ([`SceneName::OfPoses`]).
 
+use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
+use async_trait::async_trait;
+use tuile_core::offload::{Job, Offload};
+use tuile_core::traversal::ViewStateParams;
 use tuile_pack::PackWriter;
 
+use crate::driver::{self, Baked, Crew, Shots};
 use crate::progress::{Lane, Phase};
-use crate::stages::{InOrder, Order, Ready, Selecting, Took};
-use crate::{GlobeConfig, Session};
+use crate::stages::{Order, Took};
+use crate::{Frame, GlobeConfig, Session};
 use tuile_tile_server::waits::waiting;
 
 #[cfg(test)]
@@ -105,15 +111,15 @@ pub struct BakeFrames<'a> {
 
 impl BakeFrames<'_> {
     /// What is baked, apart from where it is written.
-    fn order(&self) -> Order<'_> {
+    fn order(&self) -> Order {
         Order {
             first: self.first,
             last: self.last,
             viewport: self.viewport,
-            scene: &self.scene,
-            culling: self.culling,
-            content: self.content,
-            packed: self.packed,
+            scene: self.scene.clone(),
+            culling: self.culling.to_owned(),
+            content: self.content.clone(),
+            packed: self.packed.clone(),
         }
     }
 }
@@ -131,20 +137,17 @@ pub struct BakeOutcome {
     pub bytes: u64,
 }
 
-/// How many frames may be selected and not yet written: the most frames'
-/// tiles a bake holds at once beyond the one being written.
-const WRITE_LEAD: usize = 8;
-
 /// Bakes `job.first..=job.last` into `job.out`, asking `source` for each pose.
 ///
-/// # Three stages
+/// # What works beside what
 ///
-/// Each frame's pose is decided and its selection converged here, frame
+/// The bake is the core's one driver (`driver.rs`), blocked on here. Each
+/// frame's pose is decided and its selection converged on this thread, frame
 /// after frame — the one thing that has to happen in order, since a frame
-/// selects against what the frames before it chose. Its tiles are then made
-/// ready for the pack (a drape composed and encoded, for a pack that
-/// carries its tiles) on the rayon pool, while the next frame converges;
-/// and a writer takes the frames in order, whichever was made ready first.
+/// selects against what the frames before it chose. Its tiles are made ready
+/// for the pack (a drape composed and encoded, for a pack that carries its
+/// tiles) and written into it on the rayon pool, while the next frame
+/// converges: written in their order, whichever was made ready first.
 ///
 /// What the pack holds is decided where the order is: a tile is new to the
 /// pack if no frame before it, nor any tile before it in its frame, has
@@ -158,7 +161,6 @@ pub fn bake_frames(
     job: &BakeFrames<'_>,
     source: &mut dyn PoseSource,
 ) -> Result<BakeOutcome, String> {
-    let mut selecting = Selecting::new(job.order().checked()?);
     let began = Instant::now();
     // Le blob part sur disque au fil de la cuisson, à côté du pack.
     //
@@ -168,121 +170,34 @@ pub fn bake_frames(
     // aussi le cache de tuiles. Le déversoir rend le pic indépendant de la
     // longueur : 1440 frames coûtent ce que coûtent 48.
     let spill = job.out.with_extension("blob.part");
-    let frames = (job.last - job.first + 1) as usize;
-    let metrics = tuile_core::metrics::metrics();
+    let open = move |scene: String, origin: [f64; 3]| {
+        PackWriter::new(scene, origin, &spill)
+            .map_err(|e| format!("opening {}: {e}", spill.display()))
+    };
+    let crew = Crew {
+        work: Arc::new(SharedPool),
+        watch: Arc::new(crate::progress::ProcessWatch),
+    };
+    let mut shots = OnSession::new(session, source, job);
+    // Not a runtime's `block_on`: a session blocks on its own runtime inside
+    // the bake ([`OnSession`]), and a runtime refuses to be entered twice.
+    let baked = pollster::block_on(driver::bake(&mut shots, job.order(), open, crew))?;
+    finished(baked, job, began)
+}
 
-    let (writer, failed) = std::thread::scope(|scope| {
-        let (ready, readied) = std::sync::mpsc::channel::<Ready>();
-        // Frames selected and not yet written: one slot each.
-        let (slot, freed) = std::sync::mpsc::sync_channel::<()>(WRITE_LEAD);
-        let writer = scope.spawn(move || {
-            write_in_order(job, &spill, readied, || {
-                // Its slot, for a frame still to be selected.
-                let _ = freed.recv();
-            })
-        });
-
-        let mut failed: Option<String> = None;
-        for number in job.first..=job.last {
-            let progress = crate::progress::progress();
-            progress.begin_frame(number, (number - job.first) as usize, frames);
-            progress.enter(Lane::Main, Phase::Pose);
-            let posing = Instant::now();
-            let pose = {
-                let _waiting = waiting("bake.pose", format!("frame {number}"));
-                source.pose(number, session)
-            };
-            let pose_in = posing.elapsed();
-            metrics.pose_seconds.record(pose_in);
-            let pose = match pose {
-                Ok(pose) => pose,
-                Err(e) => {
-                    failed = Some(format!("frame {number}: {e}"));
-                    break;
-                }
-            };
-            // The frames after it, announced while it converges.
-            let index = (number - job.first) as usize;
-            progress.set_position(pose.position);
-            if let Some(coming) = crate::session::announced(index, frames) {
-                progress.enter(Lane::Main, Phase::Announce);
-                let at = |i: usize| job.first + i as u32;
-                let poses = source.ahead(at(coming.start)..at(coming.end));
-                let coming: Vec<_> = poses
-                    .iter()
-                    .enumerate()
-                    .step_by(2)
-                    .flat_map(|(i, pose)| {
-                        let sun = source.sun(at(coming.start + i));
-                        crate::session::frame_views(pose, job.viewport, sun)
-                    })
-                    .collect();
-                if let Err(e) = session.ahead(coming) {
-                    failed = Some(format!("frame {number}: {e}"));
-                    break;
-                }
-            }
-            let at = Instant::now();
-            let views = crate::session::frame_views(&pose, job.viewport, source.sun(number));
-            let frame = match session.frame(views) {
-                Ok(frame) => frame,
-                Err(e) => {
-                    failed = Some(format!("frame {number}: {e}"));
-                    break;
-                }
-            };
-            let selected_in = at.elapsed();
-            metrics.bake_frame_seconds.record(selected_in);
-            let to_ready = selecting.took(
-                number,
-                pose,
-                frame,
-                Took {
-                    selected_in,
-                    pose_in,
-                },
-            );
-            // A slot, or wait for the writer to free one.
-            progress.enter(Lane::Main, Phase::WriteSlot);
-            let slot_sent = {
-                let _waiting = waiting("bake.write-slot", format!("frame {number}"));
-                slot.send(())
-            };
-            progress.enter(Lane::Main, Phase::Idle);
-            if slot_sent.is_err() {
-                break;
-            }
-            let ready = ready.clone();
-            rayon::spawn(move || {
-                let _ = ready.send(to_ready.make());
-            });
-        }
-        drop(ready);
-        drop(slot);
-        crate::progress::progress().enter(Lane::Main, Phase::WriterJoin);
-        let writer = {
-            let _waiting = waiting("bake.writer-join", format!("{frames} frames"));
-            writer
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        };
-        (writer, failed)
-    });
-    if let Some(failed) = failed {
-        return Err(failed);
-    }
-    let mut writer = writer?.ok_or("no frame was baked")?;
-
-    let scene = selecting.scene();
-    writer.set_scene_digest(scene.clone());
-    crate::progress::progress().enter(Lane::Main, Phase::FinishPack);
-    let bytes = writer
+/// The pack put where the job wants it.
+fn finished(baked: Baked, job: &BakeFrames<'_>, began: Instant) -> Result<BakeOutcome, String> {
+    let progress = crate::progress::progress();
+    progress.enter(Lane::Writer, Phase::Idle);
+    progress.enter(Lane::Main, Phase::FinishPack);
+    let bytes = baked
+        .writer
         .finish_to(job.out)
         .map_err(|e| format!("writing {}: {e}", job.out.display()));
-    crate::progress::progress().enter(Lane::Main, Phase::Idle);
+    progress.enter(Lane::Main, Phase::Idle);
     let bytes = bytes?;
     tracing::info!(
-        scene,
+        scene = baked.scene,
         culling = job.culling,
         path = %job.out.display(),
         bytes,
@@ -290,38 +205,97 @@ pub fn bake_frames(
         "BAKE-DONE"
     );
     Ok(BakeOutcome {
-        scene,
-        poses: selecting.poses,
-        selections: selecting.selections,
+        scene: baked.scene,
+        poses: baked.poses,
+        selections: baked.selections,
         bytes,
     })
 }
 
-/// The writer's stage: frames as they are made ready, written in the order
-/// of their numbers — each one as soon as every frame before it is.
-fn write_in_order(
-    job: &BakeFrames<'_>,
-    spill: &Path,
-    readied: impl IntoIterator<Item = Ready>,
-    mut written: impl FnMut(),
-) -> Result<Option<PackWriter>, String> {
-    let mut pack = InOrder::new(job.order(), |scene, origin| {
-        PackWriter::new(scene, origin, spill)
-            .map_err(|e| format!("opening {}: {e}", spill.display()))
-    });
-    let progress = crate::progress::progress();
-    progress.enter(Lane::Writer, Phase::WriterWait);
-    for ready in readied {
-        pack.take(ready);
-        while pack.has_next() {
-            progress.enter(Lane::Writer, Phase::Writing);
-            pack.write_next()?;
-            written();
-        }
-        progress.enter(Lane::Writer, Phase::WriterWait);
+/// The pool every crate's parallel loops run on: what a frame's tiles are
+/// made ready and written on.
+struct SharedPool;
+
+impl Offload for SharedPool {
+    fn submit(&self, job: Job) {
+        rayon::spawn(job);
     }
-    progress.enter(Lane::Writer, Phase::Idle);
-    pack.done()
+}
+
+/// A bake's frames as a machine has them: a session that blocks this thread
+/// until each converges, and a host's own source of poses, which may drive
+/// that same session before it answers.
+///
+/// Its futures are ready when they return: nothing of the bake needs this
+/// thread meanwhile, all of it being on [`SharedPool`].
+struct OnSession<'a> {
+    session: &'a mut Session,
+    source: &'a mut dyn PoseSource,
+    first: u32,
+    frames: usize,
+    took: Took,
+}
+
+impl<'a> OnSession<'a> {
+    fn new(session: &'a mut Session, source: &'a mut dyn PoseSource, job: &BakeFrames<'_>) -> Self {
+        Self {
+            session,
+            source,
+            first: job.first,
+            frames: job.last.saturating_sub(job.first) as usize + 1,
+            took: Took::default(),
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl Shots for OnSession<'_> {
+    async fn pose(&mut self, number: u32) -> Result<tuile_tape::Frame, String> {
+        let progress = crate::progress::progress();
+        progress.begin_frame(number, (number - self.first) as usize, self.frames);
+        progress.enter(Lane::Main, Phase::Pose);
+        let posing = Instant::now();
+        let pose = {
+            let _waiting = waiting("bake.pose", format!("frame {number}"));
+            self.source.pose(number, self.session)
+        };
+        self.took.pose_in = posing.elapsed();
+        let metrics = tuile_core::metrics::metrics();
+        metrics.pose_seconds.record(self.took.pose_in);
+        let pose = pose?;
+        progress.set_position(pose.position);
+        Ok(pose)
+    }
+
+    fn ahead(&mut self, numbers: Range<u32>) -> Vec<tuile_tape::Frame> {
+        crate::progress::progress().enter(Lane::Main, Phase::Announce);
+        self.source.ahead(numbers)
+    }
+
+    fn sun(&mut self, number: u32) -> Option<glam::DVec3> {
+        self.source.sun(number)
+    }
+
+    fn frames_ahead(&self) -> usize {
+        crate::session::frames_ahead()
+    }
+
+    fn announce(&mut self, views: Vec<ViewStateParams>) -> Result<(), String> {
+        self.session.ahead(views).map_err(|e| e.to_string())
+    }
+
+    async fn converge(&mut self, views: Vec<ViewStateParams>) -> Result<Frame, String> {
+        let at = Instant::now();
+        let frame = self.session.frame(views).map_err(|e| e.to_string())?;
+        self.took.selected_in = at.elapsed();
+        let metrics = tuile_core::metrics::metrics();
+        metrics.bake_frame_seconds.record(self.took.selected_in);
+        Ok(frame)
+    }
+
+    fn took(&self) -> Took {
+        self.took
+    }
 }
 
 /// Tout ce qui décide du contenu d'un pack hors trajectoire, en une chaîne.
@@ -354,8 +328,8 @@ mod tests {
     use tuile_pack::{BakedTile, TextureFormat};
 
     use super::*;
-    use crate::stages::{drape_has_its_pixels, f32x2_le, f32x3_le, u32_le, Entry};
-    use crate::{Frame, TileGeometry};
+    use crate::stages::{drape_has_its_pixels, f32x2_le, f32x3_le, u32_le, Entry, InOrder, Ready};
+    use crate::TileGeometry;
 
     #[test]
     fn a_drape_with_no_pixels_is_refused_and_nothing_else_is() {
@@ -418,7 +392,8 @@ mod tests {
     /// alone: nothing of a mesh or of a mosaic goes into it.
     #[test]
     fn a_pack_by_reference_is_the_same_bytes_without_the_pictures() {
-        use crate::session::{finish_tile_as, tests::draped_content, Finish, TextureMemo};
+        use crate::session::{finish_tile_as, tests::draped_content, TextureMemo};
+        use crate::Finish;
         use tuile_core::source::TileId;
 
         let pack_of = |finish: Finish| -> Vec<u8> {
@@ -484,7 +459,8 @@ mod tests {
     /// empty.
     #[test]
     fn a_tile_finished_by_identity_cannot_go_into_a_pack_that_embeds() {
-        use crate::session::{finish_tile_as, tests::draped_content, Finish, TextureMemo};
+        use crate::session::{finish_tile_as, tests::draped_content, TextureMemo};
+        use crate::Finish;
         let memo = Arc::new(TextureMemo::default());
         let tile = Arc::new(finish_tile_as(
             &memo,
@@ -557,30 +533,31 @@ mod tests {
     #[test]
     fn frames_made_ready_in_any_order_are_written_in_theirs() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let content = PackContent::embedded();
-        let packed = PackedMirror::new();
-        let pack_of = |order: &[u32]| -> Vec<u8> {
-            let out = dir.path().join("p.tuilepack");
-            let job = BakeFrames {
+        let written = |last: u32, arrivals: &[u32]| {
+            let order = Arc::new(Order {
                 first: 1,
-                last: 6,
+                last,
                 viewport: (540.0, 960.0),
-                out: &out,
                 scene: SceneName::Given("scene".into()),
-                culling: "full",
-                content: &content,
-                packed: &packed,
-            };
-            let mut written = 0;
-            let writer = write_in_order(
-                &job,
-                &dir.path().join("blob.part"),
-                order.iter().map(|n| ready(*n)),
-                || written += 1,
-            )
-            .expect("written")
-            .expect("a writer");
-            assert_eq!(written, order.len());
+                culling: "full".into(),
+                content: PackContent::embedded(),
+                packed: PackedMirror::new(),
+            });
+            let spill = dir.path().join("blob.part");
+            let mut pack = InOrder::new(order, |scene, origin| {
+                PackWriter::new(scene, origin, &spill).map_err(|e| e.to_string())
+            });
+            for number in arrivals {
+                pack.take(ready(*number));
+                while pack.has_next() {
+                    assert!(pack.write_next().expect("written"));
+                }
+            }
+            pack.done()
+        };
+        let pack_of = |arrivals: &[u32]| -> Vec<u8> {
+            let out = dir.path().join("p.tuilepack");
+            let writer = written(6, arrivals).expect("written").expect("a writer");
             writer.finish_to(&out).expect("finished");
             std::fs::read(&out).expect("read")
         };
@@ -588,24 +565,7 @@ mod tests {
         assert!(pack_of(&[6, 5, 4, 3, 2, 1]) == in_order, "backwards");
         assert!(pack_of(&[2, 1, 4, 6, 3, 5]) == in_order, "shuffled");
         // A frame that never came is not written past.
-        let dir_out = dir.path().join("q.tuilepack");
-        let job = BakeFrames {
-            first: 1,
-            last: 3,
-            viewport: (540.0, 960.0),
-            out: &dir_out,
-            scene: SceneName::Given("scene".into()),
-            culling: "full",
-            content: &content,
-            packed: &packed,
-        };
-        assert!(write_in_order(
-            &job,
-            &dir.path().join("blob.part"),
-            [1, 3].map(ready),
-            || ()
-        )
-        .is_err());
+        assert!(written(3, &[1, 3]).is_err());
     }
 
     #[test]

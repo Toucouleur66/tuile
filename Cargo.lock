@@ -10172,6 +10172,7 @@ dependencies = [
  "metrics",
  "object_store",
  "parquet",
+ "pollster",
  "pprof",
  "rayon",
  "sha2",
@@ -10194,6 +10195,7 @@ dependencies = [
  "tuile-terrain",
  "tuile-tile-server",
  "url",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

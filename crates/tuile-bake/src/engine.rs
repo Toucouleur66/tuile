@@ -131,6 +131,38 @@ impl SessionConfig {
     /// that answers is aborted in microseconds once the server ends; this
     /// is for one that cannot be.
     pub const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// The configuration of a bake, its mosaics no larger than
+    /// `bake_max_size` a side, whatever the machine.
+    pub fn exact(bake_max_size: u32) -> Self {
+        Self {
+            traversal: Config::default(),
+            // Each load is bounded by the budget's `load_timeout` (120 s in
+            // `BudgetConfig::batch`): a load that has not answered by then
+            // ends the session, with the resource it was waiting on named
+            // (`FailurePolicy::EndSession`). The store's patient retries
+            // (`RetryConfig::patient`) run inside that bound.
+            budget: BudgetConfig::batch(),
+            // And the frame as a whole by this: thousands of loads that each
+            // answer in time can still take a while, and a node that stopped
+            // must be told from one that is working. Fifteen minutes: the
+            // job is capped at 7200 s for 2880 frames, so one stuck frame
+            // costs an eighth of the run and then *reports*, instead of
+            // sitting in `wait` until the platform kills it with no reason
+            // attached.
+            frame_timeout: Duration::from_secs(900),
+            teardown_timeout: Self::TEARDOWN_TIMEOUT,
+            fail_on_tile_errors: true,
+            // Deliberately not "" — an empty dataset would collapse the URI to
+            // `tuile:///tile/...`, which resolves but scopes nothing.
+            dataset: "default".into(),
+            bake_max_size: bake_max_size.clamp(64, 8192),
+            finish: Finish::Pictures,
+            release_beyond: None,
+            cancel: Cancel::new(),
+            fallbacks: tuile_core::budget::FallbackSpec::none(),
+        }
+    }
 }
 
 /// What the shell lends an engine: what it keeps its textures and its ground
@@ -200,7 +232,7 @@ impl Engine {
         traversal: Config,
         budget: BudgetConfig,
         means: Means,
-    ) -> std::io::Result<(Self, GeometryServer)> {
+    ) -> std::io::Result<(Self, Box<GeometryServer>)> {
         // Every knob that can move a selection, once, at the top of the
         // stream. A run that differs because it was configured differently is
         // not the bug worth chasing, and this is what tells the two apart
@@ -241,8 +273,7 @@ impl Engine {
             Some(shedding) => shedding.clone(),
             None => loader,
         };
-        let (stream, server) = in_process_with(tree, loader, traversal, budget)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+        let (stream, server) = served(tree, loader, traversal, budget)?;
         // The fallback specification before the first frame, when there is
         // one: a session without sends nothing it did not send before.
         if !config.fallbacks.is_none() {
@@ -775,6 +806,24 @@ pub fn budget_settings(budget: &BudgetConfig) -> String {
     )
 }
 
+/// A server and its stream, the server on the heap from the start: it is
+/// tens of kilobytes by value, and each function that handed it on would
+/// hold copies of it on a stack that is a megabyte in wasm.
+fn served(
+    tree: Box<dyn TileTree>,
+    loader: Arc<dyn TileLoader>,
+    traversal: Config,
+    budget: BudgetConfig,
+) -> std::io::Result<(InProcessStream, Box<GeometryServer>)> {
+    match in_process_with(tree, loader, traversal, budget) {
+        Ok((stream, server)) => Ok((stream, Box::new(server))),
+        Err(e) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            e.to_string(),
+        )),
+    }
+}
+
 /// Why a session whose server no longer hears it ended: the failure the
 /// server named before it went, or, when it named none, that it hung up.
 ///
@@ -1185,7 +1234,7 @@ fn start_finish(
 }
 
 /// `job` handed to `work` at once; its value when it is done.
-fn submitted<T: Send + 'static>(
+pub(crate) fn submitted<T: Send + 'static>(
     work: &dyn Offload,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> oneshot::Receiver<T> {
