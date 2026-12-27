@@ -8,7 +8,7 @@
 //! the pointer. The keys step the same controller: arrows pan, `+` and `-`
 //! zoom, Page Up and Page Down (or Shift with the up and down arrows) tilt,
 //! `,` and `.` (or Shift with the left and right arrows) turn, `n` puts
-//! north up, `m` cycles the status line, `?` and `h` show the help; `q`,
+//! north up, `o` opens the options, `m` cycles the status line, `?` and `h` show the help; `q`,
 //! Esc and Ctrl-C quit.
 //!
 //! The keys are one table, [`BINDINGS`]: the mapping reads it and the help
@@ -60,6 +60,10 @@ pub enum Gesture {
     Capture,
     /// The procedural sea, on or off.
     Sea,
+    /// The viewers' shared menu, or closes it.
+    Menu,
+    /// Out of the page or the panel shown: what Esc does while one is.
+    Back,
     /// The next panel, or none after the last.
     NextPanel,
     /// A key of the panel that is open.
@@ -153,6 +157,12 @@ pub(crate) const BINDINGS: &[Binding] = &[
         label: "? h",
         what: "show or hide this help",
         gesture: Gesture::Help,
+    },
+    Binding {
+        keys: &[ch('o'), ch('O')],
+        label: "o",
+        what: "options: every setting of the viewers' menu, section by section (Enter opens and sets, Esc goes back, * = on)",
+        gesture: Gesture::Menu,
     },
     Binding {
         keys: &[ch('i'), ch('I')],
@@ -267,7 +277,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
             plain(KeyCode::Esc),
         ],
         label: "q Esc Ctrl-C",
-        what: "quit (Esc first closes a panel or the help)",
+        what: "quit (Esc first goes back, out of a panel or the help)",
         gesture: Gesture::Quit,
     },
 ];
@@ -534,6 +544,7 @@ mod tests {
         assert_eq!(key(KeyCode::Char('b')), Some(Gesture::Budget));
         assert_eq!(key(KeyCode::Char('x')), Some(Gesture::Capture));
         assert_eq!(key(KeyCode::Char('s')), Some(Gesture::Sea));
+        assert_eq!(key(KeyCode::Char('o')), Some(Gesture::Menu));
         assert_eq!(key(KeyCode::Tab), Some(Gesture::NextPanel));
         // In a panel, the digits and the arrows are the panel's.
         let panel = |code| from_key_in(&KeyEvent::new(code, KeyModifiers::NONE), true);

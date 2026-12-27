@@ -4,8 +4,10 @@
 #![doc = include_str!("../README.md")]
 
 pub mod chrome;
+mod clipboard;
 pub mod encode;
 mod input;
+mod menu;
 pub mod options;
 pub mod output;
 pub mod pace;

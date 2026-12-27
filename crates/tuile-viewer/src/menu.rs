@@ -30,8 +30,8 @@
 //! workspace's lock file, on macOS with the `application` feature. A page
 //! builds the same table into menus that open from a button over the view
 //! (`crate::web::menu`); a phone, the same way, into the system's own menus
-//! (`handheld`). A terminal has its keys instead, and says which entries
-//! they cover (`tuile-terminal`, `parity`). Elsewhere there is no menu and
+//! (`handheld`), and a terminal into a panel of text (`tuile-terminal`).
+//! Elsewhere there is no menu and
 //! the keys are all there is.
 //!
 //! An entry added to [`layout`] is thereby on every viewer that has a menu.
@@ -820,13 +820,15 @@ mod platform {
     pub(crate) use crate::web::menu::Installed;
 }
 
-/// A phone: the system's menus, from a button over the view.
+/// A phone: the system's menus, from a button over the view. A terminal:
+/// the same, as text.
 #[cfg(any(
     all(target_os = "ios", feature = "application"),
     target_os = "android",
+    feature = "offscreen",
     test
 ))]
-mod handheld;
+pub(crate) mod handheld;
 
 #[cfg(all(target_os = "ios", feature = "application"))]
 #[path = "menu/ios.rs"]

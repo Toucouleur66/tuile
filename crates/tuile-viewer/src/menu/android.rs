@@ -8,7 +8,7 @@
 //! The button is a small window of its own over the view, and a dialog takes
 //! every touch while it is open: nothing of either reaches the globe.
 
-use super::handheld::{as_text, Phone, Table};
+use super::handheld::{as_text, Shell, Table};
 use super::State;
 use crate::embed::{ImageryChoice, TilesetChoice};
 use crate::native::android;
@@ -23,7 +23,7 @@ impl Installed {
         tilesets: &[TilesetChoice],
     ) -> Option<Self> {
         Some(Self {
-            table: Table::new(layers, tilesets, Phone::HERE),
+            table: Table::new(layers, tilesets, Shell::HERE),
         })
     }
 

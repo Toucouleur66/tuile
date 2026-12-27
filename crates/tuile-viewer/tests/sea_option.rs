@@ -9,6 +9,7 @@
 //! What is measured is the picture, by bounds and not by a stored one: over
 //! water it changes with the sea on, moves, and comes back with it off; over
 //! land it never moves; and a view with no wave to see asks for no frame.
+//! The shared menu a front end without menus shows is driven here too.
 //!
 //! A machine without a usable adapter skips, with a printed reason, unless
 //! `TUILE_REQUIRE_GPU` is set.
@@ -22,8 +23,8 @@ use tuile_terrain::{
     GeoRect, HeightfieldSource, Heights, LayerJson, TerrainSource, TerrainSourceError, TileCoord,
 };
 use tuile_viewer::offscreen::{
-    AdapterChoice, ClockSettings, ImageryCompression, Lighting, OffscreenStart, OffscreenViewer,
-    Sea, SeaShown, View,
+    AdapterChoice, Chosen, ClockSettings, ImageryCompression, Lighting, OffscreenStart,
+    OffscreenViewer, Sea, SeaShown, View,
 };
 use tuile_viewer::{control::Refused, Identity, ImageryChoice, Sources, TerrainChoice, ViewerHost};
 
@@ -356,5 +357,76 @@ fn unmasked() {
     for half in [Half::Water, Half::Land] {
         let moved = apart(&without, &with, half);
         assert!(moved < 0.5, "nothing is drawn: {moved}");
+    }
+}
+
+/// **The shared menu, chosen from by its lines, does what a window's does**:
+/// the marks follow, what needs a system is left to the caller, and a link
+/// that is no view's is answered.
+#[test]
+fn the_menu_is_read_and_chosen_from() {
+    on_a_stack_of_its_own(chosen_from);
+}
+
+fn chosen_from() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let Some(mut viewer) = viewer(Ground { masked: true }, dir.path()) else {
+        return;
+    };
+    rest(&mut viewer, None);
+    let line = |viewer: &OffscreenViewer, title: &str| {
+        let lines = viewer.menu().into_iter().flat_map(|section| section.lines);
+        let line = lines.into_iter().find(|line| line.title == title);
+        line.expect("the line")
+    };
+    for title in [
+        "Lighting",
+        "Compress Imagery",
+        "Pause",
+        "Diagnostic View: Unlit",
+    ] {
+        let before = line(&viewer, title);
+        let id = before.id.expect("an entry");
+        assert_eq!(viewer.choose(id), Ok(Chosen::Done), "{title}");
+        until(&mut viewer, title, |viewer| {
+            line(viewer, title).checked == before.checked.map(|on| !on)
+        });
+    }
+    for (title, chosen) in [
+        ("Save Snapshot", Chosen::Snapshot),
+        ("Copy Link to This View", Chosen::CopyLink),
+        ("Go to Copied Link", Chosen::PasteLink),
+        ("Budget Window", Chosen::Budget),
+    ] {
+        let id = line(&viewer, title).id.expect("an entry");
+        assert_eq!(viewer.choose(id), Ok(chosen), "{title}");
+    }
+    assert!(viewer.choose(usize::MAX).is_err());
+    let time = viewer.menu().into_iter().find(|s| s.title == "Time");
+    let clock = time.expect("the section").lines.remove(0);
+    assert!(
+        clock.id.is_none() && clock.title.contains("UTC"),
+        "{clock:?}"
+    );
+
+    viewer.go_to_link("not a link").expect("sent");
+    until(&mut viewer, "an answer", |viewer| {
+        viewer.said().is_some_and(|said| said.contains("no link"))
+    });
+    viewer
+        .go_to_link("tuile://goto?lon=17&lat=40&altitude=1500")
+        .expect("sent");
+    until(&mut viewer, "the place", |viewer| {
+        viewer.link().contains("lon=17")
+    });
+}
+
+/// Turns the viewer until `done`.
+#[track_caller]
+fn until(viewer: &mut OffscreenViewer, what: &str, done: impl Fn(&OffscreenViewer) -> bool) {
+    let began = Instant::now();
+    while !done(viewer) {
+        assert!(began.elapsed() < BOUND, "never: {what}");
+        turn(viewer);
     }
 }

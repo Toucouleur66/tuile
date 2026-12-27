@@ -71,19 +71,48 @@ printed. A relief served on this machine (below) needs none.
 | `,` `.`, Shift+Left/Right | turn |
 | `n` | north up |
 | `?`, `h` | the help: every key and mouse gesture, the output in use (Esc or the key again closes it) |
+| `o` | the options: every setting of the viewers' shared menu, a section at a time (below) |
 | `i` | next imagery layer (the window's `I`) |
 | `a` | the imagery layers panel: Up/Down, Enter or 1-9 choose, `a`/Tab/Esc close |
 | `g` | the 3D Tiles panel: Up/Down, Enter or 1-9 switch a tileset on or off (`*` = on), `g`/Tab/Esc close |
 | `b` | the budget as text: classes against their targets and limits, the levels, the loads and drawn tiles, the compression; `b` again or 1-4 pick the view, Up/Down scroll, Esc closes |
 | `s` | the procedural sea on or off (`--sea <off\|on>` at the start; off by default). The status line says `sea on`, `sea off`, or that the terrain has no water mask. While waves can be seen the picture is sent at the pace `--max-fps` and the link allow, one frame at a time: a frame of waves is not drawn while the one before still waits for a slow link. With no wave in sight nothing is sent |
 | `x` | save the engine's frame as a PNG, at the frame's own size (`--captures <dir>`, default `Pictures/Tuile` as the window's snapshots); the path is on the status line for a few seconds |
-| Tab | the next panel: layers, 3D Tiles, budget, none |
+| Tab | the next panel: layers, 3D Tiles, budget, none; from the options, none |
 | `m` | the status line: off, compact, full (every stage's p50 and p95); `--stats` sets it at the start |
-| `q`, Esc, Ctrl-C | quit (Esc closes the help first) |
+| `q`, Esc, Ctrl-C | quit (Esc first goes back, out of a panel or the help) |
 
 This table is the one the program maps its keys by (`input.rs`, `BINDINGS`): the
 help and `--help` are written from it, and a test holds the mapping and the help
 together.
+
+## Options
+
+`o` opens the menu macOS, a page and the phones have, from the same table: its
+sections, then the lines of the one chosen, `*` on a switch that is on. Up, Down
+and Enter, or a digit for the first nine lines; Esc goes back to the sections,
+then out. Letters, digits, arrows, Enter and Esc are all it takes, and every
+entry fits 40 columns, for a session opened over SSH from a telephone. The panel
+takes at most half of the rows: what an option changes is in the picture.
+Moving the cursor sends the panel's rows and not the picture.
+
+Three entries end in the terminal rather than in the viewer:
+
+- **Copy Link to This View** goes to the clipboard of the terminal, not of the
+  machine that draws, by the terminal's own sequence (OSC 52), when the terminal
+  says it takes it (device attribute 52) or is known to (kitty, Ghostty, WezTerm,
+  foot). On any other the link is printed in the panel, to select.
+- **Go to Copied Link** asks for one: paste it, or type it, then Enter. Enter
+  alone goes to the last link copied in the session.
+- **Budget Window** is the text of `b`; **Budget Line** takes the status line.
+
+Left out, with the reason held by a test (`parity.rs`): *Centre on Current
+Location* (over a remote shell the machine is not where the person is), and the
+four views of the drawn budget window (*Cumulative*, *Levels With an Issue*,
+*Preload Reservoir*, *Sum From Now*).
+
+What is chosen lasts for the session: the terminal reads the choices the window
+keeps and writes none.
 
 ## 3D Tiles
 

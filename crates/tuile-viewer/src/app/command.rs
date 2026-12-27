@@ -68,6 +68,21 @@ impl App {
         )
     }
 
+    /// The last thing said, while the title bar would show it.
+    #[cfg(feature = "offscreen")]
+    pub(crate) fn notice_text(&self) -> Option<&str> {
+        self.notice.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    /// The budget's line, while it is asked for: what the credits bar leads
+    /// with in a window.
+    #[cfg(feature = "offscreen")]
+    pub(crate) fn budget_line_text(&self) -> Option<String> {
+        self.views
+            .budget_line
+            .then(|| super::credits::budget_line(tuile_core::metrics::budget().as_ref()))
+    }
+
     /// Whose pictures these are, as one line of text: the imagery layer's
     /// name and attribution (what the window's title bar and a phone's
     /// caption say), then the credits of the 3D Tiles drawn (what the
@@ -331,7 +346,7 @@ impl App {
     /// The state a key or a menu item is read against: the one last
     /// published, so that one press delivered twice asks for the same thing
     /// twice — see `crate::menu`.
-    pub(super) fn published(&self) -> crate::menu::State {
+    pub(crate) fn published(&self) -> crate::menu::State {
         let layers = self.imagery.layers.len();
         crate::snapshot::current().map_or(
             crate::menu::State {
