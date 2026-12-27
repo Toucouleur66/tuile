@@ -13,6 +13,7 @@ mod mesh;
 mod overlay;
 pub mod parts;
 mod ranges;
+pub mod scene;
 pub mod smoothing;
 mod stereo;
 pub mod stitching;
@@ -26,9 +27,10 @@ pub use look::{FrameAir, FrameLight, Haze, HazeAt, Imagery, Look};
 pub use mesh::{texture, texture_of_span, Mesh};
 pub use overlay::{
     GroundedMesh, HeightReference, OverlayBlend, OverlayCamera, OverlayDepth, OverlayEyes,
-    OverlayMesh, OverlayShadow, Overlays, Placement, Placer, MIN_SHADOW_TEXELS,
+    OverlayMesh, OverlayShadow, Overlays, Picture, Placement, Placer, MIN_SHADOW_TEXELS,
 };
 pub use ranges::{block_plan, coalesce, file_reads, Fetch};
+pub use scene::{SceneFilm, SceneOverlays};
 pub use stereo::{
     pack_i420, pack_rgba, Convergence, Eye, EyePair, Packing, Stereo, StereoError,
     DEFAULT_DIVERGENCE, MAX_DIVERGENCE,

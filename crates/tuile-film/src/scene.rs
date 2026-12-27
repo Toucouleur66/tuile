@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! A film written as a scene document (`tuile-scene`): its cameras for the
+//! bake, and what each frame shows beside the ground — its light, its
+//! route, its names — for the render.
+//!
+//! Frame `n` (from 1) is the picture `(n − 1) / fps` seconds into the film.
+//! The view and the marks are the compiled scene's own, those a window
+//! plays at that second.
+//!
+//! No file, no runtime, no thread: a page makes a film through this as a
+//! command does. What only the host can do is asked of it: the heights a
+//! clearance is over ([`SceneFilm::ground_wanted`], read with
+//! `tuile_terrain::heights_at` from the source the film is baked from,
+//! given back to [`SceneFilm::over_ground`]).
+//!
+//! ```text
+//! let film = SceneFilm::of(&document, 30.0)?;
+//! let film = match film.ground_wanted() {
+//!     Some(wanted) => film.over_ground(&heights_at(source, wanted.level, &wanted.places).await?)?,
+//!     None => film,
+//! };
+//! bake(film.views(viewport)?);
+//! render(&mut film.overlays(look));
+//! ```
+
+use std::sync::Arc;
+
+use glam::DVec3;
+use tuile_atmosphere::AirTuning;
+use tuile_overlay::name::Letters;
+use tuile_overlay::Picture;
+use tuile_pack::BakedView;
+use tuile_scene::clearance::GroundNotGiven;
+use tuile_scene::host::{self, refuse, Refusal};
+use tuile_scene::{
+    AssetService, Document, GroundUnknown, GroundWanted, Layer, LayerKind, Marks, Provider,
+    ResolvedScene,
+};
+use tuile_ui::Font;
+
+use crate::{FrameLight, GroundedMesh, Look, OverlayCamera, OverlayMesh, Overlays, Placer};
+
+/// A scene cut into frames.
+#[derive(Clone)]
+pub struct SceneFilm {
+    scene: Arc<ResolvedScene>,
+    air: host::Air,
+    sources: SceneSources,
+    digest: String,
+    fps: f64,
+    length_s: f64,
+}
+
+/// By what it is the film of: the document's digest and the cadence. A film
+/// is named by it, and two that would not show the same differ in it.
+impl std::fmt::Debug for SceneFilm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SceneFilm")
+            .field("digest", &self.digest)
+            .field("fps", &self.fps)
+            .finish()
+    }
+}
+
+/// The sources a scene names for its ground, each `None` when it leaves it
+/// to the film's host.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SceneSources {
+    pub terrain: Option<AssetService>,
+    pub imagery: Option<AssetService>,
+    pub tileset: Option<SceneTileset>,
+}
+
+/// The tileset a scene draws over its globe.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneTileset {
+    pub from: AssetService,
+    /// How finely it is refined, against the host's own error.
+    pub detail: f64,
+}
+
+impl SceneFilm {
+    /// The film of `document` at `fps` pictures a second, as long as its
+    /// camera's last span says. What a film cannot show as the document
+    /// says is refused at its node.
+    pub fn of(document: &Document, fps: f64) -> Result<Self, Refusal> {
+        if !(fps.is_finite() && fps > 0.0) {
+            return refuse("", format!("{fps} pictures a second is no film"));
+        }
+        let scene = document.compile();
+        if scene.camera.is_none() {
+            return refuse(
+                "/camera",
+                "left to the host: a film has no camera to give it",
+            );
+        }
+        let Some(length_s) = scene.length_s() else {
+            return refuse(
+                "/camera",
+                "no length: a film ends where the last span of `then` states its `until`",
+            );
+        };
+        host::sky(&scene)?;
+        Ok(Self {
+            air: host::air(document, &scene)?,
+            sources: SceneSources::of(document)?,
+            digest: document.digest().to_string(),
+            scene: Arc::new(scene),
+            fps,
+            length_s,
+        })
+    }
+
+    pub fn scene(&self) -> &ResolvedScene {
+        &self.scene
+    }
+
+    /// The air and the look the scene states, over the host's
+    /// ([`host::Air::tune`]).
+    pub fn tune(&self, air: &mut AirTuning) {
+        self.air.tune(air);
+    }
+
+    /// Whether the scene asks for the physical air: it states an atmosphere
+    /// or a look.
+    pub fn lit(&self) -> bool {
+        self.air.lit
+    }
+
+    pub fn sources(&self) -> &SceneSources {
+        &self.sources
+    }
+
+    pub fn fps(&self) -> f64 {
+        self.fps
+    }
+
+    pub fn frames(&self) -> u32 {
+        (self.length_s * self.fps).round().max(1.0) as u32
+    }
+
+    /// The second of picture `frame` (from 1) shows.
+    pub fn shown_s(&self, frame: u32) -> f64 {
+        f64::from(frame.saturating_sub(1)) / self.fps
+    }
+
+    /// The instant `frame` is lit for, Unix seconds UTC; `None` for a scene
+    /// with no date, which the look lights.
+    pub fn instant(&self, frame: u32) -> Option<f64> {
+        Some(self.scene.at_unix()? + self.scene.scene_s(self.shown_s(frame)))
+    }
+
+    /// The ground the film's camera is held over, to be read before it is
+    /// baked: see the module.
+    pub fn ground_wanted(&self) -> Option<GroundWanted> {
+        self.scene.ground_wanted()
+    }
+
+    /// The film over its ground ([`ResolvedScene::over_ground`]).
+    pub fn over_ground(self, heights: &[Option<f64>]) -> Result<Self, GroundUnknown> {
+        let scene = Arc::unwrap_or_clone(self.scene).over_ground(heights)?;
+        Ok(Self {
+            scene: Arc::new(scene),
+            ..self
+        })
+    }
+
+    /// Every frame's camera: what the bake reads. Refused while the ground
+    /// the camera is held over was not given.
+    pub fn views(&self, viewport_px: [f64; 2]) -> Result<Vec<BakedView>, GroundNotGiven> {
+        let views = (1..=self.frames()).map(|frame| self.scene.view_at(self.shown_s(frame)));
+        views
+            .filter_map(Result::transpose)
+            .map(|view| {
+                let camera = view?.camera();
+                Ok(BakedView {
+                    position: camera.position.to_array(),
+                    direction: camera.direction.to_array(),
+                    up: camera.up.to_array(),
+                    viewport_px,
+                    fovy_rad: camera.fovy,
+                })
+            })
+            .collect()
+    }
+
+    /// What the render asks for beside the ground, lit by `look` where the
+    /// scene says nothing.
+    pub fn overlays(&self, look: Look) -> SceneOverlays {
+        SceneOverlays {
+            film: self.clone(),
+            look,
+            routes: Vec::new(),
+        }
+    }
+
+    /// The marks of `frame` on the picture `seen` takes.
+    pub fn marks(&self, frame: u32, seen: &BakedView) -> Marks {
+        let [width_px, height_px] = seen.viewport_px;
+        let picture = Picture {
+            eye: DVec3::from_array(seen.position),
+            forward: DVec3::from_array(seen.direction),
+            up: DVec3::from_array(seen.up),
+            fovy: seen.fovy_rad,
+            width_px,
+            height_px,
+        };
+        self.scene
+            .marks(self.shown_s(frame), &picture, &|words, em| {
+                let mask = Font::bundled().rasterize(words, em);
+                Letters {
+                    width: mask.width,
+                    height: mask.height,
+                    coverage: mask.coverage,
+                }
+            })
+    }
+}
+
+/// A scene's light and marks, frame by frame.
+#[derive(Debug, Clone)]
+pub struct SceneOverlays {
+    film: SceneFilm,
+    look: Look,
+    /// The routes of the frame last asked for, made with its names.
+    routes: Vec<(String, Vec<GroundedMesh>)>,
+}
+
+impl Overlays for SceneOverlays {
+    fn frame(&mut self, frame: u32, camera: &OverlayCamera, out: &mut Vec<OverlayMesh>) {
+        let marks = self.film.marks(frame, &camera.view);
+        out.extend(marks.names.into_iter().map(|(_, mesh)| mesh));
+        self.routes = marks.routes;
+    }
+
+    fn grounded(&mut self, _: u32, layers: &mut Placer) {
+        for trail in &self.film.scene.trails {
+            let shown = self.routes.iter().position(|(name, _)| *name == trail.name);
+            let meshes = shown.map(|i| self.routes.swap_remove(i).1);
+            // A mesh with a fault is never made: `set` has nothing to refuse.
+            if meshes.is_none_or(|meshes| layers.set(&trail.name, meshes).is_err()) {
+                layers.clear(&trail.name);
+            }
+        }
+    }
+
+    fn light(&mut self, frame: u32) -> Option<FrameLight> {
+        Some(FrameLight::at_instant(
+            self.film.instant(frame)?,
+            &self.look,
+        ))
+    }
+}
+
+impl SceneSources {
+    fn of(document: &Document) -> Result<Self, Refusal> {
+        let mut sources = Self {
+            terrain: document
+                .ground
+                .as_ref()
+                .map(|ground| {
+                    spoken_for(&ground.credential, &ground.attribution, "/ground")?;
+                    asset(&ground.from, "/ground", "a relief")
+                })
+                .transpose()?,
+            ..Self::default()
+        };
+        for (i, layer) in document.layers.iter().flatten().enumerate() {
+            sources.add(layer, &format!("/layers/{i}"))?;
+        }
+        Ok(sources)
+    }
+
+    fn add(&mut self, layer: &Layer, at: &str) -> Result<(), Refusal> {
+        match layer.kind {
+            LayerKind::Imagery => {
+                spoken_for(&layer.credential, &layer.attribution, at)?;
+                if self.imagery.is_some() {
+                    return refuse(at, "a second imagery layer: a film draws one");
+                }
+                self.imagery = Some(asset(&layer.from, at, "an imagery layer")?);
+            }
+            LayerKind::Tileset if layer.drawn() => {
+                spoken_for(&layer.credential, &layer.attribution, at)?;
+                if self.tileset.is_some() {
+                    return refuse(at, "a second tileset: a film draws one");
+                }
+                if !layer.replaces_ground() {
+                    return refuse(
+                        format!("{at}/ground"),
+                        "a tileset that stands on the ground: a film's replaces it",
+                    );
+                }
+                self.tileset = Some(SceneTileset {
+                    from: asset(&layer.from, at, "a tileset")?,
+                    detail: layer.detail.unwrap_or(1.0),
+                });
+            }
+            LayerKind::Tileset | LayerKind::Trail | LayerKind::Text => {}
+        }
+        Ok(())
+    }
+}
+
+/// What a film has no place for beside a source.
+fn spoken_for(
+    credential: &Option<String>,
+    attribution: &Option<String>,
+    at: &str,
+) -> Result<(), Refusal> {
+    if credential.is_some() {
+        return refuse(
+            format!("{at}/credential"),
+            "a credential named by the scene: a film's host has its sources' own",
+        );
+    }
+    if attribution.is_some() {
+        return refuse(
+            format!("{at}/attribution"),
+            "a credit from the scene: a film shows only those its tileset carries",
+        );
+    }
+    Ok(())
+}
+
+fn asset(from: &Provider, at: &str, what: &str) -> Result<AssetService, Refusal> {
+    match from {
+        Provider::AssetService(asset) => Ok(asset.clone()),
+        _ => refuse(
+            format!("{at}/from"),
+            format!("{what} other than an asset of the host's service: a film is baked from that service only"),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests;
