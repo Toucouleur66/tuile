@@ -328,10 +328,9 @@ impl TilingScheme {
         let texels_needed = target_texels.max(1.0);
         // texels across the rect at level L:
         //   frac * root_x * 2^L * tile_size
-        let ideal = (texels_needed / (frac * self.root_tiles_x as f64 * self.tile_size as f64))
-            .log2()
-            .ceil()
-            .max(0.0) as u32;
+        let across = frac * self.root_tiles_x as f64 * self.tile_size as f64;
+        // libm: a level of its own on one target would be another drape.
+        let ideal = libm::log2(texels_needed / across).ceil().max(0.0) as u32;
         ideal.min(self.maximum_level)
     }
 
