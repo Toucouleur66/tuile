@@ -364,6 +364,30 @@ async fn bake_http(config: &GlobeConfig) -> Result<NativeHttp, GlobeError> {
         .map_err(|e| GlobeError::Transport(e.to_string()))
 }
 
+/// The terrain source the globe of `config` is baked from: its host's own,
+/// or ion's.
+pub(crate) async fn relief_source(
+    config: &GlobeConfig,
+) -> Result<Box<dyn tuile_terrain::TerrainSource>, GlobeError> {
+    let asset = config.terrain_asset_id;
+    if let Some(sources) = &config.sources {
+        let (_, terrain) = sources
+            .0
+            .terrain(asset)
+            .await
+            .map_err(GlobeError::Sources)?;
+        return Ok(Box::new(Held(terrain)));
+    }
+    if config.ion_token.trim().is_empty() {
+        return Err(GlobeError::MissingToken);
+    }
+    let http = Arc::new(bake_http(config).await?);
+    Ok(Box::new(IonTerrainSource::new(
+        IonClient::new(http, config.ion_token.clone()),
+        asset as u64,
+    )))
+}
+
 /// Resolves terrain and imagery into the two seams the core consumes.
 ///
 /// A near-transcription of what the example apps do, and deliberately so: the
