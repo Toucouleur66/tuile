@@ -160,8 +160,7 @@ pub fn blend(a: &Frame, b: &Frame, w: f64) -> Frame {
     let fovy = a.fovy + (b.fovy - a.fovy) * w;
     let (direction, up) = match (basis(a), basis(b)) {
         (Some((qa, da, ua)), Some((qb, _, _))) => {
-            let turn = (qb * qa.inverse()).normalize();
-            let r = DQuat::IDENTITY.slerp(turn, w);
+            let r = share_of((qb * qa.inverse()).normalize(), w);
             ((r * da).normalize(), (r * ua).normalize())
         }
         // A frame whose up is no up (along the direction, or none): the
@@ -181,6 +180,22 @@ pub fn blend(a: &Frame, b: &Frame, w: f64) -> Frame {
         up: up.to_array(),
         fovy,
     }
+}
+
+/// A share `w` of the rotation `turn`, taken the shortest way. Its sine and
+/// arc tangent are libm's and not the system's (`DQuat::slerp` uses the
+/// latter), so that a camera blended here has the same bits on every target.
+fn share_of(turn: DQuat, w: f64) -> DQuat {
+    // `turn` and its negation are one rotation: the one under half a turn.
+    let turn = if turn.w < 0.0 { -turn } else { turn };
+    let v = DVec3::new(turn.x, turn.y, turn.z);
+    let sine = v.length();
+    if sine == 0.0 {
+        return DQuat::IDENTITY;
+    }
+    let (s, c) = libm::sincos(libm::atan2(sine, turn.w) * w);
+    let v = v / sine * s;
+    DQuat::from_xyzw(v.x, v.y, v.z, c)
 }
 
 /// The rotation of a frame's look, with its direction and its up made

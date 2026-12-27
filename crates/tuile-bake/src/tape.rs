@@ -69,6 +69,15 @@ impl TapeBake {
         Ok(poses)
     }
 
+    /// The cameras of a film of `fps` pictures a second from the tape at
+    /// `path`: a recorded session's at the speed it was flown, any other
+    /// tape's frame for frame ([`tuile_tape::film`]).
+    pub fn film_poses_of(path: &Path, fps: u32) -> Result<tuile_tape::film::FilmCameras, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        tuile_tape::film::cameras(&bytes, fps)
+            .map_err(|e| format!("opening {}: {e}", path.display()))
+    }
+
     /// The tile store's layers its sources need declared.
     pub fn store_layers(&self) -> Vec<tuile_tile_server::LayerDef> {
         let config = self.config();

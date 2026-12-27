@@ -28,6 +28,7 @@ pub enum TapeError {
 pub mod follow;
 pub mod pace;
 pub use pace::{Pace, Pose};
+pub mod film;
 pub mod path;
 pub mod scan;
 pub mod session;
