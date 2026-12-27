@@ -263,6 +263,8 @@ fn later(name: &str) -> &'static [(&'static str, &'static str)] {
         "Place" => crate::camera::PLACE_LATER,
         "Pose" => crate::camera::POSE_LATER,
         "Camera" => crate::camera::CAMERA_LATER,
+        "TimedArgs" => crate::camera::TIMED_LATER,
+        "Line" => crate::camera::LINE_LATER,
         "Provider" => crate::source::FROM_LATER,
         "Ground" => crate::source::GROUND_LATER,
         "Layer" => crate::source::LAYER_LATER,
@@ -284,12 +286,22 @@ fn form(name: &str) -> Form {
         check: Some(check),
         key: None,
     };
+    let operator = |check, key| Form {
+        check: Some(check),
+        key: Some(key),
+    };
     match name {
-        "Expr" => check(crate::expr::check_form),
+        "Expr" => operator(crate::expr::check_form, "keys"),
+        "ExprPlace" => operator(crate::camera::check_place_expr, "keys"),
+        "Track" => operator(crate::camera::check_track, "timed"),
+        "Heading" => operator(crate::camera::check_heading, "turn"),
+        "Gaze" => operator(crate::camera::check_gaze, "offset"),
+        "Line" => check(crate::camera::check_line),
+        "When" => check(crate::document::check_when),
+        "Pace" => check(crate::document::check_pace),
         "At" => check(crate::document::check_at),
         "Preset" => check(crate::atmosphere::check_preset),
         "Colour" => check(crate::brought::check_colour),
-        "Time" => check(crate::document::check_time),
         "Place" => check(crate::camera::check_place),
         "Tiles" => check(crate::source::check_tiles),
         "Provider" => check(crate::source::check_provider),

@@ -84,14 +84,39 @@ the arguments it is called with.
 """
 
 
+Ease: TypeAlias = Literal['linear', 'smooth', 'pass', 'step']
+"""
+How a key's value leaves it for the next key's.
+
+- ``Literal['linear']``: At a constant rate: the speed changes at once at each key. The ease of a key that writes none.
+
+- ``Literal['smooth']``: Starts at rest and comes to rest at the next key (a cubic with no slope at either end).
+
+- ``Literal['pass']``: Through the key without stopping: a monotone cubic (Fritsch and Carlson, 1980), whose speed carries across a key between two `pass` stretches and whose value never leaves the interval between two neighbouring keys. A key that is not between two `pass` stretches, and the first and the last key, are passed at rest.
+
+- ``Literal['step']``: Holds the key's value and cuts to the next one at its time.
+"""
+
+
+KeyNumber: TypeAlias = tuple[float, float] | tuple[float, float, Ease]
+"""
+One key: `[time, value]`, or `[time, value, ease]`.
+
+- ``tuple[float, float]``: `[time, value]`: seconds on the part's clock, then the value, left linearly for the next key.
+
+- ``tuple[float, float, Ease]``: `[time, value, ease]`: the value, left for the next key as the ease says.
+"""
+
+
 class KeysNumber(TypedDict, closed=True):
     """
-    The `keys` operator: `[time, value]` pairs, times strictly increasing,
-    at least one.
+    The `keys` operator: keys whose times strictly increase, at least one.
     """
-    keys: list[tuple[float, float]]
+    keys: list[KeyNumber]
     """
-    `[time, value]` pairs: seconds on the part's clock, then the value.
+    `[time, value]` or `[time, value, ease]`: seconds on the part's
+    clock, the value, and how it leaves for the next key (`linear` when
+    none is written).
     """
 
 
@@ -181,6 +206,26 @@ class Air(TypedDict, closed=True):
     """
 
 
+class AlongMetres(TypedDict, closed=True):
+    """
+    `{ along_m: … }`.
+    """
+    along_m: float
+    """
+    Metres from the line's start, along it.
+    """
+
+
+Along: TypeAlias = float | AlongMetres
+"""
+Where along a line: a share of its length, or metres from its start.
+
+- ``float``: From 0, the line's start, to 1, its end.
+
+- ``AlongMetres``: `{ along_m: … }`: metres from the start, along the line.
+"""
+
+
 class AssetService(TypedDict, closed=True):
     """
     An asset of an asset service: the service by the name the host gave it
@@ -244,14 +289,25 @@ the short way round.
 """
 
 
+KeyAngle: TypeAlias = tuple[float, Degrees] | tuple[float, Degrees, Ease]
+"""
+One key: `[time, value]`, or `[time, value, ease]`.
+
+- ``tuple[float, Degrees]``: `[time, value]`: seconds on the part's clock, then the value, left linearly for the next key.
+
+- ``tuple[float, Degrees, Ease]``: `[time, value, ease]`: the value, left for the next key as the ease says.
+"""
+
+
 class KeysAngle(TypedDict, closed=True):
     """
-    The `keys` operator: `[time, value]` pairs, times strictly increasing,
-    at least one.
+    The `keys` operator: keys whose times strictly increase, at least one.
     """
-    keys: list[tuple[float, Degrees]]
+    keys: list[KeyAngle]
     """
-    `[time, value]` pairs: seconds on the part's clock, then the value.
+    `[time, value]` or `[time, value, ease]`: seconds on the part's
+    clock, the value, and how it leaves for the next key (`linear` when
+    none is written).
     """
 
 
@@ -303,6 +359,12 @@ A body beyond the Sun, the Moon and the stars.
 """
 
 
+Subject: TypeAlias = Literal['subject']
+"""
+The word `subject`.
+"""
+
+
 class Place(TypedDict, closed=True):
     """
     A place: WGS 84 longitude and latitude in degrees, and a height in
@@ -323,35 +385,269 @@ class Place(TypedDict, closed=True):
     """
 
 
+KeyPlace: TypeAlias = tuple[float, Place] | tuple[float, Place, Ease]
+"""
+One key: `[time, value]`, or `[time, value, ease]`.
+
+- ``tuple[float, Place]``: `[time, value]`: seconds on the part's clock, then the value, left linearly for the next key.
+
+- ``tuple[float, Place, Ease]``: `[time, value, ease]`: the value, left for the next key as the ease says.
+"""
+
+
+class KeysPlace(TypedDict, closed=True):
+    """
+    The `keys` operator: keys whose times strictly increase, at least one.
+    """
+    keys: list[KeyPlace]
+    """
+    `[time, value]` or `[time, value, ease]`: seconds on the part's
+    clock, the value, and how it leaves for the next key (`linear` when
+    none is written).
+    """
+
+
+ExprPlace: TypeAlias = Place | KeysPlace
+"""
+A property's value: a constant, or a function of the part's clock.
+
+- ``Place``: A literal.
+
+- ``KeysPlace``: `{ keys: [[time, value], …] }`.
+"""
+
+
+class Line(TypedDict, closed=True):
+    """
+    A line written in place: its points, each with its height.
+    """
+    line: list[tuple[float, float, float]]
+    """
+    `[lon, lat, height_m]`: WGS 84 degrees and metres above the
+    ellipsoid, at least two points.
+    """
+
+
+When: TypeAlias = float | At
+"""
+An instant of the scene: seconds after `time.at`, or a date.
+
+- ``float``: Scene seconds after `time.at`.
+
+- ``At``: An RFC 3339 instant with its zone; `time.at` must then be one too.
+"""
+
+
+Stop: TypeAlias = tuple[Along, When]
+"""
+A stop: `[where, when]`.
+"""
+
+
+class TimedArgs(TypedDict, closed=True):
+    """
+    `timed`'s arguments.
+    """
+    of: Line
+    """
+    The line travelled.
+    """
+    stops: list[Stop]
+    """
+    `[where, when]`: where along the line the subject is at an instant
+    of the scene. The places never go back and the instants strictly
+    increase; two stops at one place are a dwell, the subject standing
+    there while the world's clock goes on. Between two stops the
+    subject moves at a constant speed along the line; before the first
+    and after the last it stands at their place.
+    """
+
+
+class Timed(TypedDict, closed=True):
+    """
+    The `timed` operator: a line given times by the author's stops.
+    """
+    timed: TimedArgs
+
+
+Track: TypeAlias = ExprPlace | Timed
+"""
+A place over time: a constant place, keys of places on the shown clock,
+or a line timed by stops on the scene's clock.
+
+- ``ExprPlace``: A place, or `{ keys: [[shown_s, place], …] }`.
+
+- ``Timed``: `{ timed: { of: { line: … }, stops: … } }`.
+"""
+
+
+OffsetOf: TypeAlias = Subject | Track
+"""
+Where an offset starts.
+
+- ``Subject``: The subject of the `follow` the offset is in.
+
+- ``Track``: A place over time.
+"""
+
+
+class OffsetArgs(TypedDict, closed=True):
+    """
+    `offset`'s arguments: a point, and metres from it in one of two frames.
+    `east_m` and `north_m` are along the local level at the point (east and
+    true north); `ahead_m` and `right_m` are along the level too, turned to
+    the camera's heading (`ahead_m` where the eye looks, `right_m` to its
+    right). The two pairs are never mixed. `up_m` is along the vertical of
+    the ellipsoid at the point, in both. Each number left out is 0; each is
+    an expression of the shown clock.
+    """
+    of: OffsetOf
+    """
+    The point the offset starts from: `subject`, the subject of the
+    `follow` it is in, or a place.
+    """
+    up_m: NotRequired[ExprNumber]
+    east_m: NotRequired[ExprNumber]
+    north_m: NotRequired[ExprNumber]
+    ahead_m: NotRequired[ExprNumber]
+    right_m: NotRequired[ExprNumber]
+
+
+class Offset(TypedDict, closed=True):
+    """
+    The `offset` operator.
+    """
+    offset: OffsetArgs
+
+
+Gaze: TypeAlias = Offset | Track
+"""
+A gaze: a place to look at, or an offset from one.
+
+- ``Offset``: `{ offset: … }`.
+
+- ``Track``: A place over time.
+"""
+
+
+class TurnArgs(TypedDict, closed=True):
+    """
+    `turn`'s arguments: where it starts from, when, and how much it turns —
+    a rate, or a number of turns over a time. A turn is a plain number of
+    degrees, never read the short way: one turn and a half is 540°.
+    """
+    from_deg: NotRequired[ExprAngle]
+    """
+    The heading the turn starts from. An angle, or an expression the
+    heading follows until the turn starts and turns from where it then
+    is: one movement, never a swing back to a stated bearing.
+    """
+    start_s: NotRequired[float]
+    """
+    Shown seconds at which the turn starts; 0 when left out.
+    """
+    rate_deg_s: NotRequired[float]
+    """
+    Degrees a second, clockwise positive, for as long as the camera
+    lasts.
+    """
+    turns: NotRequired[float]
+    """
+    Whole turns or parts of one, clockwise positive, made at a constant
+    rate over `over_s`; the heading then holds.
+    """
+    over_s: NotRequired[float]
+    """
+    The seconds `turns` take, more than zero.
+    """
+
+
+class Turn(TypedDict, closed=True):
+    """
+    The `turn` operator.
+    """
+    turn: TurnArgs
+
+
+Heading: TypeAlias = ExprAngle | Turn
+"""
+A heading: an angle expression, or a turn.
+
+- ``ExprAngle``: An angle, or `{ keys: … }` of angles, each read the short way.
+
+- ``Turn``: `{ turn: … }`: a turn, which may go round more than once.
+"""
+
+
+class Follow(TypedDict, closed=True):
+    """
+    The eye behind a subject, at a distance, looking down at a pitch; the
+    gaze on the subject, or on a place of its own.
+    """
+    subject: Track
+    """
+    What the camera follows.
+    """
+    heading_deg: Heading
+    """
+    The direction the eye looks along, degrees clockwise from north: the
+    eye stands back from the subject against it.
+    """
+    pitch_deg: ExprNumber
+    """
+    How far above the subject the eye stands, as the angle below the
+    horizon at which it sees the subject.
+    """
+    distance_m: ExprNumber
+    """
+    Metres from the eye to the subject, more than zero.
+    """
+    look_at: NotRequired[Gaze]
+    """
+    Where the eye looks; the subject when left out. The eye stays where
+    the subject, heading, pitch and distance put it: only the line of
+    sight changes.
+    """
+
+
 class Pose(TypedDict, closed=True):
     """
-    An eye and where it looks.
+    An eye and where it looks, each an expression of the shown clock.
     """
-    eye: Place
+    eye: Track
     """
     Where the eye is.
     """
-    heading_deg: float
+    heading_deg: Heading
     """
-    Degrees clockwise from true north, a full turn either way.
+    Degrees clockwise from true north, a full turn either way, or a
+    `turn`.
     """
-    pitch_deg: float
+    pitch_deg: ExprNumber
     """
     Degrees of the line of sight below the horizon: 0 level, 90 straight
     down, negative up.
     """
 
 
-class CameraPose(TypedDict, closed=True):
-    pose: Pose
-
-
-Camera: TypeAlias = CameraPose
-"""
-`camera`: in this version, one fixed pose.
-
-- ``CameraPose``: The eye held at one pose for the whole scene.
-"""
+class Camera(TypedDict, closed=True):
+    """
+    `camera`: in this version, one planned span — a pose or a follow — and
+    the field of view.
+    """
+    pose: NotRequired[Pose]
+    """
+    The eye where the pose puts it, for the whole scene.
+    """
+    follow: NotRequired[Follow]
+    """
+    The eye behind a subject, for the whole scene.
+    """
+    field_deg: NotRequired[ExprNumber]
+    """
+    The picture's vertical field of view, degrees, more than 0 and less
+    than 180, on the shown clock; the host's own when left out.
+    """
 
 
 Daylight: TypeAlias = Literal['daylight']
@@ -574,20 +870,51 @@ class Sky(TypedDict, closed=True):
     """
 
 
+KeyWhen: TypeAlias = tuple[float, When] | tuple[float, When, Ease]
+"""
+One key: `[time, value]`, or `[time, value, ease]`.
+
+- ``tuple[float, When]``: `[time, value]`: seconds on the part's clock, then the value, left linearly for the next key.
+
+- ``tuple[float, When, Ease]``: `[time, value, ease]`: the value, left for the next key as the ease says.
+"""
+
+
+class KeysWhen(TypedDict, closed=True):
+    """
+    The `keys` operator: keys whose times strictly increase, at least one.
+    """
+    keys: list[KeyWhen]
+    """
+    `[time, value]` or `[time, value, ease]`: seconds on the part's
+    clock, the value, and how it leaves for the next key (`linear` when
+    none is written).
+    """
+
+
+Pace: TypeAlias = float | KeysWhen
+"""
+`time.pace`: how the scene's clock follows the shown one.
+
+- ``float``: Scene seconds for each shown second, at least 0: 1 is real time, 60 an hour a minute, 0 the world held while the pictures go on.
+
+- ``KeysWhen``: `{ keys: [[shown_s, when], …] }`: the scene's clock itself, the instant of the scene at each shown second — seconds after `time.at`, or a date. It starts at `time.at` (0 at the first picture) and never goes back; a flat stretch holds the world while the pictures go on. Every ease keeps it between its keys, so an eased clock never runs backwards either; after the last key the world holds.
+"""
+
+
 class Time(TypedDict, closed=True):
     """
-    `time`: the scene's clock. This version reads its date, `at`, and a
-    constant `pace`.
+    `time`: the scene's clock. This version reads its date, `at`, and its
+    `pace`: a constant, or keys of the clock.
     """
     at: NotRequired[At]
     """
     The scene's date at the first picture; `now` by default.
     """
-    pace: NotRequired[float]
+    pace: NotRequired[Pace]
     """
-    Scene seconds for each shown second, at least 0: 1 is real time (the
-    default), 60 an hour a minute, 0 the world held while the pictures go
-    on. A constant in this version.
+    How the scene's clock follows the shown one: scene seconds for each
+    shown second (1, real time, by default), or the clock's keys.
     """
 
 

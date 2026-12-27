@@ -38,39 +38,50 @@ pub fn json_schema() -> Value {
 /// `schemars` names the instances of a generic type by number (`Expr`,
 /// `Expr2`…) in the order it meets them, which says nothing and moves when a
 /// field moves. The generated types of the language surfaces carry these
-/// names, so each `Expr…` and `Keys…` is named here by the value it holds:
-/// `ExprNumber`, `ExprAngle`, `ExprTriple`.
+/// names, so each `Expr…`, `Keys…` and `Key…` is named here by the value it
+/// holds: `ExprNumber`, `ExprAngle`, `ExprPlace`, `KeysWhen`, `KeyNumber`.
 fn name_by_value(root: &mut Value) {
     let Some(definitions) = root.get("definitions").and_then(Value::as_object) else {
         return;
     };
-    let kind_of_keys = |keys: &Value| -> Option<&'static str> {
-        let value = keys.pointer("/properties/keys/items/items/1")?;
-        if value.get("$ref").and_then(Value::as_str) == Some("#/definitions/Degrees") {
-            Some("Angle")
-        } else {
-            match value.get("type").and_then(Value::as_str) {
+    let target = |reference: Option<&Value>| -> Option<&Value> {
+        reference
+            .and_then(Value::as_str)
+            .and_then(|r| r.strip_prefix("#/definitions/"))
+            .and_then(|k| definitions.get(k))
+    };
+    let kind_of_value = |value: &Value| -> Option<&'static str> {
+        match value.get("$ref").and_then(Value::as_str) {
+            Some("#/definitions/Degrees") => Some("Angle"),
+            Some("#/definitions/Place") => Some("Place"),
+            Some("#/definitions/When") => Some("When"),
+            Some(_) => None,
+            None => match value.get("type").and_then(Value::as_str) {
                 Some("number") => Some("Number"),
                 Some("array") => Some("Triple"),
                 _ => None,
-            }
+            },
         }
     };
+    // A key: `[time, value]` first among its forms.
+    let kind_of_key = |key: &Value| key.pointer("/anyOf/0/items/1").and_then(kind_of_value);
+    let kind_of_keys =
+        |keys: &Value| target(keys.pointer("/properties/keys/items/$ref")).and_then(kind_of_key);
     let mut renames: Vec<(String, String)> = Vec::new();
     for (name, definition) in definitions {
-        if name.starts_with("Keys") {
-            if let Some(kind) = kind_of_keys(definition) {
-                renames.push((name.clone(), format!("Keys{kind}")));
-            }
+        let renamed = if name.starts_with("Keys") {
+            kind_of_keys(definition).map(|kind| format!("Keys{kind}"))
+        } else if name.starts_with("Key") {
+            kind_of_key(definition).map(|kind| format!("Key{kind}"))
         } else if name.starts_with("Expr") {
-            let keys = definition
-                .pointer("/anyOf/1/allOf/0/$ref")
-                .and_then(Value::as_str)
-                .and_then(|r| r.strip_prefix("#/definitions/"))
-                .and_then(|k| definitions.get(k));
-            if let Some(kind) = keys.and_then(kind_of_keys) {
-                renames.push((name.clone(), format!("Expr{kind}")));
-            }
+            target(definition.pointer("/anyOf/1/allOf/0/$ref"))
+                .and_then(kind_of_keys)
+                .map(|kind| format!("Expr{kind}"))
+        } else {
+            None
+        };
+        if let Some(renamed) = renamed {
+            renames.push((name.clone(), renamed));
         }
     }
     if let Some(Value::Object(definitions)) = root.get_mut("definitions") {

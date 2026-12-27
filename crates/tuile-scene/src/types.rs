@@ -205,10 +205,13 @@ impl Walk<'_> {
             {
                 "Triple"
             }
-            DataType::Reference(Reference::Named(r))
-                if self.types.get(r).is_some_and(|n| n.name == "Degrees") =>
-            {
-                "Angle"
+            DataType::Reference(Reference::Named(r)) => {
+                match self.types.get(r).map(|n| n.name.as_ref()) {
+                    Some("Degrees") => "Angle",
+                    Some("Place") => "Place",
+                    Some("When") => "When",
+                    _ => panic!("{hint}: no name for a generic type holding {dt:?}; add one here"),
+                }
             }
             other => panic!("{hint}: no name for a generic type holding {other:?}; add one here"),
         }

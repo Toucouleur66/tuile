@@ -10896,6 +10896,7 @@ dependencies = [
 name = "tuile-scene"
 version = "0.19.0"
 dependencies = [
+ "glam 0.33.2",
  "proptest",
  "schemars",
  "serde",
@@ -10905,6 +10906,7 @@ dependencies = [
  "specta-serde",
  "thiserror 2.0.18",
  "tuile-atmosphere",
+ "tuile-core",
  "yaml-rust2",
 ]
 

@@ -1,0 +1,18 @@
+{
+  "scene": 0,
+  "time": { "at": "2026-06-21T17:00:00Z", "pace": 120 },
+  "camera": {
+    "pose": {
+      "eye": {
+        "keys": [
+          [0, { "lon": 6.8872, "lat": 45.879, "height_m": 4050 }, "pass"],
+          [10, { "lon": 6.8875, "lat": 45.8792, "height_m": 4060 }, "pass"],
+          [20, { "lon": 6.888, "lat": 45.8795, "height_m": 4100 }]
+        ]
+      },
+      "heading_deg": { "turn": { "from_deg": 120, "turns": 1, "over_s": 20 } },
+      "pitch_deg": { "keys": [[0, 6, "pass"], [10, 9, "pass"], [20, 11]] }
+    },
+    "field_deg": 62
+  }
+}

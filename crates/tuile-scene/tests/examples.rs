@@ -35,17 +35,29 @@ fn the_designs_look_reads() {
     assert_eq!(look.white_balance, [1.0; 3]);
 }
 
-/// The design's `time` example holds `chapters` and a `pace` that varies,
-/// which this version does not read: refused by capability, naming the
-/// first.
+/// The design's `time` example holds `chapters`, which this version does
+/// not read: refused by capability. Its `pace` that varies is read, as the
+/// scene's clock.
 #[test]
-fn the_designs_time_is_refused_for_its_pace_and_chapters() {
+fn the_designs_time_is_refused_for_its_chapters_and_its_clock_reads() {
     let error = fragment(include_str!("examples/design-7-time.yaml")).unwrap_err();
     assert_eq!(error.path.pointer(), "/time/chapters");
     assert!(
         matches!(error.kind, ErrorKind::NotInThisVersion { .. }),
         "{error}"
     );
+    // Without its chapters, its clock reads: 1200 scene seconds at the
+    // 30th shown second, linear between keys, the world held after 90 s.
+    let without_chapters: String = include_str!("examples/design-7-time.yaml")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("chapters"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let scene = fragment(&without_chapters).unwrap().compile();
+    assert_eq!(scene.scene_s(0.0), 0.0);
+    assert_eq!(scene.scene_s(30.0), 1200.0);
+    assert_eq!(scene.scene_s(40.0), 1300.0);
+    assert_eq!(scene.scene_s(120.0), 5400.0);
     // Its date alone reads.
     let document = fragment("time:\n  at: \"2026-06-21T13:05:00Z\"\n").unwrap();
     assert_eq!(
@@ -263,7 +275,7 @@ fn every_example_reads_back_from_both_notations() {
 /// digest each must reach. The digests were computed outside this crate.
 /// `authoring` is `evening` with an authoring tool's value beside it, and
 /// reaches the evening's digest.
-const SHARED: [(&str, &str); 7] = [
+const SHARED: [(&str, &str); 9] = [
     ("empty", include_str!("shared/empty.json")),
     ("evening", include_str!("shared/evening.json")),
     ("diagram", include_str!("shared/diagram.json")),
@@ -271,6 +283,8 @@ const SHARED: [(&str, &str); 7] = [
     ("view", include_str!("shared/view.json")),
     ("tilesets", include_str!("shared/tilesets.json")),
     ("authoring", include_str!("shared/authoring.json")),
+    ("flyover", include_str!("shared/flyover.json")),
+    ("turn", include_str!("shared/turn.json")),
 ];
 
 #[test]
@@ -299,7 +313,7 @@ fn the_shared_documents_reach_their_digests() {
 /// in both notations, and compiles to what a host opens on.
 #[test]
 fn the_first_scene_reads_in_both_notations_and_compiles() {
-    use tuile_scene::{Place, Pose, Provider, Scheme, Tiles};
+    use tuile_scene::{Camera, Place, Pose, Provider, ResolvedPace, Scheme, Tiles, View};
 
     let yaml = from_yaml(include_str!("examples/view.yaml")).unwrap();
     let json = from_json(include_str!("examples/view.json")).unwrap();
@@ -307,7 +321,7 @@ fn the_first_scene_reads_in_both_notations_and_compiles() {
     assert_eq!(yaml.digest(), json.digest());
 
     let scene = yaml.compile();
-    assert_eq!(scene.pace, 30.0);
+    assert_eq!(scene.pace, ResolvedPace::Rate(30.0));
     assert_eq!(
         scene.at,
         At::Instant {
@@ -315,17 +329,33 @@ fn the_first_scene_reads_in_both_notations_and_compiles() {
             unix_seconds: 1_782_061_920.0,
         }
     );
+    // The pose as written, bit for bit, at every instant.
+    for shown_s in [0.0, 1.5, 3600.0] {
+        assert_eq!(
+            scene.view_at(shown_s),
+            Some(View {
+                eye: Place {
+                    lon: 0.1418,
+                    lat: 42.9365,
+                    height_m: 3100.0,
+                },
+                heading_deg: 290.0,
+                pitch_deg: 8.0,
+                field_deg: None,
+            })
+        );
+    }
     assert_eq!(
-        scene.view,
-        Some(Pose {
-            eye: Place {
+        scene.camera,
+        Some(Camera::fixed(Pose::fixed(
+            Place {
                 lon: 0.1418,
                 lat: 42.9365,
                 height_m: 3100.0,
             },
-            heading_deg: 290.0,
-            pitch_deg: 8.0,
-        })
+            290.0,
+            8.0
+        )))
     );
     let ground = scene.ground.unwrap();
     assert_eq!(
@@ -371,8 +401,12 @@ fn sources_are_named_by_the_hosts_catalogue() {
 #[test]
 fn the_empty_document_leaves_the_view_and_the_sources_to_the_host() {
     let scene = from_yaml("scene: 0\n").unwrap().compile();
-    assert_eq!(scene.pace, tuile_scene::compile::REAL_TIME_PACE);
-    assert_eq!(scene.view, None);
+    assert_eq!(
+        scene.pace,
+        tuile_scene::ResolvedPace::Rate(tuile_scene::compile::REAL_TIME_PACE)
+    );
+    assert_eq!(scene.camera, None);
+    assert_eq!(scene.view_at(0.0), None);
     assert_eq!(scene.ground, None);
     assert!(scene.imagery.is_empty());
 }

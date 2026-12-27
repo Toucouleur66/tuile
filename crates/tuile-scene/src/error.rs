@@ -148,20 +148,37 @@ pub enum ErrorKind {
     NotAnExpression { count: usize },
     /// An operator of the language's design that this version does not
     /// evaluate yet.
-    #[error("the operator `{name}` is in the design of the scene language but not in this version of the model, which reads `keys` only")]
+    #[error("the operator `{name}` is in the design of the scene language but not in this version of the model, which reads `keys` everywhere and `turn`, `timed` and `offset` where a heading, a place or a gaze is read")]
     OperatorNotInThisVersion { name: String },
+    /// An operator of this version written where its value is not read: a
+    /// `turn` where no heading is, a `timed` line where no place is.
+    #[error("the operator `{name}` is read {place}, not here")]
+    OperatorNotHere { name: String, place: &'static str },
     /// An object key that is no operator of the language.
     #[error("`{name}` is not an operator of the scene language")]
     UnknownOperator { name: String },
     /// `keys` with no pair.
     #[error("`keys` needs at least one [time, value] pair")]
     EmptyKeys,
-    /// An item of `keys` that is not a list of two.
-    #[error("an item of `keys` is a pair [time, value]")]
+    /// An item of `keys` that is not a list of two, or of three with an
+    /// ease.
+    #[error("an item of `keys` is a pair [time, value], or [time, value, ease]")]
     NotAPair,
     /// Key times that do not strictly increase.
     #[error("key times strictly increase: {time} does not come after {previous}")]
     KeysOutOfOrder { previous: f64, time: f64 },
+    /// A sequence that must never go back and does: a keyed pace whose
+    /// scene time decreases, stops along a line whose place moves back.
+    #[error("{what} never goes back: {value} comes after {previous}")]
+    GoesBack {
+        what: &'static str,
+        previous: f64,
+        value: f64,
+    },
+    /// A date where the scene's clock has no date to count from: `time.at`
+    /// is `now` or left out.
+    #[error("a date here is counted from `time.at`, which must then be an instant, not `now`")]
+    NeedsInstant,
     /// Two keys that say the same thing.
     #[error("says what `{other}` says: write one or the other")]
     Conflict { other: String },
@@ -245,10 +262,13 @@ impl ErrorKind {
             Self::OutOfRange { .. } => "out-of-range",
             Self::NotAnExpression { .. } => "not-an-expression",
             Self::OperatorNotInThisVersion { .. } => "operator-not-in-this-version",
+            Self::OperatorNotHere { .. } => "operator-not-here",
             Self::UnknownOperator { .. } => "unknown-operator",
             Self::EmptyKeys { .. } => "empty-keys",
             Self::NotAPair { .. } => "not-a-pair",
             Self::KeysOutOfOrder { .. } => "keys-out-of-order",
+            Self::GoesBack { .. } => "goes-back",
+            Self::NeedsInstant => "needs-instant",
             Self::Conflict { .. } => "conflict",
             Self::BadInstant { .. } => "bad-instant",
             Self::BadColour { .. } => "bad-colour",

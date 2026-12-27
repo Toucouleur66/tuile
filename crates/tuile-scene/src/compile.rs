@@ -20,8 +20,8 @@ use tuile_atmosphere::SkyLook;
 
 use crate::atmosphere::{Air, Atmosphere, Haze, Preset, Towns};
 use crate::brought::Brought;
-use crate::camera::Pose;
-use crate::document::{At, Document};
+use crate::camera::Camera;
+use crate::document::{At, Document, Pace};
 use crate::expr::Expr;
 use crate::look::{Exposure, GroundLight, WhiteBalance};
 use crate::sky::{Body, Direction, Ephemeris, Sun, Switch};
@@ -47,11 +47,12 @@ pub const REAL_TIME_PACE: f64 = 1.0;
 pub struct ResolvedScene {
     /// The scene's date at the first picture.
     pub at: At,
-    /// Scene seconds for each shown second.
-    pub pace: f64,
-    /// The eye at the first picture; `None` leaves it to the host, which
+    /// How the scene's clock follows the shown one.
+    pub pace: ResolvedPace,
+    /// The camera, its expressions as written: read at an instant by
+    /// [`ResolvedScene::view_at`]. `None` leaves the eye to the host, which
     /// opens on its own view.
-    pub view: Option<Pose>,
+    pub camera: Option<Camera>,
     /// The relief; `None` is the host's own.
     pub ground: Option<Ground>,
     /// The imagery layers, in order; empty is the host's own pictures.
@@ -61,6 +62,34 @@ pub struct ResolvedScene {
     pub sky: ResolvedSky,
     pub atmosphere: ResolvedAtmosphere,
     pub look: ResolvedLook,
+}
+
+/// The pace, compiled.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolvedPace {
+    /// Scene seconds for each shown second.
+    Rate(f64),
+    /// Scene seconds after `time.at` at each shown second, the dates of the
+    /// document counted from `time.at`.
+    Clock(Expr<f64>),
+}
+
+impl ResolvedScene {
+    /// `time.at` as Unix seconds; `None` for a live scene.
+    pub fn at_unix(&self) -> Option<f64> {
+        match &self.at {
+            At::Instant { unix_seconds, .. } => Some(*unix_seconds),
+            At::Now => None,
+        }
+    }
+
+    /// Scene seconds after `time.at` at `shown_s` seconds of picture.
+    pub fn scene_s(&self, shown_s: f64) -> f64 {
+        match &self.pace {
+            ResolvedPace::Rate(rate) => rate * shown_s,
+            ResolvedPace::Clock(clock) => clock.at(shown_s),
+        }
+    }
 }
 
 /// The Sun as compiled.
@@ -168,15 +197,11 @@ pub fn compile(document: &Document) -> ResolvedScene {
         .as_ref()
         .and_then(|t| t.at.clone())
         .unwrap_or(At::Now);
-    let pace = document
-        .time
-        .as_ref()
-        .and_then(|t| t.pace)
-        .unwrap_or(REAL_TIME_PACE);
+    let pace = resolve_pace(document);
     ResolvedScene {
         at,
         pace,
-        view: document.camera.as_ref().map(|c| c.first_pose()),
+        camera: document.camera.clone(),
         ground: document.ground.clone(),
         imagery: layers_of(document, LayerKind::Imagery),
         tilesets: layers_of(document, LayerKind::Tileset),
@@ -187,6 +212,24 @@ pub fn compile(document: &Document) -> ResolvedScene {
             None => ResolvedAtmosphere::Air(Box::new(resolve_air(&Air::default()))),
         },
         look: resolve_look(document),
+    }
+}
+
+/// The pace: a rate, or the clock's keys with their dates counted from
+/// `time.at`. A valid document's dates can be counted.
+fn resolve_pace(document: &Document) -> ResolvedPace {
+    let Some(time) = &document.time else {
+        return ResolvedPace::Rate(REAL_TIME_PACE);
+    };
+    match &time.pace {
+        None => ResolvedPace::Rate(REAL_TIME_PACE),
+        Some(Pace::Rate(rate)) => ResolvedPace::Rate(*rate),
+        Some(pace) => match pace.clock(&crate::path::Path::root(), time.at_unix()) {
+            Ok(Some(clock)) => ResolvedPace::Clock(clock),
+            // Refused by validation; a document built in code and not
+            // validated runs in real time rather than on a broken clock.
+            Ok(None) | Err(_) => ResolvedPace::Rate(REAL_TIME_PACE),
+        },
     }
 }
 
