@@ -12,6 +12,7 @@ use crate::host::TargetLayout;
 use crate::prepare::{PreparedTile, Vertex};
 use glam::Mat4;
 use tuile_atmosphere::AerialPerspective;
+use tuile_core::raster::Pictures;
 use tuile_core::sun_map::{SunView, SUN_MAPS};
 use wgpu::util::DeviceExt;
 
@@ -198,7 +199,7 @@ pub struct TileRenderer {
     /// See [`TileRenderer::set_ground_cut`].
     ground_cut: std::sync::atomic::AtomicBool,
     /// See [`TileRenderer::set_ground_pictures`].
-    ground_pictures: GroundPictures,
+    ground_pictures: Pictures,
     /// The colours a host lays over the ground, where the stage has a unit
     /// for them ([`crate::context::paint_unit`]): their place on the globe
     /// and the sheets held, one texel of nothing until a host states some.
@@ -333,20 +334,6 @@ impl PhotoUniform {
             band: [p.highlight[0], p.highlight[1], 0.0, 0.0],
         }
     }
-}
-
-/// What the imagery draped over the ground is.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum GroundPictures {
-    /// Photographs, which carry the light and the shade of the day they
-    /// were taken: shaded as the look states
-    /// ([`tuile_atmosphere::SkyLook::photo_shade`]), where it does.
-    #[default]
-    Photographs,
-    /// The ground's own colour, with no light in it: a reflectance, lit by
-    /// the sky and the sun on its own facing whatever the look states of
-    /// photographs.
-    Reflectance,
 }
 
 /// How a map of the sun is drawn into: the nearest the sun, zero, wins, and
@@ -1030,7 +1017,7 @@ impl TileRenderer {
             dry,
             sea_set: std::sync::atomic::AtomicBool::new(false),
             ground_cut: std::sync::atomic::AtomicBool::new(false),
-            ground_pictures: GroundPictures::default(),
+            ground_pictures: Pictures::default(),
             paint,
             lines,
             sky: sky_state,
@@ -1424,8 +1411,8 @@ impl TileRenderer {
         // A photograph's shading is the physical atmosphere's: stated in
         // its look, read only under it.
         let photo = match self.ground_pictures {
-            GroundPictures::Photographs => sky.and(self.sky.look().photo_shade),
-            GroundPictures::Reflectance => None,
+            Pictures::Photograph => sky.and(self.sky.look().photo_shade),
+            Pictures::Reflectance => None,
         };
         self.set_photo_shade(&gpu.queue, photo.as_ref());
         match sky {
@@ -1474,7 +1461,7 @@ impl TileRenderer {
 
     /// What the imagery draped over the ground is, from the next
     /// [`Self::set_sky`] on: photographs until a host says.
-    pub fn set_ground_pictures(&mut self, pictures: GroundPictures) {
+    pub fn set_ground_pictures(&mut self, pictures: Pictures) {
         self.ground_pictures = pictures;
     }
 

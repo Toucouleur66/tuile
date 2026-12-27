@@ -270,7 +270,7 @@ fn every_example_reads_back_from_both_notations() {
 /// digest each must reach. The digests were computed outside this crate.
 /// `authoring` is `evening` with an authoring tool's value beside it, and
 /// reaches the evening's digest.
-const SHARED: [(&str, &str); 10] = [
+const SHARED: [(&str, &str); 11] = [
     ("empty", include_str!("shared/empty.json")),
     ("evening", include_str!("shared/evening.json")),
     ("diagram", include_str!("shared/diagram.json")),
@@ -281,6 +281,7 @@ const SHARED: [(&str, &str); 10] = [
     ("flyover", include_str!("shared/flyover.json")),
     ("turn", include_str!("shared/turn.json")),
     ("film", include_str!("shared/film.json")),
+    ("reflectance", include_str!("shared/reflectance.json")),
 ];
 
 #[test]
@@ -435,6 +436,31 @@ fn tilesets_come_from_three_places_and_keep_their_order() {
     assert_eq!(scene.tilesets[2].visible, Some(false.into()));
     assert!(!scene.tilesets[2].drawn() && scene.tilesets[0].drawn());
     assert_eq!(scene.tilesets[0].visible, None);
+}
+
+/// An imagery layer says what its pictures are, in the engine's own value;
+/// left out, they are photographs, as before the key existed.
+#[test]
+fn an_imagery_layers_pictures_are_the_engines() {
+    use tuile_core::raster::Pictures;
+    let read = |rest: &str| {
+        let text = format!(
+            "scene: 0\nlayers:\n  - {{ name: a, kind: imagery, from: {{ catalogue: x }}{rest} }}\n"
+        );
+        let document = from_yaml(&text).unwrap();
+        assert_eq!(from_json(&document.to_canonical_json()).unwrap(), document);
+        assert_eq!(from_yaml(&document.to_yaml()).unwrap(), document);
+        let pictures = document.compile().imagery[0].pictures;
+        (
+            Pictures::from(pictures.unwrap_or_default()),
+            document.to_canonical_json(),
+        )
+    };
+    assert_eq!(read(", pictures: reflectance").0, Pictures::Reflectance);
+    assert_eq!(read(", pictures: photograph").0, Pictures::Photograph);
+    let (left_out, written) = read("");
+    assert_eq!(left_out, Pictures::Photograph);
+    assert!(!written.contains("pictures"), "{written}");
 }
 
 /// A tileset says whether the ground under it is replaced or kept; left

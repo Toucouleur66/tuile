@@ -55,8 +55,8 @@ pub use pump::{
 };
 pub use readback::{MappedFrame, Readback, ReadbackRing};
 pub use renderer::{
-    sky_wgsl, DayNight, GroundPictures, LineVertex, SeaFrame, ShadowFrame, ShadowMapSize, Shadows,
-    SkyLightRead, TileRenderer, ViewUniform, SHADOW_TEXEL_BYTES,
+    sky_wgsl, DayNight, LineVertex, SeaFrame, ShadowFrame, ShadowMapSize, Shadows, SkyLightRead,
+    TileRenderer, ViewUniform, SHADOW_TEXEL_BYTES,
 };
 pub use scene_light::{
     ground_params, ground_view, haze_strength, sky_still, Lighting, SceneLight, GROUND_AMBIENT,
@@ -71,5 +71,6 @@ pub use surface::{
 };
 pub use targets::FrameTargets;
 pub use tone::{is_scene_format, scene_features, scene_format, TonePath};
+pub use tuile_core::raster::Pictures;
 pub use tuile_core::sun_map::{needed_side, shadow_reach, side_within, SunView};
 pub use world_overlay::{Picture, WorldOverlayError, WorldOverlayRenderer, WorldOverlayView};

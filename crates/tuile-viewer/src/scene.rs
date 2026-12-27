@@ -20,6 +20,7 @@
 //! flags, the host's sources.
 
 use tuile_atmosphere::{AtmosphereParams, ClockSettings, LookTuning};
+use tuile_core::raster::Pictures;
 use tuile_scene::compile::{Composition, ResolvedAtmosphere, ResolvedExposure, ResolvedSun};
 use tuile_scene::sky::Ephemeris;
 use tuile_scene::{
@@ -127,6 +128,9 @@ pub struct Imagery {
     pub name: String,
     /// Whose pictures, when the document says.
     pub attribution: Option<String>,
+    /// What its pictures are, when the document says; a layer of the
+    /// host's list is otherwise what the host says it is.
+    pub pictures: Option<Pictures>,
     pub from: ImageryFrom,
 }
 
@@ -624,6 +628,7 @@ fn imagery(document: &Document) -> Result<Option<Imagery>, Refusal> {
     Ok(Some(Imagery {
         name: layer.name.clone(),
         attribution: layer.attribution.clone(),
+        pictures: layer.pictures.map(Pictures::from),
         from,
     }))
 }
@@ -729,6 +734,7 @@ mod tests {
             Some(Imagery {
                 name: "aerial".into(),
                 attribution: Some("© Example aerial survey".into()),
+                pictures: None,
                 from: ImageryFrom::Template {
                     template: "https://tiles.example/aerial/{z}/{x}/{y}.webp".into(),
                     geographic: false,

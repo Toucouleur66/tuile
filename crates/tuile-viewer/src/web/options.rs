@@ -583,11 +583,10 @@ pub(crate) struct LayerSpec {
     /// default, substitutes nothing.
     #[serde(default)]
     pub substitute: Option<SubstituteSpec>,
-    /// Its pictures are the ground's own colour, with no light in it, and
-    /// not photographs: lit, the ground takes all of its relief's shading
-    /// (`ImageryChoice::albedo`). `false`, the default, is a photograph.
+    /// What its pictures are, by the scene language's own words:
+    /// `photograph`, the default, or `reflectance`.
     #[serde(default)]
-    pub albedo: bool,
+    pub pictures: tuile_core::raster::Pictures,
 }
 
 /// A value a page gives that is never printed: a `Debug` that withholds it.
@@ -686,7 +685,7 @@ impl SourcesSpec {
             }
             layers.push(
                 ImageryChoice::new(&layer.key, &layer.name, asset, &layer.attribution)
-                    .with_albedo(layer.albedo),
+                    .with_pictures(layer.pictures),
             );
         }
         // A substitute is another layer of the list, by its key.
@@ -836,14 +835,20 @@ mod tests {
         assert!(!options(&said).expect("a page").refining_indicator);
     }
 
-    /// A layer is a photograph unless the page says its colours are the
-    /// ground's own.
+    /// A layer's pictures are photographs unless the page says they are a
+    /// reflectance; another word is refused.
     #[test]
-    fn a_layer_says_when_its_colours_are_albedo() {
-        let said = CATALOG.replace("\"scheme\": \"webmercator\"", "\"albedo\": true");
-        let page = options(&said).expect("a page");
-        let albedo: Vec<bool> = page.sources.imagery.iter().map(|l| l.albedo).collect();
-        assert_eq!(albedo, [false, true]);
+    fn a_layer_says_what_its_pictures_are() {
+        use tuile_core::raster::Pictures;
+        let with = |word: &str| {
+            let said = format!("\"pictures\": \"{word}\"");
+            options(&CATALOG.replace("\"scheme\": \"webmercator\"", &said))
+        };
+        let page = with("reflectance").expect("a page");
+        let (_, layers) = page.sources.choices().expect("layers");
+        let pictures: Vec<Pictures> = layers.iter().map(|l| l.pictures).collect();
+        assert_eq!(pictures, [Pictures::Photograph, Pictures::Reflectance]);
+        assert!(with("albedo").is_err());
     }
 
     /// A template layer takes a token, under the header the page names, as

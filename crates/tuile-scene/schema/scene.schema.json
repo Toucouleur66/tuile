@@ -1113,6 +1113,14 @@
           "description": "The layer's name, unique in the scene: `[A-Za-z0-9._-]`.",
           "type": "string"
         },
+        "pictures": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Pictures"
+            }
+          ],
+          "description": "An imagery layer: whether its pictures are a `photograph` (the\ndefault) or a `reflectance`, the ground's own colour."
+        },
         "size_ln": {
           "description": "A text: the height of its letters' em in lines, thousandths of the\npicture's height, more than 0.",
           "format": "double",
@@ -1476,6 +1484,21 @@
         "bool"
       ],
       "type": "string"
+    },
+    "Pictures": {
+      "description": "What an imagery layer's pictures are: `pictures:` of an `imagery` layer.\nThe words say what a pixel holds, and `reflectance` rather than\n\"albedo\", which in this language is one number, the light the whole\nground sends back to the air (`atmosphere`'s `ground_albedo`).",
+      "oneOf": [
+        {
+          "const": "photograph",
+          "description": "Photographs, which carry the light and the shade of the day they\nwere taken. The default.",
+          "type": "string"
+        },
+        {
+          "const": "reflectance",
+          "description": "The ground's own colour, with no light in it: lit by the scene's sky\nand Sun alone.",
+          "type": "string"
+        }
+      ]
     },
     "Place": {
       "additionalProperties": false,

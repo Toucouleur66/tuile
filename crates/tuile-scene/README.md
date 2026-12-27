@@ -79,6 +79,7 @@ layers:                               # the host's own pictures when there is no
         scheme: webmercator           # or geographic; webmercator by default
         levels: [0, 19]
     attribution: "© Example"
+    pictures: photograph              # or reflectance: the ground's own colour, no light in it
   - name: city                        # OGC 3D Tiles over the globe
     kind: tileset
     from: { url: "https://tiles.example/city/tileset.json" }   # or catalogue, or asset-service
@@ -198,6 +199,10 @@ catalogue; the document never says which. A
 document never holds a credential: an address with user information or a
 query parameter named as one of [`source::CREDENTIAL_PARAMETERS`] is
 refused, and the source names its credential with `credential:` instead.
+
+An imagery layer's `pictures` say what they are: a `photograph`, the
+default, which carries the light of the day it was taken, or a
+`reflectance`, the ground's own colour, lit by the scene alone.
 
 **`authoring`** belongs to the tool the scene was written with: any JSON
 value, whose shape the language does not say — the points a person placed

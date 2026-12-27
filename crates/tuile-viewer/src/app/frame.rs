@@ -553,10 +553,8 @@ impl App {
         // Whether the layer shown is a photograph, or the ground's own
         // colour: whether a look that shades a photograph has one to shade.
         let layer = self.imagery.layers.get(self.imagery.layer);
-        active.renderer.set_ground_pictures(match layer {
-            Some(layer) if layer.albedo => tuile_wgpu::GroundPictures::Reflectance,
-            _ => tuile_wgpu::GroundPictures::Photographs,
-        });
+        let pictures = layer.map(|layer| layer.pictures).unwrap_or_default();
+        active.renderer.set_ground_pictures(pictures);
         active
             .renderer
             .draw_atmosphere(&active.gpu, &atmosphere, &sky, wall);

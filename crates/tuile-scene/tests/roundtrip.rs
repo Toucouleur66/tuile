@@ -17,7 +17,7 @@ use tuile_scene::expr::Keys;
 use tuile_scene::look::{Auto, Daylight, Exposure, GroundLight, WhiteBalance};
 use tuile_scene::sky::{Body, ConstantBody, Direction, Ephemeris, Sun};
 use tuile_scene::source::{
-    AssetService, Ground, Layer, LayerKind, Provider, Scheme, Tiles, TilesetGround,
+    AssetService, Ground, Layer, LayerKind, Pictures, Provider, Scheme, Tiles, TilesetGround,
 };
 use tuile_scene::{
     from_json, from_yaml, read, write, Air, At, Atmosphere, Authoring, Degrees, Document, Ease,
@@ -393,13 +393,18 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
         from,
         proptest::option::of("[A-Za-z0-9._-]{1,12}"),
         proptest::option::of("[ -~]{0,24}"),
+        proptest::option::of(prop_oneof![
+            Just(Pictures::Photograph),
+            Just(Pictures::Reflectance)
+        ]),
     )
-        .prop_map(|(from, credential, attribution)| Layer {
+        .prop_map(|(from, credential, attribution, pictures)| Layer {
             name: String::new(),
             kind: LayerKind::Imagery,
             from,
             credential,
             attribution,
+            pictures,
             visible: None,
             detail: None,
             ground: None,
@@ -430,6 +435,7 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
             from,
             credential: None,
             attribution,
+            pictures: None,
             visible: visible.map(Into::into),
             detail,
             ground,

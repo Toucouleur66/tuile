@@ -149,7 +149,7 @@ pub(crate) fn apply(
     if let Some(layer) = &opened.imagery {
         if addresses.imagery.is_none() && imagery.is_none() {
             let attribution = layer.attribution.as_deref().unwrap_or("");
-            let choice = match &layer.from {
+            let mut choice = match &layer.from {
                 ImageryFrom::Template {
                     template,
                     geographic,
@@ -190,6 +190,9 @@ pub(crate) fn apply(
                     attribution,
                 ),
             };
+            if let Some(pictures) = layer.pictures {
+                choice.pictures = pictures;
+            }
             settings.imagery = vec![choice];
         }
     }
@@ -234,6 +237,8 @@ mod tests {
         vec![
             ImageryChoice::new("aerial", "Aerial", 2, "© host"),
             ImageryChoice::new("roads", "Roads", 3, "© host"),
+            ImageryChoice::new("bare", "Bare ground", 4, "© host")
+                .with_pictures(tuile_core::raster::Pictures::Reflectance),
         ]
     }
 
@@ -280,6 +285,41 @@ mod tests {
                 ),
                 (42, TilesetFit::default())
             ]
+        );
+    }
+
+    /// What a scene says its pictures are reaches the layer drawn, from
+    /// every place imagery comes from; left out, a layer of the host's list
+    /// stays what the host said.
+    #[test]
+    fn a_scenes_pictures_are_the_layers() {
+        use tuile_core::raster::Pictures::{Photograph, Reflectance};
+        let drawn = |from: &str, rest: &str| {
+            let text = format!(
+                "scene: 0\nlayers:\n  - {{ name: a, kind: imagery, from: {{ {from} }}{rest} }}\n"
+            );
+            let opened = crate::scene::open(&text, crate::scene::Notation::Yaml).expect("opens");
+            let (_, settings, taken) = applied(opened, &[]);
+            taken.expect("applied");
+            settings.imagery[0].pictures
+        };
+        for from in [
+            "tiles: { template: \"https://t.example/{z}/{x}/{y}.webp\" }",
+            "asset-service: { service: main, asset: 41 }",
+            "catalogue: roads",
+        ] {
+            assert_eq!(
+                drawn(from, ", pictures: reflectance"),
+                Reflectance,
+                "{from}"
+            );
+            assert_eq!(drawn(from, ", pictures: photograph"), Photograph, "{from}");
+            assert_eq!(drawn(from, ""), Photograph, "{from}");
+        }
+        assert_eq!(drawn("catalogue: bare", ""), Reflectance);
+        assert_eq!(
+            drawn("catalogue: bare", ", pictures: photograph"),
+            Photograph
         );
     }
 

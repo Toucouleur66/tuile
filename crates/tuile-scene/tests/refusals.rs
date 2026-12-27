@@ -637,6 +637,32 @@ fn a_tilesets_ground_is_replaced_or_kept() {
 }
 
 #[test]
+fn an_imagery_layers_pictures_are_a_photograph_or_a_reflectance() {
+    let layer = |kind: &str, rest: &str| {
+        scene(&format!(
+            "layers:\n  - {{ name: a, kind: {kind}, from: {{ catalogue: x }}, {rest} }}\n"
+        ))
+    };
+    for word in ["albedo", "Photograph", "photographs"] {
+        let e = layer("imagery", &format!("pictures: {word}"));
+        assert_eq!(e.path.pointer(), "/layers/0/pictures", "{word}");
+        assert!(
+            matches!(e.kind, ErrorKind::UnknownWord { .. }),
+            "{word}: {e}"
+        );
+    }
+    for form in ["true", "[reflectance]", "1"] {
+        let e = layer("imagery", &format!("pictures: {form}"));
+        assert_eq!(e.path.pointer(), "/layers/0/pictures", "{form}: {e}");
+    }
+    for word in ["photograph", "reflectance"] {
+        let e = layer("tileset", &format!("pictures: {word}"));
+        assert_eq!(e.path.pointer(), "/layers/0/pictures", "{word}");
+        assert_eq!(e.kind.code(), "not-for-this-kind", "{word}");
+    }
+}
+
+#[test]
 fn an_asset_service_is_named_and_its_asset_numbered() {
     let ground = |from: &str| scene(&format!("ground:\n  from: {{ asset-service: {from} }}\n"));
     let e = ground("{ service: main, asset: 0 }");

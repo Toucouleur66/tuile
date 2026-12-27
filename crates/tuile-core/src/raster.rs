@@ -1654,6 +1654,44 @@ pub enum Layer {
     Overlay,
 }
 
+/// What an imagery layer's pictures are of: whether the light is already in
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pictures {
+    /// Photographs, which carry the light and the shade of the day they
+    /// were taken: shaded as a look states of photographs, where it does.
+    #[default]
+    Photograph,
+    /// The ground's own colour, with no light in it: lit by the sky and the
+    /// sun on its own facing, whatever a look states of photographs.
+    Reflectance,
+}
+
+impl Pictures {
+    /// Each, by the name it is given in.
+    const NAMED: [(&'static str, Self); 2] = [
+        ("photograph", Self::Photograph),
+        ("reflectance", Self::Reflectance),
+    ];
+
+    /// The one named `text`, or `None`.
+    pub fn named(text: &str) -> Option<Self> {
+        Self::NAMED
+            .iter()
+            .find_map(|(name, pictures)| (*name == text).then_some(*pictures))
+    }
+
+    /// The name it is given in, by a scene document, a page and a
+    /// configuration file alike.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Photograph => "photograph",
+            Self::Reflectance => "reflectance",
+        }
+    }
+}
+
 /// The terms a provider's tiles come under, as data: what a store, a
 /// prefetcher and a scene validator read, so none of them has to know which
 /// provider it is looking at.

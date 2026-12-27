@@ -711,6 +711,11 @@ export type Layer = {
    */
   attribution?: string;
   /**
+   * An imagery layer: whether its pictures are a `photograph` (the
+   * default) or a `reflectance`, the ground's own colour.
+   */
+  pictures?: Pictures;
+  /**
    * Whether it is drawn, or for a trail and a text the event that shows
    * it for a time of the film; drawn throughout when left out.
    */
@@ -972,6 +977,24 @@ export type Pace =
  * 4, "Values").
  */
 export type ParamType = "number" | "angle" | "point" | "pose" | "colour" | "text" | "bool";
+
+/**
+ * What an imagery layer's pictures are: `pictures:` of an `imagery` layer.
+ * The words say what a pixel holds, and `reflectance` rather than
+ * "albedo", which in this language is one number, the light the whole
+ * ground sends back to the air (`atmosphere`'s `ground_albedo`).
+ */
+export type Pictures =
+  /**
+   * Photographs, which carry the light and the shade of the day they
+   * were taken. The default.
+   */
+  | "photograph"
+  /**
+   * The ground's own colour, with no light in it: lit by the scene's sky
+   * and Sun alone.
+   */
+  | "reflectance";
 
 /**
  * A place: WGS 84 longitude and latitude in degrees, and a height in

@@ -36,11 +36,12 @@ export interface ImageryLayer {
   /** The deepest level a template serves. */
   maxLevel?: number;
   /**
-   * Its pictures are the ground's own colour, with no light in them, and not
-   * photographs, which carry the light of the day they were taken: a look that
-   * shades photographs leaves them lit as a reflectance. `false` unless said.
+   * What its pictures are: a `photograph`, which carries the light of the day
+   * it was taken, or a `reflectance`, the ground's own colour with no light in
+   * it, which a look that shades photographs leaves alone. The scene
+   * language's own words. `photograph` unless said.
    */
-  albedo?: boolean;
+  pictures?: "photograph" | "reflectance";
 }
 
 /** Where terrain and imagery come from. */

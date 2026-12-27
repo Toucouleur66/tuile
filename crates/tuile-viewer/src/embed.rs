@@ -224,12 +224,9 @@ pub struct ImageryChoice {
     /// a source not yet drawable — shown beside its name, greyed. `None`,
     /// the default, for a layer that can be chosen.
     pub note: Option<String>,
-    /// Its pictures are the ground's own colour — a reflectance, with no
-    /// light in it — and not photographs, which carry the light and the
-    /// shade of the day they were taken. Lit, the ground then takes all of
-    /// its relief's shading and of the sun's colour, where a photograph
-    /// takes a part. `false`, the default, is a photograph.
-    pub albedo: bool,
+    /// What its pictures are: photographs, the default, or the ground's own
+    /// colour.
+    pub pictures: tuile_wgpu::Pictures,
 }
 
 impl ImageryChoice {
@@ -265,14 +262,14 @@ impl ImageryChoice {
             cache: format!("imagery-{key}"),
             substitute: None,
             note: None,
-            albedo: false,
+            pictures: tuile_wgpu::Pictures::default(),
         }
     }
 
-    /// The same layer, its pictures a reflectance ([`Self::albedo`]).
+    /// The same layer, its pictures what `pictures` says.
     #[must_use]
-    pub fn with_albedo(mut self, albedo: bool) -> Self {
-        self.albedo = albedo;
+    pub fn with_pictures(mut self, pictures: tuile_wgpu::Pictures) -> Self {
+        self.pictures = pictures;
         self
     }
 

@@ -914,6 +914,19 @@ The kinds of layer this version reads.
 """
 
 
+Pictures: TypeAlias = Literal['photograph', 'reflectance']
+"""
+What an imagery layer's pictures are: `pictures:` of an `imagery` layer.
+The words say what a pixel holds, and `reflectance` rather than
+"albedo", which in this language is one number, the light the whole
+ground sends back to the air (`atmosphere`'s `ground_albedo`).
+
+- ``Literal['photograph']``: Photographs, which carry the light and the shade of the day they were taken. The default.
+
+- ``Literal['reflectance']``: The ground's own colour, with no light in it: lit by the scene's sky and Sun alone.
+"""
+
+
 Field: TypeAlias = Literal['name']
 """
 The fields a layer may read of a place.
@@ -1007,6 +1020,7 @@ Layer = TypedDict(
         'from': Provider,
         'credential': NotRequired[str],
         'attribution': NotRequired[str],
+        'pictures': NotRequired[Pictures],
         'visible': NotRequired[Visible],
         'detail': NotRequired[float],
         'ground': NotRequired[TilesetGround],

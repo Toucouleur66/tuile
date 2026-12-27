@@ -599,7 +599,7 @@ fn a_photographs_shading_changes_nothing_unless_stated() {
     assert_eq!(again, plain, "withdrawn, the statement leaves no trace");
     // Imagery that is the ground's own colour is no photograph: the same
     // statement leaves it lit as a reflectance.
-    renderer.set_ground_pictures(tuile_wgpu::GroundPictures::Reflectance);
+    renderer.set_ground_pictures(tuile_wgpu::Pictures::Reflectance);
     let reflectance = under_the_air(
         &gpu,
         &mut renderer,
