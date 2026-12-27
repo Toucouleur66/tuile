@@ -130,13 +130,17 @@ asked (`ground_wanted`, `over_ground`).
   (`Content::References`, `Finish::Identity`) and holds no payload, so it needs
   no spill (`NoPayload` refuses the first byte). The render reads the same
   tiles again and checks the digests. Evicted: fetched again. None: an error
-  naming the tile, never a hole. **Other bytes**: the native render counts them
-  (`Done::renewed`) and draws them all the same. One loop needs one rule, and
-  the film's contract says an error: section 11.
+  naming the tile, never a hole. **Other bytes**, the source having renewed the
+  tile since the bake: today the native render counts them (`Done::renewed`)
+  and draws them all the same. Decided: an error that names the tile, on both
+  executors. Whoever drives the parts bakes and renders that part alone again,
+  once; only a second failure ends the film. It is a commit of its own, and a
+  native film feels it: one that passes today with a count in its log bakes a
+  part again, or stops.
 
 ## 5. Several parts, one film
 
-**The cut belongs to the film, not to the machine.** A bake remembers what its
+**The cut belongs to the film, not to the machine** (decided). A bake remembers what its
 frame before chose (`refine_hysteresis`, 0.15), and a pack's first frame has
 none before it. Two different cuts can therefore select different tiles near a
 cut, and nothing bounds for how many frames. The removed page cut a film by its
@@ -227,11 +231,12 @@ stretch) is nearly the farm's half.
    page, by name.
 
 **What may differ:** the GPU's rounding, and the encoder (a farm may write HEVC
-10 bits, a page usually H.264 8 bits). **Bound proposed**, on the pictures
+10 bits, a page usually H.264 8 bits). **Starting bound**, on the pictures
 before encoding: mean difference at most 1/255 per channel, at least 99.9 % of
 pixels within 2/255, the rest only along silhouettes. After encoding, each
-film at least 40 dB of PSNR against its own pictures. These are to be set
-against a first measurement on two GPUs, not taken as known.
+film at least 40 dB of PSNR against its own pictures. These are a starting
+proposal: the bound a test holds is set from the first measurement on two GPUs,
+with its reason beside it.
 
 ## 8. A host's fixed layer on each picture
 
@@ -328,10 +333,13 @@ server API, projects and interface do not come back, nor does the crate.
 2. The bake's core apart from its shell, native, packs unchanged; the cut in one
    place.
 3. The core in wasm: the one driver, `libm`, `GlobeOptions` once; the same pack
-   natively and under node; CI's wasm list.
+   natively and under node; CI's wasm list. Apart, each its own commit: one
+   implementation of the functions whose result enters a pack, and the error of
+   a renewed tile.
 4. The frame loop moved to `tuile-film-gpu`, native only, then handed its
-   device, turn, sink and offload; native films unchanged. **New, from the
-   rule**; it can be written beside 3.
+   device, turn, sink and offload; native films unchanged. A pure
+   move first, proven by the film's tests and the GPU tests; any change after
+   it on its own.
 5. The film in the page: `tuile-web`'s shell, several parts, join, refusals;
    `examples/film-web` on synthetic tiles.
 6. The npm surface: `renderFilm(job, { on })`, typed and documented.
@@ -347,15 +355,11 @@ with a software GPU: a real one needs the on-demand GPU workflow, and CI has no
 Mac GPU run that this note could find. The packs' half needs no GPU and runs on
 every pull request.
 
-**For the owner to decide:**
+**Decided:** the cut is part of the film (section 5); a tile renewed since the
+bake is an error, the part made again once (section 4); the bound between two
+GPUs is set from a first measurement (section 7).
 
-- **The layer in the render**, against the decision of 2026-11-14.
-  Recommended: yes for fixed layers (nothing is encoded twice, and a page has
-  no uncompressed film to work on), keeping the join for clips over a range.
-- **The cut as part of the film**: 450 frames by default on both executors;
-  changing it makes another film near the cuts. Recommended: yes. The other way
-  is a bake without hysteresis, which would move every farm pack.
-- **The bound between two GPUs** of section 7.
-- **A source tile renewed between bake and render is an error, everywhere.**
-  Recommended: yes. Farm films that pass today, with a count in the log, would
-  then stop and have to be baked again.
+**For the owner to decide:** the layer in the render, against the decision of
+2026-11-14. Recommended: yes for fixed layers (nothing is encoded twice, and a
+page has no uncompressed film to work on), keeping the join for clips over a
+range. Nothing is built on it before the answer.
