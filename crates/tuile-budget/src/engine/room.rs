@@ -267,8 +267,34 @@ impl Budget {
             // the reach takes the place of the finer ones a pose lists
             // there less likely than it by more than the margin (`claim`),
             // the finest first (`Arena::next_in_reach`) — the first that
-            // is not finer ends the look.
-            if let Some(level) = within {
+            // is not finer ends the look. None listed as certain gives its
+            // place: when what the others hold (`Arena::reach_room`) cannot
+            // make up the need, there is nothing to look at.
+            let reach_short = found.plus(a.reach_room(class)) < need;
+            #[cfg(debug_assertions)]
+            if let Some(level) = within.filter(|_| reach_short) {
+                // The skip's oracle: the whole look, with no bound and no
+                // effect, finds no more than the skip says it would.
+                let mut could = found;
+                let mut after = None;
+                while let Some(k) = a.next_in_reach(class, after.as_ref()) {
+                    after = Some(k);
+                    if k.0 .0 <= level {
+                        break;
+                    }
+                    if let Some(g) = a
+                        .find(k.1)
+                        .and_then(|s| a.gpu(s).filter(|_| self.takes(taker, s, wants)))
+                    {
+                        could = could.plus(g.bytes);
+                    }
+                }
+                assert!(
+                    could < need,
+                    "the reach's looks skipped where they would have made room"
+                );
+            }
+            if let Some(level) = within.filter(|_| !reach_short) {
                 let mut after = None;
                 while found < need && looked < looks {
                     let Some(k) = a.next_in_reach(class, after.as_ref()) else {

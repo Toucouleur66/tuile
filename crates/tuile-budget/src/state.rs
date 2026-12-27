@@ -609,6 +609,9 @@ pub(super) type ReachKey = (Reverse<u32>, ResourceId);
 struct Places {
     held: Option<(Ahead, AheadKey)>,
     reach: Option<ReachKey>,
+    /// Its GPU bytes when it is in the reach's order (`reach`) and listed
+    /// at less than certain use: what work ahead may ever take there.
+    reach_room: Bytes,
     spare: Option<(Spare, EvictKey)>,
 }
 
@@ -791,6 +794,9 @@ pub(super) struct Arena {
     /// (`claim`) — it finds the finest at the head, without a look at the
     /// others. In neither order of `held_ahead`.
     held_reach: PerClass<BTreeSet<ReachKey>>,
+    /// By class, the GPU bytes of `held_reach` listed at less than certain
+    /// use ([`Arena::reach_room`]).
+    reach_room: PerClass<Bytes>,
     /// By class, the GPU bytes the camera's reach alone keeps: of the
     /// copies within it that nothing wants and nothing protects
     /// ([`Arena::kept_in_reach`]).
@@ -882,6 +888,7 @@ impl Default for Arena {
             ahead_tiles: PerClass::splat(0),
             held_ahead: PerClass::default(),
             held_reach: PerClass::default(),
+            reach_room: PerClass::splat(Bytes::ZERO),
             kept: PerClass::splat(Bytes::ZERO),
             spares: Default::default(),
             held_upkeep: 0,
@@ -2017,6 +2024,7 @@ impl Arena {
         let mut ahead_tiles = PerClass::splat(0u32);
         let mut held_ahead: PerClass<[Vec<AheadKey>; 2]> = PerClass::default();
         let mut held_reach: PerClass<Vec<ReachKey>> = PerClass::default();
+        let mut reach_room = PerClass::splat(Bytes::ZERO);
         let mut kept = PerClass::splat(Bytes::ZERO);
         let mut spares: [Vec<EvictKey>; 5] = Default::default();
         let mut epochs: BTreeMap<(Class, Option<LayerId>, u64), u32> = BTreeMap::new();
@@ -2047,6 +2055,7 @@ impl Arena {
             if let Some(k) = places.reach {
                 held_reach[c].push(k);
             }
+            reach_room[c] = reach_room[c].plus(places.reach_room);
             if let Some((kind, k)) = places.spare {
                 spares[kind as usize].push(k);
             }
@@ -2085,6 +2094,7 @@ impl Arena {
         if firm != self.firm
             || gate != self.gate
             || ahead != self.ahead
+            || reach_room != self.reach_room
             || ahead_tiles != self.ahead_tiles
             || kept != self.kept
             || gpu_tiles != self.gpu_tiles_by_level
@@ -2413,6 +2423,12 @@ impl Arena {
         let reach = wanted_ahead
             .filter(|_| within)
             .map(|_| (Reverse(o.level()), self.id[s.i()]));
+        // Work ahead takes a copy of the reach only when likelier than its
+        // listing by the margin (`claim`): never one listed as certain.
+        let reach_room = match reach {
+            Some(_) if u32::from(o.prob) < super::value::CERTAIN => self.gpu[s.i()].bytes,
+            _ => Bytes::ZERO,
+        };
         // A decoded copy newer than the GPU's is no double of it: it is
         // the picture of the new epoch on its way there (a change of
         // imagery), and the only one.
@@ -2437,6 +2453,7 @@ impl Arena {
         Places {
             held,
             reach,
+            reach_room,
             spare: spare.map(|kind| (kind, self.standing_key(s))),
         }
     }
@@ -2465,6 +2482,12 @@ impl Arena {
                 self.held_reach[c].insert(k);
                 self.held_upkeep += 1;
             }
+        }
+        if after.reach_room != before.reach_room {
+            let c = self.class(s);
+            self.reach_room[c] = self.reach_room[c]
+                .minus(before.reach_room)
+                .plus(after.reach_room);
         }
         if after.spare != before.spare {
             if let Some((kind, k)) = before.spare {
@@ -2550,6 +2573,13 @@ impl Arena {
             None => set.first(),
         }
         .copied()
+    }
+
+    /// By class, the GPU bytes of the copies within the camera's reach that
+    /// work ahead may ever take: in the reach's order
+    /// ([`Arena::next_in_reach`]), listed at less than certain use.
+    pub fn reach_room(&self, class: Class) -> Bytes {
+        self.reach_room[class]
     }
 
     /// The GPU bytes `s` holds that the camera's reach alone keeps: within
@@ -3272,6 +3302,75 @@ mod tests {
         cold.set_first_wanted(None);
         assert_eq!(cold.first_wanted(), None);
         assert_eq!(cold.unneeded_since(), Some(Micros::ZERO));
+    }
+
+    /// `reach_room` against a recount of the reach's order: the GPU bytes
+    /// of the copies listed there at less than certain use.
+    fn reach_room_recount(a: &Arena, class: Class) -> Bytes {
+        let mut sum = Bytes::ZERO;
+        let mut after = None;
+        while let Some(k) = a.next_in_reach(class, after.as_ref()) {
+            after = Some(k);
+            let s = a.find(k.1).unwrap();
+            if a.place(s).1 < crate::value::CERTAIN {
+                sum = sum.plus(a.gpu(s).unwrap().bytes);
+            }
+        }
+        sum
+    }
+
+    /// The reach's room follows every change that moves a copy in or out
+    /// of it, or its listing to or from certain: a copy entering and
+    /// leaving the reach, wanted or not, a probability moving, a delivery
+    /// and an eviction — each checked against a recount.
+    #[test]
+    fn the_reach_room_follows_the_copies_and_their_listings() {
+        use crate::score::WantReason;
+        let mut a = Arena::default();
+        let mut l = Ledger::default();
+        a.advance(Micros(0), &[]);
+        let gpu = |b| Gpu {
+            gen: Generation(1),
+            bytes: Bytes(b),
+            epoch: 0,
+        };
+        let c = Class::TerrainMesh;
+        let slots: Vec<Slot> = (0..6)
+            .map(|i| a.find_or_insert(mesh(i), c, 4 + u32::try_from(i).unwrap(), Micros(0)))
+            .collect();
+        let check = |a: &Arena, what: &str| {
+            assert_eq!(a.reach_room(c), reach_room_recount(a, c), "{what}");
+            assert!(a.sums_consistent(), "{what}: the audit");
+        };
+        let certain = crate::value::CERTAIN;
+        for (i, &s) in slots.iter().enumerate() {
+            a.put_gpu(s, &mut l, gpu(10 + i as u64));
+            check(&a, "a delivery");
+            let prob = if i % 2 == 0 { certain } else { certain / 3 };
+            a.set_place(s, WantReason::Predicted, prob, 0);
+            a.mark(s, Mark::Wanted, true);
+            check(&a, "listed ahead");
+            a.mark(s, Mark::Reach, true);
+            check(&a, "entering the reach");
+        }
+        assert_eq!(
+            a.reach_room(c),
+            Bytes(11 + 13 + 15),
+            "the uncertain ones only"
+        );
+        a.set_place(slots[0], WantReason::Predicted, certain / 2, 0);
+        check(&a, "from certain");
+        a.set_place(slots[1], WantReason::Predicted, certain, 0);
+        check(&a, "to certain");
+        a.mark(slots[3], Mark::Wanted, false);
+        check(&a, "no longer wanted");
+        a.mark(slots[5], Mark::Reach, false);
+        check(&a, "leaving the reach");
+        a.put_gpu(slots[0], &mut l, gpu(40));
+        check(&a, "delivered again, larger");
+        a.take_gpu(slots[0], &mut l);
+        check(&a, "an eviction");
+        assert_eq!(a.reach_room(c), Bytes::ZERO, "none left uncertain");
     }
 
     #[test]
