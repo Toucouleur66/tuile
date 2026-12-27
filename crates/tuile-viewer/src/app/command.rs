@@ -192,6 +192,7 @@ impl App {
                     crate::shell::keep_lighting(lighting);
                 }
             }
+            Command::Sea(sea) => self.switch_the_sea(sea),
             #[cfg(target_arch = "wasm32")]
             Command::Detail(times) => self.views.detail = super::input::detail_asked(times),
             #[cfg(target_arch = "wasm32")]
@@ -359,6 +360,7 @@ impl App {
                     .shown(),
                 compressed: self.imagery_compression != tuile_wgpu::ImageryCompression::Off,
                 lit: self.views.lighting.is_on(),
+                sea: self.views.sea,
             },
             |snapshot| crate::menu::State::of(&snapshot, layers),
         )
@@ -402,6 +404,7 @@ impl App {
             budget_window_reservoir: self.panels[super::budget_screen::RESERVOIR].window.shown(),
             compression: self.imagery_compression,
             lighting: self.views.lighting,
+            sea: self.views.sea,
             ..Snapshot::of(&self.controller, size)
         };
         crate::snapshot::publish(snapshot);

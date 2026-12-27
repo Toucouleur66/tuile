@@ -18,6 +18,9 @@
 // (the package's `lighting`); left out, the person's last choice holds,
 // else the ground is the imagery as sampled.
 //
+// `?sea=on` draws a procedural sea where the terrain says water (the
+// package's `sea`); left out, the person's last choice holds, else off.
+//
 // The photorealistic 3D Tiles (catalog asset 2275207) are offered in the
 // menu, off until turned on; `?tileset=on` turns them on from the start, as
 // the desktop's `--tileset 2275207` does.
@@ -29,6 +32,7 @@ const params = new URLSearchParams(location.search);
 const backend = params.get("backend") ?? "auto";
 const imageryCompression = params.get("compression") ?? "off";
 const lighting = params.get("lighting") ?? undefined;
+const sea = params.get("sea") ?? undefined;
 // `?maxAltitude=500000`: the camera's ceiling, metres (the package's option).
 const maxAltitude = params.has("maxAltitude") ? Number(params.get("maxAltitude")) : undefined;
 // `?time=sunset&timeOffset=-30m&timeRate=30`: the scene's clock, as the
@@ -78,6 +82,7 @@ try {
     backend,
     imageryCompression,
     lighting,
+    sea,
     maxAltitude,
     time,
     timeOffset,

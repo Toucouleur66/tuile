@@ -149,6 +149,12 @@ impl Slot {
         }
     }
 
+    /// Whether a frame is in the slot, not yet taken to be written.
+    pub fn waiting(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.job.as_ref().is_some_and(|job| job.rgba.is_some())
+    }
+
     /// No frame will follow: the thread finishes what it holds and ends.
     pub fn close(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -193,6 +199,11 @@ impl Writer {
     /// Hands a job over; the buffer of a frame it replaced unshown, if any.
     pub fn hand_over(&self, job: Job) -> Option<Vec<u8>> {
         self.slot.put(job)
+    }
+
+    /// Whether a frame handed over waits while another is written.
+    pub fn waiting(&self) -> bool {
+        self.slot.waiting()
     }
 
     /// The frames written since the last call, or why the thread failed.

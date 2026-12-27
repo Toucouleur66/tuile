@@ -54,6 +54,9 @@ impl App {
         // the frame the view has.
         self.lay_out_the_credits();
         self.ease_the_camera(dt);
+        // After the host spoke and the eye moved: whose sea is drawn, and
+        // where this frame has it.
+        self.keep_the_sea(dt);
         self.render_split.ease = super::RenderSplit::lap(&mut last);
         if self.active.is_none() {
             return;
@@ -90,6 +93,7 @@ impl App {
         self.presented_last = drew.is_some();
         self.develop_the_snapshots();
         self.note_what_needs_frames(indicator);
+        self.tell_of_no_water();
         let Some((rendered, resolution, old_imagery)) = drew else {
             // Nothing new on screen: the once-a-second line still speaks,
             // of the picture that is there.
@@ -210,6 +214,7 @@ impl App {
                 atmosphere,
                 air: self.air,
                 air_shown: self.nav.atmosphere_enabled(),
+                sea: self.sea_drawn().copied(),
                 view: (
                     self.views.diagnostic,
                     self.tile_labels.forced,
@@ -401,6 +406,7 @@ impl App {
         }
         // Anti-jitter: render origin = eye, so the f32 the GPU sees is small.
         let origin = cam.position;
+        let sea_drawn = self.sea_drawn().is_some();
         let Some(active) = self.active.as_mut() else {
             return;
         };
@@ -431,7 +437,7 @@ impl App {
         let loading = !active.pump.converged || active.pump.pending_uploads() > 0;
         let send = !self.views.freeze && self.view_sends.due(&views, loading, now);
         // No sea stated, none derived nor held.
-        active.pump.set_sea_drawn(&active.gpu, self.sea.is_some());
+        active.pump.set_sea_drawn(&active.gpu, sea_drawn);
         let uploaded = if send {
             if self.view_sends.moved(&views) {
                 self.view_sends.asked_as(active.pump.generation_sent() + 1);
@@ -468,15 +474,16 @@ impl App {
         let views = self.view_uniforms();
         let eye = self.controller.camera.position;
         let points = self.points_frame();
+        let sea = self.sea_drawn().copied();
         let Some(active) = self.active.as_mut() else {
             return;
         };
         active.renderer.set_points(&active.gpu.queue, &points);
         if let Some(view) = views.first() {
             active.renderer.set_view(&active.gpu.queue, view);
-            // The sea a host stated, from this frame's render origin, the
-            // eye (`view_uniforms`).
-            let sea = self.sea.as_ref().map(|field| tuile_wgpu::SeaFrame {
+            // The sea stated, from this frame's render origin, the eye
+            // (`view_uniforms`).
+            let sea = sea.as_ref().map(|field| tuile_wgpu::SeaFrame {
                 field,
                 origin: eye,
                 eye,
@@ -565,7 +572,7 @@ impl App {
         let clearance = self.controller.height_above_ground();
         let light = tuile_wgpu::SceneLight {
             instant: self.instant,
-            sun: self.sun,
+            sun: self.sun_over_the_ground(),
         };
         // The closed-form haze is the path without the physical atmosphere
         // when the person turned it off; a host that turns the atmosphere
@@ -819,6 +826,9 @@ impl App {
         let resolving = web_time::Instant::now();
         let (drawn, resolution) = active.pump.resolve(&active.gpu);
         self.render_split.resolve = resolving.elapsed();
+        if self.own_sea.is_some() {
+            self.water = super::waves::water_of(&drawn, &self.controller, picture.aspect());
+        }
         // The tiles the levels are written on, read off what is drawn:
         // the tiles drawn as themselves. An ancestor standing in fills only
         // the ground nothing finer covers, and its centre is most often

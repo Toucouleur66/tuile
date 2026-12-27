@@ -126,6 +126,12 @@ pub(crate) struct Options {
     /// else off: see [`Options::lighting`] and `crate::lighting`.
     #[serde(default, deserialize_with = "lighting")]
     pub lighting: Option<crate::lighting::Lighting>,
+    /// The procedural sea: `off` (the default — the imagery's own water) or
+    /// `on`, with its state after it if the page says one
+    /// (`on,swell=3,wind=240`), as `--sea`. Left out, the person's last
+    /// choice holds, else off: see [`Options::sea`] and `crate::sea`.
+    #[serde(default, deserialize_with = "sea")]
+    pub sea: Option<crate::sea::Sea>,
     /// What the tilesets state of the filter on a surface whose material
     /// carries its light — `{ brightness, contrast, pivot }`, each a number
     /// above zero and each optional, the law's where left out — as
@@ -322,6 +328,11 @@ impl Options {
         crate::lighting::chosen(self.lighting, kept)
     }
 
+    /// The sea the viewer opens with, read in the same order.
+    pub(crate) fn sea(&self, kept: impl FnOnce() -> Option<crate::sea::Sea>) -> crate::sea::Sea {
+        crate::sea::chosen(self.sea, kept)
+    }
+
     /// The scene's clock these options state, or the sentence that says
     /// which of them is wrong.
     pub(crate) fn clock(&self) -> Result<tuile_atmosphere::ClockSettings, String> {
@@ -349,6 +360,15 @@ fn lighting<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<crate::lighting::Lighting>, D::Error> {
     Option::<String>::deserialize(d)?
         .map(|name| crate::lighting::Lighting::named(&name))
+        .transpose()
+        .map_err(serde::de::Error::custom)
+}
+
+/// A sea named as the flag names it: `off`, `on`, `on,swell=3`. Left
+/// undefined, it is none.
+fn sea<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<crate::sea::Sea>, D::Error> {
+    Option::<String>::deserialize(d)?
+        .map(|name| crate::sea::Sea::named(&name))
         .transpose()
         .map_err(serde::de::Error::custom)
 }
@@ -1172,6 +1192,31 @@ mod tests {
         assert_eq!(set.start, tuile_atmosphere::Start::Sunset);
         assert_eq!((set.offset, set.rate), (-1800.0, 30.0));
         assert!(with(r#""time": "teatime","#).is_err());
+    }
+
+    /// `sea` is `off` or `on`, its state after it; the page's word wins over
+    /// the person's last choice, which wins over off.
+    #[test]
+    fn the_sea_is_named_and_off_by_default() {
+        use crate::sea::Sea;
+        let with = |value: &str| {
+            options(&CATALOG.replacen(
+                r#""name": "Atlas","#,
+                &format!(r#""name": "Atlas", "sea": {value},"#),
+                1,
+            ))
+        };
+        let on = Sea::default().turned(true);
+        let page = options(CATALOG).expect("valid");
+        assert_eq!(page.sea(|| None), Sea::default());
+        assert_eq!(page.sea(|| Some(on)), on, "the last choice");
+        assert_eq!(with(r#""on""#).expect("on").sea(|| None), on);
+        let off = with(r#""off""#).expect("off");
+        assert_eq!(off.sea(|| Some(on)), Sea::default());
+        let rough = with(r#""on,swell=4""#).expect("rough").sea(|| None);
+        assert_eq!(rough.swell, 4.0);
+        let refused = with(r#""wet""#).expect_err("not a sea");
+        assert!(refused.contains("on or off"), "{refused}");
     }
 
     /// `lighting` is `off` or `on`; the page's word wins over the person's

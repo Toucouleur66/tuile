@@ -20,6 +20,7 @@ const OFFERED: &[(&str, Gesture)] = &[
     (LAYER, Gesture::Layers),
     (TILESET, Gesture::Tilesets),
     ("Save Snapshot", Gesture::Capture),
+    ("Procedural Sea", Gesture::Sea),
     // The window's four views, as text, and its line.
     ("Budget Window", Gesture::Budget),
     ("Budget Window: Tables", Gesture::Budget),

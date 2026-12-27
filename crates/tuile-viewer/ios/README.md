@@ -100,6 +100,17 @@ snapshot goes to `Documents/Pictures/Tuile` and a recording to
 `Documents/tuile-recordings`, which the Files application shows under *On My
 iPhone › Tuile*.
 
+## Procedural sea
+
+Off by default. **View › Procedural Sea** in the menu turns it on and off now
+and keeps the choice, as a `tuile://view?sea=on` link does; **Settings › Tuile
+› Procedural Sea** is the same switch, followed as the application comes back
+to the front. `--sea on|off[,swell=3][,wind=240]` as a launch argument wins
+over both at the start. Waves are drawn where the terrain's water mask says
+there is water, and the screen is redrawn for them only while one can be seen:
+from high up, or with no water in view, the application rests as it does
+without.
+
 ## What it does differently on a phone
 
 - **Launch**: the window opens at once on the globe's shell — the launch

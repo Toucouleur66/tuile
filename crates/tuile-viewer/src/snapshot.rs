@@ -90,6 +90,8 @@ pub(crate) struct Snapshot {
     /// Whether the ground is lit: the person's choice in force
     /// (`crate::lighting`).
     pub lighting: crate::lighting::Lighting,
+    /// The person's sea in force (`crate::sea`).
+    pub sea: crate::sea::Sea,
 }
 
 impl Snapshot {
@@ -139,6 +141,7 @@ impl Snapshot {
             budget_window_reservoir: false,
             compression: tuile_wgpu::ImageryCompression::Off,
             lighting: crate::lighting::Lighting::Off,
+            sea: crate::sea::Sea::default(),
         }
     }
 }

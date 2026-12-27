@@ -614,7 +614,9 @@ pub struct HostFrame<'a> {
     /// A stated sea ([`tuile_sea::SeaField`]): drawn where a terrain
     /// tile's water mask says the ground is water, in the imagery's place.
     /// Kept until the host sets it again; `None`, the default, leaves the
-    /// imagery as it is. The field's time is the host's to advance.
+    /// viewer's own setting in force (`--sea`, off unless the person turned
+    /// it on, `crate::sea`); a sea stated here always wins over it, an empty
+    /// one too, which draws none. The field's time is the host's to advance.
     pub sea: &'a mut Option<tuile_sea::SeaField>,
     /// Cast shadows ([`tuile_wgpu::Shadows`]): the ground shaded where
     /// other ground stands between it and the sun, read off a map of the

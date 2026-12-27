@@ -102,6 +102,9 @@ pub(crate) enum Ask {
     /// The ground lit by the sun and seen through the air, or drawn as
     /// sampled (`crate::lighting`).
     ToggleLighting,
+    /// The procedural sea drawn where the terrain says water, or the
+    /// imagery there as it is (`crate::sea`).
+    ToggleSea,
 }
 
 /// The rates the clock steps through, scene seconds a second: backwards an
@@ -158,6 +161,8 @@ pub(crate) struct State {
     pub compressed: bool,
     /// The ground lit (`crate::lighting`): off by default.
     pub lit: bool,
+    /// The procedural sea (`crate::sea`): off by default.
+    pub sea: crate::sea::Sea,
 }
 
 impl State {
@@ -182,6 +187,7 @@ impl State {
             budget_window_reservoir: snapshot.budget_window_reservoir,
             compressed: snapshot.compression != tuile_wgpu::ImageryCompression::Off,
             lit: snapshot.lighting.is_on(),
+            sea: snapshot.sea,
         }
     }
 
@@ -246,6 +252,7 @@ impl Ask {
             } else {
                 tuile_wgpu::ImageryCompression::Auto
             }),
+            Self::ToggleSea => Command::Sea(now.sea.turned(!now.sea.is_on())),
             Self::ToggleLighting => Command::Lighting(if now.lit {
                 crate::lighting::Lighting::Off
             } else {
@@ -316,6 +323,7 @@ impl Ask {
             Self::ToggleProfiling => Some(now.profiling),
             Self::ToggleCompression => Some(now.compressed),
             Self::ToggleLighting => Some(now.lit),
+            Self::ToggleSea => Some(now.sea.is_on()),
             Self::Do(_)
             | Self::NextDiagnostic
             | Self::NextImagery
@@ -417,6 +425,8 @@ pub(crate) fn layout(
         // The ground lit by the sun and seen through the air: off by
         // default, most of the GPU's work at rest (`crate::lighting`).
         item("Lighting", Ask::ToggleLighting),
+        // Waves where the terrain's mask says water: off by default.
+        item("Procedural Sea", Ask::ToggleSea),
         Entry::Separator,
         item("Wireframe", Ask::ToggleWireframe),
         item("Freeze Selection", Ask::ToggleFreeze),
@@ -878,6 +888,7 @@ impl Default for State {
             budget_window_reservoir: false,
             compressed: false,
             lit: false,
+            sea: crate::sea::Sea::default(),
         }
     }
 }
@@ -1043,6 +1054,8 @@ mod tests {
         wanted.push(Command::Compression(tuile_wgpu::ImageryCompression::Auto));
         // The ground lit, from the state it is in: off by default.
         wanted.push(Command::Lighting(crate::lighting::Lighting::On));
+        // The sea, from the state it is in: off by default.
+        wanted.push(Command::Sea(crate::sea::Sea::default().turned(true)));
         for command in wanted {
             assert!(reachable.contains(&command), "{command:?} is on no menu");
         }
@@ -1076,6 +1089,7 @@ mod tests {
             budget_window_reservoir: false,
             compressed: true,
             lit: true,
+            sea: crate::sea::Sea::default().turned(true),
         };
         let marked: Vec<String> = items(&layers)
             .into_iter()
@@ -1086,6 +1100,7 @@ mod tests {
             marked,
             [
                 "Lighting",
+                "Procedural Sea",
                 "Wireframe",
                 "Diagnostic View: Coverage",
                 "Aerial with labels",
@@ -1183,6 +1198,7 @@ mod tests {
             budget_window_reservoir: false,
             compressed: true,
             lit: true,
+            sea: crate::sea::Sea::default().turned(true),
         };
         for (ask, command) in [
             (Ask::ToggleWireframe, Command::Wireframe(true)),
@@ -1209,6 +1225,7 @@ mod tests {
                 Ask::ToggleLighting,
                 Command::Lighting(crate::lighting::Lighting::Off),
             ),
+            (Ask::ToggleSea, Command::Sea(crate::sea::Sea::default())),
         ] {
             assert_eq!(ask.command(&now), command);
             assert_eq!(ask.command(&now), ask.command(&now));

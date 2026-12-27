@@ -41,7 +41,7 @@ pub(crate) fn init_tracing(quiet: bool) {
         .init();
 }
 
-pub(crate) use crate::host::{IMAGERY_COMPRESSION_KEY, LIGHTING_KEY};
+pub(crate) use crate::host::{IMAGERY_COMPRESSION_KEY, LIGHTING_KEY, SEA_KEY};
 
 /// How the imagery is held on the GPU: what `--imagery-compression` said,
 /// else what the person chose in the system's settings page for the
@@ -161,6 +161,27 @@ pub(crate) fn lighting(
     Ok(crate::lighting::chosen(flag.or(page), kept))
 }
 
+/// The procedural sea: what `--sea` said, else the phone's settings switch,
+/// else what the person last chose (`kept`), else off — see [`crate::sea`].
+/// The switch says on or off and nothing of the waves: their state is the one
+/// last chosen.
+/// A value nobody can read is an error that says what it takes.
+pub(crate) fn sea(
+    flag: Option<crate::sea::Sea>,
+    host: &dyn crate::host::Host,
+    kept: impl FnOnce() -> Option<crate::sea::Sea>,
+) -> Result<crate::sea::Sea, String> {
+    let page = host
+        .setting(SEA_KEY)
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| crate::sea::Sea::named(&v))
+        .transpose()
+        .map_err(|why| format!("the setting {SEA_KEY:?}: {why}"))?;
+    let kept = kept();
+    let page = page.map(|page| kept.unwrap_or(page).turned(page.is_on()));
+    Ok(crate::sea::chosen(flag.or(page), || kept))
+}
+
 /// What a session says before it starts about how the picture looks: the
 /// lighting, the clock, the air's tuning and how the imagery is held on the
 /// GPU. **One construction**, for the window and for a shell without one (the
@@ -170,6 +191,7 @@ pub(crate) struct Scene {
     pub compression: tuile_wgpu::ImageryCompression,
     pub encode_level: u32,
     pub lighting: crate::lighting::Lighting,
+    pub sea: crate::sea::Sea,
     pub clock: tuile_atmosphere::ClockSettings,
     pub air: tuile_atmosphere::AirTuning,
 }
@@ -180,6 +202,7 @@ pub(crate) struct SceneFlags {
     pub compression: Option<tuile_wgpu::ImageryCompression>,
     pub encode_level: Option<u32>,
     pub lighting: Option<crate::lighting::Lighting>,
+    pub sea: Option<crate::sea::Sea>,
     pub clock: tuile_atmosphere::ClockSettings,
     /// The scene `--scene` opened: its air and look over the environment's
     /// tuning ([`crate::scene::Opened::tune`]).
@@ -191,6 +214,7 @@ pub(crate) struct SceneFlags {
 pub(crate) struct Kept {
     pub compression: Option<tuile_wgpu::ImageryCompression>,
     pub lighting: Option<crate::lighting::Lighting>,
+    pub sea: Option<crate::sea::Sea>,
 }
 
 impl Kept {
@@ -199,6 +223,7 @@ impl Kept {
         Self {
             compression: super::compression_kept(),
             lighting: super::lighting_kept(),
+            sea: super::sea_kept(),
         }
     }
 }
@@ -220,6 +245,7 @@ pub(crate) fn scene(
         compression: imagery_compression(flags.compression, host, || kept.compression)?,
         encode_level: imagery_encode_level(flags.encode_level, host)?,
         lighting: lighting(flags.lighting, host, || kept.lighting)?,
+        sea: sea(flags.sea, host, || kept.sea)?,
         clock: clock_in(flags.clock, env).map_err(|e| e.to_string())?,
         air,
     })
@@ -293,6 +319,7 @@ pub fn pinned_level(default: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sea::Sea;
     use tuile_wgpu::ImageryCompression;
 
     /// **The window and a shell without one resolve the look alike**: the
@@ -307,15 +334,18 @@ mod tests {
         let kept = Kept {
             compression: Some(ImageryCompression::Auto),
             lighting: Some(crate::lighting::Lighting::On),
+            sea: Some(crate::sea::Sea::default().turned(true)),
         };
         let none = |_: &str| None;
         let from = |flags: SceneFlags, kept: &Kept| scene(flags, &Page(None), kept, &none).unwrap();
         let said = from(SceneFlags::default(), &kept);
         assert_eq!(said.lighting, crate::lighting::Lighting::On);
+        assert!(said.sea.is_on());
         assert_eq!(said.compression, ImageryCompression::Auto);
         // Nothing said, nothing kept: the viewers' defaults, lighting off.
         let bare = from(SceneFlags::default(), &Kept::default());
         assert_eq!(bare.lighting, crate::lighting::Lighting::Off);
+        assert!(!bare.sea.is_on());
         assert_eq!(bare.compression, ImageryCompression::Off);
         assert_eq!(bare.encode_level, tuile_wgpu::DEFAULT_ENCODE_LEVEL);
         assert_eq!(bare.air, tuile_atmosphere::AirTuning::default());
@@ -497,6 +527,56 @@ mod tests {
             vec![2275207],
             "the last session's choice"
         );
+    }
+
+    /// A machine whose settings page holds the sea's switch.
+    struct SeaSwitch(Option<&'static str>);
+
+    impl crate::host::Host for SeaSwitch {
+        fn var(&self, _name: &str) -> Option<String> {
+            None
+        }
+        fn read(&self, path: &std::path::Path) -> std::io::Result<String> {
+            LightSwitch(None).read(path)
+        }
+        fn is_macos(&self) -> bool {
+            true
+        }
+        fn setting(&self, key: &str) -> Option<String> {
+            (key == SEA_KEY)
+                .then_some(self.0)
+                .flatten()
+                .map(str::to_owned)
+        }
+    }
+
+    /// **No sea unless the person chose one**: the flag, then the settings
+    /// switch, then the last choice, then off.
+    #[test]
+    fn the_sea_is_off_unless_chosen() {
+        let (off, on) = (Sea::default(), Sea::default().turned(true));
+        for (flag, page, kept, wanted) in [
+            (None, None, None, off),
+            (None, Some(""), None, off),
+            (None, None, Some(on), on),
+            (None, Some("1"), None, on),
+            (None, Some("0"), Some(on), off),
+            (Some(off), Some("1"), Some(on), off),
+            (Some(on), Some("0"), None, on),
+        ] {
+            assert_eq!(
+                sea(flag, &SeaSwitch(page), || kept),
+                Ok(wanted),
+                "{flag:?} {page:?} {kept:?}"
+            );
+        }
+        let rough = Sea { swell: 3.0, ..on };
+        for (page, wanted) in [("1", rough), ("0", rough.turned(false))] {
+            let read = sea(None, &SeaSwitch(Some(page)), || Some(rough));
+            assert_eq!(read, Ok(wanted), "the state chosen outlives the switch");
+        }
+        let why = sea(None, &SeaSwitch(Some("rough")), || None).expect_err("not a sea");
+        assert!(why.contains(SEA_KEY), "{why}");
     }
 
     /// A machine whose settings page holds the lighting switch.

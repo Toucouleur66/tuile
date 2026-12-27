@@ -33,6 +33,7 @@ mod profile;
 mod recording;
 mod renew;
 pub mod scene;
+mod sea;
 #[cfg(not(target_arch = "wasm32"))]
 mod secrets;
 mod session;

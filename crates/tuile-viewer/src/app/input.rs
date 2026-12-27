@@ -64,6 +64,8 @@ pub(super) struct Views {
     /// Whether the ground is lit (`Command::Lighting`, `crate::lighting`):
     /// off, the real picture is the imagery as sampled.
     pub(super) lighting: crate::lighting::Lighting,
+    /// The person's sea (`Command::Sea`, `crate::sea`).
+    pub(super) sea: crate::sea::Sea,
     /// How finely the ground is chosen (`Command::Detail`); `None`, as the
     /// profile says.
     pub(super) detail: Option<f64>,

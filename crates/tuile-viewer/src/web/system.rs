@@ -468,6 +468,33 @@ pub(crate) fn lighting_kept(name: &str) -> Option<crate::lighting::Lighting> {
         .and_then(|text| crate::lighting::Lighting::named(&text).ok())
 }
 
+/// Where the sea a person chose is kept for the next session of the viewer
+/// named `name`.
+fn sea_key(name: &str) -> String {
+    format!("tuile-viewer/sea/{name}")
+}
+
+/// Keeps `sea` for the next session; the default, off, forgets it.
+pub(crate) fn keep_sea(sea: crate::sea::Sea) {
+    let Some(storage) = storage() else {
+        return;
+    };
+    let key = sea_key(&name());
+    let _ = if sea == crate::sea::Sea::default() {
+        storage.remove_item(&key)
+    } else {
+        storage.set_item(&key, &sea.name())
+    };
+}
+
+/// The sea the last session of the viewer named `name` left, if it left one
+/// that reads as one.
+pub(crate) fn sea_kept(name: &str) -> Option<crate::sea::Sea> {
+    storage()
+        .and_then(|s| s.get_item(&sea_key(name)).ok().flatten())
+        .and_then(|text| crate::sea::Sea::named(&text).ok())
+}
+
 /// Keeps `link` as the view the next session of this viewer opens on, or —
 /// with `None` — forgets the last one.
 pub(crate) fn keep_the_view(link: Option<&str>) {

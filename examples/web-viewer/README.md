@@ -22,6 +22,8 @@ scripts/try-viewer.sh web          # builds the package, then http://localhost:8
 - `?lighting=on` lights the ground by the sun and draws the air over it (the package's
   `lighting`); without it the person's last choice holds, else the ground is the imagery as
   sampled.
+- `?sea=on` draws a procedural sea where the terrain says there is water (the package's `sea`;
+  `?sea=on,swell=3,wind=240` states it); without it the person's last choice holds, else off.
 - `?terrain=<layer.json URL>&imagery=<template>` shows a terrain and an imagery template named
   by address instead, with no catalog: `scheme=geographic|webmercator` and `maxLevel=N`
   describe the template's grid, `lon`, `lat`, `altitude`, `heading` and `pitch` the view.

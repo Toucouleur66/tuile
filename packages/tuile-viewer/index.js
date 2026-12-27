@@ -126,6 +126,8 @@ export async function createViewer(container, options) {
     imageryEncodeLevel: o.imageryEncodeLevel,
     // Left out, the person's last choice holds, else off: the ground unlit.
     lighting: o.lighting,
+    // The same of the procedural sea: off, the imagery's own water.
+    sea: o.sea,
     time: o.time,
     timeOffset: o.timeOffset,
     timeRate: o.timeRate,
@@ -265,6 +267,16 @@ class Viewer {
    */
   lighting(mode) {
     this.#live().lighting(String(mode));
+  }
+
+  /**
+   * Draws the procedural sea where the terrain says water — `"on"`, or with
+   * its state, `"on,swell=3,wind=240"` — or the imagery's own water,
+   * `"off"` (the default), from now on and for the next session, as the
+   * menu's View › Procedural Sea does.
+   */
+  sea(mode) {
+    this.#live().sea(String(mode));
   }
 
   /**

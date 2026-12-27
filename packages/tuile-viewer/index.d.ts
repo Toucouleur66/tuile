@@ -141,6 +141,16 @@ export interface ViewerOptions {
    */
   lighting?: "off" | "on";
   /**
+   * Whether a procedural sea is drawn where the terrain's water mask says
+   * there is water. `"off"` unless said, or unless the person turned it on
+   * (**View › Procedural Sea**, kept in the page's local storage): the
+   * imagery's own water. `"on"` draws waves, which move while they can be
+   * seen; `"on,swell=3,wind=240"` states the sea too — its state, above 0 to
+   * 6 (1), and the bearing the waves travel towards, degrees (0). Said here,
+   * it wins over the person's last choice.
+   */
+  sea?: SeaMode;
+  /**
    * What the tilesets state of the filter on a surface whose material
    * carries its light (`KHR_materials_unlit`, photogrammetry): its
    * brightness, contrast and pivot, each a number above zero, the law's
@@ -306,6 +316,9 @@ export interface ViewerEvents {
 }
 
 /** The diagnostic views, in the order the `D` key cycles them. */
+/** The procedural sea: off, on, or on with its state (`"on,swell=3,wind=240"`). */
+export type SeaMode = "off" | "on" | `on,${string}`;
+
 export type DiagnosticView = "normal" | "unlit" | "coverage" | "geometry" | "levels" | "lag" | "cap";
 
 export interface Viewer {
@@ -340,6 +353,13 @@ export interface Viewer {
    * **View › Lighting** does.
    */
   lighting(mode: "off" | "on"): void;
+  /**
+   * Draws the procedural sea (`"on"`, its state after it if said) or the
+   * imagery's own water (`"off"`, the default), from now on and for the next
+   * session — as the menu's **View › Procedural Sea** does. Throws on
+   * another mode.
+   */
+  sea(mode: SeaMode): void;
   /**
    * Asks the budget what a `tuile://budget?…` link asks a desktop viewer,
    * `query` being the link's query: `"in_flight_drape=128"`,

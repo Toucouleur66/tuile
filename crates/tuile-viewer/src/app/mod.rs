@@ -53,6 +53,7 @@ mod tile_labels;
 mod tilesets;
 mod touch;
 mod warmup;
+mod waves;
 
 pub(crate) use eyes::Rig;
 #[cfg(feature = "offscreen")]
@@ -134,6 +135,10 @@ pub struct ViewerConfig {
     /// asked (`--lighting`, a page's option, the phone's settings page, the
     /// menu's last choice) — see `crate::lighting`. A headless run is lit.
     pub(crate) lighting: crate::lighting::Lighting,
+    /// The procedural sea: the person's choice, off unless they asked
+    /// (`--sea`, a page's option, the phone's settings page, the
+    /// menu's last choice) — see `crate::sea`. None in a headless run.
+    pub(crate) sea: crate::sea::Sea,
     /// Where the session is recorded (`--record`): the camera and, frame by
     /// frame, what the picture was drawn under — see `tuile_tape::session`.
     /// `TUILE_RECORD` says the same where there is no command line.
@@ -336,6 +341,13 @@ pub struct App {
     atmosphere: tuile_wgpu::Atmosphere,
     /// The sea a host states ([`crate::HostFrame::sea`]).
     sea: Option<tuile_sea::SeaField>,
+    /// The sea the viewer states itself, while the person has it on and no
+    /// host states one (`crate::sea`).
+    own_sea: Option<crate::sea::OwnSea>,
+    /// What the ground last drawn says of water.
+    water: crate::sea::Water,
+    /// The last frame's picture is out of date for one reason: a sea moves.
+    waves_only: bool,
     /// The shadows a host asks for ([`crate::HostFrame::shadows`]).
     shadows: Option<tuile_wgpu::Shadows>,
     /// Why the host's shadows were last not drawn, while they are not: no
@@ -623,6 +635,9 @@ impl App {
             sun: tuile_atmosphere::Sun::at_unix_seconds(atmosphere.instant(wall)),
             atmosphere,
             sea: None,
+            own_sea: None,
+            water: crate::sea::Water::default(),
+            waves_only: false,
             shadows: None,
             shadows_refused: None,
             sun_map: None,
@@ -672,6 +687,7 @@ impl App {
             pointer: input::Pointer::default(),
             views: input::Views {
                 lighting: config.lighting,
+                sea: config.sea,
                 ..input::Views::default()
             },
             budget_ask: crate::steer::BudgetAsk::default(),
@@ -708,7 +724,7 @@ impl App {
                 frames_at_last_log: 0,
                 last_heading: None,
                 last_camera: None,
-                last_stated: None,
+                last_sea: None,
             },
             watch: pacing::Watch {
                 ground: pacing::GroundWatch::default(),
