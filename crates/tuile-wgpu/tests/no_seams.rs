@@ -1116,6 +1116,50 @@ fn a_band_part_way_meets_a_late_tile_without_a_jump() {
     );
 }
 
+/// **Frames drawn apart do not depend on what was drawn before them.**
+///
+/// The camera stands still while the children east are drawn in place of
+/// their parent: the band morphs with the eye, which does not move, so it
+/// stays where it set off. Told that its frames are pictures of their own,
+/// the pump draws the picture of a pump that never drew the parent.
+#[test]
+#[ignore = "slow: gpu: frames drawn apart, ~10 s in debug"]
+fn a_frame_drawn_apart_owes_nothing_to_the_one_before() {
+    let Some(gpu) = gpu() else { return };
+    let (coarse, fine, children) = a_change_of_level();
+    let seam = on_the_ground(&rect_of(fine), 1.0, 0.5);
+    let up = seam.normalize();
+    let east = DVec3::Z.cross(up).normalize();
+    let eye = seam + up * 60_000.0 - east * 60_000.0;
+    let all = [&[coarse, fine][..], &children[..]].concat();
+    let now = [&[fine][..], &children[..]].concat();
+    let run = |before: &[TileId], apart: bool| {
+        let mut messages = vec![support::select(exacts(before), 1)];
+        messages.extend(all.iter().map(|t| mesh(*t, 1, striped(*t))));
+        let mut stream = Scripted::new(messages);
+        let mut pump = ContentPump::new(eye);
+        let frame = |pump: &mut ContentPump, stream: &mut Scripted| {
+            pump.rebase(&gpu.queue, eye);
+            pump.pump(stream, &gpu, FrameDeadline::UNBOUNDED);
+            render(&gpu, pump, eye, seam, DIAGNOSTIC_UNLIT, None)
+        };
+        frame(&mut pump, &mut stream);
+        stream.inbox.push_back(support::select(exacts(&now), 1));
+        let part_way = frame(&mut pump, &mut stream);
+        if !apart {
+            return part_way;
+        }
+        pump.draw_apart(true);
+        frame(&mut pump, &mut stream)
+    };
+    let alone = run(&now, true);
+    assert!(
+        differing(&run(&[coarse, fine], false), &alone) > 1_000,
+        "the band is not part-way: this shows nothing"
+    );
+    assert_eq!(differing(&run(&[coarse, fine], true), &alone), 0);
+}
+
 /// **At every factor of the morph, the band folds nothing over its seam.**
 ///
 /// The scene of [`a_change_of_level`], on the CPU, as the vertex stage

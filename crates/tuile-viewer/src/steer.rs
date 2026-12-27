@@ -316,6 +316,10 @@ pub(crate) enum Command {
     /// (`WebViewer::margin`).
     #[cfg(target_arch = "wasm32")]
     Margin(f64),
+    /// Whether each frame is a picture of its own, taken once its tiles are
+    /// there: nothing drawn part-way from what was drawn before it.
+    #[cfg(target_arch = "wasm32")]
+    Apart(bool),
     /// Put a link to the present view on the clipboard.
     CopyLink,
     /// Go where the link on the clipboard says, if it holds one.

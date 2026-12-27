@@ -438,6 +438,7 @@ impl App {
         let send = !self.views.freeze && self.view_sends.due(&views, loading, now);
         // No sea stated, none derived nor held.
         active.pump.set_sea_drawn(&active.gpu, sea_drawn);
+        active.pump.draw_apart(self.views.apart);
         let uploaded = if send {
             if self.view_sends.moved(&views) {
                 self.view_sends.asked_as(active.pump.generation_sent() + 1);

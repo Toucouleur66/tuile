@@ -497,6 +497,18 @@ impl WebViewer {
         self.wake(Wake::Poke(self.id))
     }
 
+    /// Whether each frame from now on is a picture of its own, as a page
+    /// that takes a film's frames one by one asks: the ground's edges are
+    /// where the tiles drawn put them at once, instead of sliding there with
+    /// the camera. A camera stepped and stopped leaves that slide part-way,
+    /// which shows as a wall between two tiles. `false` as it opens.
+    pub fn apart(&self, on: bool) -> Result<(), JsError> {
+        if self.current() {
+            crate::desktop::queue(Request::Do(Command::Apart(on)));
+        }
+        self.wake(Wake::Poke(self.id))
+    }
+
     /// Puts a few words of the page's onto the recording, on the frame being
     /// drawn: what the page did. Nothing without a recording.
     pub fn note(&self, text: &str) -> Result<(), JsError> {
