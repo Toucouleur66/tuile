@@ -194,6 +194,14 @@ impl App {
             }
             #[cfg(target_arch = "wasm32")]
             Command::Detail(times) => self.views.detail = super::input::detail_asked(times),
+            #[cfg(target_arch = "wasm32")]
+            Command::Margin(degrees) => {
+                self.views.margin = if degrees.is_finite() {
+                    degrees.clamp(0.0, 45.0).to_radians()
+                } else {
+                    0.0
+                };
+            }
             Command::CopyLink => self.copy_the_link(),
             Command::Snapshot => self.take_a_snapshot(),
             Command::PasteLink => self.go_to_the_copied_link(),

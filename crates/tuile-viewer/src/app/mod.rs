@@ -1055,12 +1055,23 @@ impl App {
             .iter()
             .map(|eye| eye.view_state(viewport).with_scale(scale))
             .collect();
+        // The first eye as it is drawn: what casts into it is fitted to the
+        // picture, not to the margin a page asks around it.
+        let drawn_first = views.first().copied();
+        // Wider than it is drawn, where a page asks: the picture is of a later
+        // camera than the selection's, and what a fast move brings in from
+        // the side is ground nobody chose.
+        if self.views.margin > 0.0 {
+            for eye in &mut views {
+                *eye = eye.widened_by(self.views.margin);
+            }
+        }
         // With shadows drawn, the tiles that cast one into the first eye:
         // the relief between the sun and the ground seen, on screen or
         // not (`ViewState::casting`), so that the sun's map holds a ridge
         // above the frame as well as the ground under it. Priced as the
         // eye prices; drawn, off screen, and into the sun's map.
-        if let (Ok(Some(_)), Some(first)) = (self.shadows_drawn(), views.first().copied()) {
+        if let (Ok(Some(_)), Some(first)) = (self.shadows_drawn(), drawn_first) {
             // Over the ground, as the sun's map is fitted (`frame.rs`).
             let height = self.controller.height_above_ground().max(1.0);
             views.push(first.casting(tuile_core::traversal::Casting {
