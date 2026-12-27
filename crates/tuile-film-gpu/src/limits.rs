@@ -11,7 +11,10 @@ impl Settings {
     /// before [`crate::FilmGpu::new`], which takes the answer as given: the
     /// device itself then refuses what is past its limits.
     pub fn fits(&self, limits: &wgpu::Limits) -> Result<(), FilmGpuError> {
-        let _ = (limits, SHADOW_SIDE);
+        let side = limits.max_texture_dimension_2d;
+        if self.look.shadow > 0.0 && side < SHADOW_SIDE {
+            return Err(FilmGpuError::ShadowMapTooLarge(SHADOW_SIDE, side));
+        }
         Ok(())
     }
 }
