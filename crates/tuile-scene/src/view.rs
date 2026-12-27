@@ -19,6 +19,9 @@
 //! ([`crate::clearance`]) are all in it.
 
 use glam::DVec3;
+// libm's trigonometry, not the platform's: a film's pack holds these poses,
+// and must be the same to the bit wherever it is baked.
+use libm::{asin, atan2, cos, hypot, sin};
 
 use crate::camera::{
     self, Camera, CameraSpan, Clocks, Follow, Gaze, OffsetArgs, OffsetOf, Place, Placed, Span,
@@ -254,20 +257,19 @@ fn along_the_ground(a: Place, b: Place, s: f64) -> Place {
     }
     let (from, to) = (camera::level(a).2, camera::level(b).2);
     let across = from.cross(to);
-    let angle = across.length().atan2(from.dot(to));
+    let angle = atan2(across.length(), from.dot(to));
     let up = if angle > 0.0 {
         // Two opposite verticals have no one great circle: any does.
         let axis = across
             .try_normalize()
             .unwrap_or_else(|| from.any_orthonormal_vector());
-        let (sin, cos) = (angle * s).sin_cos();
-        from * cos + axis.cross(from) * sin
+        from * cos(angle * s) + axis.cross(from) * sin(angle * s)
     } else {
         from
     };
     Place {
-        lon: up.y.atan2(up.x).to_degrees(),
-        lat: up.z.clamp(-1.0, 1.0).asin().to_degrees(),
+        lon: atan2(up.y, up.x).to_degrees(),
+        lat: asin(up.z.clamp(-1.0, 1.0)).to_degrees(),
         height_m: a.height_m + (b.height_m - a.height_m) * s,
     }
 }
@@ -337,7 +339,7 @@ impl Sight {
 fn direction(level: (DVec3, DVec3, DVec3), heading: f64, pitch: f64) -> DVec3 {
     let (east, north, up) = level;
     let (h, p) = (heading.to_radians(), pitch.to_radians());
-    (north * h.cos() + east * h.sin()) * p.cos() - up * p.sin()
+    (north * cos(h) + east * sin(h)) * cos(p) - up * sin(p)
 }
 
 fn rig(follow: &Follow, clocks: &Clocks) -> Rig {
@@ -385,7 +387,10 @@ fn aim(eye: Place, eye_ecef: DVec3, target: DVec3) -> Option<(f64, f64)> {
     }
     let (east, north, up) = camera::level(eye);
     let (e, n, u) = (line.dot(east), line.dot(north), line.dot(up));
-    Some((e.atan2(n).to_degrees(), (-u).atan2(e.hypot(n)).to_degrees()))
+    Some((
+        atan2(e, n).to_degrees(),
+        atan2(-u, hypot(e, n)).to_degrees(),
+    ))
 }
 
 /// The point an offset names, in the Earth-centred frame.
@@ -398,8 +403,8 @@ fn offset_point(offset: &OffsetArgs, subject: Place, heading: f64, clocks: &Cloc
     let metres = |e: &Option<Expr<f64>>| e.as_ref().map_or(0.0, |e| e.at(t));
     let (east, north, up) = camera::level(from);
     let h = heading.to_radians();
-    let ahead = north * h.cos() + east * h.sin();
-    let right = east * h.cos() - north * h.sin();
+    let ahead = north * cos(h) + east * sin(h);
+    let right = east * cos(h) - north * sin(h);
     camera::ecef(from)
         + up * metres(&offset.up_m)
         + east * metres(&offset.east_m)

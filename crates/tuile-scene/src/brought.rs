@@ -333,7 +333,7 @@ impl Colour {
                     if s <= 0.040_45 {
                         s / 12.92
                     } else {
-                        ((s + 0.055) / 1.055).powf(2.4)
+                        libm::pow((s + 0.055) / 1.055, 2.4)
                     }
                 };
                 [channel(0), channel(1), channel(2), 1.0]

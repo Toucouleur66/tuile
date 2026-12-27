@@ -463,7 +463,7 @@ impl Line {
             let (east, north, _) = level(self.place_along(metres));
             let way = ecef(to) - ecef(from);
             let (e, n) = (way.dot(east), way.dot(north));
-            (e != 0.0 || n != 0.0).then(|| e.atan2(n).to_degrees())
+            (e != 0.0 || n != 0.0).then(|| libm::atan2(e, n).to_degrees())
         };
         over_m
             .and_then(|over| {

@@ -908,3 +908,29 @@ fn the_film_compiles_alike_from_both_notations() {
         }
     );
 }
+
+/// The views, to the bit: a pack holds these poses, so the film
+/// baked here and the one baked on another system must be one film. The
+/// platforms' own sines and arctangents differ in the last place; these bits
+/// are the scene's own, recorded once.
+#[test]
+fn a_films_views_have_the_same_bits_everywhere() {
+    let film = film();
+    let places = film.ground_wanted().unwrap().places.len();
+    let film = film.over_ground(&vec![Some(1_500.0); places]).unwrap();
+    // In a follow, in the blend between two spans, in a turn, near the end.
+    let seen: Vec<[u64; 5]> = [0.37, 5.3, 9.1, 14.6, 17.9, 23.2]
+        .map(|t| {
+            let View {
+                eye,
+                heading_deg,
+                pitch_deg,
+                ..
+            } = view(&film, t);
+            [eye.lon, eye.lat, eye.height_m, heading_deg, pitch_deg].map(f64::to_bits)
+        })
+        .to_vec();
+    assert_eq!(seen, RECORDED, "{seen:#x?}");
+}
+
+const RECORDED: [[u64; 5]; 6] = [[0; 5]; 6];

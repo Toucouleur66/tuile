@@ -10938,6 +10938,7 @@ name = "tuile-scene"
 version = "0.20.0"
 dependencies = [
  "glam 0.33.2",
+ "libm",
  "proptest",
  "schemars",
  "serde",
