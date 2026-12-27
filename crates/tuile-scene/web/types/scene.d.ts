@@ -577,6 +577,11 @@ export type Layer = {
    * stops at errors twice as large.
    */
   detail?: number;
+  /**
+   * A tileset: whether the ground under it is `replaced` by its content
+   * (the default) or `kept`, its content standing on it.
+   */
+  ground?: TilesetGround;
 };
 
 /**
@@ -589,7 +594,8 @@ export type LayerKind =
   | "imagery"
   /**
    * OGC 3D Tiles content, drawn over the globe: where it has content it
-   * takes the ground's place, elsewhere the globe shows.
+   * takes the ground's place, unless it says it stands on the ground
+   * ([`TilesetGround`]); elsewhere the globe shows.
    */
   | "tileset";
 
@@ -907,6 +913,24 @@ export type Tiles = {
    */
   levels?: [number, number];
 };
+
+/**
+ * What a tileset does to the ground under it: `ground:` of a `tileset`
+ * layer.
+ */
+export type TilesetGround =
+  /**
+   * Its content is the surface where it has content — a mesh of the
+   * whole of it, the ground and what stands on it — and the ground under
+   * it, drawn where its tiles have not arrived, is refined coarser. The
+   * default.
+   */
+  | "replaced"
+  /**
+   * Its content stands on the ground — trees, buildings — and the ground
+   * between them is refined as finely as anywhere else.
+   */
+  | "kept";
 
 /**
  * `time`: the scene's clock. This version reads its date, `at`, and its
