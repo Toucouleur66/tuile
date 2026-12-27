@@ -22,6 +22,9 @@ the globe pipeline (`docs/03-roadmap.md`, MG).
   ([`inset::Inset`]): blended over a stated distance at its border, its
   holes filled from the coarse one, the coarse one alone for a vertex
   standing for more ground than the fine one covers
+- [`relief`] — a source's heights at a stated level under some places
+  ([`heights_at`]), with no scene and no session: what is worked out from
+  the ground before anything is loaded
 - [`rgb`] — elevation encoded in the colours of image tiles (Terrarium,
   Terrain-RGB), served as quantized-mesh tiles whose neighbours agree on
   their edges
