@@ -365,7 +365,7 @@ impl Run<'_> {
         call: impl FnOnce(Arc<dyn Host>) -> Result<(), Failed> + Send + 'static,
         whole: impl FnOnce() -> Result<(), String> + Send,
     ) -> Result<f64, Ended<ProduceError>> {
-        let Try { frames, number } = asked;
+        let Try { frames, number, .. } = asked;
         let began = Instant::now();
         let host = self.host.clone();
         let called = tokio::task::spawn_blocking(move || call(host));
