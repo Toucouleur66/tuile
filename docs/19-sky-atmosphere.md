@@ -298,23 +298,32 @@ développement n'est pas branchée : même courbe, moins de parité.
   du « sunny 16 » (EV100 ≈ 15). Au crépuscule, l'exposition monte mais reste
   plafonnée à +4 EV au-dessus de la valeur de plein jour, pour que la scène
   s'assombrisse visiblement au lieu d'être compensée à fond.
-- **Mesure de l'image** (`MeterSums::gliding_log_average`, jumeau
-  `frame_light.wgsl`, le même pour le viewer et le film) : la moyenne
-  logarithmique de la luminance, qui glisse, en stops, de celle de toute
-  l'image (la nuit) à celle de sa partie ensoleillée (le jour) selon la
-  **part de l'image en plein jour** `F` :
-  `ln L = N + (D − N) · smoothstep(0, meter_day_share, F)`. `F` est la moyenne,
-  sur l'étendue de l'image, de ce que chaque point tient du jour, de 0 à 1 :
-  au sol, `b / (b + b₀)`, `b` le faisceau direct du soleil et `b₀` ce que le
-  ciel entier donne au lever du soleil — la moitié sous un soleil à 2° environ,
-  presque entier à 7° ; dans le ciel, sa lumière due au soleil rapportée à celle du plein
-  jour. Dès un cinquième de l'image en plein jour, elle est exposée pour son
-  jour seul ; une mince tranche de jour ne déplace l'exposition que de ce
-  qu'elle occupe, et reste donc surexposée.
+- **Mesure de l'image** (`MeterSums::log_average`, jumeau
+  `frame_light.wgsl`, le même pour le viewer et le film) : une moyenne
+  logarithmique pondérée de la luminance, `exp(Σ k · ln(ε + L) / Σ k)`, `L` la
+  lumière vue en chaque point, celle de l'air comprise. Le sol pèse par
+  **toute la lumière qu'il reçoit** — soleil, ciel et Lune — vue à travers
+  l'air, `G`, sans ce que cet air ajoute :
+  `k = w · (G + ε) / (max G + ε)`, `w` l'étendue de l'image et `ε` le plancher
+  (`meter_floor`). Le ciel pèse par sa lumière due au soleil, `s`, rapportée à
+  celle du plein jour, `D` : `k = w · (s / (s + D) + ε / (max G + ε))`.
+  Une image en partie de jour est donc exposée pour son jour, une image que
+  rien n'éclaire pour tous ses points à égalité. Entre les deux, le sol que
+  le soleil atteint à peine pèse par la lumière qu'il a, voisine de celle du
+  crépuscule à côté. Pesé par le seul faisceau direct du soleil, ce sol
+  prenait d'un coup toute la mesure : quinze stops entre deux images presque
+  pareilles.
   C'est une fonction de la vue seule : ni lissage dans le temps, ni état, ni
-  seuil — deux morceaux d'un film rendus séparément se raccordent. Au
-  plus raide, l'exposition change de `1,5 / meter_day_share` fois l'écart
-  nuit-jour (20 à 25 stops) par image entière de jour qui entre.
+  seuil — deux morceaux d'un film rendus séparément se raccordent.
+  Ce que la règle ne fait pas : de très loin (10 000 km), le premier sol
+  crépusculaire paraît sur le limbe et l'exposition change encore de quelque
+  cinq stops pour un centième de la hauteur parcouru ; et après le coucher du
+  soleil, sans jour dans l'image, elle éclaircit plus que la règle qu'elle
+  remplace, de deux stops au plus sous un soleil à −6°.
+  La moyenne logarithmique est la pratique courante ; la pondération par la
+  lumière du sol est un choix d'image de tuile, jugé sur pièces. Nous n'avons
+  trouvé aucun travail publié, ni de posemètre ni d'adaptation de l'œil, qui
+  l'appuie.
 - L'exposition totale est écrite dans le stage (primvar écrite par tuile),
   pour que toute couche superposée par l'hôte puisse la lire et suivre l'heure
   au lieu d'une constante.
@@ -561,7 +570,6 @@ when the file was transcribed.
 | `TUILE_AIR_WHITE_ADAPTATION` | 0.35 | 0 – 1 | how far the white balance goes to the light's white |
 | `TUILE_AIR_METER_REFLECTANCE` | 0.18 | 0.05 – 0.5 | the reflectance the meter takes the scene for |
 | `TUILE_AIR_METER_FLOOR` | 1.0 | 0.001 – 10⁶ | the floor ε of the meter's log-average, in night-floor lights |
-| `TUILE_AIR_METER_DAY_SHARE` | 0.2 | 0.01 – 1 | the share of the frame in daylight from which the meter is the day's alone; under it the exposure glides from the night's |
 | `TUILE_AIR_VEIL_BOUND` | 0.0 | 0 – 100 | soft cap of the veil where the ground is seen, in ground-of-0.1 lights; 0: none (the default, fitted) |
 | `TUILE_AIR_VEIL_RELEASE` | 1.0 | 0.01 – 100 | power p of the bound's release, 1 - T^p |
 | `TUILE_AIR_MARCH_STEPS` | 12 | 4 – 64, whole | steps of the eye-to-ground march under 10 km |

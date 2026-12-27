@@ -420,20 +420,20 @@ fn patch(picture: &[u8], view: &BakedView, lon: f64, lat: f64) -> [f64; 3] {
 }
 
 /// The most a patch of night ground may change from one frame to the next,
-/// in levels of any channel: it goes from the night's exposure to the day's
-/// by some seventeen levels in some seventy frames, a quarter of a level
-/// each and thrice that where it goes fastest, and each frame's is rounded
-/// to a level.
-const MOST_LEVELS_A_FRAME: f64 = 2.0;
+/// in levels of any channel. It darkens by some seventeen levels as the day
+/// enters, most of them in a dozen frames, by three at once where it goes
+/// fastest. With ground metered by the sun's beam alone it is five.
+const MOST_LEVELS_A_FRAME: f64 = 3.0;
 
-/// A camera 3 000 km up carried from the night into the day, a fiftieth of
+/// A camera 3 000 km up carried from the night into the day, a hundredth of
 /// its height a frame, the day's edge entering by the side of its frame: a
-/// patch of ground deep in the night, seen by two frames in a row, has the
-/// same colour in both. And a frame seen again on the way back is the same
-/// to the byte. The meter gave itself whole to the first sunlit ground: the
-/// night's ground lost ten levels in one frame, and five in the next.
+/// patch of ground deep in the night, seen by two frames in a row, has nearly
+/// the same colour in both. And a frame seen again on the way back is the same
+/// to the byte. When the meter gave itself whole to the first sunlit ground,
+/// the night's ground lost five levels in one frame and three in the one
+/// before.
 #[test]
-#[ignore = "slow: gpu: a camera carried from the night into the day, ~40 s under a software adapter"]
+#[ignore = "slow: gpu: a camera carried from the night into the day, ~80 s under a software adapter"]
 fn a_night_carried_into_the_day_keeps_its_ground_from_one_frame_to_the_next() {
     let Some(mut film) = film() else {
         assert!(
@@ -446,8 +446,8 @@ fn a_night_carried_into_the_day_keeps_its_ground_from_one_frame_to_the_next() {
     let tiles = keys(2 * 64);
     // 2026-12-27T02:22Z: the day's edge 55 degrees east on the equator.
     let instant = 1_798_338_120.0;
-    let step = (PAN_HEIGHT / 50.0 / 6.371e6 / 25f64.to_radians().cos()).to_degrees();
-    let views: Vec<BakedView> = (0..100).map(|i| over(10.0 + step * f64::from(i))).collect();
+    let step = (PAN_HEIGHT / 100.0 / 6.371e6 / 25f64.to_radians().cos()).to_degrees();
+    let views: Vec<BakedView> = (0..200).map(|i| over(10.0 + step * f64::from(i))).collect();
     let pictures: Vec<Vec<u8>> = views
         .iter()
         .map(|view| shoot(&mut film, view, instant, &tiles))
@@ -470,7 +470,7 @@ fn a_night_carried_into_the_day_keeps_its_ground_from_one_frame_to_the_next() {
     }
     eprintln!("the night's ground: at most {worst:.2} levels a frame");
     // The crossing was made: the night's exposure and the day's differ.
-    let (night, day) = (ground(0, 0), ground(99, 99));
+    let (night, day) = (ground(0, 0), ground(199, 199));
     assert!(
         apart(night, day) > 5.0 * MOST_LEVELS_A_FRAME,
         "the frame was exposed for the night, then for the day: {night:.1?}, {day:.1?}"

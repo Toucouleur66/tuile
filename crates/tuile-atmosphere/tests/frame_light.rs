@@ -125,8 +125,8 @@ fn shots() -> Vec<Shot> {
             when_the_sun_is_at(-0.6),
             true,
         ),
-        // A slice of day in a moonless night: the meter part of the way
-        // from the night's to the day's, at two places of its glide.
+        // A slice of day in a moonless night: the meter on its way from the
+        // night's to the day's, at two places of it.
         a_slice_of_day("a slice of day, 27° E", 27.0),
         a_slice_of_day("a slice of day, 55° E", 55.0),
         Shot {
