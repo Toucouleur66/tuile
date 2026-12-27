@@ -236,6 +236,8 @@ pub struct ResolvedLook {
     /// Linear gains; daylight is the engine's default
     /// (`SkyLook::default().white_balance`).
     pub white_balance: [f64; 3],
+    /// How photographs are shaded; `None` lights them as a reflectance.
+    pub photo_shade: Option<tuile_atmosphere::PhotoShade>,
     pub ground: GroundLight,
 }
 
@@ -406,6 +408,7 @@ fn resolve_look(document: &Document) -> ResolvedLook {
             None | Some(WhiteBalance::Daylight(_)) => daylight,
             Some(WhiteBalance::Gains(gains)) => gains,
         },
+        photo_shade: look.photo_shade.map(|shade| shade.resolved()),
         ground: look.ground.unwrap_or(GroundLight::Lit),
     }
 }

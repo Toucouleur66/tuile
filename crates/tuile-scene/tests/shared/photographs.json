@@ -1,0 +1,12 @@
+{
+  "scene": 0,
+  "look": {
+    "photo_shade": {
+      "own_facing": 0.25,
+      "highlight": [
+        0.7,
+        1.1
+      ]
+    }
+  }
+}

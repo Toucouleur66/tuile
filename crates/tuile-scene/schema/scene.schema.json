@@ -1229,6 +1229,14 @@
       "additionalProperties": false,
       "description": "`look`.",
       "properties": {
+        "compensation_ev": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "Stops the shot is opened by over what the camera meters; none when\nleft out. The whole picture takes it, where `exposure_ev` leaves a\nground that states the light it was photographed in as bright as it\nwas."
+        },
         "contrast": {
           "anyOf": [
             {
@@ -1242,6 +1250,14 @@
         },
         "ground": {
           "$ref": "#/definitions/GroundLight"
+        },
+        "photo_shade": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PhotoShade"
+            }
+          ],
+          "description": "Photographs shaded rather than lit a second time; lit when left out."
         },
         "saturation": {
           "anyOf": [
@@ -1484,6 +1500,58 @@
         "bool"
       ],
       "type": "string"
+    },
+    "PhotoShade": {
+      "additionalProperties": false,
+      "description": "How a photograph draped over the ground is shaded: its own picture under\na reference light, darkened where the light there is less, in place of\nbeing lit a second time as a reflectance. `{}` shades it by the values\ngiven here, which are the engine's (`tuile_atmosphere::PhotoShade`),\nchosen by eye and not calibrated. A layer whose `pictures` are a\nreflectance is lit all the same.",
+      "properties": {
+        "highlight": {
+          "description": "The two gains between which the tint goes from the shade's to the\nsunlit ground's, the first below the second; 0.7 and 1.1 when left\nout.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "light_colour": {
+          "description": "How much of the light's own colour the picture takes, from 0, grey,\nto 1; 0.5 when left out.",
+          "format": "double",
+          "type": "number"
+        },
+        "most_gain": {
+          "description": "The most the light on a slope facing the sun may gain over the\nreference's, a ratio of 1 or more; 1.5 when left out.",
+          "format": "double",
+          "type": "number"
+        },
+        "own_facing": {
+          "description": "How much of its own facing the ground takes: 0 shades a slope as\nlevel ground, 1 as its facet alone; 0.5 when left out.",
+          "format": "double",
+          "type": "number"
+        },
+        "reference_facing": {
+          "description": "The sine of the least height of the sun the reference ground is lit\nby, 0 to 1; 0.5, a sun 30 degrees up, when left out.",
+          "format": "double",
+          "type": "number"
+        },
+        "shade_tint": {
+          "description": "How much of the shade's colour shaded ground takes, from 0, grey, to\n1; 0.8 when left out.",
+          "format": "double",
+          "type": "number"
+        },
+        "sunlit_tint": {
+          "description": "The same for ground the sun lights more than the reference; 0.25\nwhen left out.",
+          "format": "double",
+          "type": "number"
+        },
+        "terminator": {
+          "description": "The cosine of the sun on a facet over which its direct light fades\nin, more than 0 and at most 1; 0.25 when left out.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
     },
     "Pictures": {
       "description": "What an imagery layer's pictures are: `pictures:` of an `imagery` layer.\nThe words say what a pixel holds, and `reflectance` rather than\n\"albedo\", which in this language is one number, the light the whole\nground sends back to the air (`atmosphere`'s `ground_albedo`).",

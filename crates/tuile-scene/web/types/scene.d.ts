@@ -807,6 +807,13 @@ export type LineSource =
 export type Look = {
   exposure_ev?: Exposure;
   /**
+   * Stops the shot is opened by over what the camera meters; none when
+   * left out. The whole picture takes it, where `exposure_ev` leaves a
+   * ground that states the light it was photographed in as bright as it
+   * was.
+   */
+  compensation_ev?: ExprNumber;
+  /**
    * A power on the picture's luminance about middle grey.
    */
   contrast?: ExprNumber;
@@ -815,6 +822,10 @@ export type Look = {
    */
   saturation?: ExprNumber;
   white_balance?: WhiteBalance;
+  /**
+   * Photographs shaded rather than lit a second time; lit when left out.
+   */
+  photo_shade?: PhotoShade;
   ground?: GroundLight;
 };
 
@@ -977,6 +988,58 @@ export type Pace =
  * 4, "Values").
  */
 export type ParamType = "number" | "angle" | "point" | "pose" | "colour" | "text" | "bool";
+
+/**
+ * How a photograph draped over the ground is shaded: its own picture under
+ * a reference light, darkened where the light there is less, in place of
+ * being lit a second time as a reflectance. `{}` shades it by the values
+ * given here, which are the engine's (`tuile_atmosphere::PhotoShade`),
+ * chosen by eye and not calibrated. A layer whose `pictures` are a
+ * reflectance is lit all the same.
+ */
+export type PhotoShade = {
+  /**
+   * How much of its own facing the ground takes: 0 shades a slope as
+   * level ground, 1 as its facet alone; 0.5 when left out.
+   */
+  own_facing?: number;
+  /**
+   * The most the light on a slope facing the sun may gain over the
+   * reference's, a ratio of 1 or more; 1.5 when left out.
+   */
+  most_gain?: number;
+  /**
+   * How much of the shade's colour shaded ground takes, from 0, grey, to
+   * 1; 0.8 when left out.
+   */
+  shade_tint?: number;
+  /**
+   * The same for ground the sun lights more than the reference; 0.25
+   * when left out.
+   */
+  sunlit_tint?: number;
+  /**
+   * How much of the light's own colour the picture takes, from 0, grey,
+   * to 1; 0.5 when left out.
+   */
+  light_colour?: number;
+  /**
+   * The sine of the least height of the sun the reference ground is lit
+   * by, 0 to 1; 0.5, a sun 30 degrees up, when left out.
+   */
+  reference_facing?: number;
+  /**
+   * The cosine of the sun on a facet over which its direct light fades
+   * in, more than 0 and at most 1; 0.25 when left out.
+   */
+  terminator?: number;
+  /**
+   * The two gains between which the tint goes from the shade's to the
+   * sunlit ground's, the first below the second; 0.7 and 1.1 when left
+   * out.
+   */
+  highlight?: [number, number];
+};
 
 /**
  * What an imagery layer's pictures are: `pictures:` of an `imagery` layer.

@@ -196,6 +196,7 @@ impl SkyLook {
             veil_release: air.veil_release,
             local_tone: air.local_tone,
             march_steps: air.march_steps,
+            photo_shade: t.photo_shade.or(self.photo_shade),
             ..self
         }
     }

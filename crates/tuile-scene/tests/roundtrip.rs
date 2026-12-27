@@ -14,7 +14,7 @@ use tuile_scene::camera::{
     TurnArgs,
 };
 use tuile_scene::expr::Keys;
-use tuile_scene::look::{Auto, Daylight, Exposure, GroundLight, WhiteBalance};
+use tuile_scene::look::{Auto, Daylight, Exposure, GroundLight, PhotoShade, WhiteBalance};
 use tuile_scene::sky::{Body, ConstantBody, Direction, Ephemeris, Sun};
 use tuile_scene::source::{
     AssetService, Ground, Layer, LayerKind, Pictures, Provider, Scheme, Tiles, TilesetGround,
@@ -141,16 +141,27 @@ fn look() -> impl Strategy<Value = Look> {
             Just(WhiteBalance::Daylight(Daylight::Daylight)),
             [0.1f64..4.0, 0.1f64..4.0, 0.1f64..4.0].prop_map(WhiteBalance::Gains),
         ]),
+        proptest::option::of((
+            proptest::option::of(0.0f64..1.0),
+            proptest::option::of((0.0f64..1.0).prop_map(|from| [from, from + 0.5])),
+        )),
         proptest::option::of(prop_oneof![Just(GroundLight::Lit), Just(GroundLight::Flat)]),
     )
         .prop_map(
-            |(exposure_ev, compensation_ev, contrast, saturation, white_balance, ground)| Look {
-                exposure_ev,
-                compensation_ev,
-                contrast,
-                saturation,
-                white_balance,
-                ground,
+            |(exposure_ev, compensation_ev, contrast, saturation, white_balance, shade, ground)| {
+                Look {
+                    exposure_ev,
+                    compensation_ev,
+                    contrast,
+                    saturation,
+                    white_balance,
+                    photo_shade: shade.map(|(own_facing, highlight)| PhotoShade {
+                        own_facing,
+                        highlight,
+                        ..PhotoShade::default()
+                    }),
+                    ground,
+                }
             },
         )
 }

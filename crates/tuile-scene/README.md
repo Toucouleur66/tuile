@@ -108,6 +108,7 @@ look:
   contrast: 1.05
   saturation: 0.95
   white_balance: daylight             # or three linear gains
+  photo_shade: { own_facing: 0.5 }    # photographs shaded, not lit again; {} for the values given
   ground: lit                         # or flat
 authoring:                            # the authoring tool's own value: any JSON
   example.editor: { control: [[6.208, 45.837], [6.265, 45.845]], routed: foot }

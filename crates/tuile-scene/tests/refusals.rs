@@ -183,6 +183,18 @@ fn numbers_outside_the_engines_ranges() {
         "{e}"
     );
     // A key's value, named by its place in the keys.
+    for (stated, at) in [
+        ("own_facing: 1.5", "own_facing"),
+        ("most_gain: 0.9", "most_gain"),
+        ("terminator: 0", "terminator"),
+        ("highlight: [1.1, 0.7]", "highlight/1"),
+        ("wobble: 1", "wobble"),
+    ] {
+        let e = yaml(&format!("scene: 0\nlook:\n  photo_shade: {{ {stated} }}\n"));
+        assert_eq!(e.path.pointer(), format!("/look/photo_shade/{at}"));
+    }
+    let e = yaml("scene: 0\nlook:\n  compensation_ev: 11\n");
+    assert_eq!(e.path.pointer(), "/look/compensation_ev");
     let e = yaml("scene: 0\nlook:\n  contrast: { keys: [[0, 1], [10, 9]] }\n");
     assert_eq!(e.path.pointer(), "/look/contrast/keys/1/1");
     // A channel, named by its index.

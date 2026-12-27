@@ -69,6 +69,7 @@ pub struct LookStated {
     pub compensation_ev: bool,
     pub contrast: bool,
     pub saturation: bool,
+    pub photo_shade: bool,
 }
 
 impl Opened {
@@ -86,6 +87,9 @@ impl Opened {
         }
         if stated.compensation_ev {
             air.look.compensation_ev = self.look.compensation_ev;
+        }
+        if stated.photo_shade {
+            air.look.photo_shade = self.look.photo_shade;
         }
         if stated.contrast {
             air.look.contrast = self.look.contrast;
@@ -506,6 +510,10 @@ fn air_and_look(
             look.compensation_ev = engine.look.compensation_ev;
             said.compensation_ev = true;
         }
+        if stated.photo_shade.is_some() {
+            look.photo_shade = engine.look.photo_shade;
+            said.photo_shade = true;
+        }
         if stated.contrast.is_some() {
             constant(scene.look.contrast.depends_on_time(), "contrast")?;
             look.contrast = engine.look.contrast;
@@ -855,6 +863,16 @@ mod tests {
         assert_eq!(air.look.compensation_ev, Some(0.2));
         let stops = opened.compensation_ev.expect("one that moves");
         assert!((stops.at(2.0) - 0.6).abs() < 1e-12);
+        // Photographs shaded, by the numbers stated and the engine's own.
+        yaml("scene: 0\nlook:\n  photo_shade: { own_facing: 0.25 }\n")
+            .expect("opens")
+            .tune(&mut air);
+        let look = tuile_atmosphere::SkyLook::default().tuned(&air);
+        let expected = tuile_atmosphere::PhotoShade {
+            own_facing: 0.25,
+            ..Default::default()
+        };
+        assert_eq!(look.photo_shade, Some(expected));
         // Nothing said, nothing changed.
         let mut air = tuned_before;
         yaml("scene: 0\n").expect("opens").tune(&mut air);

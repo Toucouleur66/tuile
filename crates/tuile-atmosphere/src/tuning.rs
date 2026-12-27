@@ -368,6 +368,9 @@ pub struct LookTuning {
     pub saturation: Option<f32>,
     pub sun_light: Option<[f32; 3]>,
     pub sky_light: Option<[f32; 3]>,
+    /// How a photograph draped as imagery is shaded, when a host states it:
+    /// no variable of the environment does.
+    pub photo_shade: Option<crate::look::PhotoShade>,
 }
 
 /// Every setting of the air, as one host reads it.
@@ -524,6 +527,7 @@ impl AirTuning {
             saturation: one(&LOOK_SATURATION)?.map(|v| v as f32),
             sun_light: three(&LOOK_SUN_LIGHT)?.map(rgb32),
             sky_light: three(&LOOK_SKY_LIGHT)?.map(rgb32),
+            photo_shade: None,
         };
         Ok(Self {
             params: p,
@@ -679,6 +683,7 @@ mod tests {
                 saturation: Some(1.2),
                 sun_light: Some([2.0; 3]),
                 sky_light: Some([0.5, 0.6, 0.7]),
+                photo_shade: None,
             }
         );
         // The turbidity, in its own units.

@@ -1056,6 +1056,58 @@ How the ground is lit.
 """
 
 
+class PhotoShade(TypedDict, closed=True):
+    """
+    How a photograph draped over the ground is shaded: its own picture under
+    a reference light, darkened where the light there is less, in place of
+    being lit a second time as a reflectance. `{}` shades it by the values
+    given here, which are the engine's (`tuile_atmosphere::PhotoShade`),
+    chosen by eye and not calibrated. A layer whose `pictures` are a
+    reflectance is lit all the same.
+    """
+    own_facing: NotRequired[float]
+    """
+    How much of its own facing the ground takes: 0 shades a slope as
+    level ground, 1 as its facet alone; 0.5 when left out.
+    """
+    most_gain: NotRequired[float]
+    """
+    The most the light on a slope facing the sun may gain over the
+    reference's, a ratio of 1 or more; 1.5 when left out.
+    """
+    shade_tint: NotRequired[float]
+    """
+    How much of the shade's colour shaded ground takes, from 0, grey, to
+    1; 0.8 when left out.
+    """
+    sunlit_tint: NotRequired[float]
+    """
+    The same for ground the sun lights more than the reference; 0.25
+    when left out.
+    """
+    light_colour: NotRequired[float]
+    """
+    How much of the light's own colour the picture takes, from 0, grey,
+    to 1; 0.5 when left out.
+    """
+    reference_facing: NotRequired[float]
+    """
+    The sine of the least height of the sun the reference ground is lit
+    by, 0 to 1; 0.5, a sun 30 degrees up, when left out.
+    """
+    terminator: NotRequired[float]
+    """
+    The cosine of the sun on a facet over which its direct light fades
+    in, more than 0 and at most 1; 0.25 when left out.
+    """
+    highlight: NotRequired[tuple[float, float]]
+    """
+    The two gains between which the tint goes from the shade's to the
+    sunlit ground's, the first below the second; 0.7 and 1.1 when left
+    out.
+    """
+
+
 WhiteBalance: TypeAlias = Daylight | tuple[float, float, float]
 """
 The white balance, under the camera's own adaptation to the light.
@@ -1071,6 +1123,13 @@ class Look(TypedDict, closed=True):
     `look`.
     """
     exposure_ev: NotRequired[Exposure]
+    compensation_ev: NotRequired[ExprNumber]
+    """
+    Stops the shot is opened by over what the camera meters; none when
+    left out. The whole picture takes it, where `exposure_ev` leaves a
+    ground that states the light it was photographed in as bright as it
+    was.
+    """
     contrast: NotRequired[ExprNumber]
     """
     A power on the picture's luminance about middle grey.
@@ -1080,6 +1139,10 @@ class Look(TypedDict, closed=True):
     The picture's saturation.
     """
     white_balance: NotRequired[WhiteBalance]
+    photo_shade: NotRequired[PhotoShade]
+    """
+    Photographs shaded rather than lit a second time; lit when left out.
+    """
     ground: NotRequired[GroundLight]
 
 
