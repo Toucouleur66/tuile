@@ -125,6 +125,10 @@ fn shots() -> Vec<Shot> {
             when_the_sun_is_at(-0.6),
             true,
         ),
+        // A slice of day in a moonless night: the meter part of the way
+        // from the night's to the day's, at two places of its glide.
+        a_slice_of_day("a slice of day, 27° E", 27.0),
+        a_slice_of_day("a slice of day, 55° E", 55.0),
         Shot {
             name: "far 61.8 Mm",
             lon: 5.0,
@@ -156,6 +160,22 @@ fn shots() -> Vec<Shot> {
             moon: true,
         },
     ]
+}
+
+/// From 3 000 km over the tropic at `lon` degrees east, looking north at
+/// the limb, the morning's edge at the side of the frame:
+/// 2026-12-27T02:22Z.
+fn a_slice_of_day(name: &'static str, lon: f64) -> Shot {
+    Shot {
+        name,
+        lon,
+        lat: 25.0,
+        height: 3.0e6,
+        heading: 0.0,
+        pitch: -59.0,
+        instant: 1_798_338_120.0,
+        moon: false,
+    }
 }
 
 struct Light {

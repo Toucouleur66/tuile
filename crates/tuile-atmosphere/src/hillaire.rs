@@ -783,10 +783,12 @@ impl LutAtmosphere {
     /// The camera is exposed for what `metering` sees of the frame: the
     /// light on its ground points, and its sky as bright as ground of
     /// [`METER_REFLECTANCE`] would have to be lit to match it — their
-    /// log-average over the sunlit part of the frame, so that a frame half
-    /// in daylight is exposed for its day and not for its night, and a
-    /// sunset for its sky as much as for its dim ground
-    /// (`MeterSums::sunlit_log_average`, private). None: for the light at `at`.
+    /// log-average, gliding from the whole frame's to its sunlit part's with
+    /// the share of the frame in daylight, so that a frame half in daylight
+    /// is exposed for its day and not for its night, a sunset for its sky as
+    /// much as for its dim ground, and a slice of day entering a night moves
+    /// it by as much as it fills of it (`MeterSums::gliding_log_average`,
+    /// private). None: for the light at `at`.
     pub fn light(
         &self,
         reference: &LutAtmosphere,
@@ -922,14 +924,27 @@ impl LutAtmosphere {
             let beam = self.sunlight(LUT_RADIUS + height.max(0.0), mu_s);
             [0, 1, 2].map(|c| beam[c] * mu_s.max(0.0) * ground[c])
         };
-        let here = tabled(height, enu.z_axis);
-        let agree = |c: usize| {
-            if here[c] > 1e-30 {
-                level[c] / here[c]
-            } else {
-                1.0
-            }
+        let luminance = |v: [f64; 3]| 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+        let wanted = luminance(calibrated);
+        // The meter's floor ε: under it every part of a frame counts alike.
+        let epsilon =
+            calibration.camera.meter_floor * f64::from(ReferenceIllumination::NIGHT_FLOOR) * wanted;
+        // How far ground is in daylight, 0 to 1, by the sun's beam on it:
+        // half where the beam gives it what the whole sky does as the sun
+        // rises, under a sun some two degrees up. The day's edge is as wide
+        // as the sun takes to climb there, hundreds of kilometres, and not
+        // a line.
+        let sunrise = self.level_irradiance(height, 0.0);
+        let sunrise = luminance([0, 1, 2].map(|c| sunrise[c] * ground[c]));
+        let daylit = |beam: [f64; 3]| {
+            let beam = luminance(beam).max(0.0);
+            beam / (beam + sunrise).max(1e-300)
         };
+        let here = tabled(height, enu.z_axis);
+        // Over the floor: under it the light here is none, and the ratio of
+        // two nothings — thirty, under a sun far below the horizon — would
+        // be given to ground in full daylight at the other end of the frame.
+        let agree = |c: usize| (level[c] + epsilon) / (here[c] + epsilon);
         let mut metered = level;
         let meter = calibration.camera.meter_reflectance;
         let frame_radius = AtmosphereFrame::at(at).radius;
@@ -960,6 +975,7 @@ impl LutAtmosphere {
                     .map(|c| l[c] * agree(c) * through[c] + added[c] * scale[c] / meter),
                 sun: [0, 1, 2].map(|c| beam[c] * agree(c) * through[c]),
                 sky: false,
+                daylit: daylit(beam),
             }
         };
         // The sky along `direction` from `eye`, and how much it counts: as
@@ -993,20 +1009,21 @@ impl LutAtmosphere {
                     light: [0, 1, 2].map(|c| l[c] * scale[c] / meter),
                     sun: [0, 1, 2].map(|c| sun[c] * scale[c] / meter),
                     sky: true,
+                    daylit: 0.0,
                 },
                 weight,
             )
         };
-        let luminance = |v: [f64; 3]| 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
-        let wanted = luminance(calibrated);
-        // The meter's floor ε: under it every part of a frame counts alike.
-        let epsilon =
-            calibration.camera.meter_floor * f64::from(ReferenceIllumination::NIGHT_FLOOR) * wanted;
+        // The night floor: starlight and airglow, on all ground alike — the
+        // light of a clear moonless night.
+        let tint = NIGHT_TINT.map(f64::from);
+        let floor_light = f64::from(ReferenceIllumination::NIGHT_FLOOR) * wanted;
+        let added = tint.map(|t| t * floor_light / luminance(tint));
         let mut read = None;
         if !metering.is_empty() {
             // The frame's light: its colour the mean's, its luminance the
-            // log-average's over the sunlit part of the frame
-            // ([`MeterSums::sunlit_log_average`]).
+            // log-average's, gliding to the sunlit part of the frame
+            // ([`MeterSums::gliding_log_average`]).
             let mut sums = MeterSums::default();
             let ground_radius = frame_radius + at.height.max(0.0);
             let top = frame_radius + self.params.thickness;
@@ -1041,16 +1058,21 @@ impl LutAtmosphere {
             }
             // A frame that sees nothing but space is exposed for the light
             // here, and one that sees a little air for that air: the two
-            // joined continuously.
+            // joined continuously. The night floor's light is on all of it:
+            // a frame nothing else lights has the floor's colour, as one lit
+            // by next to nothing has, and is not a stop darker.
             for c in 0..3 {
-                metered[c] = (sums.light[c] + level[c] * METER_FLOOR) / (sums.weight + METER_FLOOR);
+                metered[c] = (sums.light[c] + level[c] * METER_FLOOR) / (sums.weight + METER_FLOOR)
+                    + added[c];
             }
             let level_seen = Seen {
                 light: level,
                 sun: level_sun,
                 sky: false,
+                daylit: daylit(level_sun),
             };
-            let geometric = sums.sunlit_log_average(&level_seen, epsilon, wanted);
+            let day_share = calibration.camera.meter_day_share;
+            let geometric = sums.gliding_log_average(&level_seen, epsilon, wanted, day_share);
             let mean = luminance(metered).max(1e-300);
             metered = metered.map(|v| v * geometric / mean);
             read = Some(MeterRead {
@@ -1061,11 +1083,6 @@ impl LutAtmosphere {
             });
         }
 
-        // The night floor: starlight and airglow, on all ground alike — the
-        // light of a clear moonless night.
-        let tint = NIGHT_TINT.map(f64::from);
-        let floor_light = f64::from(ReferenceIllumination::NIGHT_FLOOR) * wanted;
-        let added = tint.map(|t| t * floor_light / luminance(tint));
         for c in 0..3 {
             metered[c] += added[c];
             level[c] += added[c];
@@ -1453,12 +1470,14 @@ struct MeterRead {
 /// What the meter reads at one of its nodes: the light seen there, as
 /// bright as ground of the meter's grey would be, and of it what the sun
 /// gives — on ground, its beam, seen through the air between; in the sky,
-/// all of the sky's light the sun gives.
+/// all of the sky's light the sun gives. Of ground, besides, how far it is
+/// in daylight, 0 to 1; none in the sky.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Seen {
     light: [f64; 3],
     sun: [f64; 3],
     sky: bool,
+    daylit: f64,
 }
 
 fn luminance_of(v: [f64; 3]) -> f64 {
@@ -1486,6 +1505,12 @@ impl Seen {
         let sun = luminance_of(self.sun).max(0.0);
         sun / (sun + daylight).max(1e-300)
     }
+
+    /// How far the node is in daylight, 0 to 1: ground by the sun's beam on
+    /// it, the sky by its share.
+    fn day(&self, daylight: f64) -> f64 {
+        self.daylit + self.sky_share(daylight)
+    }
 }
 
 /// The meter's sums over the nodes it reads, each node `w` its weight and
@@ -1503,6 +1528,8 @@ struct MeterSums {
     most_beam: f64,
     sky_log: f64,
     sky_weight: f64,
+    /// `Σ w d`, `d` how far the node is in daylight ([`Seen::day`]).
+    day_weight: f64,
     /// For the measurement of the alternatives (`meter_laws`): the logs
     /// weighted by each node's light, `Σ w L ℓ`, `Σ w L`.
     #[cfg(test)]
@@ -1535,38 +1562,58 @@ impl MeterSums {
         let s = seen.sky_share(daylight);
         self.sky_log += ln * w * s;
         self.sky_weight += w * s;
+        self.day_weight += w * seen.day(daylight);
     }
 
-    /// The frame's luminance as the meter reads it: the log-average of its
-    /// nodes, each weighted by
-    ///
-    /// - on ground, the sun's beam on it against the frame's most sunlit
-    ///   ground's, over the floor ε: `b / (max b + ε)`;
-    /// - in the sky, the light the sun gives it against daylight's
-    ///   (`Seen::sky_share`);
-    /// - and all alike by what the frame's most sunlit ground lacks of the
-    ///   floor: `ε / (max b + ε)`.
-    ///
-    /// The light `here` counts as [`METER_FLOOR`] nodes of ground.
-    ///
-    /// A frame that holds sunlit ground is metered on it, most on its most
-    /// sunlit: a night side beside it weighs nothing and can no longer pull
-    /// the exposure many stops off the day it shows. The sky about a low
-    /// sun weighs by how near daylight it is, as much as the ground under
-    /// it, and keeps the disc standing out of it. A frame the beam lights
-    /// nowhere over the floor — a night, a dusk, a twilight's glow — weighs
-    /// its nodes alike, and is metered on its night. Continuous in every
-    /// node's light and in the frame.
-    fn sunlit_log_average(&self, here: &Seen, epsilon: f64, daylight: f64) -> f64 {
+    /// The log-average of the frame's nodes, all alike: what a night is
+    /// metered at. The light `here` counts as [`METER_FLOOR`] nodes.
+    fn log_average(&self, here: &Seen, epsilon: f64) -> f64 {
+        let here_ln = (epsilon + luminance_of(here.light).max(0.0)).ln();
+        (self.log + here_ln * METER_FLOOR) / (self.weight + METER_FLOOR)
+    }
+
+    /// The log-average of the frame's sunlit nodes: what a day is metered
+    /// at. Ground weighs by the sun's beam on it against the frame's most
+    /// sunlit ground's, over the floor ε, `b / (max b + ε)`; the sky by the
+    /// light the sun gives it against daylight's ([`Seen::sky_share`]). The
+    /// sky about a low sun weighs as much as the ground under it, and keeps
+    /// the disc standing out of it.
+    fn sunlit_log_average(&self, here: &Seen, epsilon: f64) -> f64 {
         let b_here = here.beam();
         let most = self.most_beam.max(b_here) + epsilon;
-        let lacks = epsilon / most;
         let here_ln = (epsilon + luminance_of(here.light).max(0.0)).ln();
-        let here_s = here.sky_share(daylight);
-        let here_w = METER_FLOOR * (b_here / most + here_s + lacks);
-        let logs = self.beam_log / most + self.sky_log + lacks * self.log + here_ln * here_w;
-        let weights = self.beam_weight / most + self.sky_weight + lacks * self.weight + here_w;
-        (logs / weights).exp()
+        let here_w = METER_FLOOR * b_here / most;
+        let logs = self.beam_log / most + self.sky_log + here_ln * here_w;
+        let weights = self.beam_weight / most + self.sky_weight + here_w;
+        logs / weights.max(1e-30)
+    }
+
+    /// The share of the frame in daylight, 0 to 1: the mean over its nodes,
+    /// each by the extent of the picture it stands for, of how far each is
+    /// in daylight ([`Seen::day`]).
+    fn day_share(&self, here: &Seen, daylight: f64) -> f64 {
+        (self.day_weight + here.day(daylight) * METER_FLOOR) / (self.weight + METER_FLOOR)
+    }
+
+    /// The frame's luminance as the meter reads it, gliding in stops from
+    /// all its nodes' log-average to its sunlit nodes', by a smooth step of
+    /// the share of the frame in daylight that ends at `day_share`
+    /// ([`CameraResponse::meter_day_share`]).
+    ///
+    /// A frame that holds that much daylight is metered on it, most on its
+    /// most sunlit: a night side beside it weighs nothing and cannot pull
+    /// the exposure many stops off the day it shows. One that holds less is
+    /// metered between its night and its day, and one that holds none — a
+    /// night, a dusk, a twilight's glow — on its night. The day entering a
+    /// night moves the exposure with the picture it fills, however bright
+    /// it is: until the two were joined so, the first ground lit by a
+    /// millionth of daylight took the whole meter, and a slice of day under
+    /// a thousandth of the frame moved it by fourteen stops.
+    fn gliding_log_average(&self, here: &Seen, epsilon: f64, daylight: f64, day_share: f64) -> f64 {
+        let night = self.log_average(here, epsilon);
+        let day = self.sunlit_log_average(here, epsilon);
+        let glide = smooth_step(0.0, day_share, self.day_share(here, daylight));
+        (night + (day - night) * glide).exp()
     }
 }
 
@@ -2480,3 +2527,7 @@ mod tests {
 #[cfg(test)]
 #[path = "hillaire_meter_laws.rs"]
 mod meter_laws;
+
+#[cfg(test)]
+#[path = "hillaire_meter_crossing.rs"]
+mod meter_crossing;

@@ -45,7 +45,8 @@ struct LightInputs {
     // The look's white balance; w: how far the camera adapts to the white.
     look_white: vec4f,
     // x: the look's exposure, stops; y: the meter's floor, in night
-    // floors; zw: nothing.
+    // floors; z: the share of the frame in daylight from which the meter
+    // is the day's alone; w: nothing.
     look: vec4f,
     // The w of the extras: the sky's ambient, the sun, the white balance.
     extras_w: vec4f,
@@ -207,6 +208,15 @@ fn light_tabled(height: f32, up: vec3f) -> vec3f {
     return out * ground;
 }
 
+// How far ground is in daylight, 0 to 1, by the sun's beam on it: half
+// where the beam gives it what the whole sky does as the sun rises
+// (`daylit` in `LutAtmosphere::light`).
+fn light_daylit(beam: vec3f) -> f32 {
+    let sunrise = level_irradiance(light_in.enu_x.w, 0.0) * light_in.scale.xyz / ATMOSPHERE_PI;
+    let b = max(dot(beam, LIGHT_LUMA), 0.0);
+    return b / max(b + dot(sunrise, LIGHT_LUMA), 1e-30);
+}
+
 // The sun's beam alone on level ground at `height`, up `up` (ECEF): what
 // the meter weighs a node by (`hillaire::Seen`).
 fn light_beam_on(height: f32, up: vec3f) -> vec3f {
@@ -301,6 +311,11 @@ fn light_facings(light: u32) -> array<vec3f, 5> {
     return array<vec3f, 5>(a.xyz, vec3f(a.w, b.xy), vec3f(b.zw, c.x), c.yzw, d.xyz);
 }
 
+// The meter's floor ε, under which every part of a frame counts alike.
+fn light_meter_epsilon() -> f32 {
+    return light_in.look.y * NIGHT_FLOOR * dot(light_in.calibrated.xyz, LIGHT_LUMA);
+}
+
 // The level light here, from the five facings' sums: the sun's beam and
 // sky, and the Moon's, in the renderer's units — and what the meter's
 // ground, read from the tables, is set to agree with.
@@ -318,10 +333,13 @@ fn light_level() -> vec3f {
     return level * light_in.scale.xyz / ATMOSPHERE_PI;
 }
 
+// Over the meter's floor: under it the light here is none, and the ratio of
+// two nothings says nothing of ground elsewhere in the frame.
 fn light_agree() -> vec3f {
     let level = light_level();
     let here = light_tabled(light_in.enu_x.w, light_in.enu_z.xyz);
-    return select(vec3f(1.0), level / max(here, vec3f(1e-30)), here > vec3f(1e-30));
+    let epsilon = light_meter_epsilon();
+    return (level + epsilon) / (here + epsilon);
 }
 
 // One share of the meter, over its cells: the light seen — its mean's sum,
@@ -333,17 +351,21 @@ struct MeterShare {
 }
 
 // What the meter keeps of a node, unweighted: `ln(ε + L)` of its light `v`;
-// the luminance of the sun's beam on ground, `v_sun` (none in the sky); and
+// the luminance of the sun's beam on ground, `v_sun` (none in the sky);
 // a sky node's share, the light the sun gives it, `v_sun`, against
-// daylight's, `daylight` (none on ground) — `hillaire::Seen`. Its weight is
-// its `seen`'s.
-fn light_meter_node(v: vec3f, v_sun: vec3f, sky: bool, epsilon: f32, daylight: f32) -> vec4f {
+// daylight's, `daylight` (none on ground); and how far it is in daylight,
+// ground by `daylit`, the sky by its share — `hillaire::Seen`. Its
+// weight is its `seen`'s.
+fn light_meter_node(
+    v: vec3f, v_sun: vec3f, daylit: f32, sky: bool, epsilon: f32, daylight: f32,
+) -> vec4f {
     let ln = log(epsilon + max(dot(v, LIGHT_LUMA), 0.0));
     let sun = max(dot(v_sun, LIGHT_LUMA), 0.0);
     if (sky) {
-        return vec4f(ln, 0.0, sun / max(sun + daylight, 1e-30), 0.0);
+        let share = sun / max(sun + daylight, 1e-30);
+        return vec4f(ln, 0.0, share, share);
     }
-    return vec4f(ln, sun, 0.0, 0.0);
+    return vec4f(ln, sun, 0.0, daylit);
 }
 
 // The sum of two of the meter's beam sums (`Σ w ℓ`, `Σ w b ℓ`, `Σ w b`,
@@ -365,7 +387,7 @@ fn light_meter(k: u32, j: u32) -> MeterShare {
     let meter = light_in.eye_moon.w;
     let agree = textureLoad(light_levels, vec2i(0, 0), 0).xyz;
     let daylight = dot(light_in.calibrated.xyz, LIGHT_LUMA);
-    let epsilon = light_in.look.y * NIGHT_FLOOR * daylight;
+    let epsilon = light_meter_epsilon();
     let toward = light_in.meter_toward.xyz;
     let distance = light_in.meter_toward.w;
     let ground_radius = light_in.meter_radii.x;
@@ -430,7 +452,8 @@ fn light_meter(k: u32, j: u32) -> MeterShare {
         let v = l * agree * through + air * scale / meter;
         let v_sun = beam * agree * through;
         share.seen = vec4f(v * w, w);
-        share.logs = light_meter_node(v, v_sun, false, epsilon, daylight);
+        share.logs = light_meter_node(
+            v, v_sun, light_daylit(beam), false, epsilon, daylight);
     } else {
         // Grazing the air over the ground it grazes (`lut_direction`), and
         // counted by the air it crosses (`meter_weight`).
@@ -444,7 +467,7 @@ fn light_meter(k: u32, j: u32) -> MeterShare {
         }
         let v = l * scale / meter;
         share.seen = vec4f(v * weight * w, weight * w);
-        share.logs = light_meter_node(v, l_sun * scale / meter, true, epsilon, daylight);
+        share.logs = light_meter_node(v, l_sun * scale / meter, 0.0, true, epsilon, daylight);
     }
     return share;
 }
@@ -452,7 +475,8 @@ fn light_meter(k: u32, j: u32) -> MeterShare {
 // The meter's shares added up a slice of its cells at a time, every node
 // of the slice `x`: its light seen (row 0), its logs and their sums
 // weighted by the beam on ground (row 1: `Σ w ℓ`, `Σ w b ℓ`, `Σ w b`,
-// `max b`), and by the sky's shares (row 2: `Σ w s ℓ`, `Σ w s`).
+// `max b`), and by the sky's shares, with how much of it is in daylight
+// (row 2: `Σ w s ℓ`, `Σ w s`, `Σ w d`).
 fn light_meter_total(x: u32, row: u32) -> vec4f {
     let per = (METER_RAYS + LIGHT_TOTALS - 1u) / LIGHT_TOTALS;
     let rays = min(u32(light_in.to_moon.w), (x + 1u) * per);
@@ -471,7 +495,7 @@ fn light_meter_total(x: u32, row: u32) -> vec4f {
                     let b = node.y;
                     sum = light_meter_beam_add(sum, vec4f(w * ln, w * b * ln, w * b, b));
                 } else {
-                    sum += vec4f(w * node.z * node.x, w * node.z, 0.0, 0.0);
+                    sum += vec4f(w * node.z * node.x, w * node.z, w * node.w, 0.0);
                 }
             }
         }
@@ -585,29 +609,34 @@ fn light_slot(j: u32) -> vec4f {
 
     // The meter: its colour the mean's, its luminance the log-average's.
     let wanted = dot(light_in.calibrated.xyz, LIGHT_LUMA);
+    // The night floor's light, on all of the frame.
+    let tint = NIGHT_TINT;
+    let floor_light = NIGHT_FLOOR * wanted;
+    let added = tint * floor_light / dot(tint, LIGHT_LUMA);
     var metered = level;
     if (light_in.to_moon.w > 0.0) {
         let seen = light_meter_sum(0u);
         let logs = light_meter_sum(1u);
         let sky = light_meter_sum(2u);
-        let epsilon = light_in.look.y * NIGHT_FLOOR * wanted;
-        metered = (seen.xyz + level * METER_FLOOR) / (seen.w + METER_FLOOR);
-        // The log-average over the sunlit part of the frame:
-        // `hillaire::MeterSums::sunlit_log_average`.
+        let epsilon = light_meter_epsilon();
+        metered = (seen.xyz + level * METER_FLOOR) / (seen.w + METER_FLOOR) + added;
+        // The log-average of the frame, gliding to its sunlit part's with
+        // the share of it in daylight: `MeterSums::gliding_log_average`.
+        let here_ln = log(epsilon + max(dot(level, LIGHT_LUMA), 0.0));
+        let night_ln = (logs.x + here_ln * METER_FLOOR) / (seen.w + METER_FLOOR);
         let b_here = max(dot(level_sun, LIGHT_LUMA), 0.0);
         let most = max(logs.w, b_here) + epsilon;
-        let lacks = epsilon / most;
-        let here_w = METER_FLOOR * (b_here / most + lacks);
-        let geometric = exp((logs.y / most + sky.x + lacks * logs.x
-            + log(epsilon + max(dot(level, LIGHT_LUMA), 0.0)) * here_w)
-            / (logs.z / most + sky.y + lacks * seen.w + here_w));
+        let here_w = METER_FLOOR * b_here / most;
+        let day_ln = (logs.y / most + sky.x + here_ln * here_w)
+            / max(logs.z / most + sky.y + here_w, 1e-30);
+        let day_share = (sky.z + light_daylit(level_sun) * METER_FLOOR)
+            / (seen.w + METER_FLOOR);
+        let glide = light_smooth_step(0.0, light_in.look.z, day_share);
+        let geometric = exp(night_ln + (day_ln - night_ln) * glide);
         metered *= geometric / max(dot(metered, LIGHT_LUMA), 1e-30);
     }
 
     // The night floor, the exposure, the least light.
-    let tint = NIGHT_TINT;
-    let floor_light = NIGHT_FLOOR * wanted;
-    let added = tint * floor_light / dot(tint, LIGHT_LUMA);
     metered += added;
     let x = log2(dot(metered, LIGHT_LUMA) / wanted);
     let ev100 = DAYLIGHT_EV100 + x;
