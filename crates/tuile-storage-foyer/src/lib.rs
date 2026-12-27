@@ -5,6 +5,9 @@
 
 mod counters;
 mod ledger;
+mod runtime;
+
+pub use runtime::{ByteCache, CacheRuntime, KeptCache};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -85,9 +88,17 @@ fn is_transient(error: &std::io::Error) -> bool {
         .is_some_and(|code| OUT_OF_DESCRIPTORS.contains(&code))
 }
 
-/// A way for a test to stall the disk tier's flusher; nothing in a build.
+/// Where a test takes hold of the disk tier; nothing in a build.
 #[cfg(test)]
-type Hold = Option<foyer_storage::test_utils::Switch>;
+#[derive(Default)]
+struct Held {
+    /// Stalls the flusher.
+    flusher: Option<foyer_storage::test_utils::Switch>,
+    /// Runs as a block starts to be reclaimed.
+    reclaiming: Option<counters::tests::Reclaiming>,
+}
+#[cfg(test)]
+type Hold = Option<Held>;
 #[cfg(not(test))]
 type Hold = Option<std::convert::Infallible>;
 
@@ -171,7 +182,8 @@ impl StoreConfig {
 /// same cache.
 #[derive(Clone)]
 pub struct FoyerStore {
-    cache: HybridCache<String, Vec<u8>>,
+    /// On a runtime of its own (`runtime`).
+    cache: Arc<KeptCache>,
     default_ttl: Option<Duration>,
     /// What it holds of the tiles, by group and level (`ledger`).
     ledger: Arc<ledger::Ledger>,
@@ -473,7 +485,8 @@ impl FoyerStore {
     /// that is not a reason to forget it.
     fn settle(&self) {
         if let Some(n) = self.ledger.begin_barrier() {
-            let cache = self.cache.clone();
+            // The cache and not its keeper: this runs on the keeper's runtime.
+            let cache = ByteCache::clone(&self.cache);
             let ledger = Arc::clone(&self.ledger);
             self.cache.storage().spawner().spawn(async move {
                 cache.storage().wait().await;
@@ -639,8 +652,10 @@ impl FoyerStore {
             foyer::HybridCachePolicy::WriteOnEviction => BlockEngineConfig::new(device),
         };
         #[cfg(test)]
-        let engine = match &hold {
-            Some(hold) => engine.with_flush_switch(hold.clone()),
+        let hold = hold.unwrap_or_default();
+        #[cfg(test)]
+        let engine = match hold.flusher {
+            Some(flusher) => engine.with_flush_switch(flusher),
             None => engine,
         };
         #[cfg(not(test))]
@@ -650,7 +665,13 @@ impl FoyerStore {
         let engine = engine.with_reinsertion_filter(
             StorageFilter::new().with_condition(Reclaimed(Arc::clone(&heard))),
         );
-        let counters = counters::Counters::default();
+        #[cfg_attr(not(test), expect(unused_mut))]
+        let mut counters = counters::Counters::default();
+        #[cfg(test)]
+        {
+            counters.reclaiming = hold.reclaiming;
+        }
+        let runtime = CacheRuntime::like_the_hosts()?;
         let cache = HybridCacheBuilder::new()
             .with_metrics_registry(Box::new(counters.clone()))
             .with_event_listener(Arc::new(LetGo(Arc::clone(&heard), keeping.clone())))
@@ -662,9 +683,11 @@ impl FoyerStore {
             .storage()
             .with_io_engine_config(PsyncIoEngineConfig::new())
             .with_engine_config(engine)
+            .with_spawner(runtime.spawner())
             .build()
             .await
             .map_err(|e| StoreError::from_error(&e))?;
+        let cache = Arc::new(runtime.keep(cache));
         // What the last process left, still held.
         heard.take(ledger::Ledger::load(
             &cfg.dir,
@@ -1226,64 +1249,58 @@ mod tests {
     /// rather than shut down, and was silently the fate of the viewer until it
     /// learned to flush on exit.
     ///
-    /// The kill is modelled, not raced. Foyer's flusher is a task on the
-    /// runtime that built the store, and it outlives the store's handles:
-    /// once the last one is dropped it drains its queue and shuts down
-    /// gracefully, so a store merely dropped inside a runtime that keeps
-    /// running does reach the disk — whenever the flusher is next scheduled,
-    /// sometimes before the reopen, sometimes not, which is how this test
-    /// once failed on CI. Nothing awaits that drain, though: a process that
-    /// is killed, or that returns from `main` and tears its runtime down,
-    /// never gets it. So the first store lives on a runtime of its own, the
-    /// put is the last thing that runtime polls (nothing awaits after it, so
-    /// no task runs in between), and the runtime is then torn down with the
-    /// flusher's work still queued. The same kill after `close()` keeps the entry: what is lost
-    /// is lost for want of `close`, not to the way the process died.
-    #[test]
-    fn a_store_that_is_never_closed_loses_its_entries() {
-        fn found_after_a_kill(closed: bool) -> Option<Bytes> {
+    /// The kill is modelled, not raced: the disk tier's flusher is held as
+    /// the put returns, and the store forgotten, so that nothing of it runs
+    /// any more — what a process killed right then leaves. (A store merely
+    /// dropped, in a process that goes on, closes itself: `KeptCache`.) The
+    /// same end after `close()` keeps the entry: what is lost is lost for
+    /// want of `close`, not to the way the process died.
+    #[tokio::test]
+    async fn a_store_that_is_never_closed_loses_its_entries() {
+        async fn found_after_a_kill(closed: bool) -> Option<Bytes> {
             let dir = tempfile::tempdir().expect("tempdir");
             let cfg = StoreConfig {
                 memory_bytes: 4 << 10,
+                disk_bytes: 64 << 20,
                 ..config(dir.path())
             };
             let payload = Bytes::from(vec![9u8; 512 << 10]);
-            let runtime = || {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("runtime")
-            };
+            let flusher = foyer_storage::test_utils::Switch::default();
+            let first = FoyerStore::build(
+                cfg.clone(),
+                foyer::HybridCachePolicy::WriteOnEviction,
+                Promise::KeepEverything,
+                Some(Held {
+                    flusher: Some(flusher.clone()),
+                    ..Held::default()
+                }),
+            )
+            .await
+            .expect("store");
+            if !closed {
+                flusher.on();
+            }
+            first.put("dropped", payload.clone(), None).await;
+            if closed {
+                first.close().await.expect("flush");
+            }
+            std::mem::forget(first);
 
-            let dying = runtime();
-            dying.block_on(async {
-                let first = FoyerStore::with_config(cfg.clone()).await.expect("store");
-                first.put("dropped", payload.clone(), None).await;
-                if closed {
-                    first.close().await.expect("flush");
-                }
-            });
-            // The kill: every task still queued on the runtime, the flusher
-            // among them, is dropped without being polled again.
-            drop(dying);
-
-            runtime().block_on(async {
-                let second = FoyerStore::with_config(cfg).await.expect("reopen");
-                let found = second.get("dropped").await;
-                assert!(
-                    found.is_none() || found.as_ref() == Some(&payload),
-                    "a torn entry read back"
-                );
-                found
-            })
+            let second = FoyerStore::with_config(cfg).await.expect("reopen");
+            let found = second.get("dropped").await;
+            assert!(
+                found.is_none() || found.as_ref() == Some(&payload),
+                "a torn entry read back"
+            );
+            found
         }
 
         assert!(
-            found_after_a_kill(true).is_some(),
+            found_after_a_kill(true).await.is_some(),
             "closed before the kill: the entry must be on the disk"
         );
         assert_eq!(
-            found_after_a_kill(false),
+            found_after_a_kill(false).await,
             None,
             "if this now survives a kill, foyer writes as it goes and close() is optional"
         );
@@ -1756,7 +1773,10 @@ mod tests {
             cfg(),
             foyer::HybridCachePolicy::WriteOnInsertion,
             promise,
-            Some(hold.clone()),
+            Some(Held {
+                flusher: Some(hold.clone()),
+                ..Held::default()
+            }),
         )
         .await
         .expect("store");
@@ -1882,6 +1902,11 @@ mod tests {
     }
 
     /// At an easy pace the disk keeps up: nothing is skipped, everything found.
+    ///
+    /// The pace is the disk's: a writer more than half a buffer ahead gives it
+    /// time, so that a machine busy elsewhere is not taken for a store that
+    /// lost count. A store that did not learn that the disk has caught up
+    /// would hold this writer for ever.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_store_that_never_delays_a_put_skips_nothing_at_an_easy_pace() {
         const COUNT: usize = 530;
@@ -1904,6 +1929,16 @@ mod tests {
                 )
                 .await;
             tokio::time::sleep(Duration::from_millis(2)).await;
+            let ahead = || {
+                let keeping = first.keeping.as_ref().expect("a keeping store");
+                let ahead = keeping.ahead.lock().expect("ahead lock").pending;
+                ahead > keeping.capacity / 2
+            };
+            let began = std::time::Instant::now();
+            while ahead() {
+                assert!(began.elapsed() < STALL * 100, "the disk never caught up");
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
         }
         first.close().await.expect("close");
         let (skipped, dropped) = (first.skipped_writes(), first.dropped_writes());
@@ -1920,5 +1955,107 @@ mod tests {
         }
         println!("never delaying, 2 ms pace: skipped {skipped}, dropped {dropped}, found {found} of {COUNT}");
         assert_eq!((skipped, dropped, found), (0, 0, COUNT));
+    }
+
+    /// Whether `runtime` refuses new tasks: it is being shut down.
+    fn refuses_tasks(runtime: &tokio::runtime::Handle) -> bool {
+        let probe = runtime.spawn(std::future::pending::<()>());
+        let refused = probe.is_finished();
+        probe.abort();
+        refused
+    }
+
+    /// **A host that drops its runtime while the disk tier reclaims a block
+    /// gets it back, and loses nothing it then closes.**
+    ///
+    /// The library spawns a reclaim with the lock of its blocks held. On a
+    /// runtime being shut down the task is refused and dropped there and
+    /// then, and its drop takes the same lock: that thread waited for itself
+    /// for ever, and the drop of the runtime for that thread. The two are
+    /// made to meet here, not left to: the library is stopped with the lock
+    /// held, one step before its spawn, until the host's runtime refuses
+    /// tasks.
+    #[test]
+    fn a_runtime_dropped_during_a_reclaim_is_given_back() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::mpsc;
+        const EACH: usize = 1 << 20;
+        /// More than the disk holds: from there on, a block written is a
+        /// block reclaimed.
+        const FILLED: usize = 100;
+        /// More than a block.
+        const LAST: usize = 20;
+        /// How long the drop is given before it is called stuck: it has
+        /// nothing to wait for.
+        const STUCK: Duration = Duration::from_secs(30);
+
+        let dir = tempfile::tempdir().expect("dir");
+        let cfg = || StoreConfig {
+            dir: dir.path().to_path_buf(),
+            memory_bytes: 1 << 20,
+            disk_bytes: 64 << 20,
+            default_ttl: None,
+            write_buffer_bytes: 64 << 20,
+        };
+        // Two workers: one is stopped in the library, the other shuts the
+        // runtime's tasks down.
+        let host = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("the host's runtime");
+        let armed = Arc::new(AtomicBool::new(false));
+        let (entered, stopped) = mpsc::channel();
+        let reclaiming = {
+            let (armed, host) = (Arc::clone(&armed), host.handle().clone());
+            counters::tests::Reclaiming(Arc::new(move || {
+                if armed.swap(false, SeqCst) {
+                    entered.send(()).expect("the test listens");
+                    while !refuses_tasks(&host) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }))
+        };
+        let put = |store: &FoyerStore, blocks: std::ops::Range<usize>| {
+            for i in blocks {
+                let block = Bytes::from(vec![i as u8; EACH]);
+                pollster::block_on(store.put(&format!("block/{i}"), block, None));
+            }
+        };
+        let store = host
+            .block_on(FoyerStore::build(
+                cfg(),
+                foyer::HybridCachePolicy::WriteOnInsertion,
+                Promise::KeepEverything,
+                Some(Held {
+                    reclaiming: Some(reclaiming),
+                    ..Held::default()
+                }),
+            ))
+            .expect("store");
+        put(&store, 0..FILLED);
+        host.block_on(store.cache.storage().wait());
+        armed.store(true, SeqCst);
+        put(&store, FILLED..FILLED + LAST);
+        stopped.recv_timeout(STUCK).expect("a reclaim");
+
+        let (given_back, back) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(host);
+            let _ = given_back.send(());
+        });
+        back.recv_timeout(STUCK)
+            .expect("the host's runtime is given back");
+
+        let after = tokio::runtime::Runtime::new().expect("a runtime");
+        after.block_on(async {
+            store.close().await.expect("closed");
+            let next = FoyerStore::with_config(cfg()).await.expect("reopened");
+            for i in FILLED..FILLED + LAST {
+                let found = next.get(&format!("block/{i}")).await;
+                assert!(found.is_some_and(|b| b[..] == vec![i as u8; EACH]), "{i}");
+            }
+        });
     }
 }

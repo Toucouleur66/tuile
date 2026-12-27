@@ -91,10 +91,12 @@ fn fetch(url: url::Url) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())?;
     runtime.block_on(async move {
         let http = NativeHttp::shared().await.map_err(|e| e.to_string())?;
-        http.fetch(&url)
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| e.to_string())
+        let fetched = http.fetch(&url).await;
+        // Closed before the application opens the same directory.
+        if let Err(why) = http.close().await {
+            tracing::warn!("the HTTP cache did not close: {why}");
+        }
+        fetched.map(|b| b.to_vec()).map_err(|e| e.to_string())
     })
 }
 

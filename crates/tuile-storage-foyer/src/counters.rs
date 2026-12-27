@@ -33,6 +33,9 @@ type Counts = Arc<Mutex<HashMap<String, Arc<AtomicU64>>>>;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Counters {
     counts: Counts,
+    /// Run each time the library starts to reclaim a block: for the tests.
+    #[cfg(test)]
+    pub(crate) reclaiming: Option<tests::Reclaiming>,
 }
 
 impl Counters {
@@ -88,6 +91,10 @@ impl RegistryOps for Counters {
         desc: Cow<'static, str>,
         labels: &'static [&'static str],
     ) -> BoxedGaugeVec {
+        #[cfg(test)]
+        if let Some(reclaiming) = &self.reclaiming {
+            return Box::new(reclaiming.clone());
+        }
         NoopMetricsRegistry.register_gauge_vec(name, desc, labels)
     }
 
@@ -108,5 +115,42 @@ impl RegistryOps for Counters {
         buckets: Vec<f64>,
     ) -> BoxedHistogramVec {
         NoopMetricsRegistry.register_histogram_vec_with_buckets(name, desc, labels, buckets)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use mixtrics::metrics::{BoxedGauge, GaugeOps, GaugeVecOps};
+
+    /// What a test runs as the library starts to reclaim a block: **on the
+    /// library's own task, with the lock of its blocks held**, one step
+    /// before it spawns the reclaim (foyer-storage 0.22.3,
+    /// `engine/block/manager.rs`, `BlockManager::reclaim_if_needed`).
+    #[derive(Clone)]
+    pub(crate) struct Reclaiming(pub(crate) Arc<dyn Fn() + Send + Sync>);
+
+    impl std::fmt::Debug for Reclaiming {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Reclaiming")
+        }
+    }
+
+    impl GaugeVecOps for Reclaiming {
+        fn gauge(&self, labels: &[Cow<'static, str>]) -> BoxedGauge {
+            if labels.iter().any(|label| label == "reclaiming") {
+                Box::new(self.clone())
+            } else {
+                Box::new(NoopMetricsRegistry)
+            }
+        }
+    }
+
+    impl GaugeOps for Reclaiming {
+        fn increase(&self, _: u64) {
+            (self.0)();
+        }
+        fn decrease(&self, _: u64) {}
+        fn absolute(&self, _: u64) {}
     }
 }

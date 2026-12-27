@@ -23,6 +23,8 @@ tokio = { workspace = true, features = ["fs", "time"] }
 tracing = { workspace = true }
 url = { workspace = true }
 tuile-core = { version = "0.20.0", path = "../tuile-core" }
+# The runtime the disk cache runs on, apart from the host's.
+tuile-storage-foyer = { version = "0.20.0", path = "../tuile-storage-foyer" }
 tuile-cesium-ion = { version = "0.20.0", path = "../tuile-cesium-ion" }
 # A credential renewed in memory, for a template layer's issuer (`template`).
 tuile-planetary = { version = "0.20.0", path = "../tuile-planetary" }
@@ -44,7 +46,7 @@ tempfile = { workspace = true }
 # Constructing the middleware error the cache layer actually produces, and a
 # real transport error to hide inside it.
 anyhow = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
 # An HTTP/2 origin that stops answering, for the dead-connection tests.
 h2 = "0.4"
 http = "1"
