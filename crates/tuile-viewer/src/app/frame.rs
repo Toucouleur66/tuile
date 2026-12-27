@@ -142,6 +142,11 @@ impl App {
         let Some(active) = self.active.as_ref() else {
             return;
         };
+        // Looked for where a page listens, and nowhere else: it is a walk
+        // over the picture.
+        if !crate::desktop::tells_pictures() {
+            return;
+        }
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         crate::desktop::picture(&crate::desktop::Picture {
             drawn,
@@ -153,7 +158,16 @@ impl App {
             bare: count(resolution.bare),
             under_draped: count(resolution.under_draped),
             changing: count(active.pump.fading() + active.pump.sliding()),
+            unchosen: self.unchosen_share(),
         });
+    }
+
+    /// The share of the ground on screen that no tile drawn is on.
+    fn unchosen_share(&self) -> Option<f32> {
+        let camera = &self.controller.camera;
+        let (width, height) = self.viewport();
+        let view = camera.view_state(glam::DVec2::new(width, height));
+        self.active.as_ref()?.pump.unchosen_share(&view)
     }
 
     /// Whether every frame is drawn, changed or not: a session being
@@ -377,6 +391,8 @@ impl App {
         let cam = self.controller.camera;
         // One view per eye: the traversal selects the union, at the detail the
         // most demanding eye needs, and every eye is drawn from it.
+        let height = self.controller.height_above_ground();
+        self.lands_in = self.landing.of(&cam, height, web_time::Instant::now());
         let views = self.eye_views();
         self.uploaded = 0;
         // The views ahead first: the step this camera starts reads them.
@@ -421,6 +437,7 @@ impl App {
                 self.view_sends.asked_as(active.pump.generation_sent() + 1);
             }
             self.view_sends.sent(&views, now);
+            self.landing.sent(active.pump.generation_sent() + 1, now);
             active
                 .pump
                 .advance(&mut session.stream, &active.gpu, &views, origin, deadline)
@@ -429,6 +446,8 @@ impl App {
             active.pump.rebase(&active.gpu.queue, origin);
             active.pump.pump(&mut session.stream, &active.gpu, deadline)
         };
+        self.landing
+            .answered(active.pump.generation_selected(), web_time::Instant::now());
         self.uploaded = uploaded;
         self.stats.uploads += uploaded as u64;
         // A drop in the prepared count is the server reclaiming: worth counting

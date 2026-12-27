@@ -41,6 +41,7 @@ pub mod tiles3d;
 pub mod tileset;
 pub mod tone;
 pub mod traversal;
+pub mod unchosen;
 pub mod wms;
 
 pub use content::{ContentFormat, DecodedTileContent, DrapeContent, TileContent};

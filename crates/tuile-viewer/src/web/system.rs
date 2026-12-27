@@ -277,6 +277,11 @@ pub(crate) fn tell_every_picture(on: bool) {
     PICTURES.with(|p| p.set(on));
 }
 
+/// Whether [`picture`] speaks.
+pub(crate) fn tells_pictures() -> bool {
+    PICTURES.with(std::cell::Cell::get)
+}
+
 /// One turn of the loop: `picture`, called in the same task as the frame it
 /// speaks of, so that a handler can read the canvas before the browser takes
 /// it. `drawn` is false on a turn that kept the picture on screen, which is
@@ -293,6 +298,11 @@ pub(crate) fn picture(p: &crate::desktop::Picture) {
         set(o, "bare", p.bare);
         set(o, "underDraped", p.under_draped);
         set(o, "changing", p.changing);
+        set(
+            o,
+            "unchosen",
+            p.unchosen.map_or(JsValue::NULL, |s| f64::from(s).into()),
+        );
     });
 }
 

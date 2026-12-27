@@ -140,7 +140,7 @@ pub(crate) struct Progress<'a> {
 
 /// What a frame lacks of the picture its view asks for. All zeros and
 /// `answered`: it is that picture, whole, and depends on the camera alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Picture {
     /// Whether this turn drew it, or kept the one on screen.
     pub drawn: bool,
@@ -154,6 +154,17 @@ pub(crate) struct Picture {
     pub under_draped: u32,
     /// Tiles whose drape or edge is still on its way to its final state.
     pub changing: u32,
+    /// The share of the ground on screen that no tile drawn is on, where it
+    /// can be told: no count above sees it, for no tile was listed there.
+    pub unchosen: Option<f32>,
+}
+
+/// Whether anybody is told of each picture: a page that asked.
+pub(crate) fn tells_pictures() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return crate::web::system::tells_pictures();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
 }
 
 /// Tells a page of a turn's picture. Only a page is told.

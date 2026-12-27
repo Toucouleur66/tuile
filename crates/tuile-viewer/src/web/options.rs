@@ -357,8 +357,12 @@ fn default_encode_level() -> u32 {
     tuile_wgpu::DEFAULT_ENCODE_LEVEL
 }
 
+/// Left undefined, as the package passes an option the host did not give, it
+/// is the default.
 fn encode_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-    let level = u32::deserialize(d)?;
+    let Some(level) = Option::<u32>::deserialize(d)? else {
+        return Ok(default_encode_level());
+    };
     tuile_wgpu::encode_level_named(&level.to_string()).map_err(serde::de::Error::custom)
 }
 
@@ -1239,6 +1243,11 @@ mod tests {
         };
         assert_eq!(
             options(CATALOG).expect("valid").imagery_encode_level,
+            tuile_wgpu::DEFAULT_ENCODE_LEVEL
+        );
+        // As the package passes what the host left out.
+        assert_eq!(
+            with("null").expect("none given").imagery_encode_level,
             tuile_wgpu::DEFAULT_ENCODE_LEVEL
         );
         assert_eq!(with("1").expect("1").imagery_encode_level, 1);

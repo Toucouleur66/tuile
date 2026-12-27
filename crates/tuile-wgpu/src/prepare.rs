@@ -491,6 +491,8 @@ pub struct PreparedTile {
     /// not a whole tile of it, which is then never stitched.
     pub(crate) edges: tuile_core::stitch::Edges,
     pub(crate) cell: Option<(u32, u64, u64)>,
+    /// The box its meshes fill, ECEF, along the ways there: east, north, up.
+    pub(crate) boxed: Option<tuile_core::math::Obb>,
     /// The meshes as they came, normals included: what a mesh that gains
     /// vertices on an edge is made again from — and what the drawn surface
     /// is answered from on the CPU, shared ([`Self::kept_meshes`]).
@@ -1544,6 +1546,7 @@ pub(crate) fn prepare_in(
         tile_buf,
         edges,
         cell,
+        boxed: bounds_of(origin, content.transform_local, &source),
         source: source.into(),
         alone: false,
         stitching: Stitching::default(),
@@ -1570,6 +1573,31 @@ pub(crate) fn prepare_in(
         sea_derived_over: std::cell::RefCell::new(std::sync::Weak::new()),
         gpu_bytes,
     }
+}
+
+/// The box `meshes` fill, along the east, north and up of `origin`.
+fn bounds_of(
+    origin: DVec3,
+    transform: Mat4,
+    meshes: &[DecodedMesh],
+) -> Option<tuile_core::math::Obb> {
+    let up = origin.try_normalize()?;
+    let east = DVec3::Z.cross(up).try_normalize().unwrap_or(DVec3::X);
+    let ways = glam::DMat3::from_cols(east, up.cross(east), up);
+    let there = ways.transpose() * glam::Mat3::from_mat4(transform).as_dmat3();
+    let moved = ways.transpose() * transform.w_axis.truncate().as_dvec3();
+    let (low, high) = meshes
+        .iter()
+        .flat_map(|m| m.positions.iter())
+        .map(|p| there * glam::Vec3::from(*p).as_dvec3() + moved)
+        .fold(None, |held: Option<(DVec3, DVec3)>, p| {
+            Some(held.map_or((p, p), |(low, high)| (low.min(p), high.max(p))))
+        })?;
+    let half = (high - low) / 2.0;
+    Some(tuile_core::math::Obb {
+        center: origin + ways * ((low + high) / 2.0),
+        half_axes: ways * glam::DMat3::from_diagonal(half),
+    })
 }
 
 /// A tile's water mask as a texture ([`tuile_sea::gpu::mask_texture`]):
