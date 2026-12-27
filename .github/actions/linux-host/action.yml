@@ -55,14 +55,37 @@ runs:
         echo "::add-mask::${TUILE_SCCACHE_KEY_ID}"
         echo "::add-mask::${TUILE_SCCACHE_SECRET}"
         prefix="${TUILE_SCCACHE_PREFIX:-gha-$(uname -m)-gnu}"
+        export SCCACHE_BUCKET="${TUILE_SCCACHE_BUCKET}" SCCACHE_S3_KEY_PREFIX="${prefix}"
+        export AWS_ACCESS_KEY_ID="${TUILE_SCCACHE_KEY_ID}" AWS_SECRET_ACCESS_KEY="${TUILE_SCCACHE_SECRET}"
+        [ -z "${TUILE_SCCACHE_REGION:-}" ] || export SCCACHE_REGION="${TUILE_SCCACHE_REGION}"
+        [ -z "${TUILE_SCCACHE_ENDPOINT:-}" ] || export SCCACHE_ENDPOINT="${TUILE_SCCACHE_ENDPOINT}"
+        # The server lives until the job's last step stops it: gone idle, it
+        # would be started again in the middle of the job, by a compiler.
+        export SCCACHE_IDLE_TIMEOUT=0
+        # Started here, not by the first compiler: that one waits ten seconds
+        # for the store to answer, once, and a slow answer fails the job
+        # before anything is compiled. A cache is never worth a red job:
+        # still not started after three tries, the job compiles without it.
+        started=
+        for try in 1 2 3; do
+          if sccache --start-server; then started=1; break; fi
+          echo "sccache: the server did not start (try ${try} of 3)"
+          sccache --stop-server > /dev/null 2>&1 || true
+          sleep $((try * 5))
+        done
+        if [ -z "${started}" ]; then
+          echo "::warning::sccache: the server did not start, compiling without it"
+          exit 0
+        fi
         {
           echo "RUSTC_WRAPPER=sccache"
           echo "CARGO_INCREMENTAL=0"
-          echo "SCCACHE_BUCKET=${TUILE_SCCACHE_BUCKET}"
-          echo "SCCACHE_S3_KEY_PREFIX=${prefix}"
-          echo "AWS_ACCESS_KEY_ID=${TUILE_SCCACHE_KEY_ID}"
-          echo "AWS_SECRET_ACCESS_KEY=${TUILE_SCCACHE_SECRET}"
-          [ -z "${TUILE_SCCACHE_REGION:-}" ] || echo "SCCACHE_REGION=${TUILE_SCCACHE_REGION}"
-          [ -z "${TUILE_SCCACHE_ENDPOINT:-}" ] || echo "SCCACHE_ENDPOINT=${TUILE_SCCACHE_ENDPOINT}"
+          echo "SCCACHE_BUCKET=${SCCACHE_BUCKET}"
+          echo "SCCACHE_S3_KEY_PREFIX=${SCCACHE_S3_KEY_PREFIX}"
+          echo "SCCACHE_IDLE_TIMEOUT=${SCCACHE_IDLE_TIMEOUT}"
+          echo "AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}"
+          echo "AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}"
+          [ -z "${SCCACHE_REGION:-}" ] || echo "SCCACHE_REGION=${SCCACHE_REGION}"
+          [ -z "${SCCACHE_ENDPOINT:-}" ] || echo "SCCACHE_ENDPOINT=${SCCACHE_ENDPOINT}"
         } >> "${GITHUB_ENV}"
         echo "sccache: on, s3://${TUILE_SCCACHE_BUCKET}/${prefix}"
