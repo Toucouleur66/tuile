@@ -135,6 +135,7 @@ pub(super) fn view_of(frame: (f64, f64), bar: u32) -> (f64, f64) {
 impl App {
     /// Whether the credits bar is drawn into the frame: on unless a host
     /// that writes [`App::credits_text`] itself takes it out.
+    #[cfg(all(feature = "offscreen", not(target_arch = "wasm32")))]
     pub(crate) fn set_credits_bar(&mut self, drawn: bool) {
         self.credits_bar = drawn;
     }
