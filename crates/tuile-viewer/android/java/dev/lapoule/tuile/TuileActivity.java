@@ -8,10 +8,12 @@ import android.app.NativeActivity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,6 +27,9 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.widget.AbsListView;
+import android.widget.BaseAdapter;
+import android.widget.CheckedTextView;
 import android.widget.PopupWindow;
 import android.widget.TextView;
 
@@ -32,6 +37,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -50,7 +58,8 @@ import javax.crypto.spec.GCMParameterSpec;
  *       registered, so no symbol is exported for it.
  *   <li>Views (the caption, an alert) belong to the UI thread: the
  *       application calls these methods from its own thread and they post the
- *       work there.
+ *       work there. The menu is one more: the application sends its lines
+ *       ({@link #menu}) and takes what was chosen ({@link #takeMenuChoice}).
  *   <li>The temperature, the battery saver and the launch's settings are read
  *       through the system's services.
  *   <li>A configuration file opened or shared with the application, or an
@@ -76,6 +85,15 @@ public class TuileActivity extends NativeActivity {
     private boolean captionRetrying = false;
     /** How far the caption stands off the bottom, pixels: the credits bar's height. UI thread only. */
     private int captionLift = 0;
+
+    /** The menu's button, a small window of its own over the view. UI thread only. */
+    private PopupWindow menuButton;
+    private AlertDialog menuDialog;
+    private boolean menuRetrying = false;
+    /** The menu's sections, as last sent. UI thread only. */
+    private List<Section> sections = new ArrayList<Section>();
+    /** The lines chosen and not taken yet: filled here, emptied by the application's thread. */
+    private final ConcurrentLinkedQueue<Integer> menuChoices = new ConcurrentLinkedQueue<Integer>();
 
     /** The largest configuration file read: a configuration is a few hundred bytes. */
     private static final int LONGEST_FILE = 64 * 1024;
@@ -421,7 +439,217 @@ public class TuileActivity extends NativeActivity {
         if (caption != null) {
             caption.dismiss();
         }
+        if (menuDialog != null) {
+            menuDialog.dismiss();
+        }
+        if (menuButton != null) {
+            menuButton.dismiss();
+        }
         super.onDestroy();
+    }
+
+    /** A section of the menu: its title, and its lines as the application wrote them. */
+    private static final class Section {
+        final String title;
+        final List<String> lines = new ArrayList<String>();
+
+        Section(String title) {
+            this.title = title;
+        }
+    }
+
+    /**
+     * The menu to show from the button over the view, a line each: {@code
+     * #title} a section, {@code -} a separator, {@code !title} a note that
+     * cannot be chosen, and an item: {@code a} (an action), {@code 0} or
+     * {@code 1} (off, on), its number, a tab, its title. Written, and tested,
+     * in Rust ({@code menu::handheld::as_text}).
+     */
+    public void menu(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                List<Section> read = new ArrayList<Section>();
+                for (String line : text.split("\n")) {
+                    if (line.startsWith("#")) {
+                        read.add(new Section(line.substring(1)));
+                    } else if (!read.isEmpty() && !line.isEmpty()) {
+                        read.get(read.size() - 1).lines.add(line);
+                    }
+                }
+                sections = read;
+                showMenuButton();
+            }
+        });
+    }
+
+    /** The oldest line chosen and not taken yet, or -1. */
+    public int takeMenuChoice() {
+        Integer id = menuChoices.poll();
+        return id == null ? -1 : id;
+    }
+
+    private int dips(float dips) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, dips, getResources().getDisplayMetrics()));
+    }
+
+    /** The button, in the top right corner of what the system's bars leave free. */
+    private void showMenuButton() {
+        if (menuButton != null || isFinishing()) {
+            return;
+        }
+        final View decor = getWindow().getDecorView();
+        if (decor.getWindowToken() == null) {
+            // As the caption: the window is not attached yet.
+            if (!menuRetrying) {
+                menuRetrying = true;
+                decor.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        menuRetrying = false;
+                        showMenuButton();
+                    }
+                }, 250);
+            }
+            return;
+        }
+        TextView face = new TextView(this);
+        face.setText("\u2630");
+        face.setTextColor(0xffe8e8e8);
+        face.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
+        face.setGravity(Gravity.CENTER);
+        face.setContentDescription("Menu");
+        GradientDrawable disc = new GradientDrawable();
+        disc.setShape(GradientDrawable.OVAL);
+        disc.setColor(0xc7262a32);
+        face.setBackground(disc);
+        face.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                showSections();
+            }
+        });
+        // A window of its own: a finger on it is not the globe's. Placed in
+        // the whole window's own coordinates, inside its insets.
+        menuButton = new PopupWindow(face, dips(44f), dips(44f));
+        menuButton.setFocusable(false);
+        menuButton.setClippingEnabled(false);
+        menuButton.setAttachedInDecor(false);
+        menuButton.showAtLocation(decor, Gravity.TOP | Gravity.RIGHT, menuX(), menuY());
+        // A rotation, or the bars coming and going, moves the corner.
+        decor.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b,
+                    int ol, int ot, int or, int ob) {
+                if (menuButton != null && menuButton.isShowing()) {
+                    menuButton.update(menuX(), menuY(), -1, -1);
+                }
+            }
+        });
+    }
+
+    /** From the window's right edge, inside its insets ({@link #safeInsets}). */
+    private int menuX() {
+        long insets = safeInsets();
+        return dips(12f) + (insets < 0 ? 0 : (int) ((insets >> 32) & 0xffffL));
+    }
+
+    /** From the window's top edge, the same. */
+    private int menuY() {
+        long insets = safeInsets();
+        return dips(12f) + (insets < 0 ? 0 : (int) ((insets >> 16) & 0xffffL));
+    }
+
+    /** The sections; choosing one opens its lines. */
+    private void showSections() {
+        if (isFinishing() || (menuDialog != null && menuDialog.isShowing())) {
+            return;
+        }
+        final List<Section> offered = sections;
+        String[] titles = new String[offered.size()];
+        for (int i = 0; i < titles.length; i++) {
+            titles[i] = offered.get(i).title;
+        }
+        menuDialog = new AlertDialog.Builder(this)
+                .setItems(titles, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        showLines(offered.get(which));
+                    }
+                })
+                .show();
+    }
+
+    private void showLines(final Section section) {
+        menuDialog = new AlertDialog.Builder(this)
+                .setTitle(section.title)
+                .setAdapter(new Lines(section.lines), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String line = section.lines.get(which);
+                        menuChoices.add(Integer.parseInt(line.substring(1, line.indexOf('\t'))));
+                    }
+                })
+                .show();
+    }
+
+    /** A section's lines, in the platform's own rows. */
+    private final class Lines extends BaseAdapter {
+        private final List<String> lines;
+
+        Lines(List<String> lines) {
+            this.lines = lines;
+        }
+
+        @Override
+        public int getCount() {
+            return lines.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return lines.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public boolean areAllItemsEnabled() {
+            return false;
+        }
+
+        @Override
+        public boolean isEnabled(int position) {
+            char kind = lines.get(position).charAt(0);
+            return kind != '-' && kind != '!';
+        }
+
+        // A few dozen rows at most, of three kinds: made, not recycled.
+        @Override
+        public View getView(int position, View recycled, ViewGroup parent) {
+            String line = lines.get(position);
+            char kind = line.charAt(0);
+            if (kind == '-') {
+                View rule = new View(TuileActivity.this);
+                rule.setBackgroundColor(0x40808080);
+                rule.setLayoutParams(new AbsListView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dips(1f))));
+                return rule;
+            }
+            CheckedTextView row = (CheckedTextView) getLayoutInflater().inflate(
+                    android.R.layout.simple_list_item_checked, parent, false);
+            row.setText(kind == '!' ? line.substring(1) : line.substring(line.indexOf('\t') + 1));
+            row.setChecked(kind == '1');
+            row.setEnabled(kind != '!');
+            if (kind == 'a' || kind == '!') {
+                row.setCheckMarkDrawable(null);
+            }
+            return row;
+        }
     }
 
     /**

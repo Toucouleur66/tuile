@@ -9,6 +9,8 @@ mod input;
 pub mod options;
 pub mod output;
 pub mod pace;
+#[cfg(test)]
+mod parity;
 pub mod probe;
 pub mod replay;
 pub mod screen;

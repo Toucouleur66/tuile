@@ -293,8 +293,8 @@ fn settings_bundle(credential: &Credential, out: &Path) -> anyhow::Result<()> {
         "FooterText".into(),
         text(
             "Imagery held block-compressed on the GPU: a quarter of the memory, \
-             encoded at upload. Auto picks ASTC 4x4 on a phone. Applies at the \
-             next launch.",
+             encoded at upload. Auto picks ASTC 4x4 on a phone. Followed as \
+             you come back to Tuile.",
         ),
     );
     let mut compression = plist::Dictionary::new();
@@ -349,7 +349,7 @@ fn settings_bundle(credential: &Credential, out: &Path) -> anyhow::Result<()> {
         text(
             "The ground lit by the sun and the Moon, seen through the air. \
              Off, the imagery is drawn as it is, for about a quarter of \
-             the GPU's work. Applies at the next launch.",
+             the GPU's work. Followed as you come back to Tuile.",
         ),
     );
     let mut lighting = plist::Dictionary::new();
@@ -630,8 +630,23 @@ mod tests {
                 "{key} is off by default"
             );
         }
+        // What the viewer follows as it comes back to the front says so
+        // (`tuile-viewer`'s `settings_page`); the rest, that it waits.
+        for (group, says) in [
+            ("Rendering", "come back to Tuile"),
+            ("Lighting", "come back to Tuile"),
+            ("3D Tiles", "next launch"),
+        ] {
+            let footer = fields
+                .iter()
+                .filter_map(plist::Value::as_dictionary)
+                .find(|f| f.get("Title").and_then(plist::Value::as_string) == Some(group))
+                .and_then(|f| f.get("FooterText"))
+                .and_then(plist::Value::as_string);
+            assert!(footer.is_some_and(|f| f.contains(says)), "{group}");
+        }
         // The viewer reads the switch under the same key.
-        assert!(include_str!("../../tuile-viewer/src/native/settings.rs")
+        assert!(include_str!("../../tuile-viewer/src/host.rs")
             .contains("pub(crate) const LIGHTING_KEY: &str = \"lighting\";"));
         let info = plist::Value::from_file(dir.path().join("Info.plist")).expect("a plist");
         let key = bundled_key("SOME_TOKEN");

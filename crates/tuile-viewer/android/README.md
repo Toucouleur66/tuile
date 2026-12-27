@@ -168,6 +168,12 @@ The log is logcat, under the tag `tuile`: `adb logcat -s tuile`.
   frames a second at the "moderate" thermal status or with the battery saver
   on, 20 at "severe" and above (`PowerManager`).
 - **Touch**: the shared touch module, as on iOS and in a page.
+- **Menu**: the button at the top right, clear of the system's bars, opens the
+  desktop's menus as dialogs, from the same table (`src/menu.rs`). An entry is
+  left out when the system it would act through is not there
+  (`src/menu/handheld.rs`, `left_out`): *Centre on Current Location* (no
+  location service yet), *Save Snapshot* and *Record Session* (their files
+  would land in the application's private directory, which nobody can open).
 - **Attribution and notices**: a caption over the bottom of the view, drawn
   by the activity in a popup window that takes no touch. **Alerts** ("cannot
   start yet", "no GPU") are the system's dialogs.
@@ -195,6 +201,6 @@ platform's own terms. N/A: why it has no place there.
 | Credentials | token in its environment or file | settings, bundle or file | none: catalog proxy | none: catalog proxy |
 | Copy link / go to copied link | done | done | done | done, the system clipboard |
 | Current location | Core Location | Core Location | Geolocation | not yet: needs the runtime permission flow |
-| Menus, keys | menu bar, keys | N/A | button menu, keys | N/A, no menu bar |
+| Menus, keys | menu bar, keys | button menu | button menu, keys | adapted: button, dialogs; three entries left out (above) |
 | Steering URLs | done | N/A | the JS API | not yet: an intent filter for `tuile://` |
 | Tapes, traces | done | done | N/A | through launch settings, into the app's files |

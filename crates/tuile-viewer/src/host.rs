@@ -109,6 +109,14 @@ pub(crate) fn bundled_key(variable: &str) -> String {
 /// reads too: the two programs cannot drift apart.
 const BUNDLED_PREFIX: &str = include_str!("../ios/bundled-credential-prefix.txt");
 
+/// The key the phone's settings page keeps the imagery compression under:
+/// `off`, `auto`, `bc7` or `astc`.
+pub(crate) const IMAGERY_COMPRESSION_KEY: &str = "imagery_compression";
+
+/// The key of the phone's settings switch that lights the ground: a
+/// boolean, off by default (`crate::lighting`).
+pub(crate) const LIGHTING_KEY: &str = "lighting";
+
 /// The real one.
 pub(crate) struct Machine;
 
@@ -172,12 +180,28 @@ impl Host for Machine {
 /// A phone's settings page and bundle, read through Foundation.
 #[cfg(all(target_os = "ios", feature = "application"))]
 mod system {
+    #![allow(unsafe_code)]
+
     use objc2_foundation::{NSBundle, NSString, NSUserDefaults};
 
     pub(super) fn setting(key: &str) -> Option<String> {
         NSUserDefaults::standardUserDefaults()
             .stringForKey(&NSString::from_str(key))
             .map(|v| v.to_string())
+    }
+
+    pub(super) fn keep_switch(key: &str, on: bool) {
+        NSUserDefaults::standardUserDefaults().setBool_forKey(on, &NSString::from_str(key));
+    }
+
+    pub(super) fn keep_word(key: &str, word: &str) {
+        let value = NSString::from_str(word);
+        // SAFETY: a string is a property-list value, which is what the
+        // defaults take.
+        unsafe {
+            NSUserDefaults::standardUserDefaults()
+                .setObject_forKey(Some(&value), &NSString::from_str(key));
+        }
     }
 
     pub(super) fn bundled(key: &str) -> Option<String> {
@@ -195,12 +219,45 @@ mod system {
     pub(super) fn bundled(_key: &str) -> Option<String> {
         None
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn keep_switch(_key: &str, _on: bool) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn keep_word(_key: &str, _word: &str) {}
+}
+
+/// Turns the switch `key` of the phone's settings page, where there is one:
+/// what was switched in the application is what the page shows, and what the
+/// next launch reads there first. Nothing elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn keep_switch(key: &str, on: bool) {
+    system::keep_switch(key, on);
+}
+
+/// The same of a setting that is one word of several.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn keep_word(key: &str, word: &str) {
+    system::keep_word(key, word);
 }
 
 fn home(host: &dyn Host) -> Option<PathBuf> {
     host.var("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
+}
+
+/// The directory what the person makes is kept under — snapshots,
+/// recordings: their home; on an iPhone the container's `Documents`, the one
+/// place of it an application may make directories in that the person can
+/// open (the Files application).
+pub(crate) fn made_here(host: &dyn Host) -> Option<PathBuf> {
+    let home = home(host)?;
+    Some(if host.is_macos() && host.is_handheld() {
+        home.join("Documents")
+    } else {
+        home
+    })
 }
 
 /// The directory for what the person configures. `None` only on a machine
@@ -434,6 +491,26 @@ mod tests {
 
         fn secret(&self, key: &str) -> Option<String> {
             self.secrets.get(key).map(|v| (*v).to_owned())
+        }
+    }
+
+    /// A snapshot or a recording lands where its maker can open it: the home
+    /// directory, and on an iPhone what of it the Files application shows.
+    #[test]
+    fn what_is_made_lands_where_it_can_be_opened() {
+        let machine = |macos, handheld| Fake {
+            vars: [("HOME", "/home/someone")].into_iter().collect(),
+            macos,
+            handheld,
+            ..Fake::default()
+        };
+        for (macos, handheld, expected) in [
+            (true, true, "/home/someone/Documents"),
+            (true, false, "/home/someone"),
+            (false, false, "/home/someone"),
+        ] {
+            let made = made_here(&machine(macos, handheld));
+            assert_eq!(made, Some(PathBuf::from(expected)));
         }
     }
 

@@ -231,7 +231,10 @@ objc2-core-location = { version = "0.3.2", optional = true, default-features = f
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = { version = "0.6.4", optional = true }
 objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSArray", "NSBundle", "NSDate", "NSDictionary", "NSError", "NSProcessInfo", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults", "NSValue"] }
-objc2-ui-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "block2", "objc2-core-foundation", "UIAlertController", "UIApplication", "UIColor", "UIFont", "UIGeometry", "UILabel", "UIPasteboard", "UIResponder", "UIView", "UIViewController", "UIWindow"] }
+objc2-ui-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "block2", "objc2-core-foundation", "UIAction", "UIAlertController", "UIApplication", "UIButton", "UIColor", "UIControl", "UIFont", "UIGeometry", "UIImage", "UILabel", "UIMenu", "UIMenuElement", "UIPasteboard", "UIResponder", "UIView", "UIViewController", "UIWindow"] }
+# The closure a line of the menu calls (`menu`): the block type the bindings
+# above already take.
+block2 = { version = "0.6.2", optional = true }
 objc2-core-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CFCGTypes"] }
 objc2-core-location = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate"] }
 
@@ -242,7 +245,7 @@ current-location = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-core-locatio
 # other programs, a message window when there is no terminal, the clipboard.
 # On a phone: the message over the window, the clipboard, and the device's
 # memory and temperature. macOS and iOS; elsewhere it compiles to nothing.
-application = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:muda", "dep:objc2-ui-kit", "dep:objc2-core-foundation"]
+application = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:muda", "dep:objc2-ui-kit", "dep:objc2-core-foundation", "dep:block2"]
 # The application on offscreen eyes (`offscreen`): each frame drawn into a
 # texture and read back, driven by the pointer, the wheel and the keys as a
 # window is — what a shell without a window (a terminal) draws through. No

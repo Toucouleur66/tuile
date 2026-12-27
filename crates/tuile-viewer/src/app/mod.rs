@@ -41,6 +41,7 @@ mod predicting;
 mod readout;
 mod screen;
 mod script;
+mod settings_page;
 mod setup;
 mod shutter;
 pub(crate) use compression::compression_name;
@@ -406,6 +407,8 @@ pub struct App {
     frame_reserved: u64,
     /// See [`ViewerConfig::keeps_choices`].
     keeps_choices: bool,
+    /// A phone's settings page, as it read when the viewer last left it.
+    page: settings_page::Page,
     /// See [`ViewerConfig::imagery_encode_level`].
     imagery_encode_level: u32,
     /// The loader's imagery plan, once a session is up: told the device's.
@@ -734,6 +737,7 @@ impl App {
             imagery_compression: config.imagery_compression,
             frame_reserved: 0,
             keeps_choices: config.keeps_choices,
+            page: settings_page::Page::read(),
             imagery_encode_level: config.imagery_encode_level,
             imagery_plan: None,
             rig: Rig::MONO,
@@ -1109,6 +1113,7 @@ impl App {
     pub(crate) fn come_back(&mut self) {
         let steps = self.lifecycle.activate();
         self.carry_out(steps);
+        self.follow_the_settings_page();
         // Back in front: a start-up that failed is tried at once — the
         // person may have just typed a token in the system's settings.
         if let Some(retries) = self.retries.as_mut() {
@@ -1119,6 +1124,7 @@ impl App {
     /// The application is about to leave the front — and on Android, its
     /// surface is being destroyed.
     pub(crate) fn step_away(&mut self) {
+        self.page = settings_page::Page::read();
         let steps = if self.profile.suspend_takes_the_surface {
             self.lifecycle.surface_lost()
         } else {

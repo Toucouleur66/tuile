@@ -344,13 +344,13 @@ pub(crate) fn capturing() -> bool {
 
 /// Where a recording started from the key or the menu goes: the
 /// directory `TUILE_RECORD_DIR` names, else `tuile-recordings` in the home
-/// directory, a file named for the instant it began.
+/// directory (an iPhone's `Documents`: `crate::host::made_here`), a file named for the instant it began.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn new_recording_path() -> std::path::PathBuf {
     let dir = std::env::var_os("TUILE_RECORD_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("tuile-recordings"))
+            crate::host::made_here(&crate::host::Machine).map(|made| made.join("tuile-recordings"))
         })
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let _ = std::fs::create_dir_all(&dir);
