@@ -26,7 +26,15 @@ store.put("terrain/12/34/56", bytes::Bytes::from_static(b"..."), ttl).await;
 # }
 ```
 
-Must run inside a tokio runtime: foyer is tokio-native.
+Must be opened inside a tokio runtime. The disk tier then runs on one of its
+own, with as many workers, that ends once the store is closed: the host may drop
+its runtime at any moment, before the store or after. [`CacheRuntime`] does the
+same for any other foyer cache; none is to be built on the host's runtime (its
+documentation says why: the drop of the runtime could wait for ever).
+
+A store dropped without [`FoyerStore::close`] closes itself in the background;
+only `close`, awaited, says that everything is on the disk before the process
+ends.
 
 ## Where it sits
 

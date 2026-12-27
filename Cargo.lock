@@ -10728,6 +10728,7 @@ dependencies = [
  "tuile-cesium-ion",
  "tuile-core",
  "tuile-planetary",
+ "tuile-storage-foyer",
  "url",
 ]
 
@@ -11010,6 +11011,7 @@ dependencies = [
  "foyer",
  "foyer-storage",
  "mixtrics",
+ "pollster",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
