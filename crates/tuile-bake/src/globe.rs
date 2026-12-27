@@ -448,7 +448,7 @@ impl<P: tuile_core::raster::ImageryProvider, C: tuile_core::raster::ImageryProvi
 /// (`GlobeOptions::decode_normals`) — the render decodes the store's bytes
 /// again, normals and all. (Every terrain tile's skirts come apart from its
 /// surface — `tuile_terrain::to_ground` — and a bake that draws its frames
-/// hangs them back: `session::finished_as`.)
+/// hangs them back: `tile::finished_as`.)
 fn names_only(config: &GlobeConfig) -> bool {
     config.session.finish == crate::session::Finish::Identity
 }
