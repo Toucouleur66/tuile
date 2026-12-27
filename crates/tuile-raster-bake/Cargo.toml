@@ -14,6 +14,9 @@ workspace = true
 # A tool, never linked by a renderer: it reads GeoTIFFs and writes archives.
 [dependencies]
 tuile-raster = { version = "0.20.0", path = "../tuile-raster" }
+# The vertical datums' vocabulary a description states, and the conversion
+# of the heights baked to ellipsoidal ones.
+tuile-geoid = { version = "0.20.0", path = "../tuile-geoid" }
 tuile-terrain = { version = "0.20.0", path = "../tuile-terrain" }
 serde = { workspace = true }
 serde_json = { workspace = true }

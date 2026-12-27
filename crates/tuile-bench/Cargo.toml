@@ -47,5 +47,7 @@ tempfile = { workspace = true }
 image = { workspace = true }
 # The GeoTIFFs the tests write themselves, by hand.
 tuile-raster = { version = "0.20.0", path = "../tuile-raster", features = ["test-support"] }
+# The computed geoid an EGM96 bake with no grid is checked against.
+tuile-geoid = { version = "0.20.0", path = "../tuile-geoid" }
 # The paused clock the link's scheduler is tested under.
 tokio = { workspace = true, features = ["net", "time", "sync", "signal", "test-util", "io-util"] }

@@ -34,6 +34,7 @@ use std::sync::{Arc, Mutex};
 use tiff::decoder::{Decoder, DecodingResult};
 use tiff::tags::Tag;
 use tiff::ColorType;
+use tuile_geoid::{DatumError, VerticalDatum};
 
 use crate::crs::Crs;
 use crate::raster::{GeoRef, PixelIs, Raster};
@@ -364,10 +365,16 @@ impl GeoTiff {
     }
 
     /// The EPSG code of the vertical reference the file states (GeoKey 4096),
-    /// if it states one: 5773 is EGM96 geoid height, 3855 EGM2008, 4979 and
-    /// 4326 and the like an ellipsoidal height.
+    /// if it states one, as written: [`Self::vertical_datum`] says what it is.
     pub fn vertical_epsg(&self) -> Option<u32> {
         self.vertical_epsg
+    }
+
+    /// The vertical datum the file states, in the workspace's vocabulary
+    /// ([`VerticalDatum::from_epsg`]): `None` when it states none, and a
+    /// code that cannot be honoured refused, naming it.
+    pub fn vertical_datum(&self) -> Result<Option<VerticalDatum>, DatumError> {
+        self.vertical_epsg.map(VerticalDatum::from_epsg).transpose()
     }
 
     /// The most bytes the cache held at once.
