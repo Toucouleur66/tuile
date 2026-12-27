@@ -16,24 +16,47 @@
 //
 // `xy` is the sample's place in the supersampled picture: which of the
 // sun's maps it reads (`sun_map_of`).
+//
+// Out of the finest map that holds the point, each handing over to the next
+// one along the last fifth of its reach.
 fn sunlit(p: vec3f, n: vec3f, xy: vec2u) -> f32 {
-    let map = sun_map_of(xy, frame.size.z);
-    var at = frame.sun_view_proj * vec4f(p + n * (2.0 * frame.shadow.y), 1.0);
-    at = vec4f(at.xy + sun_map_shift(map, frame.size.z, frame.shadow.z), at.zw);
-    let uv = vec2f(at.x, -at.y) * 0.5 + 0.5;
-    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || at.z < 0.0 || at.z > 1.0) {
-        return 1.0;
+    let away = length(p);
+    var lit = 0.0;
+    var left = 1.0;
+    for (var c = 0u; c < SUN_CASCADES; c++) {
+        let reach = sun_shape_of(c).w;
+        if (away >= reach) { continue; }
+        let seen = sunlit_in(c, p, n, xy);
+        if (seen < 0.0) { continue; }
+        let share = left * (1.0 - smoothstep(0.8 * reach, reach, away));
+        lit += seen * share;
+        left -= share;
+        if (left <= 0.001) { break; }
     }
-    let texel = 1.0 / frame.shadow.z;
+    return lit + left;
+}
+
+// The sun at `p` by the maps of one reach; under none where they do not
+// hold it.
+fn sunlit_in(cascade: u32, p: vec3f, n: vec3f, xy: vec2u) -> f32 {
+    let map = sun_map_of(xy, frame.size.z);
+    let shape = sun_shape_of(cascade);
+    var at = sun_view_of(cascade) * vec4f(p + n * (2.0 * shape.y), 1.0);
+    at = vec4f(at.xy + sun_map_shift(map, frame.size.z, shape.z), at.zw);
+    let uv = vec2f(at.x, -at.y) * 0.5 + 0.5;
+    let texel = 1.0 / shape.z;
+    // The nearer maps answer only where all they read is theirs.
+    let edge = select(0.0, 3.0 * texel, cascade + 1u < SUN_CASCADES);
+    if (any(uv < vec2f(edge)) || any(uv > vec2f(1.0 - edge)) || at.z < 0.0 || at.z > 1.0) {
+        return -1.0;
+    }
+    let layer = cascade * sun_maps(frame.size.z) + map;
     var lit = 0.0;
     for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
             let to = uv + vec2f(f32(i), f32(j)) * texel;
-            lit += textureSampleCompareLevel(shadow_map, shadow_samp, to, map, at.z);
+            lit += textureSampleCompareLevel(shadow_map, shadow_samp, to, layer, at.z);
         }
     }
-    // Towards where they stop, shadows fade: no line across the ground
-    // where the map ends.
-    let fade = smoothstep(0.8 * frame.shadow.w, frame.shadow.w, length(p));
-    return lit / 9.0 * (1.0 - fade) + fade;
+    return lit / 9.0;
 }

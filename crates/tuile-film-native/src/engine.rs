@@ -329,6 +329,9 @@ impl RenderSpec {
         // The air's settings, today's where the environment states none:
         // what the look starts from, the spec's own over them.
         order.look = order.look.tuned(air);
+        if let Ok(gains) = std::env::var("TUILE_LOOK_WHITE_BALANCE") {
+            order.look.white_balance = rgb("TUILE_LOOK_WHITE_BALANCE", &gains)?;
+        }
         order.ahead = crate::ReadAhead {
             frames: self.read_ahead_frames.unwrap_or(crate::ReadAhead::FRAMES),
             bytes: self.read_ahead_bytes.unwrap_or(crate::ReadAhead::BYTES),

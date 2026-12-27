@@ -86,8 +86,8 @@ struct SunMapPass { map: u32 }
 @group(1) @binding(0) var<uniform> sun_map_pass: SunMapPass;
 
 fn sun_clip(position: vec3f) -> vec4f {
-    var clip = frame.sun_view_proj * vec4f(position, 1.0);
-    clip = vec4f(clip.xy + sun_map_shift(sun_map_pass.map, frame.size.z, frame.shadow.z) * clip.w, clip.zw);
+    var clip = sun_view_of(sun_map_pass.map / sun_maps(frame.size.z)) * vec4f(position, 1.0);
+    clip = vec4f(clip.xy + sun_map_shift(sun_map_pass.map % sun_maps(frame.size.z), frame.size.z, frame.shadow.z) * clip.w, clip.zw);
     clip.z = max(clip.z, 0.0);
     return clip;
 }

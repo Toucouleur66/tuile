@@ -56,20 +56,19 @@ fn hidden(s: vec3f) -> bool {
     return textureLoad(vis, vec2u(at), 0).x != 0u;
 }
 
-// The share of a disc along the unit `s`, of angular radius `rho` as it is
-// drawn (its true one times the look's scale), that the picture holds: the lens spreads the light of the image it forms, and
-// a source outside its field forms none. Across each edge of the picture a
-// ramp as wide as the disc's image, so that a source leaving the frame
-// takes its glare with it continuously; nothing for a source behind the
-// camera.
+// How much of its glare a source along the unit `s` still throws, by where it
+// stands about the picture: all of it inside, and less and less as it goes
+// out, over half the picture's short side — light just out of a lens's field
+// still strikes its glass. A disc is a few pixels wide: a glare that went
+// with the disc alone lit the whole sky from one picture to the next.
+// Nothing for a source behind the camera.
 fn framed(s: vec3f, rho: f32) -> f32 {
     let at = on_picture(s);
     if (at.x == -1.0 && at.y == -1.0) { return 0.0; }
     let size = vec2f(frame.size.xy);
+    let out = length(max(max(-at, at - size), vec2f(0.0)));
     let radius = max(rho / sample_angle(), 0.5);
-    let inside = clamp((at + radius) / (2.0 * radius), vec2f(0.0), vec2f(1.0))
-        * clamp((size - at + radius) / (2.0 * radius), vec2f(0.0), vec2f(1.0));
-    return inside.x * inside.y;
+    return 1.0 - smoothstep(0.0, max(0.5 * min(size.x, size.y), radius), out);
 }
 
 // The camera's glare about the sun's disc and the Moon's along `d`, in

@@ -223,6 +223,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             let fp = max(length(bx.x * e1 + bx.y * e2), length(by.x * e1 + by.y * e2));
             wider = exp2(sea_bed_bias(textureSampleLevel(sea_tex, samp, uv, 0.0).a, textureSampleLevel(sea_tex, samp, uv, 1.0).a, fp));
         }
+        // The factor of draped ground is what shows where no imagery is
+        // (`UNCOVERED_GROUND`), not a filter over it.
+        if (OWN_COLOUR && (tile.flags & COVERS) == 0u) { base = vec3f(1.0); }
         base *= textureSampleGrad(albedo, samp, uv, ddx * wider, ddy * wider).rgb;
     }
 
@@ -345,6 +348,12 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
             // as a reflectance: lit so, it is lit twice.
             if (unlit) {
                 radiance = baked_seen(base, ground, ambient);
+            } else if (OWN_COLOUR) {
+                let air = air_between(ground);
+                radiance = reflectance_seen(
+                    base, ground, normal, ambient, lit,
+                    air.inscattered * atmosphere.illuminance.xyz, air.transmittance,
+                );
             } else {
                 radiance = ground_seen(base, p, ground, normal, ambient, lit);
             }

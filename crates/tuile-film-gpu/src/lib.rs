@@ -54,6 +54,12 @@ const SHADOW_SIDE: u32 = 4096;
 /// pixel averages the shadow of a thin caster over as many grids. A frame
 /// drawn one sample a pixel draws one map, where it always was.
 const SUN_MAPS_MAX: u32 = 4;
+/// How far the sun's nearer maps reach from the eye, metres. A frame's one
+/// map spans tens of kilometres, several metres a texel: a tree or a mast
+/// has no shadow in it. Then the frame's own ([`shadow_reach`]).
+const NEAR_REACHES: [f64; 2] = [450.0, 3_000.0];
+/// The sun's maps by reach (`SUN_CASCADES` in `common.wgsl`).
+const SUN_CASCADES: u32 = 1 + NEAR_REACHES.len() as u32;
 
 /// How many maps of the sun a film of `supersample` samples a side draws.
 fn sun_maps(supersample: u32) -> u32 {
@@ -905,7 +911,14 @@ impl FilmGpu {
             label: Some("film sun map pass"),
             entries: &[uniform(0, wgpu::ShaderStages::VERTEX, true)],
         });
-        let shadow_module = shader(&device, "film shadow", include_str!("shaders/shadow.wgsl"));
+        let shadow_module = shader(
+            &device,
+            "film shadow",
+            concat!(
+                include_str!("shaders/sun_views.wgsl"),
+                include_str!("shaders/shadow.wgsl")
+            ),
+        );
         let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("film shadow"),
             layout: Some(
@@ -985,7 +998,10 @@ impl FilmGpu {
             "film overlay",
             &[
                 tuile_overlay::gpu::LIGHT_WGSL,
-                include_str!("shaders/sunlit.wgsl"),
+                concat!(
+                    include_str!("shaders/sun_views.wgsl"),
+                    include_str!("shaders/sunlit.wgsl")
+                ),
                 include_str!("shaders/overlay.wgsl"),
             ]
             .concat(),
@@ -1211,16 +1227,25 @@ impl FilmGpu {
             &device,
             "film resolve",
             &format!(
-                "{}{}\n{}{}{}{}{}{}",
+                "{}{}\n{}{}{}{}{}{}\n{}{}",
                 atmosphere::declarations(3),
                 tuile_atmosphere::hillaire::WGSL,
                 tuile_atmosphere::gpu::SEEN_WGSL,
                 include_str!("shaders/air.wgsl"),
-                include_str!("shaders/sunlit.wgsl"),
+                concat!(
+                    include_str!("shaders/sun_views.wgsl"),
+                    include_str!("shaders/sunlit.wgsl")
+                ),
                 // The sea a host states (`tuile_sea`): its field at group
                 // 0, binding 11, its surface the viewer's own.
                 tuile_sea::wgsl_bindings(0, 11),
                 tuile_sea::WGSL,
+                include_str!("shaders/own_colour.wgsl"),
+                if own_colour() {
+                    "const OWN_COLOUR: bool = true;\n"
+                } else {
+                    "const OWN_COLOUR: bool = false;\n"
+                },
                 include_str!("shaders/resolve.wgsl")
             ),
         );
@@ -1454,7 +1479,7 @@ impl FilmGpu {
             1
         };
         let maps = if settings.look.shadow > 0.0 {
-            sun_maps(settings.supersample)
+            sun_maps(settings.supersample) * SUN_CASCADES
         } else {
             1
         };
@@ -2820,6 +2845,16 @@ impl FilmGpu {
         camera: &FrameCamera,
         selection: &[TileKey],
     ) -> Result<Option<(SunView, u32)>, FilmGpuError> {
+        self.sun_within(camera, selection, shadow_reach(camera.height()))
+    }
+
+    /// The same, for the ground within `reach` metres of the eye.
+    fn sun_within(
+        &self,
+        camera: &FrameCamera,
+        selection: &[TileKey],
+        reach: f64,
+    ) -> Result<Option<(SunView, u32)>, FilmGpuError> {
         let Some((_, side)) = &self.shadow_map else {
             return Ok(None);
         };
@@ -2843,7 +2878,7 @@ impl FilmGpu {
             camera.eye,
             spheres.into_iter(),
             &rays,
-            shadow_reach(camera.height()),
+            reach,
             *side,
         )
         .map(|view| (view, *side)))
@@ -2885,6 +2920,15 @@ impl FilmGpu {
                 view.view_proj *= glam::Mat4::from_translation(apart);
                 (view, side)
             });
+        // The nearer maps, where the frame has its own.
+        let mut near = [None; NEAR_REACHES.len()];
+        if sun.is_some() {
+            for (view, reach) in near.iter_mut().zip(NEAR_REACHES) {
+                *view = self
+                    .sun_within(&shot.frame, selection, reach)?
+                    .map(|(view, _)| view);
+            }
+        }
         let to_sun = self.lit.to_sun.normalize_or_zero();
         // Everything of the overlays that can fail does before anything is
         // recorded: one vertex buffer for the frame, eye-relative — each
@@ -3066,7 +3110,9 @@ impl FilmGpu {
         let mut uniform = FrameUniform::new(camera, &self.lit, [w, h, k, u32::from(overlaid)]);
         self.pre_expose(&mut uniform);
         if let Some((view, side)) = &sun {
-            uniform = uniform.shadowed(view, self.lit.shadow, *side);
+            uniform = uniform
+                .shadowed(view, self.lit.shadow, *side)
+                .shadowed_near(&near, *side);
         }
         uniform.zenith[3] = self.normal_strength;
         uniform.horizon[3] = f32::from(u8::from(self.wire));
@@ -3170,7 +3216,7 @@ impl FilmGpu {
 
         // The pixels covering surfaces reach, marked before the ground is
         // rastered: only for a frame that has some.
-        let marked = drawn.iter().any(|r| cover::covers(r.flags)).then(|| {
+        let marked = (!standing() && drawn.iter().any(|r| cover::covers(r.flags))).then(|| {
             self.pipelines.cover.marked(
                 &self.device,
                 &mut encoder,
@@ -3389,6 +3435,19 @@ impl FilmGpu {
     pub fn submit(&mut self, mut encoder: wgpu::CommandEncoder) {
         self.profiler.resolve_queries(&mut encoder);
         self.queue.submit([encoder.finish()]);
+        if std::env::var_os("TUILE_LIGHT_SAID").is_some() && self.atmosphere.light.is_some() {
+            let said = self.frame_light.read(&self.device, &self.queue);
+            let own = self.lit.white_balance;
+            use tuile_atmosphere::frame_light::Extra;
+            let of = |e| said.extra(e);
+            eprintln!(
+                "LIGHT-SAID own={own:?} white={:?} exposure={:?} sun={:?} ambient={:?}",
+                of(Extra::White),
+                of(Extra::Exposure),
+                of(Extra::Sun),
+                of(Extra::Ambient)
+            );
+        }
         // Nothing is open: every query a pass began was ended with its pass.
         let _ = self.profiler.end_frame();
         self.take_pass_times();
@@ -3474,7 +3533,7 @@ impl FilmGpu {
             to_sun,
             moon: light.illumination.moon,
             instant: light.instant,
-            compensation_ev: light.illumination.compensation_ev,
+            compensation_ev: light.illumination.compensation_ev + compensation(),
         };
         if self.light_key == Some(key) {
             return Ok(());
@@ -3501,7 +3560,7 @@ impl FilmGpu {
             tuile_atmosphere::hillaire::Moment {
                 to_sun_ecef: to_sun,
                 moon,
-                compensation_ev: light.illumination.compensation_ev,
+                compensation_ev: light.illumination.compensation_ev + compensation(),
             },
             &metering,
             tuile_atmosphere::Calibration {
@@ -3616,9 +3675,21 @@ impl FilmGpu {
         }
         let at = tuile_core::geo::ecef_to_geodetic(eye);
         let height = if n > 0 { sum / f64::from(n) } else { 0.0 };
+        if std::env::var_os("TUILE_LIGHT_SAID").is_some() {
+            eprintln!("GROUND-SAID eye={:.3} mean={height:.3} of {n}", at.height);
+        }
+        // Clear of the eye: a mean of tiles over a slope is often higher than
+        // an eye low over the valley, and an eye held at the very ground
+        // has its horizon decided by the last bit of its distance.
+        let under = (at.height - held_ground().unwrap_or(CLEARANCE)).max(0.0);
+        let height = if held_ground().is_some() {
+            under
+        } else {
+            height
+        };
         Ok(tuile_core::geo::geodetic_to_ecef(
             tuile_core::geo::Geodetic {
-                height: height.clamp(0.0, at.height.max(0.0)),
+                height: height.clamp(0.0, under),
                 ..at
             },
         ))
@@ -3714,4 +3785,42 @@ impl FilmGpu {
     pub fn pixel_list_bytes(&self) -> u64 {
         self.targets.list.size()
     }
+}
+
+/// Whether the imagery is the ground's own colour (`own_colour.wgsl`), as
+/// the environment says: `TUILE_OWN_COLOUR=1`.
+fn own_colour() -> bool {
+    std::env::var("TUILE_OWN_COLOUR").is_ok_and(|v| v == "1")
+}
+
+/// Whether a tileset stands on the ground — trees, a tower — rather than in
+/// its place: depth alone decides between them. `TUILE_TILESET_STANDS=1`.
+fn standing() -> bool {
+    static STANDS: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("TUILE_TILESET_STANDS").is_ok_and(|v| v == "1"));
+    *STANDS
+}
+
+/// The height, in metres, the ground the light is worked out at is held under
+/// the eye, where the host states one: the same for every frame, whatever
+/// tiles it draws.
+fn held_ground() -> Option<f64> {
+    std::env::var("TUILE_GROUND_UNDER_EYE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+}
+
+/// The least height, in metres, the eye keeps over that ground otherwise.
+const CLEARANCE: f64 = 10.0;
+
+/// Stops over the meter's own, on the whole picture:
+/// `TUILE_LOOK_COMPENSATION_EV`.
+fn compensation() -> f32 {
+    static STOPS: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+        std::env::var("TUILE_LOOK_COMPENSATION_EV")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0)
+    });
+    *STOPS
 }

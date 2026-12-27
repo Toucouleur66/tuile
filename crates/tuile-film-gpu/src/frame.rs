@@ -39,6 +39,10 @@ pub struct FrameUniform {
     /// xyz: the Earth's centre from the eye, what the local vertical of an
     /// unlit surface is taken from; w: unused.
     pub earth: [f32; 4],
+    /// The nearer maps of the sun, nearest first, as `sun_view_proj` and
+    /// `shadow` (y: the texel; w: the reach, 0 for a map there is not).
+    pub sun_near: [[[f32; 4]; 4]; 2],
+    pub shadow_near: [[f32; 4]; 2],
 }
 
 /// The sun's view of a frame and how far its shadows reach: shared with
@@ -93,6 +97,8 @@ impl FrameUniform {
             // Narrowed after the f64 negation: a direction from it is good
             // to a part in ten million.
             earth: (-camera.eye).as_vec3().extend(0.0).to_array(),
+            sun_near: [Mat4::IDENTITY.to_cols_array_2d(); 2],
+            shadow_near: [[0.0; 4]; 2],
         }
     }
 
@@ -101,6 +107,17 @@ impl FrameUniform {
     pub fn shadowed(mut self, sun: &SunView, strength: f32, side: u32) -> Self {
         self.sun_view_proj = sun.view_proj.to_cols_array_2d();
         self.shadow = [strength.clamp(0.0, 1.0), sun.texel, side as f32, sun.reach];
+        self
+    }
+
+    /// With the nearer maps of the sun, nearest first.
+    pub fn shadowed_near(mut self, near: &[Option<SunView>; 2], side: u32) -> Self {
+        for (i, sun) in near.iter().enumerate() {
+            if let Some(sun) = sun {
+                self.sun_near[i] = sun.view_proj.to_cols_array_2d();
+                self.shadow_near[i] = [self.shadow[0], sun.texel, side as f32, sun.reach];
+            }
+        }
         self
     }
 

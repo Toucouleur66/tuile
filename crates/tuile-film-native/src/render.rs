@@ -719,6 +719,8 @@ pub async fn render(
     };
     let mut band = covering
         .as_ref()
+        // A host that credits its sources beside the film draws none on it.
+        .filter(|_| std::env::var_os("TUILE_CREDITS_BESIDE").is_none())
         .map(|_| crate::credits::CreditBand::new(picture_width, picture_height));
     let padded = (width * 4).div_ceil(256) * 256;
     // The picture's RGBA crosses back from the GPU only for what reads it:
