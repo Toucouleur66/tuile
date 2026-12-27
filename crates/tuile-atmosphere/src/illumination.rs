@@ -96,30 +96,16 @@ pub struct CameraResponse {
     /// under which a part of the frame counts as dark as any other —, in
     /// units of the night floor's light on level ground.
     pub meter_floor: f64,
-    /// [`METER_DAY_SHARE`]: the share of the frame in daylight from which
-    /// the meter is the day's alone.
-    pub meter_day_share: f64,
 }
 
-/// The meter's statistic is the log-average luminance over the frame —
-/// `exp(mean(ln(ε + L)))`, the geometric mean, as a physically based
-/// camera meters — so that a bright part of the frame, a sunset's glow,
-/// weighs by its stops and not by its light: ε, the floor under which every
-/// part counts alike, in units of the night floor's light on level ground
-/// ([`ReferenceIllumination::NIGHT_FLOOR`]).
+/// The meter's statistic is a log-average luminance over the frame —
+/// `exp(Σ k ln(ε + L) / Σ k)`, a weighted geometric mean, as a physically
+/// based camera meters — so that a bright part of the frame, a sunset's glow,
+/// weighs by its stops and not by its light, its ground weighted by the light
+/// on it (`crate::hillaire`, `MeterSums::log_average`): ε, the floor under
+/// which every part counts alike, in units of the night floor's light on
+/// level ground ([`ReferenceIllumination::NIGHT_FLOOR`]).
 pub const METER_FLOOR: f64 = crate::air_defaults::CAMERA_METER_FLOOR;
-
-/// The share of the frame in daylight from which the meter is the day's
-/// alone; under it the exposure glides, in stops, from the night's with that
-/// share (`crate::hillaire`, `MeterSums::gliding_log_average`): a fifth.
-///
-/// No more: the whole Earth half lit, seen from afar, holds a third of its
-/// frame in daylight, a setting sun over sunlit relief 0.22, and both are
-/// days' frames. No less: the glide crosses the twenty stops between a
-/// night and a day, and its steepest is `1.5 / share` of them for a whole
-/// frame, so that a picture that moves by a three-hundredth of itself moves
-/// the exposure by half a stop at most; at a tenth, by a whole one.
-pub const METER_DAY_SHARE: f64 = crate::air_defaults::CAMERA_METER_DAY_SHARE;
 
 impl Default for CameraResponse {
     fn default() -> Self {
@@ -135,7 +121,6 @@ impl CameraResponse {
         white_adaptation: ReferenceIllumination::WHITE_ADAPTATION,
         meter_reflectance: crate::hillaire::METER_REFLECTANCE,
         meter_floor: METER_FLOOR,
-        meter_day_share: METER_DAY_SHARE,
     };
 
     /// [`shown_ev`] under this camera's `follows` and `night_depth_ev`.

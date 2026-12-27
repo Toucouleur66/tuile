@@ -173,7 +173,6 @@ night_depth_ev = 3.0
 white_adaptation = 0.35
 meter_reflectance = 0.18
 meter_floor = 1.0
-meter_day_share = 0.2
 
 [[preset]]
 name = "clear"

@@ -54,8 +54,7 @@ pub const METER_NODES: u32 = 12;
 pub const LIGHT_TOTALS: u32 = 64;
 
 /// The rows of the meter's totals: its light seen, its logs weighted by the
-/// sun's beam on ground, and by the sky's shares with how much of it is in
-/// daylight (`light_meter_total`).
+/// light on ground, and by the sky's shares (`light_meter_total`).
 const METER_TOTAL_ROWS: u32 = 3;
 /// How many directions a facing's sky is summed over:
 /// [`crate::LutAtmosphere::sky_irradiance`]'s.
@@ -377,12 +376,7 @@ impl FrameLightInputs {
                 white_balance[2],
                 camera.white_adaptation,
             ],
-            look: [
-                exposure_ev,
-                camera.meter_floor as f32,
-                camera.meter_day_share as f32,
-                0.0,
-            ],
+            look: [exposure_ev, camera.meter_floor as f32, 0.0, 0.0],
             extras_w: [extras_w[0], extras_w[1], extras_w[2], 0.0],
             meter_toward: v3(local * toward, distance),
             meter_radii: [

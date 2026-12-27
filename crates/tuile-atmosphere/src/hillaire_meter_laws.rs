@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-//! The meter's law against the ones it replaced and was weighed against: a
+//! The meter's law against the ones it was weighed against: a
 //! measurement, not a check — `cargo test -p tuile-atmosphere --lib
 //! meter_laws -- --ignored --nocapture`.
 //!
-//! For each frame, the exposure the meter chooses under five laws, in
-//! stops against the plain log-average the meter used before:
+//! For each frame, the exposure in stops over daylight's under each law, all
+//! over the same nodes, `L` a node's luminance over the meter's floor and
+//! `w` its weight:
 //!
-//! - **gliding** (the meter's, [`MeterSums::gliding_log_average`]): from the
-//!   plain one to the sunlit one with the share of the frame in daylight;
-//! - **sunlit**: ground weighted by the sun's beam on it, the sky by the
-//!   light the sun gives it against daylight's, whatever they fill of the
-//!   frame — what the meter was before it glided;
-//! - **beam only**: the same without the sky — the law first measured;
-//! - **lit**: nodes weighted by their own light — the comparison;
-//! - **plain**: all nodes alike — what the meter was.
+//! - **the meter's** ([`MeterSums::log_average`]): the logarithms weighted,
+//!   on ground, by the light on it, in the sky, by the sun's part of it;
+//! - **log by light**: `exp(Σ w L ln L / Σ w L)`, every node weighted by the
+//!   light seen there, the air's with it;
+//! - **power 2**: `√(Σ w L² / Σ w)`;
+//! - **arithmetic**: `Σ w L / Σ w`, a reflected-light meter that averages;
+//! - **log**: `exp(Σ w ln L / Σ w)`, every node alike.
 //!
 //! For the ground views, also the display level a ground of ordinary
 //! albedo facing the camera ends at under the plain law and the others, and
@@ -129,64 +129,42 @@ fn exposed(read: &MeterRead, geometric: f64) -> Exposed {
     }
 }
 
-/// The plain log-average: every node alike.
-fn plain(read: &MeterRead) -> f64 {
-    let s = &read.sums;
-    let here = (read.epsilon + luminance_of(read.here.light).max(0.0)).ln();
-    ((s.log + here * METER_FLOOR) / (s.weight + METER_FLOOR)).exp()
-}
+/// The laws' names, as [`laws`] gives them.
+const LAWS: [&str; 5] = [
+    "the meter's",
+    "log by light",
+    "power 2",
+    "arithmetic",
+    "log",
+];
 
-/// The log-average weighted by each node's own light.
-fn lit(read: &MeterRead) -> f64 {
-    let s = &read.sums;
-    let l = luminance_of(read.here.light).max(0.0);
-    let here = (read.epsilon + l).ln();
-    let w = METER_FLOOR * l;
-    ((s.lit_log + here * w) / (s.lit_weight + w).max(1e-300)).exp()
-}
-
-/// The log-average weighted by the sun's beam on ground against the
-/// frame's most sunlit node's, the sky not at all: the law measured before
-/// the sky was given its weight.
-fn beam_only(read: &MeterRead) -> f64 {
-    let s = &read.sums;
+/// The frame's luminance under each of [`LAWS`].
+fn laws(read: &MeterRead) -> [f64; 5] {
     let e = read.epsilon;
-    let b_here = read.here.beam();
-    let most = s.most_beam.max(b_here) + e;
-    let lacks = e / most;
-    let here_ln = (e + luminance_of(read.here.light).max(0.0)).ln();
-    let here_w = METER_FLOOR * (b_here / most + lacks);
-    ((s.beam_log / most + lacks * s.log + here_ln * here_w)
-        / (s.beam_weight / most + lacks * s.weight + here_w))
-        .exp()
+    let nodes: Vec<(f64, f64)> = read
+        .nodes
+        .iter()
+        .map(|(seen, w, _)| (luminance_of(seen.light).max(0.0) + e, *w))
+        .chain([(luminance_of(read.here.light).max(0.0) + e, METER_FLOOR)])
+        .collect();
+    let sum = |f: &dyn Fn(f64) -> f64| nodes.iter().map(|&(l, w)| w * f(l)).sum::<f64>();
+    let (weight, light) = (sum(&|_| 1.0), sum(&|l| l));
+    [
+        read.sums.log_average(&read.here, e),
+        (sum(&|l| l * l.ln()) / light).exp(),
+        (sum(&|l| l * l) / weight).sqrt(),
+        light / weight,
+        (sum(&f64::ln) / weight).exp(),
+    ]
 }
 
-/// The log-average of the sunlit nodes, whatever the share of the frame
-/// they fill, every node alike by what the most sunlit ground lacks of the
-/// floor: what the meter was before it glided.
-pub(super) fn beam_and_sky(read: &MeterRead) -> f64 {
-    let s = &read.sums;
-    let e = read.epsilon;
-    let b_here = read.here.beam();
-    let most = s.most_beam.max(b_here) + e;
-    let lacks = e / most;
-    let here_ln = (e + luminance_of(read.here.light).max(0.0)).ln();
-    let here_w = METER_FLOOR * (b_here / most + lacks);
-    ((s.beam_log / most + s.sky_log + lacks * s.log + here_ln * here_w)
-        / (s.beam_weight / most + s.sky_weight + lacks * s.weight + here_w))
-        .exp()
+/// The exposure under each of [`LAWS`], in stops over daylight's.
+fn gains(read: &MeterRead) -> [f64; 5] {
+    laws(read).map(|l| exposed(read, l).gain)
 }
 
-/// The meter's own law.
-fn gliding(read: &MeterRead) -> f64 {
-    let share = CameraResponse::TODAY.meter_day_share;
-    read.sums
-        .gliding_log_average(&read.here, read.epsilon, read.wanted, share)
-}
-
-/// The share of the frame in daylight.
-fn day_share(read: &MeterRead) -> f64 {
-    read.sums.day_share(&read.here, read.wanted)
+fn row<const N: usize>(cells: [String; N]) -> String {
+    cells.map(|c| format!(" {c} |")).concat()
 }
 
 /// The sky 10° beside the sun, level with it, and the sun's disc, seen from
@@ -255,49 +233,23 @@ fn measure(shot: &Shot) {
     let model = model();
     let (light, read) = model.light_metered(model, ground, shot.moment(), &rays, FILM);
     let read = read.expect("metered");
-    let main = exposed(&read, plain(&read));
-    let a = exposed(&read, lit(&read));
-    let beam = exposed(&read, beam_only(&read));
-    let b = exposed(&read, beam_and_sky(&read));
-    let glide = exposed(&read, gliding(&read));
+    let gains = gains(&read);
     let sun = Sun::seen_from(shot.instant, shot.at);
     let sun_up = sun.as_ref().map_or(f64::NAN, |s| s.elevation_deg);
-    let mut line = format!(
-        "| {} | {:+.1}° | {:.2} | {:+.2} | {:+.2} | {:+.2} | {:+.2} | {:+.2} | {:.3} | {:+.2} |",
-        shot.name,
-        sun_up,
-        read.sums.most_beam / (read.sums.most_beam + read.epsilon),
-        main.gain,
-        a.gain - main.gain,
-        beam.gain - main.gain,
-        b.gain - main.gain,
-        b.gain,
-        day_share(&read),
-        glide.gain,
-    );
+    let mut line = format!("| {} | {:+.1}° |", shot.name, sun_up);
+    line += &row(gains.map(|g| format!("{g:+.2}")));
     if shot.ground {
         let floor = least_level(&light);
         let up = enu_frame(shot.at).z_axis;
         let lift = |n: DVec3, gain: f64| ground_level(&light, n, gain).max(floor);
-        for law in [main, beam, b] {
-            line += &format!(
-                " {:.4} / {:.4} |",
-                lift(-forward, law.gain),
-                lift(up, law.gain)
-            );
-        }
+        line += &row(gains.map(|g| format!("{:.4} / {:.4}", lift(-forward, g), lift(up, g))));
         line += &format!(" {floor:.4} |");
-    } else {
-        line += " | | | |";
     }
-    match sun.filter(|s| s.elevation_deg > -0.5 && shot.ground) {
-        Some(s) => {
-            for law in [main, beam, b] {
-                let (sky, disc) = beside_the_sun(&light, shot.at, s.direction_ecef, law.gain);
-                line += &format!(" {sky:.3} / {disc:.0} |");
-            }
-        }
-        None => line += " | | |",
+    if let Some(s) = sun.filter(|s| s.elevation_deg > -0.5 && shot.ground) {
+        line += &row(gains.map(|g| {
+            let (sky, disc) = beside_the_sun(&light, shot.at, s.direction_ecef, g);
+            format!("{sky:.3} / {disc:.0}")
+        }));
     }
     eprintln!("{line}");
 }
@@ -499,10 +451,14 @@ fn shots() -> Vec<Shot> {
 #[test]
 #[ignore = "a measurement, not a check"]
 fn the_meters_laws_side_by_side() {
+    let each = |what: &str| row(LAWS.map(|l| format!("{l}{what}")));
     eprintln!(
-        "| frame | sun | most sunlit node g | main: exposure (stops over daylight's) | lit (A) − main | beam only − main | sunlit with sky (B) − main | B: exposure | share in daylight | gliding: exposure | ground, main (facing / level) | ground, beam only | ground, B | least light's level | sky 10° beside the sun / disc, main | beam only | B |"
+        "| frame | sun |{}{} least light's level |{}",
+        each(": exposure"),
+        each(": ground facing / level"),
+        each(": sky 10° beside the sun / disc")
     );
-    eprintln!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    eprintln!("|---|---|{}", "---|".repeat(16));
     // hillaire's own reference: a frame half in daylight, from 70 km.
     let at = geodetic(0.5, 43.0, 70_000.0);
     let enu = enu_frame(at);
@@ -541,20 +497,9 @@ fn the_meters_laws_side_by_side() {
         let model = model();
         let (_, read) = model.light_metered(model, at, moment, &metered, FILM);
         let read = read.expect("metered");
-        let main = exposed(&read, plain(&read));
-        let a = exposed(&read, lit(&read));
-        let beam = exposed(&read, beam_only(&read));
-        let b = exposed(&read, beam_and_sky(&read));
         eprintln!(
-            "| {name} | 0° | {:.2} | {:+.2} | {:+.2} | {:+.2} | {:+.2} | {:+.2} | {:.3} | {:+.2} | | | | | | | |",
-            read.sums.most_beam / (read.sums.most_beam + read.epsilon),
-            main.gain,
-            a.gain - main.gain,
-            beam.gain - main.gain,
-            b.gain - main.gain,
-            b.gain,
-            day_share(&read),
-            exposed(&read, gliding(&read)).gain
+            "| {name} | 0° |{}",
+            row(gains(&read).map(|g| format!("{g:+.2}")))
         );
     }
     for shot in shots() {
@@ -579,7 +524,7 @@ const TEXELS: [(&str, f64); 4] = [
 
 /// The whole Earth from 30 000 km made white: how much is the imagery
 /// against the look's reflectance, how much the meter. For the terminator
-/// frame and the day-only frame, under the plain meter and the sunlit one,
+/// frame and the day-only frame, under a plain log-average and the meter's law,
 /// with the look's reflectance at 6.5 and at 1 (imagery that is already a
 /// reflectance): the exposure, the display level of each texel under the
 /// sun overhead, and of the air's own light seen straight down through it.
@@ -667,10 +612,7 @@ fn the_white_earth_imagery_against_meter() {
             );
             let (_, read) = model.light_metered(model, ground, moment, &rays, calibration);
             let read = read.expect("metered");
-            for (meter, gain) in [
-                ("main", exposed(&read, plain(&read)).gain),
-                ("sunlit (B)", exposed(&read, beam_and_sky(&read)).gain),
-            ] {
+            for (meter, gain) in [(LAWS[4], gains(&read)[4]), (LAWS[0], gains(&read)[0])] {
                 let k = (f64::from(LOOK_EV) + gain).exp2();
                 for (texel_name, texel) in TEXELS {
                     eprintln!(
@@ -684,15 +626,12 @@ fn the_white_earth_imagery_against_meter() {
     }
 }
 
-/// The film's low-sun shots under the plain meter (what the meter was),
-/// beam only (the first sunlit form, which earlier films were rendered
-/// with), beam and sky, and the meter's law, gliding: the exposure in stops over
-/// daylight's, and the weights split into the ground's beam, the sky's sun
-/// share and the floor's share of every node. The meter's CPU twin, on the
-/// smooth ellipsoid: no relief, no tiles, not the GPU's frame path.
+/// The film's low-sun shots under [`LAWS`]: the exposure in stops over
+/// daylight's. The meter's CPU twin, on the smooth ellipsoid: no relief, no
+/// tiles, not the GPU's frame path.
 #[test]
 #[ignore = "a measurement, not a check"]
-fn the_film_shots_under_three_laws() {
+fn the_film_shots_under_the_laws() {
     // 2026-12-21T08:15Z, 15:50Z; 2026-06-17T17:48Z, 20:56Z; 2026-06-21T17:30Z.
     let (dec_dawn, dec_dusk) = (1_797_840_900.0, 1_797_868_200.0);
     let (june_start, june_dusk) = (1_781_718_480.0, 1_781_729_760.0);
@@ -766,10 +705,8 @@ fn the_film_shots_under_three_laws() {
         ),
     ];
     shots.extend(shots_far());
-    eprintln!(
-        "| frame | sun | plain EV | beam only EV | beam and sky EV | beam and sky − beam only | beam only weights: beam / floor | beam and sky weights: beam / sky / floor | share in daylight | meter EV |"
-    );
-    eprintln!("|---|---|---|---|---|---|---|---|---|---|");
+    eprintln!("| frame | sun |{}", row(LAWS.map(str::to_owned)));
+    eprintln!("|---|---|{}", "---|".repeat(LAWS.len()));
     for shot in &shots {
         let (eye, forward, right, up) = shot.axes();
         let half = (shot.fovy.to_radians() / 2.0).tan();
@@ -788,31 +725,11 @@ fn the_film_shots_under_three_laws() {
         let model = model();
         let (_, read) = model.light_metered(model, ground, shot.moment(), &rays, FILM);
         let read = read.expect("metered");
-        let main = exposed(&read, plain(&read));
-        let old = exposed(&read, beam_only(&read));
-        let w = exposed(&read, beam_and_sky(&read));
-        let s = &read.sums;
-        let most = s.most_beam + read.epsilon;
-        let (beam, sky, floor) = (
-            s.beam_weight / most,
-            s.sky_weight,
-            read.epsilon / most * s.weight,
-        );
         let sun = Sun::seen_from(shot.instant, shot.at).map_or(f64::NAN, |s| s.elevation_deg);
         eprintln!(
-            "| {} | {sun:+.1}° | {:+.2} | {:+.2} | {:+.2} | {:+.2} | {:.1} / {:.1} | {:.1} / {:.1} / {:.1} | {:.3} | {:+.2} |",
+            "| {} | {sun:+.1}° |{}",
             shot.name,
-            main.gain,
-            old.gain,
-            w.gain,
-            w.gain - old.gain,
-            beam,
-            floor,
-            beam,
-            sky,
-            floor,
-            day_share(&read),
-            exposed(&read, gliding(&read)).gain
+            row(gains(&read).map(|g| format!("{g:+.2}")))
         );
     }
 }
