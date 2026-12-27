@@ -11,8 +11,8 @@ pub mod ground;
 mod look;
 mod mesh;
 mod overlay;
+pub mod parts;
 mod ranges;
-mod slice;
 pub mod smoothing;
 mod stereo;
 pub mod stitching;
@@ -29,7 +29,6 @@ pub use overlay::{
     OverlayMesh, OverlayShadow, Overlays, Placement, Placer, MIN_SHADOW_TEXELS,
 };
 pub use ranges::{block_plan, coalesce, file_reads, Fetch};
-pub use slice::slice;
 pub use stereo::{
     pack_i420, pack_rgba, Convergence, Eye, EyePair, Packing, Stereo, StereoError,
     DEFAULT_DIVERGENCE, MAX_DIVERGENCE,

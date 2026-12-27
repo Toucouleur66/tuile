@@ -76,6 +76,8 @@ tempfile = { workspace = true }
 # `tuile-migrate-packs` reads a pack's table, and only its table, to know what the
 # pack is before it is re-baked.
 tuile-pack = { version = "0.20.0", path = "../tuile-pack" }
+# How a film is cut in packs and parts: one rule, a farm's and a page's.
+tuile-film = { version = "0.20.0", path = "../tuile-film" }
 # Spatial (MV-HEVC) segments, joined as their own kind of film.
 tuile-mp4 = { version = "0.20.0", path = "../tuile-mp4" }
 # A film's substitute file is refused before it is uploaded if it carries a
