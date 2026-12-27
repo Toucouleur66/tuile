@@ -137,6 +137,11 @@ pub struct Look {
     pub to_sun: Vec3,
     /// Exposure in stops.
     pub exposure_ev: f32,
+    /// Stops the film is opened by over what the camera meters under
+    /// [`Look::atmosphere`], added to each frame's own
+    /// ([`tuile_atmosphere::ReferenceIllumination::compensation_ev`]): the
+    /// whole picture alike, a photographed ground with the sky.
+    pub compensation_ev: f32,
     pub imagery: Imagery,
     /// The picture's contrast: a power on its luminance about middle grey
     /// (0.18), applied after exposure. One is none.
@@ -238,6 +243,7 @@ impl Default for Look {
             // An unoriented distant light shines along −Z.
             to_sun: Vec3::Z,
             exposure_ev: 1.0,
+            compensation_ev: 0.0,
             imagery: Imagery::Decoded,
             contrast: 1.0,
             saturation: 1.0,
@@ -310,6 +316,7 @@ impl Look {
             atmosphere: self.atmosphere.map(|_| air.params),
             reflectance: t.reflectance.unwrap_or(self.reflectance),
             exposure_ev: t.exposure_ev.unwrap_or(self.exposure_ev),
+            compensation_ev: t.compensation_ev.unwrap_or(self.compensation_ev),
             contrast: t.contrast.unwrap_or(self.contrast),
             saturation: t.saturation.unwrap_or(self.saturation),
             sun: t.sun_light.map_or(self.sun, Vec3::from_array),

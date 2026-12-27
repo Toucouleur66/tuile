@@ -13,6 +13,7 @@ mod budget_window;
 #[cfg_attr(not(feature = "control"), allow(dead_code))]
 pub(crate) mod capture;
 mod command;
+mod compensation;
 mod compression;
 mod credits;
 mod demand;
@@ -104,6 +105,9 @@ pub struct ViewerConfig {
     /// default, on a desktop as the `TUILE_AIR_*` tuning values say
     /// ([`tuile_atmosphere::tuning`]).
     pub air: tuile_atmosphere::AirTuning,
+    /// The look's compensation where a scene changes it as the film goes
+    /// ([`crate::scene::Opened::compensation_ev`]).
+    pub compensation_ev: Option<tuile_scene::Expr<f64>>,
     /// The level held in memory for the session, if any.
     pub pinned_level: Option<u32>,
     /// How hard the session may push the machine.
@@ -339,6 +343,8 @@ pub struct App {
     /// its clock running from the wall's — the instant each frame is lit
     /// for — its lights, its air and its look.
     atmosphere: tuile_wgpu::Atmosphere,
+    /// The exposure a scene opens its shot by.
+    compensation: compensation::Compensation,
     /// The sea a host states ([`crate::HostFrame::sea`]).
     sea: Option<tuile_sea::SeaField>,
     /// The sea the viewer states itself, while the person has it on and no
@@ -348,6 +354,11 @@ pub struct App {
     water: crate::sea::Water,
     /// The last frame's picture is out of date for one reason: a sea moves.
     waves_only: bool,
+    /// The colours a host lays over the ground
+    /// ([`crate::HostFrame::paint`]), and why they are not, when they are
+    /// refused: said once, when it changes.
+    paint: Option<tuile_wgpu::GroundPaint>,
+    paint_refused: Option<String>,
     /// The shadows a host asks for ([`crate::HostFrame::shadows`]).
     shadows: Option<tuile_wgpu::Shadows>,
     /// Why the host's shadows were last not drawn, while they are not: no
@@ -634,10 +645,13 @@ impl App {
             instant: atmosphere.instant(wall),
             sun: tuile_atmosphere::Sun::at_unix_seconds(atmosphere.instant(wall)),
             atmosphere,
+            compensation: compensation::Compensation::of(config.compensation_ev),
             sea: None,
             own_sea: None,
             water: crate::sea::Water::default(),
             waves_only: false,
+            paint: None,
+            paint_refused: None,
             shadows: None,
             shadows_refused: None,
             sun_map: None,
@@ -979,7 +993,11 @@ impl App {
         let now = web_time::Instant::now();
         self.notice = Some((message.to_owned(), now));
         // Shown on the next turn of the loop, not a quarter of a second on.
-        self.title_at = now - std::time::Duration::from_secs(1);
+        // A browser counts from the page's own start: in its first second
+        // there is no second ago.
+        self.title_at = now
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or(now);
         // And on the tape, when one is being written: what was said is part
         // of what the session was.
         self.note_on_the_tape(message);
@@ -1096,7 +1114,8 @@ impl App {
             let height = self.controller.height_above_ground().max(1.0);
             views.push(first.casting(tuile_core::traversal::Casting {
                 to_sun: self.sun.direction_ecef,
-                reach: tuile_core::sun_map::shadow_reach(height),
+                reach: tuile_core::sun_map::casters_reach(height),
+                sweep: Some(tuile_core::sun_map::casters_sweep(height)),
                 priced_at: Some(tuile_core::sun_map::casters_priced_at(height)),
             }));
         }

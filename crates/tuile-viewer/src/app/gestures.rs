@@ -220,6 +220,7 @@ impl App {
             // kept: it is read back over the next few.
             indicator: indicator.is_some() || self.shutter.busy(),
             animating,
+            exposing: self.compensation.moves(),
             uploaded: self.uploaded,
             pending_uploads: self.active.as_ref().map_or(0, |a| a.pump.pending_uploads()),
             sliding: self.active.as_ref().map_or(0, |a| a.pump.sliding()),
@@ -227,6 +228,7 @@ impl App {
             loading: self.loading_now(),
             recording: self.records_every_frame(),
             placing: self.overlays.grounded_pending(),
+            laying: self.paint_laying(),
         };
         self.waves_only = busy.only_animating();
         self.demand.saw(Instant::now(), busy);

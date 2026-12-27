@@ -40,7 +40,8 @@ pub use marks::{Text, Trail, Window};
 pub use path::Path;
 pub use sky::{Sky, Switch};
 pub use source::{
-    AssetService, Ground, Layer, LayerKind, Provider, Scheme, Tiles, TilesetGround, Visible,
+    AssetService, Ground, Layer, LayerKind, Pictures, Provider, Scheme, Tiles, TilesetGround,
+    Visible,
 };
 pub use view::View;
 pub use write::Digest;

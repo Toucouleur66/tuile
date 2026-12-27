@@ -980,7 +980,7 @@ and what it may depend on.
 
 | kind | draws | per-feature properties (expressions over `get`) |
 |---|---|---|
-| `imagery` | a raster source on the ground | — |
+| `imagery` | a raster source on the ground; `pictures` says whether they are a `photograph` (the default: the light of its day is in it) or a `reflectance` (the ground's own colour) | — |
 | `sea` | the water's surface where the ground is sea | — |
 | `tileset` | a 3D Tiles source | — |
 | `path` | lines along positions; a ribbon when it has a width in metres | colour, width; `extrude`: a vertical surface from the line down to the ground or to a height, as KML's extruded lines |

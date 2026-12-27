@@ -47,6 +47,8 @@ pub(super) struct Busy {
     /// viewer's — and the picture changes with no camera or tile doing
     /// anything.
     pub animating: bool,
+    /// The scene's look is still changing the exposure.
+    pub exposing: bool,
     /// Tiles reached the GPU this frame.
     pub uploaded: usize,
     /// Tiles decoded and waiting for a frame's upload budget.
@@ -65,6 +67,9 @@ pub(super) struct Busy {
     /// change spread over several frames by their share of vertices, each
     /// frame the next part of it.
     pub placing: bool,
+    /// A host's colours for the ground on their way to the GPU, a part a
+    /// frame.
+    pub laying: bool,
 }
 
 impl Busy {
@@ -83,6 +88,7 @@ impl Busy {
             || self.touching
             || self.indicator
             || self.animating
+            || self.exposing
             || self.uploaded > 0
             || self.pending_uploads > 0
             || self.sliding > 0
@@ -90,6 +96,7 @@ impl Busy {
             || self.loading
             || self.recording
             || self.placing
+            || self.laying
     }
 }
 
@@ -194,6 +201,10 @@ pub(super) struct Settings {
     pub overlays: u64,
     /// The host's shapes in the world, as last set or rebased.
     pub shapes: u64,
+    /// The colours a host lays over the ground.
+    pub paint: Option<Paint>,
+    /// The shadows a host asks for.
+    pub shadows: Option<tuile_wgpu::Shadows>,
     /// The air and its light, as the host and the checkbox leave them.
     pub atmosphere: tuile_wgpu::Atmosphere,
     pub air: tuile_atmosphere::AerialAir,
@@ -203,6 +214,18 @@ pub(super) struct Settings {
     pub sea: Option<tuile_sea::SeaField>,
     /// The diagnostic view, the labels forced and the wireframe.
     pub view: (usize, bool, bool),
+}
+
+/// A host's colours over the ground, as a picture depends on them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Paint {
+    pub strength: [f32; tuile_wgpu::PAINT_SHEETS],
+    pub bounds: [f64; 4],
+    /// Which sheets, by their address.
+    pub sheets: usize,
+    /// Whether they are still on their way: once they are there, the
+    /// picture is another.
+    pub laying: bool,
 }
 
 /// What one picture is drawn from.
@@ -488,6 +511,8 @@ mod tests {
                 content: 7,
                 overlays: 3,
                 shapes: 0,
+                paint: None,
+                shadows: None,
                 atmosphere,
                 air: tuile_atmosphere::AirTuning::default().viewer,
                 air_shown: true,
@@ -535,6 +560,31 @@ mod tests {
         }
         now.settings.sea = None;
         assert!(repaint.due(&now), "the imagery is back");
+    }
+
+    fn sheets_on_their_way() -> Paint {
+        Paint {
+            strength: [0.5, 0.0, 0.0, 0.0],
+            bounds: [0.0; 4],
+            sheets: 1,
+            laying: true,
+        }
+    }
+
+    /// A host's sheets laid over several frames are drawn once they are
+    /// there, under a camera that has not moved.
+    #[test]
+    fn sheets_that_have_arrived_are_drawn() {
+        let mut repaint = Repaint::default();
+        let mut now = picture();
+        now.settings.paint = Some(sheets_on_their_way());
+        repaint.shown(now.clone());
+        assert!(!repaint.due(&now));
+        now.settings.paint = Some(Paint {
+            laying: false,
+            ..sheets_on_their_way()
+        });
+        assert!(repaint.due(&now));
     }
 
     /// A still view is drawn once and then not again: the same picture,
@@ -588,6 +638,14 @@ mod tests {
             ("a tile landed", Box::new(|p| p.settings.content += 1)),
             ("a control lit", Box::new(|p| p.settings.overlays += 1)),
             ("a host's shape", Box::new(|p| p.settings.shapes += 1)),
+            (
+                "a host's shadows",
+                Box::new(|p| p.settings.shadows = Some(tuile_wgpu::Shadows::default())),
+            ),
+            (
+                "a host's colour over the ground",
+                Box::new(|p| p.settings.paint = Some(sheets_on_their_way())),
+            ),
             (
                 "the air switched off",
                 Box::new(|p| p.settings.air_shown = false),

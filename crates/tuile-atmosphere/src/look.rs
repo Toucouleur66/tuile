@@ -29,6 +29,11 @@ pub struct SkyLook {
     pub calibration: Calibration,
     /// The exposure in stops before the camera's own (its auto-exposure).
     pub exposure_ev: f32,
+    /// Stops a shot is opened by over what the camera meters, the whole
+    /// picture alike: a photographed ground and the sky with it
+    /// ([`crate::hillaire::Moment::compensation_ev`]). Not `exposure_ev`, which such a ground is shown apart
+    /// from: its brightness is set against the look's own.
+    pub compensation_ev: f32,
     /// The look's white balance, under the light's.
     pub white_balance: [f32; 3],
     /// The linear luminance where the roll-off of highlights begins.
@@ -151,6 +156,7 @@ impl Default for SkyLook {
                 camera: CameraResponse::TODAY,
             },
             exposure_ev: crate::air_defaults::LOOK_EXPOSURE_EV,
+            compensation_ev: 0.0,
             white_balance: [1.0; 3],
             highlight_knee: DEFAULT_HIGHLIGHT_KNEE,
             air_ev: 0.0,
@@ -184,11 +190,13 @@ impl SkyLook {
                 camera: air.camera,
             },
             exposure_ev: t.exposure_ev.unwrap_or(self.exposure_ev),
+            compensation_ev: t.compensation_ev.unwrap_or(self.compensation_ev),
             highlight_knee: air.highlight_knee,
             veil_bound: air.veil_bound,
             veil_release: air.veil_release,
             local_tone: air.local_tone,
             march_steps: air.march_steps,
+            photo_shade: t.photo_shade.or(self.photo_shade),
             ..self
         }
     }

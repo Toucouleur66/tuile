@@ -14,10 +14,10 @@ use tuile_scene::camera::{
     TurnArgs,
 };
 use tuile_scene::expr::Keys;
-use tuile_scene::look::{Auto, Daylight, Exposure, GroundLight, WhiteBalance};
+use tuile_scene::look::{Auto, Daylight, Exposure, GroundLight, PhotoShade, WhiteBalance};
 use tuile_scene::sky::{Body, ConstantBody, Direction, Ephemeris, Sun};
 use tuile_scene::source::{
-    AssetService, Ground, Layer, LayerKind, Provider, Scheme, Tiles, TilesetGround,
+    AssetService, Ground, Layer, LayerKind, Pictures, Provider, Scheme, Tiles, TilesetGround,
 };
 use tuile_scene::{
     from_json, from_yaml, read, write, Air, At, Atmosphere, Authoring, Degrees, Document, Ease,
@@ -134,21 +134,34 @@ fn look() -> impl Strategy<Value = Look> {
             Just(Exposure::Auto(Auto::Auto)),
             expr(-10.0, 10.0).prop_map(Exposure::Stops),
         ]),
+        proptest::option::of(expr(-10.0, 10.0)),
         proptest::option::of(expr(0.25, 4.0)),
         proptest::option::of(expr(0.0, 4.0)),
         proptest::option::of(prop_oneof![
             Just(WhiteBalance::Daylight(Daylight::Daylight)),
             [0.1f64..4.0, 0.1f64..4.0, 0.1f64..4.0].prop_map(WhiteBalance::Gains),
         ]),
+        proptest::option::of((
+            proptest::option::of(0.0f64..1.0),
+            proptest::option::of((0.0f64..1.0).prop_map(|from| [from, from + 0.5])),
+        )),
         proptest::option::of(prop_oneof![Just(GroundLight::Lit), Just(GroundLight::Flat)]),
     )
         .prop_map(
-            |(exposure_ev, contrast, saturation, white_balance, ground)| Look {
-                exposure_ev,
-                contrast,
-                saturation,
-                white_balance,
-                ground,
+            |(exposure_ev, compensation_ev, contrast, saturation, white_balance, shade, ground)| {
+                Look {
+                    exposure_ev,
+                    compensation_ev,
+                    contrast,
+                    saturation,
+                    white_balance,
+                    photo_shade: shade.map(|(own_facing, highlight)| PhotoShade {
+                        own_facing,
+                        highlight,
+                        ..PhotoShade::default()
+                    }),
+                    ground,
+                }
             },
         )
 }
@@ -393,13 +406,18 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
         from,
         proptest::option::of("[A-Za-z0-9._-]{1,12}"),
         proptest::option::of("[ -~]{0,24}"),
+        proptest::option::of(prop_oneof![
+            Just(Pictures::Photograph),
+            Just(Pictures::Reflectance)
+        ]),
     )
-        .prop_map(|(from, credential, attribution)| Layer {
+        .prop_map(|(from, credential, attribution, pictures)| Layer {
             name: String::new(),
             kind: LayerKind::Imagery,
             from,
             credential,
             attribution,
+            pictures,
             visible: None,
             detail: None,
             ground: None,
@@ -430,6 +448,7 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
             from,
             credential: None,
             attribution,
+            pictures: None,
             visible: visible.map(Into::into),
             detail,
             ground,

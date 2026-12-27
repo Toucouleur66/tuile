@@ -45,7 +45,11 @@ pub(crate) struct SteepFacesNumbers {
     #[serde(default)]
     pub blur: Option<f32>,
     #[serde(default)]
+    pub over: Option<f32>,
+    #[serde(default)]
     pub grain: Option<f32>,
+    #[serde(default)]
+    pub relief: Option<f32>,
     #[serde(default)]
     pub coarse: Option<f32>,
     #[serde(default)]
@@ -297,7 +301,9 @@ impl Options {
             from_deg: said.from.unwrap_or(d.from_deg),
             full_deg: said.full.unwrap_or(d.full_deg),
             blur_levels: said.blur.unwrap_or(d.blur_levels),
+            blur_over_m: said.over.unwrap_or(d.blur_over_m),
             grain: said.grain.unwrap_or(d.grain),
+            relief: said.relief.unwrap_or(d.relief),
             grain_cells_m: [
                 said.coarse.unwrap_or(d.grain_cells_m[0]),
                 said.fine.unwrap_or(d.grain_cells_m[1]),
@@ -577,6 +583,10 @@ pub(crate) struct LayerSpec {
     /// default, substitutes nothing.
     #[serde(default)]
     pub substitute: Option<SubstituteSpec>,
+    /// What its pictures are, by the scene language's own words:
+    /// `photograph`, the default, or `reflectance`.
+    #[serde(default)]
+    pub pictures: tuile_core::raster::Pictures,
 }
 
 /// A value a page gives that is never printed: a `Debug` that withholds it.
@@ -673,12 +683,10 @@ impl SourcesSpec {
             if layers.iter().any(|l: &ImageryChoice| l.key == layer.key) {
                 return Err(format!("imagery {:?} is listed twice", layer.key));
             }
-            layers.push(ImageryChoice::new(
-                &layer.key,
-                &layer.name,
-                asset,
-                &layer.attribution,
-            ));
+            layers.push(
+                ImageryChoice::new(&layer.key, &layer.name, asset, &layer.attribution)
+                    .with_pictures(layer.pictures),
+            );
         }
         // A substitute is another layer of the list, by its key.
         for (i, layer) in self.imagery.iter().enumerate() {
@@ -825,6 +833,22 @@ mod tests {
         assert!(options(CATALOG).expect("a page").refining_indicator);
         let said = CATALOG.replacen('{', "{ \"refiningIndicator\": false,", 1);
         assert!(!options(&said).expect("a page").refining_indicator);
+    }
+
+    /// A layer's pictures are photographs unless the page says they are a
+    /// reflectance; another word is refused.
+    #[test]
+    fn a_layer_says_what_its_pictures_are() {
+        use tuile_core::raster::Pictures;
+        let with = |word: &str| {
+            let said = format!("\"pictures\": \"{word}\"");
+            options(&CATALOG.replace("\"scheme\": \"webmercator\"", &said))
+        };
+        let page = with("reflectance").expect("a page");
+        let (_, layers) = page.sources.choices().expect("layers");
+        let pictures: Vec<Pictures> = layers.iter().map(|l| l.pictures).collect();
+        assert_eq!(pictures, [Pictures::Photograph, Pictures::Reflectance]);
+        assert!(with("albedo").is_err());
     }
 
     /// A template layer takes a token, under the header the page names, as
@@ -1123,9 +1147,11 @@ mod tests {
         assert_eq!(with("true"), Ok(SteepFaces::default()));
         assert_eq!(with("false"), Ok(SteepFaces::OFF));
         assert_eq!(
-            with(r#"{ "blur": 2, "coarse": 8 }"#),
+            with(r#"{ "blur": 2, "over": 5, "relief": 0.5, "coarse": 8 }"#),
             Ok(SteepFaces {
                 blur_levels: 2.0,
+                blur_over_m: 5.0,
+                relief: 0.5,
                 grain_cells_m: [8.0, 1.0],
                 ..SteepFaces::default()
             })

@@ -407,6 +407,36 @@ fn a_frames_light_is_laid_over_the_ordered_look_never_the_last_frames() {
     assert!((first.exposure_ev - (0.5 - 2.0 * tuile_atmosphere::EXPOSURE_FOLLOWS)).abs() < 1e-6);
 }
 
+/// The look's compensation opens the film as a host's does each frame, and
+/// adds to it: a stop down either way is the same picture, darker than none.
+#[test]
+fn a_looks_compensation_is_a_hosts() {
+    let drawn = |stated: f32, hosts: f32| {
+        let mut film = film(Look {
+            compensation_ev: stated,
+            ..atmospheric(40.0)
+        })?;
+        let to_sun = sun_at(40.0).as_dvec3();
+        let mut illumination = ReferenceIllumination::provisional(to_sun, [1.0; 3], [0.5; 3]);
+        illumination.compensation_ev = hosts;
+        film.set_light(FrameLight::new(illumination, Default::default()));
+        let key = square(&mut film);
+        Some(draw(&mut film, true, &[key]))
+    };
+    let (Some(looks), Some(hosts), Some(half), Some(none)) = (
+        drawn(-1.0, 0.0),
+        drawn(0.0, -1.0),
+        drawn(-0.5, -0.5),
+        drawn(0.0, 0.0),
+    ) else {
+        return;
+    };
+    assert_eq!(looks, hosts);
+    assert_eq!(looks, half);
+    let (down, whole) = (at(&looks, 32, 24)[1], at(&none, 32, 24)[1]);
+    assert!(down < 0.85 * whole, "{down} against {whole}");
+}
+
 /// What the present pass makes of a linear radiance under `look`, as it
 /// stood before the atmosphere: exposure, white balance, the roll-off of
 /// highlights, the sRGB curve — the look's contrast and saturation left at

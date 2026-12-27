@@ -7,16 +7,19 @@ mod chains;
 mod compress;
 mod context;
 mod encode;
+mod ground_paint;
 mod host;
 mod in_place;
 mod ops;
 mod overlay;
+mod paint_sheets;
 mod points;
 mod prepare;
 mod pump;
 mod readback;
 mod renderer;
 mod scene_light;
+mod scene_shapes;
 mod sea_derive;
 mod sky;
 mod steep;
@@ -34,9 +37,11 @@ pub use compress::{
     DEFAULT_ENCODE_LEVEL, MAX_ENCODE_LEVEL,
 };
 pub use context::{
-    adapter_summary, shadow_unit, switchable_features, AdapterChoice, ContextError, GpuContext,
-    ImageryTextures, DEPTH_FORMAT, SAMPLES, SHADOW_TEXTURES, TEXTURE_FORMAT,
+    adapter_summary, paint_unit, shadow_unit, switchable_features, AdapterChoice, ContextError,
+    GpuContext, ImageryTextures, DEPTH_FORMAT, PAINT_TEXTURES, SAMPLES, SHADOW_TEXTURES,
+    TEXTURE_FORMAT,
 };
+pub use ground_paint::{GroundPaint, PaintRefusal, Sheet, PAINT_SHEETS};
 pub use host::{view_proj_from_world, DepthDirection, HostFrame, HostPass, TargetLayout};
 pub use ops::UploadOps;
 pub use overlay::{OverlayMask, OverlayRenderer, OverlayVertex};
@@ -51,8 +56,8 @@ pub use pump::{
 };
 pub use readback::{MappedFrame, Readback, ReadbackRing};
 pub use renderer::{
-    sky_wgsl, DayNight, LineVertex, SeaFrame, ShadowFrame, Shadows, SkyLightRead, TileRenderer,
-    ViewUniform, SHADOW_TEXEL_BYTES,
+    sky_wgsl, DayNight, LineVertex, SeaFrame, ShadowFrame, ShadowMapSize, Shadows, SkyLightRead,
+    TileRenderer, ViewUniform, SHADOW_TEXEL_BYTES,
 };
 pub use scene_light::{
     ground_params, ground_view, haze_strength, sky_still, Lighting, SceneLight, GROUND_AMBIENT,
@@ -67,5 +72,6 @@ pub use surface::{
 };
 pub use targets::FrameTargets;
 pub use tone::{is_scene_format, scene_features, scene_format, TonePath};
+pub use tuile_core::raster::Pictures;
 pub use tuile_core::sun_map::{needed_side, shadow_reach, side_within, SunView};
 pub use world_overlay::{Picture, WorldOverlayError, WorldOverlayRenderer, WorldOverlayView};

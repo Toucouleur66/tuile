@@ -51,9 +51,17 @@
 //!
 //! # Shadows
 //!
-//! None. `OverlayShadow` is read and ignored: the viewer draws no map of the
-//! sun, so a shape neither casts nor receives. The field keeps its meaning
-//! for the film.
+//! A mesh that casts ([`tuile_overlay::OverlayShadow`]) stands in the sun's
+//! maps and shades the ground; one that receives, and has no normals, is
+//! shaded by them ([`WorldOverlayRenderer::render_with_shadows`]). A shadow
+//! asked for by projection is the film's alone.
+//!
+//! # Shapes that stand in the scene
+//!
+//! A mesh standing in the scene ([`OverlayDepth::Scene`]) is drawn by the ground's
+//! own shader, under its sun, sky, night and air, and shaded by the sun's
+//! maps ([`WorldOverlayRenderer::render_in_scene`]); an opaque one stands in
+//! those maps and shades the ground (`TileRenderer::render_shadows`).
 
 use crate::context::{GpuContext, DEPTH_FORMAT};
 use glam::{DVec3, Mat4, Vec3};
@@ -123,6 +131,12 @@ pub enum WorldOverlayError {
 struct Batch {
     pass: Pass,
     blend: OverlayBlend,
+    /// It receives the sun's shadows and is of its own flat colour: shaded
+    /// by [`WorldOverlayRenderer::render_with_shadows`].
+    shaded: bool,
+    /// It stands in the sun's maps: opaque, and lit by the scene or asked to
+    /// cast.
+    casts: bool,
     /// Indices into the frame's one index buffer. They are absolute — each
     /// mesh's first vertex is added in when it is packed — because a base
     /// vertex on an indexed draw is something WebGL2 cannot do.
@@ -134,6 +148,9 @@ struct Batch {
 enum Pass {
     /// Drawn in the frame's pass, against the ground's depth.
     InFrame(InFrame),
+    /// Drawn in the frame's pass against the ground's depth, by the ground's
+    /// own shader: [`OverlayDepth::Scene`].
+    InScene,
     /// Drawn in a pass of its own, against a depth buffer of its own.
     OverlaysOnly,
 }
@@ -208,11 +225,17 @@ impl Packed {
                 .extend(mesh.indices.iter().map(|&i| base + i));
             packed.batches.push(Batch {
                 pass: match mesh.depth {
+                    OverlayDepth::Scene => Pass::InScene,
                     OverlayDepth::Terrain => Pass::InFrame(InFrame::Terrain),
                     OverlayDepth::Always => Pass::InFrame(InFrame::Always),
                     OverlayDepth::OverlaysOnly => Pass::OverlaysOnly,
                 },
                 blend: mesh.blend,
+                shaded: mesh.shadow.receives()
+                    && !lit
+                    && matches!(mesh.depth, OverlayDepth::Terrain | OverlayDepth::Always),
+                casts: mesh.blend == OverlayBlend::Opaque
+                    && (mesh.depth == OverlayDepth::Scene || mesh.shadow.casts()),
                 indices: first..packed.indices.len() as u32,
             });
         }
@@ -309,6 +332,38 @@ pub struct WorldOverlayRenderer {
     own_depth: Option<(wgpu::TextureView, (u32, u32))>,
 }
 
+/// The layout of the shapes' view, group 0 of their own shader and group 1
+/// of the ground's.
+pub(crate) fn shape_layout(gpu: &GpuContext) -> wgpu::BindGroupLayout {
+    gpu.device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tuile world overlay"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        })
+}
+
+/// How a pipeline that draws shapes reads [`OverlayVertex`].
+pub(crate) const SHAPE_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x3, 3 => Uint32];
+
+/// The vertices of a shape, as every pipeline that draws one takes them.
+pub(crate) fn shape_vertices() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<OverlayVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &SHAPE_ATTRIBUTES,
+    }
+}
+
 impl WorldOverlayRenderer {
     /// `target_format` is the colour format of the pass this draws into.
     ///
@@ -330,21 +385,7 @@ impl WorldOverlayRenderer {
                 label: Some("tuile world overlay"),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             });
-        let bgl = gpu
-            .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("tuile world overlay"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
+        let bgl = shape_layout(gpu);
         let layout = gpu
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -352,13 +393,7 @@ impl WorldOverlayRenderer {
                 bind_group_layouts: &[Some(&bgl)],
                 immediate_size: 0,
             });
-        let attributes =
-            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x3, 3 => Uint32];
-        let buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<OverlayVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &attributes,
-        })];
+        let buffers = [Some(shape_vertices())];
         let pipeline = |label: &str, compare, write: bool, blend: OverlayBlend| {
             gpu.device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -549,7 +584,7 @@ impl WorldOverlayRenderer {
     /// [`OverlayDepth::OverlaysOnly`] is not drawn here: see
     /// [`Self::render_overlays_only`].
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw(pass, |p| matches!(p, Pass::InFrame(_)));
+        self.draw(pass, |b| matches!(b.pass, Pass::InFrame(_)));
     }
 
     /// Draws every mesh tested against overlays alone, in a pass of its own.
@@ -657,31 +692,108 @@ impl WorldOverlayRenderer {
             );
             pass.set_scissor_rect(picture.x, picture.y, picture.width, picture.height);
         }
-        self.draw(&mut pass, |p| p == Pass::OverlaysOnly);
+        self.draw(&mut pass, |b| b.pass == Pass::OverlaysOnly);
     }
 
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, wanted: impl Fn(Pass) -> bool) {
+    /// Whether any mesh is lit by the scene ([`OverlayDepth::Scene`]).
+    pub fn has_in_scene(&self) -> bool {
+        self.packed.batches.iter().any(|b| b.pass == Pass::InScene)
+    }
+
+    /// Draws the meshes lit by the scene, inside the frame's pass and after
+    /// the ground, through `ground`: the renderer that drew it, with the
+    /// view, the air and the sun's maps it was given for this frame.
+    pub fn render_in_scene(&self, ground: &crate::TileRenderer, pass: &mut wgpu::RenderPass<'_>) {
+        if !self.has_in_scene() {
+            return;
+        }
+        for blend in [OverlayBlend::Opaque, OverlayBlend::Translucent] {
+            ground.begin_shapes(pass, blend == OverlayBlend::Translucent, &self.view_bg);
+            self.draw_unbound(pass, |b| b.pass == Pass::InScene && b.blend == blend);
+        }
+    }
+
+    /// Whether any mesh stands in the sun's maps (`Self::cast`).
+    pub fn has_casters(&self) -> bool {
+        self.packed.batches.iter().any(|b| b.casts)
+    }
+
+    /// Draws every mesh tested against the frame's own depth, as
+    /// [`Self::render`] does, those that receive shadows shaded by the sun's
+    /// maps of `ground` (see [`Self::render_in_scene`]).
+    pub fn render_with_shadows(
+        &self,
+        ground: &crate::TileRenderer,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) {
+        self.draw_with(pass, Some(ground), |b| matches!(b.pass, Pass::InFrame(_)));
+    }
+
+    /// Draws the meshes that cast into one of the sun's maps: `pass` has the
+    /// pipeline and the map's view bound, and group 1 is theirs.
+    pub(crate) fn cast(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_bind_group(1, &self.view_bg, &[]);
+        self.draw_unbound(pass, |b| b.casts);
+    }
+
+    /// The batches `wanted`, with whatever pipeline and groups are bound.
+    fn draw_unbound(&self, pass: &mut wgpu::RenderPass<'_>, wanted: impl Fn(&Batch) -> bool) {
+        let (Some(vertices), Some(indices)) = (&self.vertices.0, &self.indices.0) else {
+            return;
+        };
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        for batch in &self.packed.batches {
+            if wanted(batch) {
+                pass.draw_indexed(batch.indices.clone(), 0, 0..1);
+            }
+        }
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, wanted: impl Fn(&Batch) -> bool) {
+        self.draw_with(pass, None, wanted);
+    }
+
+    /// The batches `wanted`, in their order, those that receive shadows
+    /// through `shading`, the renderer whose sun's maps shade them, when
+    /// there is one.
+    fn draw_with(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        shading: Option<&crate::TileRenderer>,
+        wanted: impl Fn(&Batch) -> bool,
+    ) {
         let (Some(vertices), Some(indices)) = (&self.vertices.0, &self.indices.0) else {
             return;
         };
         let mut set = None;
-        pass.set_bind_group(0, &self.view_bg, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         for batch in &self.packed.batches {
-            if !wanted(batch.pass) {
+            if !wanted(batch) {
                 continue;
             }
             let pipelines = match batch.pass {
+                // The ground's shader draws them: `render_in_scene`.
+                Pass::InScene => continue,
                 Pass::InFrame(InFrame::Terrain) => &self.terrain,
                 Pass::InFrame(InFrame::Always) => &self.always,
                 Pass::OverlaysOnly => &self.overlays_only,
             };
-            let which = (batch.pass, batch.blend);
+            let translucent = batch.blend == OverlayBlend::Translucent;
+            let shading = shading.filter(|_| batch.shaded);
+            let which = (batch.pass, translucent, shading.is_some());
             if set != Some(which) {
-                pass.set_pipeline(
-                    &pipelines[usize::from(batch.blend == OverlayBlend::Translucent)],
-                );
+                match shading {
+                    Some(ground) => {
+                        let always = batch.pass == Pass::InFrame(InFrame::Always);
+                        ground.begin_shaded(pass, always, translucent, &self.view_bg);
+                    }
+                    None => {
+                        pass.set_bind_group(0, &self.view_bg, &[]);
+                        pass.set_pipeline(&pipelines[usize::from(translucent)]);
+                    }
+                }
                 set = Some(which);
             }
             pass.draw_indexed(batch.indices.clone(), 0, 0..1);
@@ -692,7 +804,7 @@ impl WorldOverlayRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tuile_overlay::{OverlayEyes, OverlayShadow, MIN_SHADOW_TEXELS};
+    use tuile_overlay::{OverlayEyes, OverlayShadow};
 
     fn triangle(origin: [f64; 3], depth: OverlayDepth, blend: OverlayBlend) -> OverlayMesh {
         OverlayMesh {
@@ -840,15 +952,30 @@ mod tests {
     }
 
     #[test]
-    fn a_shadow_is_read_and_left_alone() {
-        // Phase A draws no map of the sun. A mesh that casts is still drawn,
-        // and `sunk` — which only a sun's map uses — stays zero.
-        let mut mesh = triangle([0.0; 3], OverlayDepth::Terrain, OverlayBlend::Opaque);
-        mesh.shadow = OverlayShadow::CastAndReceive;
-        let packed = Packed::of(&[mesh], DVec3::ZERO, None).expect("a sound mesh");
-        assert_eq!(packed.batches.len(), 1, "a caster is still drawn");
-        assert!(packed.vertices.iter().all(|v| v.sunk == 0.0));
-        let _ = MIN_SHADOW_TEXELS;
+    fn what_asks_for_shadows_casts_and_is_shaded() {
+        let batch = |shadow, depth, blend| {
+            let mut mesh = triangle([0.0; 3], depth, blend);
+            mesh.shadow = shadow;
+            let packed = Packed::of(&[mesh], DVec3::ZERO, None).expect("a sound mesh");
+            (packed.batches[0].casts, packed.batches[0].shaded)
+        };
+        let (opaque, clear) = (OverlayBlend::Opaque, OverlayBlend::Translucent);
+        let both = OverlayShadow::CastAndReceive;
+        assert_eq!(batch(both, OverlayDepth::Always, opaque), (true, true));
+        assert_eq!(batch(both, OverlayDepth::Terrain, clear), (false, true));
+        // Beside the scene, over it: nothing there is in the sun.
+        assert_eq!(
+            batch(OverlayShadow::Receive, OverlayDepth::OverlaysOnly, opaque),
+            (false, false)
+        );
+        assert_eq!(
+            batch(OverlayShadow::None, OverlayDepth::Always, opaque),
+            (false, false)
+        );
+        assert_eq!(
+            batch(OverlayShadow::None, OverlayDepth::Scene, opaque),
+            (true, false)
+        );
     }
 
     #[test]

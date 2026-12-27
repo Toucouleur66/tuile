@@ -536,6 +536,10 @@ fn canonical(rendering: &Rendering) -> String {
     for field in LATER_FIELDS {
         text = text.replacen(field, "", 1);
     }
+    // The look's compensation, at none: read to the comma after it. Its text
+    // is also how 0.05 begins, and what were left of that would be read as
+    // the last digit of the exposure before it, another film's name.
+    text = text.replacen(", compensation_ev: 0.0, ", ", ", 1);
     // The order's `stitch` field is gone: the ground is always stitched. Its
     // text, always `true` for a film that is drawn, stays in the name, so
     // that no film is renamed by the field's removal.
@@ -986,6 +990,7 @@ mod tests {
         // The name of a default rendering, frozen: what it was before any
         // later field existed. A change here renames every film.
         assert!(!canonical(&rendering()).contains("night_lights"));
+        assert!(!canonical(&rendering()).contains("compensation_ev"));
         assert_eq!(
             film,
             format!("films/abc.references/{}", FROZEN_DEFAULT_LOOK)
@@ -1049,6 +1054,13 @@ mod tests {
             |r| r.order.scale = 0.5,
             |r| r.order.supersample = 1,
             |r| r.order.look.exposure_ev = 1.6,
+            |r| r.order.look.compensation_ev = 0.5,
+            // A twentieth of a stop, by either setting: two films.
+            |r| {
+                r.order.look.exposure_ev = 1.0;
+                r.order.look.compensation_ev = 0.05
+            },
+            |r| r.order.look.exposure_ev = 1.05,
             |r| r.order.look.shadow = 1.0,
             |r| r.order.look.haze = Some(tuile_film::Haze::default()),
             |r| r.order.tone = crate::Tone::Off,

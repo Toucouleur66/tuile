@@ -183,6 +183,18 @@ fn numbers_outside_the_engines_ranges() {
         "{e}"
     );
     // A key's value, named by its place in the keys.
+    for (stated, at) in [
+        ("own_facing: 1.5", "own_facing"),
+        ("most_gain: 0.9", "most_gain"),
+        ("terminator: 0", "terminator"),
+        ("highlight: [1.1, 0.7]", "highlight/1"),
+        ("wobble: 1", "wobble"),
+    ] {
+        let e = yaml(&format!("scene: 0\nlook:\n  photo_shade: {{ {stated} }}\n"));
+        assert_eq!(e.path.pointer(), format!("/look/photo_shade/{at}"));
+    }
+    let e = yaml("scene: 0\nlook:\n  compensation_ev: 11\n");
+    assert_eq!(e.path.pointer(), "/look/compensation_ev");
     let e = yaml("scene: 0\nlook:\n  contrast: { keys: [[0, 1], [10, 9]] }\n");
     assert_eq!(e.path.pointer(), "/look/contrast/keys/1/1");
     // A channel, named by its index.
@@ -634,6 +646,32 @@ fn a_tilesets_ground_is_replaced_or_kept() {
     );
     assert_eq!(e.path.pointer(), "/layers/1/ground");
     assert_eq!(e.kind.code(), "not-for-this-kind");
+}
+
+#[test]
+fn an_imagery_layers_pictures_are_a_photograph_or_a_reflectance() {
+    let layer = |kind: &str, rest: &str| {
+        scene(&format!(
+            "layers:\n  - {{ name: a, kind: {kind}, from: {{ catalogue: x }}, {rest} }}\n"
+        ))
+    };
+    for word in ["albedo", "Photograph", "photographs"] {
+        let e = layer("imagery", &format!("pictures: {word}"));
+        assert_eq!(e.path.pointer(), "/layers/0/pictures", "{word}");
+        assert!(
+            matches!(e.kind, ErrorKind::UnknownWord { .. }),
+            "{word}: {e}"
+        );
+    }
+    for form in ["true", "[reflectance]", "1"] {
+        let e = layer("imagery", &format!("pictures: {form}"));
+        assert_eq!(e.path.pointer(), "/layers/0/pictures", "{form}: {e}");
+    }
+    for word in ["photograph", "reflectance"] {
+        let e = layer("tileset", &format!("pictures: {word}"));
+        assert_eq!(e.path.pointer(), "/layers/0/pictures", "{word}");
+        assert_eq!(e.kind.code(), "not-for-this-kind", "{word}");
+    }
 }
 
 #[test]

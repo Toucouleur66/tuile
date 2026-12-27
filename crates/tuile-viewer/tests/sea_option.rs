@@ -169,6 +169,7 @@ fn viewer(ground: Ground, store: &std::path::Path) -> Option<OffscreenViewer> {
         imagery_compression: ImageryCompression::Off,
         imagery_encode_level: 0,
         air: Default::default(),
+        compensation_ev: None,
         controls: false,
         tilesets: Vec::new(),
         tilesets_on: Vec::new(),

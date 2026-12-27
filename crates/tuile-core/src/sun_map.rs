@@ -19,7 +19,14 @@ pub struct SunView {
     /// How far from the eye shadows are drawn, in metres: past it the
     /// ground is lit, and they fade out towards it.
     pub reach: f32,
+    /// From the map's near plane to its far one, down the sun's rays, in
+    /// metres: what turns a difference of depth into a distance.
+    pub depth: f32,
 }
+
+/// How many maps of the sun a viewer's frame draws, each over more ground
+/// than the one before at the same number of texels ([`map_reaches`]).
+pub const SUN_MAPS: usize = 3;
 
 /// How far shadows reach for an eye `height` metres over the ground (the
 /// viewer) or the ellipsoid (a film, which does not know its ground): this
@@ -45,6 +52,73 @@ pub fn casters_priced_at(height: f64) -> f64 {
 /// [`casters_priced_at`], near the ground.
 const CASTERS_PRICED_AT_M: f64 = 12_000.0;
 
+/// How far each of a frame's [`SUN_MAPS`] reaches, metres, nearest first,
+/// about [`shadow_reach`] for an eye `height` metres over its ground: a
+/// third of it, itself, and ten times it. One map over all of it is a few
+/// metres a texel, and a summit's shadow is redrawn from other texels as the
+/// sun moves; the nearest map is a few decimetres a texel where the picture
+/// is looked at, and the farthest puts the shadow of a range on the next.
+pub fn map_reaches(height: f64) -> [f64; SUN_MAPS] {
+    let reach = shadow_reach(height);
+    [reach / 3.0, reach, (10.0 * reach).min(400_000.0)]
+}
+
+/// How far from the eye, over its ground by `height`, the relief that casts
+/// is selected for a viewer's maps: three times [`shadow_reach`], so that a
+/// valley past the middle map is shaded by a range off screen too — but no
+/// farther than casters are priced at near the ground ([`casters_priced_at`],
+/// twelve kilometres) unless the middle map itself is. The ground to select grows as the square of the reach, and past that a view
+/// from a kilometre up gave its budget to ridges nobody sees.
+pub fn casters_reach(height: f64) -> f64 {
+    let reach = shadow_reach(height);
+    (3.0 * reach).min(reach.max(CASTERS_PRICED_AT_M))
+}
+
+/// How far up the sun's rays from the ground seen a viewer's casters are
+/// selected, for an eye `height` metres over its ground: farther than
+/// [`casters_reach`], which says where the shaded ground is. As far as ground
+/// that stands `LOCAL_RELIEF_M` over the ground it shades reaches under the
+/// lowest sun a sweep follows (`LOWEST_SWEPT_SINE`): forty kilometres. The
+/// band swept is no wider for it, and it is priced by its distance
+/// ([`caster_depth`]).
+///
+/// Under a lower sun the highest of ranges shades from farther still, and
+/// that is not swept: two kilometres of relief are, down to 3°.
+pub fn casters_sweep(height: f64) -> f64 {
+    casters_reach(height).max(LOCAL_RELIEF_M / LOWEST_SWEPT_SINE)
+}
+
+/// What the greatest mountains stand over the valleys at their foot, metres:
+/// Mont Blanc over Chamonix 3 800, and few on Earth more.
+const LOCAL_RELIEF_M: f64 = 4_000.0;
+
+/// The sine of the sun's elevation, 5.7°, under which its rays are swept no
+/// farther: at the horizon they never leave the ground.
+const LOWEST_SWEPT_SINE: f64 = 0.1;
+
+/// The depth a caster `away` metres from the eye is priced at, for casters
+/// priced at `at` ([`crate::traversal::Casting::priced_at`]).
+///
+/// What a ridge drawn too low lets the sun over by is an angle, its error
+/// over its distance. Priced at its distance, every ridge would let by the
+/// same — and change level, its shadow with it, each time the eye nears. So
+/// it is priced at the next of three steps past its distance,
+/// `CASTER_STEPS` apart about `at`: from a quarter of `at` on, no ridge
+/// lets by more than that many times what the picture itself is off by, and
+/// a ridge changes level twice at the most from the horizon to the eye.
+pub fn caster_depth(at: f64, away: f64) -> f64 {
+    if away <= at / CASTER_STEPS {
+        at / CASTER_STEPS
+    } else if away <= at {
+        at
+    } else {
+        at * CASTER_STEPS
+    }
+}
+
+/// Two levels of a tree whose tiles halve their error at each.
+const CASTER_STEPS: f64 = 4.0;
+
 /// The relief a shadow can be cast from, metres: the Earth's highest
 /// ground over its lowest.
 pub const CASTING_RELIEF_M: f64 = 9_000.0;
@@ -57,16 +131,39 @@ const GRID_ANCHOR_STEP_M: f64 = 2_000.0;
 /// stands the relief that can shade it: [`CASTING_RELIEF_M`] over the
 /// sine of the sun's elevation at the eye, and never past `reach`. What
 /// the casting view reaches toward the sun
-/// ([`crate::traversal::ViewState::casting`]), and what the sun's map
-/// reaches past the camera's own box ([`SunView::fitted_with_casters`]):
-/// the two agree, so that a caster selected is a caster drawn. Zero with
-/// the sun at or below the eye's horizon.
+/// ([`crate::traversal::ViewState::casting`]). Zero with the sun at or below
+/// the eye's horizon.
 pub fn casting_extension(to_sun: DVec3, eye: DVec3, reach: f64) -> f64 {
+    extension(to_sun, eye, reach, 0.0)
+}
+
+/// [`casting_extension`], for a view whose casters have a sweep of their own
+/// ([`crate::traversal::Casting::sweep`]), as far as `sweep`: what that view
+/// reaches toward the sun, and what the sun's maps reach past the camera's
+/// own box ([`SunView::fitted_with_casters`]) — the two agree, so that a
+/// caster selected is a caster drawn. The whole of it while the sun is under
+/// the eye's level but still seen from its height (`horizon_dip`): casters
+/// that came in at the level itself moved every shadow in one frame of a
+/// sunrise. Zero below.
+pub fn sweep_extension(to_sun: DVec3, eye: DVec3, sweep: f64) -> f64 {
+    extension(to_sun, eye, sweep, -horizon_dip(eye))
+}
+
+/// `lowest` the sine of the sun's elevation under which nothing casts.
+fn extension(to_sun: DVec3, eye: DVec3, reach: f64, lowest: f64) -> f64 {
     let elevation = to_sun.dot(eye.normalize_or_zero());
-    if elevation <= 0.0 || !(reach.is_finite() && reach > 0.0) {
+    if elevation <= lowest || !(reach.is_finite() && reach > 0.0) {
         return 0.0;
     }
-    (CASTING_RELIEF_M / elevation.max(0.1)).min(reach)
+    (CASTING_RELIEF_M / elevation.max(LOWEST_SWEPT_SINE)).min(reach)
+}
+
+/// How far under its level, as a sine, an eye sees the horizon: 2.7° from
+/// seven kilometres up. The sun lights the ground until it is as low.
+fn horizon_dip(eye: DVec3) -> f64 {
+    let height = crate::geo::ecef_to_geodetic(eye).height.max(0.0);
+    let level = crate::geo::WGS84_A / (crate::geo::WGS84_A + height);
+    libm::sqrt(1.0 - level * level)
 }
 
 impl SunView {
@@ -95,39 +192,43 @@ impl SunView {
         side: u32,
     ) -> Option<Self> {
         let to_sun = to_sun.as_dvec3().try_normalize()?;
-        Self::fit(to_sun, eye, spheres, rays, reach, 0.0, side)
+        Self::fit(to_sun, eye, spheres, rays, reach, None, side)
     }
 
     /// [`Self::fitted`], for a frame whose tiles were selected with the
     /// view that adds what casts a shadow into it
     /// ([`crate::traversal::ViewState::casting`]): the map's box reaches
     /// past the camera's own toward the sun, as far as that view does
-    /// ([`casting_extension`]), so that the relief it selected off screen
-    /// is held between the map's planes and not only flattened onto the
-    /// near one. A frame selected by its camera alone keeps
-    /// [`Self::fitted`]: its map is the one it always drew.
+    /// ([`sweep_extension`] of its `sweep`), so that the relief it selected
+    /// off screen is held between the map's planes and not only flattened
+    /// onto the near one. And it is as wide as the view is across, whichever
+    /// way that is turned: fitted to what the camera sees along the sun's
+    /// axes, the width changed rung as the camera panned, and with it every
+    /// texel a grazing shadow is drawn from. A frame selected by its camera
+    /// alone keeps [`Self::fitted`]: its map is the one it always drew.
     pub fn fitted_with_casters(
         to_sun: Vec3,
         eye: DVec3,
         spheres: impl Iterator<Item = (DVec3, f64)>,
         rays: &[Vec3],
-        reach: f64,
+        [reach, sweep]: [f64; 2],
         side: u32,
     ) -> Option<Self> {
         let to_sun = to_sun.as_dvec3().try_normalize()?;
-        let toward_sun = casting_extension(to_sun, eye, reach);
-        Self::fit(to_sun, eye, spheres, rays, reach, toward_sun, side)
+        let toward_sun = sweep_extension(to_sun, eye, sweep.max(reach));
+        Self::fit(to_sun, eye, spheres, rays, reach, Some(toward_sun), side)
     }
 
-    /// The fit itself, `to_sun` a unit vector: the camera's box reaching
-    /// `toward_sun` metres past its own up the sun's rays.
+    /// The fit itself, `to_sun` a unit vector. With casters, `toward_sun`:
+    /// the camera's box reaches that many metres past its own up the sun's
+    /// rays, and the map's width is held through a turn.
     fn fit(
         to_sun: DVec3,
         eye: DVec3,
         spheres: impl Iterator<Item = (DVec3, f64)>,
         rays: &[Vec3],
         reach: f64,
-        toward_sun: f64,
+        toward_sun: Option<f64>,
         side: u32,
     ) -> Option<Self> {
         // A rotation only: the eye stays the origin, as for the camera.
@@ -142,6 +243,7 @@ impl SunView {
             low = low.min(centre - radius);
             high = high.max(centre + radius);
         }
+        let drawn = (high - low).truncate().max_element();
         // What the camera sees within reach: the eye, and the end of each
         // ray. Ground that shows a shadow is in both boxes — and what
         // shades it stands up the sun's rays from that ground, off screen
@@ -152,15 +254,21 @@ impl SunView {
             let end = view.transform_vector3(ray.as_dvec3() * reach);
             (near, far) = (near.min(end), far.max(end));
         }
-        if toward_sun > 0.0 {
-            far.z += toward_sun;
-        }
+        far.z += toward_sun.unwrap_or(0.0);
         let (low, high) = (low.max(near), high.min(far));
         if !(low.is_finite() && high.is_finite()) || low.cmpgt(high).any() {
             return None;
         }
+        let fitted = (high - low).truncate().max_element();
+        // With casters, as wide as what the camera sees within reach is
+        // across, whichever way it is turned — less where the tiles drawn
+        // span less.
+        let wanted = match toward_sun {
+            Some(_) => fitted.max(across(rays, reach).min(drawn)),
+            None => fitted,
+        };
         // The next width up the ladder, four rungs to a doubling.
-        let wanted = (high - low).truncate().max_element().max(1.0) * 1.01;
+        let wanted = wanted.max(1.0) * 1.01;
         let width = ((wanted.log2() * 4.0).ceil() / 4.0).exp2();
         let texel = width / f64::from(side);
         // Where the eye is along the sun's axes, from an anchor fixed on
@@ -186,8 +294,30 @@ impl SunView {
             view_proj: (projection * view).as_mat4(),
             texel: texel as f32,
             reach: reach as f32,
+            depth: (high.z - low.z) as f32,
         })
     }
+
+    /// Whether anything of the sphere at `centre`, from the map's origin, can
+    /// be drawn on the map: over its window, and no deeper than its far
+    /// plane. Nearer the sun than its near plane it is: it casts from there.
+    pub fn can_hold(&self, centre: DVec3, radius: f64) -> bool {
+        let at = self.view_proj.project_point3(centre.as_vec3());
+        // The map is square: a texel is as long across as up.
+        let half = f64::from(self.view_proj.row(0).truncate().length());
+        let margin = (radius * half) as f32 + 1e-3;
+        let deep = (radius / f64::from(self.depth.max(1e-3))) as f32 + 1e-3;
+        at.x.abs() <= 1.0 + margin && at.y.abs() <= 1.0 + margin && at.z <= 1.0 + deep
+    }
+}
+
+/// The widest what the camera sees within `reach` is: between the ends of two
+/// of its `rays`, or from the eye to one.
+fn across(rays: &[Vec3], reach: f64) -> f64 {
+    let ends = || rays.iter().map(|ray| ray.as_dvec3() * reach);
+    ends()
+        .flat_map(|a| ends().map(move |b| a.distance(b)))
+        .fold(reach, f64::max)
 }
 
 /// The side, in texels, the sun's map needs for a frame `pixels` across
@@ -367,8 +497,8 @@ mod tests {
         // Three kilometres up the sun's ray from that ground.
         let caster = (ground.0 + to_sun.as_dvec3() * 3000.0, 300.0);
         let seen = || [ground, caster].into_iter();
-        let sun =
-            SunView::fitted_with_casters(to_sun, EYE, seen(), &down, FAR, 1024).expect("a view");
+        let sun = SunView::fitted_with_casters(to_sun, EYE, seen(), &down, [FAR; 2], 1024)
+            .expect("a view");
         for (centre, _) in [ground, caster] {
             let clip = sun.view_proj.project_point3(centre.as_vec3());
             assert!((-1e-4..=1.0 + 1e-4).contains(&clip.z), "{centre}: {clip}");
@@ -397,6 +527,111 @@ mod tests {
         assert_eq!(casters_priced_at(4_000.0), 2.0 * casters_priced_at(3_900.0));
         assert_eq!(casters_priced_at(4_000.0), casters_priced_at(7_900.0));
     }
+    /// What is over the map's window is drawn on it, however near the sun;
+    /// what is beside it, or under all it holds, is not.
+    #[test]
+    fn a_map_is_drawn_from_what_can_stand_in_it() {
+        let to_sun = Vec3::new(1.0, 0.0, 0.0);
+        let near = [(DVec3::new(-1000.0, 0.0, 0.0), 300.0)];
+        let sun =
+            SunView::fitted(to_sun, EYE, near.into_iter(), &ALL_ROUND, FAR, 1024).expect("a view");
+        let at = |x: f64, y: f64, r: f64| sun.can_hold(DVec3::new(x, y, 0.0), r);
+        assert!(at(-1000.0, 0.0, 300.0));
+        assert!(at(50_000.0, 0.0, 10.0), "up the sun's rays");
+        assert!(at(-1000.0, 5000.0, 4900.0), "reaching in from the side");
+        assert!(!at(-1000.0, 5000.0, 300.0), "beside it");
+        assert!(!at(-9000.0, 0.0, 300.0), "under it");
+    }
+
+    /// A camera turned on the spot keeps the texels its shadows are drawn
+    /// from: the map moves by whole ones and never changes width.
+    #[test]
+    fn a_camera_turning_on_the_spot_keeps_the_maps_texels() {
+        let to_sun = Vec3::new(0.054, 0.77, 0.635).normalize();
+        let ground = || {
+            (-9..=9).flat_map(|e| {
+                (-9..=9).map(move |n| {
+                    let at = DVec3::new(-200.0, f64::from(e) * 5_000.0, f64::from(n) * 5_000.0);
+                    (at, 4_000.0)
+                })
+            })
+        };
+        let texels: Vec<f32> = (0..120)
+            .map(|i| {
+                let turned = glam::Quat::from_rotation_x((i as f32 * 3.0).to_radians());
+                let corners = [(-0.36, 0.65), (0.36, 0.65), (-0.36, -0.65), (0.36, -0.65)];
+                let rays = corners.map(|(x, y)| turned * Vec3::new(y - 0.1, x, 1.0).normalize());
+                let reaches = [40_000.0; 2];
+                SunView::fitted_with_casters(to_sun, EYE, ground(), &rays, reaches, 4096)
+                    .expect("a view")
+                    .texel
+            })
+            .collect();
+        assert!(texels.iter().all(|t| *t == texels[0]), "{texels:?}");
+    }
+
+    /// Casters are selected past the middle map, swept farther than that,
+    /// and never past the farthest map, which draws them.
+    #[test]
+    fn casters_are_selected_past_the_middle_map_and_within_the_farthest() {
+        for height in [2.0, 189.0, 1_000.0, 5_000.0, 1e5] {
+            let [_, middle, farthest] = map_reaches(height);
+            let casters = casters_reach(height);
+            assert!(casters >= middle && casters <= farthest, "{height}");
+            let sweep = casters_sweep(height);
+            assert!(sweep >= casters && sweep <= farthest, "{height}");
+            // Mont Blanc over its valley, the sun six degrees up.
+            assert!(3_800.0 / 6f64.to_radians().sin() < sweep, "{height}");
+        }
+    }
+
+    /// No ridge past the first step is priced at more than four times its
+    /// distance, nor nearer than it stands but past the last; and over the
+    /// whole way in, its level changes twice.
+    #[test]
+    fn a_caster_is_priced_by_its_distance_in_three_steps() {
+        let at = casters_priced_at(200.0);
+        let mut depths = Vec::new();
+        for i in 1..=480 {
+            let away = f64::from(i) * 100.0;
+            let depth = caster_depth(at, away);
+            assert!(depth >= away, "{away}: {depth}");
+            if away > at / 4.0 {
+                assert!(depth <= 4.0 * away, "{away}: {depth}");
+            }
+            depths.push(depth);
+        }
+        assert!(depths.is_sorted());
+        depths.dedup();
+        assert_eq!(depths, [3_000.0, 12_000.0, 48_000.0]);
+    }
+
+    /// From a height the sun is seen under the eye's level, and casts until
+    /// it is under the horizon: 2.7° down from seven kilometres, at once from
+    /// the ground. A view with no sweep of its own stops at the level.
+    #[test]
+    fn casters_stay_until_the_sun_is_under_the_horizon_seen() {
+        let up = DVec3::X;
+        let low = |degrees: f64| up * -degrees.to_radians().sin() + DVec3::Y;
+        let from = |height: f64| up * (crate::geo::WGS84_A + height);
+        assert_eq!(sweep_extension(low(2.0), from(7_000.0), FAR), 90_000.0);
+        assert_eq!(sweep_extension(low(3.0), from(7_000.0), FAR), 0.0);
+        assert_eq!(sweep_extension(low(0.1), from(0.0), FAR), 0.0);
+        assert_eq!(casting_extension(low(2.0), from(7_000.0), FAR), 0.0);
+    }
+
+    /// Each map reaches farther than the one before.
+    #[test]
+    fn the_maps_reach_in_order() {
+        for height in [2.0, 189.0, 5_000.0, 1e7] {
+            let reaches = map_reaches(height);
+            assert!(
+                reaches[0] < reaches[1] && reaches[1] <= reaches[2],
+                "{reaches:?}"
+            );
+        }
+    }
+
     #[test]
     fn nothing_drawn_and_no_sun_have_no_view() {
         let none = std::iter::empty();

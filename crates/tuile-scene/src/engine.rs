@@ -114,7 +114,9 @@ pub fn air_at(scene: &ResolvedScene, scene_s: f64, shown_s: f64) -> EngineAir {
             ResolvedExposure::Auto => None,
             ResolvedExposure::Stops(stops) => Some(stops.at(shown_s) as f32),
         },
+        compensation_ev: Some(look.compensation_ev.at(shown_s) as f32),
         contrast: Some(look.contrast.at(shown_s) as f32),
+        photo_shade: look.photo_shade,
         saturation: Some(look.saturation.at(shown_s) as f32),
         ..LookTuning::default()
     };

@@ -543,6 +543,32 @@ impl<'de> Deserialize<'de> for TextOf {
     }
 }
 
+/// What an imagery layer's pictures are: `pictures:` of an `imagery` layer.
+/// The words say what a pixel holds, and `reflectance` rather than
+/// "albedo", which in this language is one number, the light the whole
+/// ground sends back to the air (`atmosphere`'s `ground_albedo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(rename_all = "lowercase")]
+pub enum Pictures {
+    /// Photographs, which carry the light and the shade of the day they
+    /// were taken. The default.
+    #[default]
+    Photograph,
+    /// The ground's own colour, with no light in it: lit by the scene's sky
+    /// and Sun alone.
+    Reflectance,
+}
+
+impl From<Pictures> for tuile_core::raster::Pictures {
+    fn from(pictures: Pictures) -> Self {
+        match pictures {
+            Pictures::Photograph => Self::Photograph,
+            Pictures::Reflectance => Self::Reflectance,
+        }
+    }
+}
+
 /// What a tileset does to the ground under it: `ground:` of a `tileset`
 /// layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -596,6 +622,10 @@ pub struct Layer {
     /// itself carries (a tileset's, a catalogue entry's) are shown too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attribution: Option<String>,
+    /// An imagery layer: whether its pictures are a `photograph` (the
+    /// default) or a `reflectance`, the ground's own colour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pictures: Option<Pictures>,
     /// Whether it is drawn, or for a trail and a text the event that shows
     /// it for a time of the film; drawn throughout when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -760,9 +790,10 @@ impl Layer {
     fn check_keys(&self, path: &Path) -> Result<()> {
         use LayerKind::{Imagery, Text, Tileset, Trail};
         let sourced: &[LayerKind] = &[Imagery, Tileset];
-        let written: [(&'static str, bool, &[LayerKind]); 8] = [
+        let written: [(&'static str, bool, &[LayerKind]); 9] = [
             ("credential", self.credential.is_some(), sourced),
             ("attribution", self.attribution.is_some(), sourced),
+            ("pictures", self.pictures.is_some(), &[Imagery]),
             ("detail", self.detail.is_some(), &[Tileset]),
             ("ground", self.ground.is_some(), &[Tileset]),
             ("width_ln", self.width_ln.is_some(), &[Trail]),

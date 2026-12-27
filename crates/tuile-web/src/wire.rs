@@ -212,6 +212,7 @@ fn write_views(w: &mut Writer, views: &[ViewState]) {
                 w.u8(1);
                 w.dvec3(casting.to_sun);
                 w.f64(casting.reach);
+                w.f64(casting.sweep.unwrap_or(0.0));
                 w.f64(casting.priced_at.unwrap_or(0.0));
             }
             None => w.u8(0),
@@ -254,6 +255,7 @@ fn read_views(r: &mut Reader<'_>) -> Result<Vec<ViewState>, WireError> {
             1 => Some(Casting {
                 to_sun: r.dvec3()?,
                 reach: r.f64()?,
+                sweep: Some(r.f64()?).filter(|sweep| *sweep > 0.0),
                 priced_at: Some(r.f64()?).filter(|within| *within > 0.0),
             }),
             tag => {
@@ -2149,6 +2151,7 @@ mod tests {
         let casting = view.casting(Casting {
             to_sun: DVec3::new(0.2, 0.0, 1.0).normalize(),
             reach: 20_000.0,
+            sweep: Some(40_000.0),
             priced_at: Some(6_000.0),
         });
         assert!(casting.casts().is_some());

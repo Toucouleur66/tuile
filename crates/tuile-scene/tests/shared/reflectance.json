@@ -1,0 +1,12 @@
+{
+  "scene": 0,
+  "layers": [
+    {
+      "name": "bare-ground",
+      "kind": "imagery",
+      "from": { "catalogue": "example.reflectance" },
+      "attribution": "Example survey",
+      "pictures": "reflectance"
+    }
+  ]
+}

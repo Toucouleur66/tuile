@@ -9,7 +9,9 @@
 
 use glam::{dvec3, DVec3, Mat4, Vec3};
 use tuile_core::content::{DecodedMesh, DecodedTexture, DecodedTileContent, MaterialDesc};
-use tuile_wgpu::{prepare, DayNight, GpuContext, TileRenderer, ViewUniform, DEPTH_FORMAT, SAMPLES};
+use tuile_wgpu::{
+    prepare, DayNight, GpuContext, SteepFaces, TileRenderer, ViewUniform, DEPTH_FORMAT, SAMPLES,
+};
 
 const SIZE: u32 = 256;
 
@@ -933,4 +935,119 @@ fn a_coarse_tableland_seen_from_orbit_through_the_air_shows_none_of_its_facets()
         spread < 0.6,
         "the facets show through the air: a pattern of {spread:.3} levels"
     );
+}
+
+/// The middle row, in linear light, of a face `steep_deg` from level seen
+/// from ten metres, wearing imagery of a quarter of a metre a texel whose
+/// columns are `column`: what an aerial photograph shows of a cliff, its
+/// pixels stretched down the face. The sun stands to the side.
+fn face_read_with(steep: SteepFaces, steep_deg: f32, column: fn(u32) -> u8) -> Option<Vec<f32>> {
+    const TEXELS: u32 = 64;
+    let gpu = gpu()?;
+    let mut content = quad_content(DVec3::ZERO);
+    // Sixteen metres of face, sixty-four texels across.
+    content.transform_local = Mat4::from_scale(Vec3::splat(8.0));
+    content.meshes[0].material.base_color_texture = None;
+    let texel = |i: u32| {
+        let c = column(i % TEXELS);
+        [c, c, c, 255]
+    };
+    let (sin, cos) = steep_deg.to_radians().sin_cos();
+    content.imagery = vec![tuile_core::raster::ImageryLayer {
+        source: 0,
+        coord: tuile_core::raster::ImageryCoord {
+            level: 4,
+            x: 2,
+            y: 3,
+        },
+        texture: std::sync::Arc::new(DecodedTexture::from_rgba8(
+            TEXELS,
+            TEXELS,
+            (0..TEXELS * TEXELS).flat_map(texel).collect(),
+        )),
+        coverage: [0.0, 0.0, 1.0, 1.0],
+        translation: [0.0, 0.0],
+        // Down the face the photograph moves by its level part alone.
+        scale: [1.0, cos],
+    }];
+    let tile = prepare(&gpu, &content, DVec3::ZERO);
+    // The face turned to the eye, the local vertical leaning from it.
+    let centre = -RADIUS * Vec3::new(0.0, sin, cos);
+    let travel = -Vec3::new(1.0, 0.0, 1.0).normalize();
+    let view = ViewUniform {
+        sun_dir: [travel.x, travel.y, travel.z, 0.0],
+        params: [0.0; 4],
+        atmosphere: tuile_atmosphere::AerialPerspective {
+            earth: [centre.x, centre.y, centre.z, RADIUS],
+            ..Default::default()
+        },
+        ..looking_down_z(10.0)
+    };
+    let renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    renderer.set_steep_faces(&gpu.queue, steep);
+    let frame = render_frame(&gpu, &renderer, &[&tile], &view);
+    let linear = |byte: u8| ((f32::from(byte) / 255.0 + 0.055) / 1.055).powf(2.4);
+    let row = (0..SIZE).map(|x| linear(frame.px(x, SIZE / 2)[0]));
+    Some(row.collect())
+}
+
+/// How far a row's light spreads, over its middle: 0 for one tone, 1 from
+/// black to white.
+fn contrast(row: &[f32]) -> f32 {
+    let (low, high) = row
+        .iter()
+        .fold((f32::MAX, 0.0f32), |(l, h), v| (l.min(*v), h.max(*v)));
+    (high - low) / (high + low)
+}
+
+/// **Close to a cliff, a reading that covers metres takes the streaks a
+/// count of mip levels leaves.** Bands half a metre wide run down a face 85°
+/// steep, ten metres away. Three levels coarser than the sliver the sampler
+/// reads there is still a texel, and the bands stand whole; read over two
+/// metres, they are one tone. Level ground wears them whichever is asked.
+#[test]
+fn a_cliff_read_over_metres_has_no_streaks_from_close() {
+    let bands: fn(u32) -> u8 = |i| if i / 2 % 2 == 0 { 220 } else { 60 };
+    let levels = SteepFaces {
+        grain: 0.0,
+        ..SteepFaces::default()
+    };
+    let over = SteepFaces {
+        blur_over_m: 2.0,
+        ..levels
+    };
+    let seen = |steep, degrees| face_read_with(steep, degrees, bands).map(|r| contrast(&r));
+    let Some(streaked) = seen(levels, 85.0) else {
+        return;
+    };
+    let toned = seen(over, 85.0).expect("a GPU");
+    let level = seen(over, 0.0).expect("a GPU");
+    assert!(streaked > 0.6, "three levels already hid them: {streaked}");
+    assert!(toned < 0.1, "still streaked over two metres: {toned}");
+    assert!(level > 0.6, "level ground went soft: {level}");
+}
+
+/// **A cliff's relief takes the light, and level ground has none.** One tone
+/// of imagery under a sun to the side: with no relief the face is one tone,
+/// with it the blocks turned to the sun are lighter than those turned away.
+#[test]
+fn a_cliffs_relief_takes_the_light() {
+    let plain: fn(u32) -> u8 = |_| 160;
+    let flat = SteepFaces {
+        grain: 0.0,
+        ..SteepFaces::default()
+    };
+    let relief = SteepFaces {
+        relief: 0.5,
+        ..flat
+    };
+    let seen = |steep, degrees| face_read_with(steep, degrees, plain).map(|r| contrast(&r));
+    let Some(smooth) = seen(flat, 85.0) else {
+        return;
+    };
+    let rough = seen(relief, 85.0).expect("a GPU");
+    let level = seen(relief, 0.0).expect("a GPU");
+    assert!(smooth < 0.02, "a face with no relief: {smooth}");
+    assert!((0.05..0.9).contains(&rough), "the face's relief: {rough}");
+    assert!(level < 0.02, "relief on level ground: {level}");
 }

@@ -25,36 +25,49 @@ struct ViewUniform {
     // by, w = the grain's share of the brightness.
     steep: vec4f,
     // x, y = how many of the grain's coarse and fine cells a
-    // `GROUND_PERIOD_M` holds: whole numbers, so that it has no seam.
+    // `GROUND_PERIOD_M` holds: whole numbers, so that it has no seam. z = the
+    // metres of ground one reading of a steep face covers at the least, w =
+    // how far its own relief turns it from the light; 0 for neither.
     steep_cells: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: ViewUniform;
 
-// The sun's view of the frame (`tuile_core::sun_map::SunView`): the
-// orthographic projection its map was drawn through, from the render
-// origin, and what the map is — x how much of the sun a shadow takes, 0
-// for no shadows at all; y a texel of the map on the ground, in metres; z
-// its side, in texels; w how far from the origin shadows reach, in metres.
-// Then how a photograph is shaded, where a look states it
-// (`tuile_atmosphere::PhotoShade`, `PhotoUniform` on the Rust side):
-// photo.x 1 where stated, 0 where not — and nothing of it is read then.
-struct SunMap {
+// The sun's views of the frame (`tuile_core::sun_map::SunView`), the finest
+// first: each the orthographic projection its map was drawn through, from
+// the render origin, and what the map is — `shape`: x a texel of it on the
+// ground, in metres; y the metres from its near plane to its far one; z how
+// far from the origin its shadows reach, in metres. And for all of them,
+// `shadow`: x how much of the sun a shadow takes, 0 for no shadows at all;
+// y how many maps there are; z their side, in texels. Then how a photograph
+// is shaded, where a look states it (`tuile_atmosphere::PhotoShade`,
+// `PhotoUniform` on the Rust side): photo.x 1 where stated, 0 where not —
+// and nothing of it is read then.
+struct SunMapView {
     view_proj: mat4x4f,
+    shape: vec4f,
+}
+struct SunMap {
+    maps: array<SunMapView, /*SUN_MAPS*/>,
     shadow: vec4f,
     photo: vec4f,
     photo_tint: vec4f,
     photo_band: vec4f,
 }
 @group(0) @binding(2) var<uniform> sun_map: SunMap;
-// The map and its comparison, where the stage has a unit for them
-// (`context::shadow_unit`); none where it has not.
+// The maps, one a layer, and their comparison, where the stage has a unit for
+// them (`context::shadow_unit`); none where it has not.
 //#SHADOW_BINDINGS
+//#PAINT_BINDINGS
 
-// One comparison against the sun's map: 1 where nothing in it at `uv` is
-// nearer the sun than `depth`. Always 1 on a stage without the map.
-fn shadow_compare(uv: vec2f, depth: f32) -> f32 {
+// One comparison against the sun's map `i`: 1 where nothing in it at `uv` is
+// nearer the sun than `depth`. Always 1 on a stage without the maps.
+fn shadow_compare(i: u32, uv: vec2f, depth: f32) -> f32 {
     //#SHADOW_COMPARE
 }
+
+// The one view the sun's pass is drawing, in that pass's own group: it
+// cannot bind the maps it is drawing into.
+@group(0) @binding(5) var<uniform> sun_pass: mat4x4f;
 
 // How many rows of strips a tile carries for one state of its stitching, and
 // how far into the tile a correction reaches: both set from the Rust side
@@ -310,47 +323,119 @@ fn vs_main(in: VsIn) -> VsOut {
     return out;
 }
 
+struct SunOut {
+    @builtin(position) clip: vec4f,
+    @location(0) opening: vec4f,
+}
+
 // The same vertex, through the sun's view: what the sun's map is drawn
 // with. Stitched as the frame draws it, so that the shadow a tile casts is
 // the tile's own edge. Depth is clamped at the near plane rather than
 // clipped: ground between the sun and the map's near plane still casts.
 @vertex
-fn vs_sun(in: VsIn) -> @builtin(position) vec4f {
-    let world = vec4f((tile.model * vec4f(stitched(in.position, in.uv), 1.0)).xyz + tile.fine.xyz, 1.0);
-    var clip = sun_map.view_proj * world;
-    clip.z = max(clip.z, 0.0);
-    return clip;
+fn vs_sun(in: VsIn) -> SunOut {
+    var out: SunOut;
+    let own = stitched(in.position, in.uv);
+    out.opening = opening_at(own);
+    out.clip = sun_pass * vec4f((tile.model * vec4f(own, 1.0)).xyz + tile.fine.xyz, 1.0);
+    out.clip.z = max(out.clip.z, 0.0);
+    return out;
+}
+
+// Ground cut where a surface stands in its place is not there to cast.
+@fragment
+fn fs_sun(in: SunOut) {
+    if (cut_open(in.opening)) { discard; }
+}
+
+// The sun's half width, as the tangent of the angle: a caster's shadow is
+// soft over this share of its distance, each side of its edge.
+const SUN_HALF_WIDTH: f32 = 0.00465;
+// The widest softness read, in texels of a map: past it the samples would
+// stand apart.
+const PENUMBRA_MOST: f32 = 10.0;
+// And the least: a texel's own square is not seen in the edge.
+const PENUMBRA_LEAST: f32 = 1.25;
+// How far from the edge of a map it hands over to the next, a share of its
+// side.
+const SUN_MAP_HANDOVER: f32 = 0.04;
+const SUN_TAPS: u32 = 16u;
+
+// The `i`th of `n` places spread evenly over a unit disk: a golden angle
+// from one to the next.
+fn sun_tap(i: u32, n: u32) -> vec2f {
+    let r = sqrt((f32(i) + 0.5) / f32(n));
+    let a = f32(i) * 2.399963;
+    return r * vec2f(cos(a), sin(a));
+}
+
+/*SUN_BLOCKER*/
+
+// How much of the sun reaches a point through map `i`, whose place on it is
+// `uv` and depth `z`, `n_uvz` how these move for a metre along its normal.
+//
+// The edge is as soft as the sun is wide at the distance of what casts it:
+// crisp at the foot of a wall, metres across at the end of a summit's
+// shadow. The point is moved off its surface by as much as the samples
+// spread, so that ground does not shade itself across them.
+fn sunlit_by(i: u32, uv: vec2f, z: f32, n_uvz: vec3f) -> f32 {
+    let shape = sun_map.maps[i].shape;
+    let texel = 1.0 / sun_map.shadow.z;
+    let near = uv + n_uvz.xy * (2.0 * shape.x);
+    let near_z = z + n_uvz.z * (2.0 * shape.x);
+    let soft = clamp(sun_blocker(i, near, near_z, shape) * SUN_HALF_WIDTH / shape.x, PENUMBRA_LEAST, PENUMBRA_MOST);
+    let off = (1.0 + soft) * shape.x;
+    let at = uv + n_uvz.xy * off;
+    let at_z = z + n_uvz.z * off;
+    var lit = 0.0;
+    for (var k = 0u; k < SUN_TAPS; k++) {
+        lit += shadow_compare(i, at + sun_tap(k, SUN_TAPS) * soft * texel, at_z);
+    }
+    return lit / f32(SUN_TAPS);
+}
+
+// Where `p`, from the render origin, falls on map `i`: its place (xy) and its
+// depth (z).
+fn sun_map_place(p: vec3f, i: u32) -> vec3f {
+    let at = sun_map.maps[i].view_proj * vec4f(p, 1.0);
+    return vec3f(vec2f(at.x, -at.y) * 0.5 + 0.5, at.z);
+}
+
+fn sun_map_holds(at: vec3f) -> bool {
+    return all(at.xy > vec2f(0.0)) && all(at.xy < vec2f(1.0)) && at.z > 0.0 && at.z < 1.0;
 }
 
 // How much of the sun reaches `p` (from the render origin, its normal `n`):
-// 1 where nothing in the sun's map is nearer the sun, over 3×3 texels each
-// read through the comparison's own bilinear filter. The film's `sunlit`
-// (`tuile-film-gpu/src/shaders/sunlit.wgsl`), for one map.
-//
-// The point is moved off its surface by two texels before it is looked up,
-// so that ground does not shade itself across the texel it falls in. And
-// what the map does not hold is lit: beyond it nothing is known to stand
-// before the sun, and unknown is never dark.
+// 1 where nothing in the sun's maps is nearer the sun. Read from the finest
+// map that holds it, handing over to the next towards its edge. What no map
+// holds is lit: beyond them nothing is known to stand before the sun, and
+// unknown is never dark.
 fn sunlit(p: vec3f, n: vec3f) -> f32 {
-    let at = sun_map.view_proj * vec4f(p + n * (2.0 * sun_map.shadow.y), 1.0);
-    let uv = vec2f(at.x, -at.y) * 0.5 + 0.5;
-    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || at.z < 0.0 || at.z > 1.0) {
-        return 1.0;
-    }
-    let texel = 1.0 / sun_map.shadow.z;
     var lit = 0.0;
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
-            let to = uv + vec2f(f32(i), f32(j)) * texel;
-            lit += shadow_compare(to, at.z);
+    var left = 1.0;
+    let count = u32(sun_map.shadow.y);
+    for (var i = 0u; i < count; i++) {
+        let at = sun_map_place(p, i);
+        if (!sun_map_holds(at)) { continue; }
+        let view = sun_map.maps[i].view_proj;
+        let along = (view * vec4f(n, 0.0)).xyz * vec3f(0.5, -0.5, 1.0);
+        let inside = min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y));
+        var share = smoothstep(0.0, SUN_MAP_HANDOVER, inside);
+        // Towards where they stop, shadows fade: no line across the ground
+        // where the last map ends.
+        if (i + 1u == count) {
+            let reach = sun_map.maps[i].shape.z;
+            share *= 1.0 - smoothstep(0.8 * reach, reach, length(p));
         }
+        if (share <= 0.0) { continue; }
+        lit += left * share * sunlit_by(i, at.xy, at.z, along);
+        left *= 1.0 - share;
+        if (left < 0.004) { break; }
     }
-    // Towards where they stop, shadows fade: no line across the ground
-    // where the map ends.
-    let fade = smoothstep(0.8 * sun_map.shadow.w, sun_map.shadow.w, length(p));
-    return lit / 9.0 * (1.0 - fade) + fade;
+    return lit + left;
 }
-/// thing left behind.
+
+// One imagery slot laid over what is there (`blend_layer_biased`).
 fn layer(dst: vec4f, tex: texture_2d<f32>, uv: vec2f, slot: u32) -> vec4f {
     return blend_layer_biased(
         dst,
@@ -370,10 +455,28 @@ fn layer(dst: vec4f, tex: texture_2d<f32>, uv: vec2f, slot: u32) -> vec4f {
 // layers are read.
 var<private> steep_bias: f32 = 0.0;
 
+// How many times finer than a pixel's wide side the imagery is read at the
+// most (`context::ANISOTROPY`, the sampler's).
+const ANISOTROPY: f32 = /*ANISOTROPY*/;
+
 /// How steep a face is, 0 (up to the slope the change starts at) to 1 (the
 /// one it is whole at, and steeper), from its normal and the local vertical.
 fn steepness(n: vec3f, up: vec3f) -> f32 {
     return 1.0 - smoothstep(view.steep.y, view.steep.x, abs(dot(n, up)));
+}
+
+/// The mip levels coarser at which one reading of the imagery covers `metres`
+/// of ground, for a pixel whose sides on the face are `across` and `down`.
+/// What it covers without them is the narrow side of the pixel laid on the
+/// imagery, which is level: an anisotropic sampler reads as finely as that
+/// side, and on a cliff it is a sliver.
+fn blur_over(metres: f32, across: vec3f, down: vec3f, up: vec3f) -> f32 {
+    if (metres <= 0.0) { return 0.0; }
+    let a = across - up * dot(across, up);
+    let b = down - up * dot(down, up);
+    let wide = max(max(length(a), length(b)), 1e-4);
+    let narrow = max(length(cross(a, b)) / wide, wide / ANISOTROPY);
+    return max(log2(metres / narrow), 0.0);
 }
 
 /// 0..1 for an integer cell, wrapped on `cells` a side.
@@ -386,24 +489,48 @@ fn grain_hash(cell: vec3f, cells: f32) -> f32 {
     return f32(n) / 4294967295.0;
 }
 
-/// Value noise in -1..1 at a ground place `p` (`VsOut::fixed`), `cells` of
-/// them to a `GROUND_PERIOD_M` and seamless over it.
-fn grain_at(p: vec3f, cells: f32) -> f32 {
+/// Value noise at a ground place `p` (`VsOut::fixed`), `cells` of them to a
+/// `GROUND_PERIOD_M` and seamless over it: its slope along each axis, a cell,
+/// and in `w` its value in -1..1.
+fn grain_at(p: vec3f, cells: f32) -> vec4f {
     let c = p * (cells / GROUND_PERIOD_M);
     let i = floor(c);
     let f = c - i;
     let u = f * f * (3.0 - 2.0 * f);
-    let x00 = mix(grain_hash(i, cells), grain_hash(i + vec3f(1.0, 0.0, 0.0), cells), u.x);
-    let x10 = mix(grain_hash(i + vec3f(0.0, 1.0, 0.0), cells), grain_hash(i + vec3f(1.0, 1.0, 0.0), cells), u.x);
-    let x01 = mix(grain_hash(i + vec3f(0.0, 0.0, 1.0), cells), grain_hash(i + vec3f(1.0, 0.0, 1.0), cells), u.x);
-    let x11 = mix(grain_hash(i + vec3f(0.0, 1.0, 1.0), cells), grain_hash(i + vec3f(1.0, 1.0, 1.0), cells), u.x);
-    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z) * 2.0 - 1.0;
+    let du = 6.0 * f * (1.0 - f);
+    let a = grain_hash(i, cells);
+    let b = grain_hash(i + vec3f(1.0, 0.0, 0.0), cells);
+    let d = grain_hash(i + vec3f(0.0, 1.0, 0.0), cells);
+    let e = grain_hash(i + vec3f(1.0, 1.0, 0.0), cells);
+    let g = grain_hash(i + vec3f(0.0, 0.0, 1.0), cells);
+    let h = grain_hash(i + vec3f(1.0, 0.0, 1.0), cells);
+    let k = grain_hash(i + vec3f(0.0, 1.0, 1.0), cells);
+    let l = grain_hash(i + vec3f(1.0, 1.0, 1.0), cells);
+    let low = vec2f(mix(mix(a, b, u.x), mix(d, e, u.x), u.y), mix(mix(g, h, u.x), mix(k, l, u.x), u.y));
+    let along_x = mix(mix(b - a, e - d, u.y), mix(h - g, l - k, u.y), u.z);
+    let along_y = mix(mix(d - a, e - b, u.x), mix(k - g, l - h, u.x), u.z);
+    return vec4f(2.0 * du * vec3f(along_x, along_y, low.y - low.x), mix(low.x, low.y, u.z) * 2.0 - 1.0);
 }
 
 /// A steep face's grain at `p`, about -1..1: the fine cells at half the
 /// weight of the coarse.
 fn grain(p: vec3f) -> f32 {
-    return (grain_at(p, view.steep_cells.x) + 0.5 * grain_at(p, view.steep_cells.y)) / 1.5;
+    return (grain_at(p, view.steep_cells.x).w + 0.5 * grain_at(p, view.steep_cells.y).w) / 1.5;
+}
+
+/// The slope of a steep face's own relief at `p`, seen by a pixel `fp` metres
+/// wide: the same cells, folded at zero, which makes blocks between sharp
+/// creases, as rock breaks, and not the round bumps of the noise itself. A
+/// cell the pixel is as wide as is left out before it shimmers.
+fn grain_slope(p: vec3f, fp: f32) -> vec3f {
+    var slope = vec3f(0.0);
+    for (var i = 0; i < 2; i++) {
+        let cells = view.steep_cells[i];
+        let g = grain_at(p, cells);
+        let seen = 1.0 - smoothstep(0.2, 0.6, fp * cells / GROUND_PERIOD_M);
+        slope += g.xyz * sign(g.w) * seen * select(0.5, 1.0, i == 0);
+    }
+    return slope / 1.5;
 }
 
 // The mip bias the imagery is read with here: coarser under the water
@@ -659,6 +786,28 @@ fn sea_here(uv: vec2f, world: vec3f, albedo: vec3f, pictured: bool, share: f32, 
     return vec4f(out.rgb, out.a * share);
 }
 
+// The brightness of what stands at `world`, `lambert` of the sun on it,
+// where no physical atmosphere is set.
+fn plain_light(world: vec3f, lambert: f32) -> f32 {
+    let ambient = view.params.x;
+    // The ground's own day and night (`DayNight`), stated where the sine of
+    // the twilight's depth (`sun_dir.w`) is above 0: read on the sun's
+    // elevation over the local vertical — the planet's under the eye, as the
+    // air reads it, never a facet's, so that a slope turned from a high sun
+    // is still in the day — from the night's brightness (x) to the day's
+    // (w), smoothly over the twilight. Drawn only where no physical
+    // atmosphere is set: with one, the air below lights the ground and this
+    // is never read.
+    let up = normalize(world - view.air.earth.xyz);
+    let elevation = dot(up, -view.sun_dir.xyz);
+    let twilight = view.sun_dir.w;
+    return select(
+        ambient + (1.0 - ambient) * lambert,
+        mix(ambient, view.params.w, smoothstep(-twilight, 0.0, elevation)),
+        twilight > 0.0,
+    );
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     if (cut_open(in.opening)) { discard; }
@@ -678,16 +827,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         earth = vec4f(atmosphere.centre.xyz + atmosphere.eye.xyz, atmosphere.centre.w);
     }
     var steep = 0.0;
-    if (earth.w > 0.0 && (view.steep.z > 0.0 || view.steep.w > 0.0)) {
-        steep = steepness(normalize(in.normal), normalize(in.world - earth.xyz));
-    }
     // The footprint of the pixel on the ground, metres: taken here, in
     // uniform control flow, for the sea bed's reading and the sea's own.
-    let fp = max(length(dpdx(in.world)), length(dpdy(in.world)));
+    let across = dpdx(in.world);
+    let down = dpdy(in.world);
+    let fp = max(length(across), length(down));
+    var blur = 0.0;
+    if (earth.w > 0.0 && any(vec4f(view.steep.zw, view.steep_cells.zw) > vec4f(0.0))) {
+        let up = normalize(in.world - earth.xyz);
+        steep = steepness(normalize(in.normal), up);
+        blur = steep * max(view.steep.z, blur_over(view.steep_cells.z, across, down, up));
+    }
     let under = sea_bed_bias_at(in.uv, fp);
     // One bias for the layers read below: a steep face's and the sea bed's,
     // each coarser, added.
-    steep_bias = view.steep.z * steep + under;
+    steep_bias = blur + under;
     //#IMAGERY_SAMPLES
     // The grain given back where the blur took the photograph's detail:
     // on the imagery draped over the ground only, never on content that
@@ -715,6 +869,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // colour as it was, bit for bit.
     let part = first < 0.5 && layers > 0.0 && layers < 1.0;
     albedo = vec4f(ground.rgb / select(1.0, layers, part), opacity);
+    // Under the light, as a colour the ground itself has.
+    //#PAINTED
 
     var n = normalize(in.normal);
     // `KHR_materials_unlit`: the colour already carries its light — a
@@ -732,31 +888,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         }
         n = normalize(in.world - centre);
     }
+    // A steep face's own relief takes the light (`SteepFaces::relief`), on
+    // the imagery draped over the ground only, as its grain; what stands
+    // before the sun is still looked up from the ground as it is.
+    let drawn = n;
+    if (steep > 0.0 && view.steep_cells.w > 0.0 && layers > 0.0 && material.flags.y < 0.5) {
+        let slope = grain_slope(in.fixed, fp) * view.steep_cells.w * steep;
+        n = normalize(n - (slope - n * dot(slope, n)));
+    }
     var lambert = max(dot(n, -view.sun_dir.xyz), 0.0);
     // What the sun's map takes from the sun, where the frame has shadows:
     // nothing is read, and nothing changes, without them.
     var sun_share = 1.0;
     if (sun_map.shadow.x > 0.0 && lambert > 0.0) {
-        sun_share = 1.0 - sun_map.shadow.x * (1.0 - sunlit(in.world, n));
+        sun_share = 1.0 - sun_map.shadow.x * (1.0 - sunlit(in.world, drawn));
         lambert *= sun_share;
     }
-    let ambient = view.params.x;
-    // The ground's own day and night (`DayNight`), stated where the sine of
-    // the twilight's depth (`sun_dir.w`) is above 0: read on the sun's
-    // elevation over the local vertical — the planet's under the eye, as the
-    // air reads it, never a facet's, so that a slope turned from a high sun
-    // is still in the day — from the night's brightness (x) to the day's
-    // (w), smoothly over the twilight. Drawn only where no physical
-    // atmosphere is set: with one, the air below lights the ground and this
-    // is never read.
-    let up = normalize(in.world - view.air.earth.xyz);
-    let elevation = dot(up, -view.sun_dir.xyz);
-    let twilight = view.sun_dir.w;
-    let light = select(
-        ambient + (1.0 - ambient) * lambert,
-        mix(ambient, view.params.w, smoothstep(-twilight, 0.0, elevation)),
-        twilight > 0.0,
-    );
+    let light = plain_light(in.world, lambert);
 
     let mode = view.params.y;
     // The uv a pixel spans: taken here, in uniform control flow, for the
@@ -812,13 +960,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let outlines = view.params.z > 0.5;
     if (mode == DIAGNOSTIC_SHADOW) {
         if (sun_map.shadow.x <= 0.0) { return vec4f(0.0, 0.0, 0.5, first); }
-        let at = sun_map.view_proj * vec4f(in.world + n * (2.0 * sun_map.shadow.y), 1.0);
-        let uv = vec2f(at.x, -at.y) * 0.5 + 0.5;
-        if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || at.z < 0.0 || at.z > 1.0) {
-            return vec4f(0.6, 0.0, 0.0, first);
+        // The map read, by a tint: none the finest, then blue, then green.
+        var map = -1;
+        for (var i = i32(sun_map.shadow.y) - 1; i >= 0; i--) {
+            if (sun_map_holds(sun_map_place(in.world, u32(i)))) { map = i; }
         }
-        let reached = 0.1 + 0.9 * sunlit(in.world, n);
-        let tint = select(vec3f(1.0), vec3f(1.0, 0.85, 0.5), dot(n, -view.sun_dir.xyz) <= 0.0);
+        if (map < 0) { return vec4f(0.6, 0.0, 0.0, first); }
+        let which = select(select(vec3f(0.8, 1.0, 0.8), vec3f(0.8, 0.85, 1.0), map == 1), vec3f(1.0), map == 0);
+        let reached = 0.1 + 0.9 * sunlit(in.world, drawn);
+        let tint = which * select(vec3f(1.0), vec3f(1.0, 0.85, 0.5), dot(n, -view.sun_dir.xyz) <= 0.0);
         return vec4f(vec3f(reached) * tint, first);
     }
     // Unlit: the imagery exactly as sampled, with lighting and air removed. If
@@ -897,6 +1047,104 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     var seen = aerial_perspective(shown, in.world, in.height, view.air);
     if (outlines) { seen = outlined(seen, in.uv, uv_d); }
     return vec4f(seen, albedo.a);
+}
+
+// A host's shapes that stand in the scene (`OverlayDepth::Scene`): lit as
+// ground whose colour is its own, by the same sun, sky, night and air, and
+// shaded by the sun's maps. `WorldOverlayView`, in the tile's place.
+struct ShapeView {
+    view_proj: mat4x4f,
+    right: vec4f,
+    up: vec4f,
+    // The eye, the frame's render origin, from the shapes' packing origin.
+    eye: vec4f,
+}
+@group(1) @binding(0) var<uniform> shapes: ShapeView;
+
+struct ShapeOut {
+    @builtin(position) clip: vec4f,
+    @location(0) color: vec4f,
+    @location(1) normal: vec3f,
+    @location(2) world: vec3f,
+}
+
+@vertex
+fn vs_shape(
+    @location(0) position: vec3f,
+    @location(1) color: vec4f,
+    @location(2) normal: vec3f,
+    @location(3) flags: u32,
+) -> ShapeOut {
+    var out: ShapeOut;
+    out.clip = shapes.view_proj * vec4f(position, 1.0);
+    out.color = color;
+    out.normal = normal;
+    out.world = position - shapes.eye.xyz;
+    return out;
+}
+
+// The same, into the sun's map its pass is drawing.
+@vertex
+fn vs_shape_sun(@location(0) position: vec3f) -> @builtin(position) vec4f {
+    var clip = sun_pass * vec4f(position - shapes.eye.xyz, 1.0);
+    clip.z = max(clip.z, 0.0);
+    return clip;
+}
+
+@fragment
+fn fs_shape(in: ShapeOut) -> @location(0) vec4f {
+    if (in.color.a <= 0.0) { return vec4f(0.0); }
+    let base = in.color.rgb / in.color.a;
+    let to_eye = normalize(view.air.eye.xyz - in.world);
+    // A thing without a normal is thin and round: the side the eye sees.
+    var n = to_eye;
+    if (dot(in.normal, in.normal) > 0.0) { n = normalize(in.normal); }
+    if (dot(n, to_eye) < 0.0) { n = -n; }
+    var sun_share = 1.0;
+    if (sun_map.shadow.x > 0.0) {
+        sun_share = 1.0 - sun_map.shadow.x * (1.0 - sunlit(in.world, n));
+    }
+    if (atmosphere.shape.w == 0.0 || view.params.y == DIAGNOSTIC_UNLIT) {
+        let lambert = max(dot(n, -view.sun_dir.xyz), 0.0) * sun_share;
+        return vec4f(base * plain_light(in.world, lambert) * in.color.a, in.color.a);
+    }
+    let ground = in.world - atmosphere.eye.xyz;
+    let ambient = max(
+        atmosphere.ambient.xyz + atmosphere.sh_x.xyz * n.x + atmosphere.sh_y.xyz * n.y
+            + atmosphere.sh_z.xyz * n.z,
+        vec3f(0.0),
+    );
+    let air = air_seen(ground);
+    let seen = ground_seen_through(
+        base, ground, ground, n, ambient, sun_share, veil_graded(air.veil), air.through,
+    );
+    return vec4f(graded(seen) * in.color.a, in.color.a);
+}
+
+// A flat shape of its own colour that receives shadows (`OverlayShadow`): a
+// shadow takes the sun and leaves the sky, so what is shaded keeps the share
+// of its light the sky gives level ground, as an overlay of a film does
+// (`overlay.wgsl`). With no physical atmosphere, the ground's ambient term is
+// that share.
+@fragment
+fn fs_shape_shaded(in: ShapeOut) -> @location(0) vec4f {
+    if (sun_map.shadow.x <= 0.0) { return in.color; }
+    var left = view.params.x;
+    var to_sun = -view.sun_dir.xyz;
+    if (atmosphere.shape.w != 0.0) {
+        let luma = vec3f(0.2126, 0.7152, 0.0722);
+        let ground = in.world - atmosphere.eye.xyz;
+        let up = normalize(ground - atmosphere.centre.xyz);
+        let lights = lights_at(ground);
+        let sky = dot(ground_light_of(lights, up, atmosphere.ambient.xyz, 0.0), luma);
+        let whole = sky + dot(lights.sun, luma);
+        left = select(1.0, sky / whole, whole > 0.0);
+        to_sun = atmosphere.sun.xyz;
+    }
+    // Looked up from a little towards the sun: a shape does not shade itself.
+    let share = sunlit(in.world, to_sun);
+    let kept = 1.0 - sun_map.shadow.x * (1.0 - share) * (1.0 - left);
+    return vec4f(in.color.rgb * kept, in.color.a);
 }
 
 /// What the air between the eye and this fragment does to its colour.

@@ -579,6 +579,7 @@ when the file was transcribed.
 | `TUILE_AIR_VIEWER_MIE_G` | 0.76 | 0 – 0.95 | the viewer's anisotropy |
 | `TUILE_AIR_VIEWER_STRENGTH` | 1.0 | 0 – 4 | the viewer's optical depth scale |
 | `TUILE_LOOK_EXPOSURE_EV` | 1.0 (0.8 stored) | -10 – 10 | the film's exposure before the auto-exposure |
+| `TUILE_LOOK_COMPENSATION_EV` | 0 | -10 – 10 | stops a shot is opened by over the camera's own exposure: the whole picture, photographed ground included |
 | `TUILE_LOOK_CONTRAST` | 1.0 | 0.25 – 4 | power on luminance about middle grey |
 | `TUILE_LOOK_SATURATION` | 1.0 | 0 – 4 | saturation, last |
 | `TUILE_LOOK_SUN_LIGHT` | 2.5,2.45,2.3 | 0 – 100 each | the calibration sun (linear RGB) |

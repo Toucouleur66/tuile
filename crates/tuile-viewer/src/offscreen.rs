@@ -162,6 +162,9 @@ pub struct OffscreenStart {
     pub imagery_encode_level: u32,
     /// The air's tuning.
     pub air: tuile_atmosphere::AirTuning,
+    /// The look's compensation where a scene changes it as the film goes
+    /// ([`crate::scene::Opened::compensation_ev`]).
+    pub compensation_ev: Option<tuile_scene::Expr<f64>>,
     /// Whether the on-screen controls (the compass, the zoom buttons) are
     /// drawn into the frame and take the pointer first, as in a window.
     pub controls: bool,
@@ -451,6 +454,7 @@ pub fn from_command_line(
         imagery_compression: scene.compression,
         imagery_encode_level: scene.encode_level,
         air: scene.air,
+        compensation_ev: scene.compensation_ev,
         controls: false,
         tilesets: taken.offered(Vec::new()),
         tilesets_on: taken.on.clone().unwrap_or_default(),
@@ -577,6 +581,7 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         remembers: false,
         clock: start.clock,
         air: start.air,
+        compensation_ev: start.compensation_ev,
         pinned_level,
         profile,
         retries,

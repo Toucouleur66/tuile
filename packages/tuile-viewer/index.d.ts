@@ -35,6 +35,13 @@ export interface ImageryLayer {
   scheme?: "webmercator" | "geographic";
   /** The deepest level a template serves. */
   maxLevel?: number;
+  /**
+   * What its pictures are: a `photograph`, which carries the light of the day
+   * it was taken, or a `reflectance`, the ground's own colour with no light in
+   * it, which a look that shades photographs leaves alone. The scene
+   * language's own words. `photograph` unless said.
+   */
+  pictures?: "photograph" | "reflectance";
 }
 
 /** Where terrain and imagery come from. */
@@ -171,8 +178,12 @@ export interface ViewerOptions {
         full?: number;
         /** How many mip levels coarser a face is read (3); 0 for none. */
         blur?: number;
+        /** The ground one reading of a face covers at the least, metres (0). */
+        over?: number;
         /** The grain given back, a share of the brightness (0.16). */
         grain?: number;
+        /** How far its own relief turns a face from the light, 0 to 1 (0). */
+        relief?: number;
         /** The grain's coarse cells, metres (4). */
         coarse?: number;
         /** The grain's fine cells, metres (1). */
@@ -300,6 +311,19 @@ export interface ViewerEvents {
      * where there is no ground in view.
      */
     unchosen: number | null;
+    /**
+     * Tiles still wearing the layer drawn before the one asked for: all of
+     * them until that one answers.
+     */
+    former: number;
+    /**
+     * What puts a point of the world on this picture, for a page that lays
+     * its own elements over the ground: `viewProj` (column-major) takes
+     * metres about `origin` (ECEF metres) to clip space, and `picture` is
+     * where the picture stands in the canvas — left, top, width and height,
+     * as shares of it.
+     */
+    view: { origin: Float64Array; viewProj: Float32Array; picture: Float64Array };
   };
   /**
    * A recording closed (`record(false)`, the viewer destroyed, or its bound held): the bytes

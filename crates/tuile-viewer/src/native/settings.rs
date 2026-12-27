@@ -194,6 +194,7 @@ pub(crate) struct Scene {
     pub sea: crate::sea::Sea,
     pub clock: tuile_atmosphere::ClockSettings,
     pub air: tuile_atmosphere::AirTuning,
+    pub compensation_ev: Option<tuile_scene::Expr<f64>>,
 }
 
 /// What the flags said, each `None` or default where they said nothing.
@@ -248,6 +249,7 @@ pub(crate) fn scene(
         sea: sea(flags.sea, host, || kept.sea)?,
         clock: clock_in(flags.clock, env).map_err(|e| e.to_string())?,
         air,
+        compensation_ev: flags.scene.and_then(|scene| scene.compensation_ev),
     })
 }
 

@@ -15,6 +15,8 @@
 //! name = "Aerial"
 //! asset = 2
 //! attribution = "© Microsoft and its data suppliers"
+//! pictures = "photograph"               # optional: or "reflectance", the ground's own
+//!                                       # colour with no light in it (default photograph)
 //! substitute = "aerial-coarse"          # optional: the layer its far tiles are drawn from
 //! substitute_gap = 4                    # optional: levels below the finest drawn (default 4)
 //! substitute_hysteresis = 1             # optional: levels of hysteresis (default 1)
@@ -82,6 +84,8 @@
 //! session somewhere other than where the file said.
 
 use toml::{Table, Value};
+
+use tuile_core::raster::Pictures;
 
 use crate::embed::ImageryChoice;
 
@@ -425,7 +429,7 @@ fn read_imagery(section: &str, layers: &[Value]) -> Result<Imagery, Problem> {
                 Some(_) => Err((at(key), "must be a non-empty string".into())),
             }
         };
-        const KEYS: [&str; 15] = [
+        const KEYS: [&str; 16] = [
             "key",
             "name",
             "asset",
@@ -438,6 +442,7 @@ fn read_imagery(section: &str, layers: &[Value]) -> Result<Imagery, Problem> {
             "token_cookie",
             "token_field",
             "attribution",
+            "pictures",
             "substitute",
             "substitute_gap",
             "substitute_hysteresis",
@@ -448,7 +453,7 @@ fn read_imagery(section: &str, layers: &[Value]) -> Result<Imagery, Problem> {
                     at(key),
                     "unknown key; a layer has key, name, asset or template (with scheme, \
                      max_level, token or token_url with token_cookie or token_field, and \
-                     token_header), attribution, substitute, substitute_gap and \
+                     token_header), attribution, pictures, substitute, substitute_gap and \
                      substitute_hysteresis"
                         .into(),
                 ));
@@ -530,8 +535,17 @@ fn read_imagery(section: &str, layers: &[Value]) -> Result<Imagery, Problem> {
         }
         let name = text("name")?.unwrap_or_else(|| key.clone());
         let attribution = text("attribution")?.unwrap_or_default();
+        let pictures = match text("pictures")? {
+            None => Pictures::default(),
+            Some(word) => Pictures::named(&word).ok_or_else(|| {
+                (
+                    at("pictures"),
+                    "must be `photograph` or `reflectance`".to_owned(),
+                )
+            })?,
+        };
         let Some(template) = template else {
-            out.push(ImageryChoice::new(&key, &name, asset, &attribution));
+            out.push(ImageryChoice::new(&key, &name, asset, &attribution).with_pictures(pictures));
             continue;
         };
         let token = layer
@@ -543,13 +557,10 @@ fn read_imagery(section: &str, layers: &[Value]) -> Result<Imagery, Problem> {
         if let Some(token) = token {
             tokens.push((key.clone(), token));
         }
-        out.push(ImageryChoice::from_template(
-            &key,
-            &name,
-            asset,
-            &attribution,
-            &template,
-        ));
+        out.push(
+            ImageryChoice::from_template(&key, &name, asset, &attribution, &template)
+                .with_pictures(pictures),
+        );
         templates.push(TemplateLayer {
             key: key.clone(),
             asset,
@@ -831,6 +842,9 @@ pub(crate) fn settings_text(section: &str, settings: &Settings) -> String {
                 if !l.attribution.is_empty() {
                     t.insert("attribution".into(), Value::String(l.attribution.clone()));
                 }
+                if l.pictures != Pictures::default() {
+                    t.insert("pictures".into(), Value::String(l.pictures.name().into()));
+                }
                 let named = l.substitute.as_ref().and_then(|s| {
                     settings
                         .imagery
@@ -1020,6 +1034,34 @@ mod tests {
         assert_eq!(s.headline().as_deref(), Some("Aerial (asset 2)"));
     }
 
+    /// What `text` states, and what is stated once that is written and read
+    /// again.
+    fn read_back(text: &str) -> (Settings, Settings) {
+        let s = read(text).expect("a file").settings;
+        let kept = settings_text("ion", &s);
+        assert!(!kept.contains(TILES), "the settings hold the token");
+        assert!(!kept.contains(FAKE), "the settings hold the token");
+        (s, read(&kept).expect("the settings read back").settings)
+    }
+
+    /// A layer says what its pictures are, and says it again when the
+    /// settings are written; another word is refused at its key.
+    #[test]
+    fn a_layer_says_what_its_pictures_are() {
+        let layer = |pictures: &str| {
+            format!(
+                "[ion]\n[[ion.imagery]]\nkey = \"bare\"\nasset = 7\nattribution = \"a\"\n{pictures}\n"
+            )
+        };
+        let (s, again) = read_back(&layer("pictures = \"reflectance\""));
+        assert_eq!(s.imagery[0].pictures, Pictures::Reflectance);
+        assert_eq!(again.imagery[0].pictures, Pictures::Reflectance);
+        let (left_out, _) = read_back(&layer(""));
+        assert_eq!(left_out.imagery[0].pictures, Pictures::Photograph);
+        let why = read(&layer("pictures = \"albedo\"")).expect_err("a word it has not");
+        assert!(why.to_string().contains("pictures"), "{why}");
+    }
+
     /// A layer names another as its substitute, by key: its asset and its
     /// namespace, and the rule's numbers; written back as read. A layer
     /// without one has none; a missing layer and a bad gap are refused.
@@ -1138,13 +1180,6 @@ mod tests {
     /// token.
     #[test]
     fn a_template_layer_is_kept_without_its_token() {
-        let read_back = |text: &str| {
-            let s = read(text).expect("a file").settings;
-            let kept = settings_text("ion", &s);
-            assert!(!kept.contains(TILES), "the settings hold the token");
-            assert!(!kept.contains(FAKE), "the settings hold the token");
-            (s, read(&kept).expect("the settings read back").settings)
-        };
         let (s, again) = read_back(&with_a_template_substitute());
         assert_eq!(again, s);
         let bearer = with_a_template_substitute().replace("token_header = \"X-Tile-Token\"\n", "");

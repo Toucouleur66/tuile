@@ -224,6 +224,9 @@ pub struct ImageryChoice {
     /// a source not yet drawable — shown beside its name, greyed. `None`,
     /// the default, for a layer that can be chosen.
     pub note: Option<String>,
+    /// What its pictures are: photographs, the default, or the ground's own
+    /// colour.
+    pub pictures: tuile_wgpu::Pictures,
 }
 
 impl ImageryChoice {
@@ -259,7 +262,15 @@ impl ImageryChoice {
             cache: format!("imagery-{key}"),
             substitute: None,
             note: None,
+            pictures: tuile_wgpu::Pictures::default(),
         }
+    }
+
+    /// The same layer, its pictures what `pictures` says.
+    #[must_use]
+    pub fn with_pictures(mut self, pictures: tuile_wgpu::Pictures) -> Self {
+        self.pictures = pictures;
+        self
     }
 
     /// The same layer, its far tiles draped from `substitute`.
