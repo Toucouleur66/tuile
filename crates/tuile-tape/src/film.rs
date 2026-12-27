@@ -67,7 +67,7 @@ const LAST_PICTURE_SLACK: f64 = 1e-3;
 pub fn cameras(bytes: &[u8], fps: u32) -> Result<FilmCameras, TapeError> {
     let recorded = session::read_bytes(bytes)?;
     let mut timed: Vec<(f64, Frame)> = Vec::new();
-    let (mut seconds, mut before) = (0.0, None);
+    let (mut seconds, mut before) = (0.0_f64, None::<f64>);
     for frame in &recorded {
         let Some(context) = frame.context else {
             continue;
