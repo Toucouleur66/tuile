@@ -22,7 +22,7 @@ fn refused(body: &str) -> SceneError {
 }
 
 fn view(scene: &ResolvedScene, shown_s: f64) -> View {
-    scene.view_at(shown_s).unwrap()
+    scene.view_at(shown_s).unwrap().unwrap()
 }
 
 const EYE: &str = "{ lon: 6.8872, lat: 45.8790, height_m: 4050 }";
@@ -135,7 +135,8 @@ fn each_form_is_refused_at_its_node() {
         (
             pose_with("heading_deg", "{ turn: { rate_deg_s: 8 } }"),
             "/camera/pose/heading_deg/turn",
-            |k| matches!(k, ErrorKind::NotInThisVersion { .. }),
+            // No span before it to have left a heading.
+            |k| *k == ErrorKind::Missing { field: "from_deg" },
         ),
         (
             pose_with("heading_deg", "{ turn: { from_deg: 0, rate_deg_s: 8, turns: 1 } }"),
@@ -667,13 +668,13 @@ fn version_0_documents_keep_their_meaning() {
             .and_then(serde_json::Value::as_f64);
         assert_eq!(s.pace, ResolvedPace::Rate(stated.unwrap_or(1.0)), "{text}");
         match tree.pointer("/camera/pose") {
-            None => assert_eq!(s.view_at(0.0), None),
+            None => assert_eq!(s.view_at(0.0), Ok(None)),
             Some(pose) => {
                 let n = |p: &str| pose.pointer(p).and_then(serde_json::Value::as_f64).unwrap();
                 for shown_s in [0.0, 0.5, 30.0, 86_400.0] {
                     assert_eq!(
                         s.view_at(shown_s),
-                        Some(View {
+                        Ok(Some(View {
                             eye: Place {
                                 lon: n("/eye/lon"),
                                 lat: n("/eye/lat"),
@@ -682,7 +683,7 @@ fn version_0_documents_keep_their_meaning() {
                             heading_deg: n("/heading_deg"),
                             pitch_deg: n("/pitch_deg"),
                             field_deg: None,
-                        })
+                        }))
                     );
                 }
             }

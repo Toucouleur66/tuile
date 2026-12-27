@@ -222,8 +222,21 @@
     },
     "Camera": {
       "additionalProperties": false,
-      "description": "`camera`: in this version, one planned span — a pose or a follow — and\nthe field of view.",
+      "description": "`camera`: a planned span — a pose or a follow — or several in sequence,\nthe field of view, the blend between spans and the clearance.",
       "properties": {
+        "blend_s": {
+          "description": "Shown seconds each span of `then` takes over from the one before,\nfrom the instant it starts; a cut when left out. The span before\ngoes on moving as it was: the view leaves it at its own speed and\njoins the next at the next one's. Never longer than a span it leads\ninto.",
+          "format": "double",
+          "type": "number"
+        },
+        "clear": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Clear"
+            }
+          ],
+          "description": "The eye's clearance over the ground, for every span."
+        },
         "field_deg": {
           "anyOf": [
             {
@@ -247,8 +260,74 @@
             }
           ],
           "description": "The eye where the pose puts it, for the whole scene."
+        },
+        "then": {
+          "description": "Spans one after another, the first from the first picture, each to\nits `until`.",
+          "items": {
+            "$ref": "#/definitions/CameraSpan"
+          },
+          "minItems": 1,
+          "type": "array"
         }
       },
+      "type": "object"
+    },
+    "CameraSpan": {
+      "additionalProperties": false,
+      "description": "One span of `then`: a pose or a follow, and when it ends.",
+      "properties": {
+        "follow": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Follow"
+            }
+          ],
+          "description": "The eye behind a subject."
+        },
+        "pose": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Pose"
+            }
+          ],
+          "description": "The eye where the pose puts it."
+        },
+        "until": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Moment"
+            }
+          ],
+          "description": "When the span ends and the next one starts: a chapter of `time`, or\na shown second. Every span but the last states one; the last one's,\nwhen stated, is the film's length."
+        }
+      },
+      "type": "object"
+    },
+    "Clear": {
+      "additionalProperties": false,
+      "description": "The eye's clearance over the ground.",
+      "properties": {
+        "clearance_m": {
+          "description": "Metres the eye is held above the ground under it, at least 0. An eye\nalready higher is left where it is: the clearance only raises.",
+          "format": "double",
+          "type": "number"
+        },
+        "level": {
+          "description": "The level of the terrain source its ground is read at, along the\neye's path and before anything is played ([`crate::clearance`]): the\nrelief a renderer has loaded, finer or coarser, never moves the eye.\nWhere the source stops short of it, the deepest it has.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "smooth_s": {
+          "description": "The time constant the raise is smoothed with, shown seconds, more\nthan 0: the eye rises before a ridge and comes down after it, never\nunder its clearance. Left out, it follows the ground as it is.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "clearance_m",
+        "level"
+      ],
       "type": "object"
     },
     "Colour": {
@@ -309,12 +388,77 @@
       ],
       "type": "object"
     },
+    "Course": {
+      "additionalProperties": false,
+      "description": "The `course` operator.",
+      "properties": {
+        "course": {
+          "$ref": "#/definitions/CourseArgs"
+        }
+      },
+      "required": [
+        "course"
+      ],
+      "type": "object"
+    },
+    "CourseArgs": {
+      "additionalProperties": false,
+      "description": "`course`'s arguments: the direction in which a timed line is travelled,\nat the instant of the scene. Through a dwell it is that of the place\nstood at.",
+      "properties": {
+        "of": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Track"
+            }
+          ],
+          "description": "The timed line: written in place, or a `ref`."
+        },
+        "over_m": {
+          "description": "Metres of the line the direction is read over, half behind the\nplace and half ahead, more than zero: the longer, the gentler the\nheading turns. Left out, the direction is that of the segment the\nplace is on, and changes at once at each point of the line.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "of"
+      ],
+      "type": "object"
+    },
     "Daylight": {
       "description": "The word `daylight`.",
       "enum": [
         "daylight"
       ],
       "type": "string"
+    },
+    "Definition": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Line"
+            }
+          ],
+          "description": "`{ line: … }`: a line, with no times."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Timed"
+            }
+          ],
+          "description": "`{ timed: … }`: a line given times."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/NamedPlace"
+            }
+          ],
+          "description": "A place, with a name or none."
+        }
+      ],
+      "description": "What a name of `define` holds."
     },
     "Degrees": {
       "description": "An angle in degrees: any finite number, read modulo a turn, interpolated\nthe short way round.",
@@ -345,6 +489,30 @@
       "required": [
         "azimuth_deg",
         "elevation_deg"
+      ],
+      "type": "object"
+    },
+    "During": {
+      "additionalProperties": false,
+      "description": "A layer shown from an instant of the film.",
+      "properties": {
+        "for_s": {
+          "description": "Seconds of picture it is shown for, more than zero.",
+          "format": "double",
+          "type": "number"
+        },
+        "from": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Moment"
+            }
+          ],
+          "description": "A chapter of `time`, or a shown second."
+        }
+      },
+      "required": [
+        "from",
+        "for_s"
       ],
       "type": "object"
     },
@@ -469,6 +637,16 @@
       ],
       "description": "A property's value: a constant, or a function of the part's clock."
     },
+    "Field": {
+      "description": "The fields a layer may read of a place.",
+      "oneOf": [
+        {
+          "const": "name",
+          "description": "The place's name.",
+          "type": "string"
+        }
+      ]
+    },
     "Follow": {
       "additionalProperties": false,
       "description": "The eye behind a subject, at a distance, looking down at a pitch; the\ngaze on the subject, or on a place of its own.",
@@ -542,6 +720,19 @@
         }
       ],
       "description": "A gaze: a place to look at, or an offset from one."
+    },
+    "Get": {
+      "additionalProperties": false,
+      "description": "`{ get: … }`: a field of what the layer reads.",
+      "properties": {
+        "get": {
+          "$ref": "#/definitions/Field"
+        }
+      },
+      "required": [
+        "get"
+      ],
+      "type": "object"
     },
     "Ground": {
       "additionalProperties": false,
@@ -623,9 +814,17 @@
             }
           ],
           "description": "`{ turn: … }`: a turn, which may go round more than once."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Course"
+            }
+          ],
+          "description": "`{ course: … }`: the direction a timed line is travelled along."
         }
       ],
-      "description": "A heading: an angle expression, or a turn."
+      "description": "A heading: an angle expression, a turn, or the course of a timed line."
     },
     "Interface": {
       "description": "The language's extension interfaces (section 5b, \"The extension\ninterfaces\").",
@@ -879,6 +1078,14 @@
           "description": "Whose content, as the picture must credit it. Credits the source\nitself carries (a tileset's, a catalogue entry's) are shown too.",
           "type": "string"
         },
+        "colour": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Colour"
+            }
+          ],
+          "description": "A trail or a text: its colour."
+        },
         "credential": {
           "description": "The name of the credential the host resolves for this source.",
           "type": "string"
@@ -906,9 +1113,31 @@
           "description": "The layer's name, unique in the scene: `[A-Za-z0-9._-]`.",
           "type": "string"
         },
+        "size_ln": {
+          "description": "A text: the height of its letters' em in lines, thousandths of the\npicture's height, more than 0.",
+          "format": "double",
+          "type": "number"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TextOf"
+            }
+          ],
+          "description": "A text: what it writes. A place with no name to `get` is written\nnothing."
+        },
         "visible": {
-          "description": "A tileset: whether it is drawn; `true` when left out.",
-          "type": "boolean"
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Visible"
+            }
+          ],
+          "description": "Whether it is drawn, or for a trail and a text the event that shows\nit for a time of the film; drawn throughout when left out."
+        },
+        "width_ln": {
+          "description": "A trail: its width in lines, thousandths of the picture's\nheight, more than 0: the same drawing on a phone and in a 4K film.",
+          "format": "double",
+          "type": "number"
         }
       },
       "required": [
@@ -930,12 +1159,22 @@
           "const": "tileset",
           "description": "OGC 3D Tiles content, drawn over the globe: where it has content it\ntakes the ground's place, unless it says it stands on the ground\n([`TilesetGround`]); elsewhere the globe shows.",
           "type": "string"
+        },
+        {
+          "const": "trail",
+          "description": "A timed line of `define`, drawn up to the scene's clock: the route\nas it is travelled.",
+          "type": "string"
+        },
+        {
+          "const": "text",
+          "description": "A text at a place of `define`: its name.",
+          "type": "string"
         }
       ]
     },
     "Line": {
       "additionalProperties": false,
-      "description": "A line written in place: its points, each with its height.",
+      "description": "A line: its points, each with its height.",
       "properties": {
         "line": {
           "description": "`[lon, lat, height_m]`: WGS 84 degrees and metres above the\nellipsoid, at least two points.",
@@ -956,6 +1195,27 @@
         "line"
       ],
       "type": "object"
+    },
+    "LineSource": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Line"
+            }
+          ],
+          "description": "`{ line: … }`."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Ref"
+            }
+          ],
+          "description": "`{ ref: name }`: a line of `define`. A compiled scene holds none."
+        }
+      ],
+      "description": "A line read where one is needed: written in place, or a reference."
     },
     "Look": {
       "additionalProperties": false,
@@ -1034,6 +1294,81 @@
       },
       "required": [
         "url"
+      ],
+      "type": "object"
+    },
+    "Moment": {
+      "anyOf": [
+        {
+          "description": "Seconds of picture after the first one.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "description": "A name of `time.chapters`.",
+          "type": "string"
+        }
+      ],
+      "description": "An instant of the film: a shown second, or the chapter of\n`time.chapters` at one."
+    },
+    "NamedPlace": {
+      "additionalProperties": false,
+      "description": "A place of `define`: a place, and the name a layer may show there.",
+      "properties": {
+        "height_m": {
+          "description": "Metres above the WGS 84 ellipsoid.",
+          "format": "double",
+          "type": "number"
+        },
+        "lat": {
+          "description": "Degrees, north positive, -90 to 90.",
+          "format": "double",
+          "type": "number"
+        },
+        "lon": {
+          "description": "Degrees, east positive, -180 to 180.",
+          "format": "double",
+          "type": "number"
+        },
+        "name": {
+          "description": "What the place is called: read by a `text` layer's `{ get: name }`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "lon",
+        "lat",
+        "height_m"
+      ],
+      "type": "object"
+    },
+    "Near": {
+      "additionalProperties": false,
+      "description": "A `text` shown each time a timed line comes within a distance of its\nplace.",
+      "properties": {
+        "for_s": {
+          "description": "Seconds of picture it is shown for, more than zero.",
+          "format": "double",
+          "type": "number"
+        },
+        "near": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Ref"
+            }
+          ],
+          "description": "The timed line of `define` that comes near."
+        },
+        "within_m": {
+          "description": "Metres between the two places on the map, their heights left out,\nmore than zero.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "near",
+        "within_m",
+        "for_s"
       ],
       "type": "object"
     },
@@ -1274,8 +1609,35 @@
             "asset-service"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A name of `define`: the timed line a `trail` draws, the place a\n`text` stands at.",
+          "properties": {
+            "ref": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ref"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "Ref": {
+      "additionalProperties": false,
+      "description": "`{ ref: name }`: what `define` holds under that name.",
+      "properties": {
+        "ref": {
+          "description": "A name of `define`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "type": "object"
     },
     "Scheme": {
       "description": "A tiling scheme of an imagery template.",
@@ -1383,6 +1745,23 @@
       ],
       "type": "string"
     },
+    "TextOf": {
+      "anyOf": [
+        {
+          "description": "These words.",
+          "type": "string"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Get"
+            }
+          ],
+          "description": "`{ get: name }`: the name of the place, when it has one."
+        }
+      ],
+      "description": "`text`: what a `text` layer writes."
+    },
     "Tiles": {
       "additionalProperties": false,
       "description": "Imagery from a URL template.",
@@ -1433,7 +1812,7 @@
     },
     "Time": {
       "additionalProperties": false,
-      "description": "`time`: the scene's clock. This version reads its date, `at`, and its\n`pace`: a constant, or keys of the clock.",
+      "description": "`time`: the scene's clock. This version reads its date, `at`, its\n`pace` — a constant, or keys of the clock — and its `chapters`.",
       "properties": {
         "at": {
           "anyOf": [
@@ -1442,6 +1821,14 @@
             }
           ],
           "description": "The scene's date at the first picture; `now` by default."
+        },
+        "chapters": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "Named instants of the film: shown seconds, by name. A span of the\ncamera ends at one, a layer appears at one.",
+          "type": "object"
         },
         "pace": {
           "anyOf": [
@@ -1474,10 +1861,10 @@
         "of": {
           "allOf": [
             {
-              "$ref": "#/definitions/Line"
+              "$ref": "#/definitions/LineSource"
             }
           ],
-          "description": "The line travelled."
+          "description": "The line travelled: written in place, or named in `define`."
         },
         "stops": {
           "description": "`[where, when]`: where along the line the subject is at an instant\nof the scene. The places never go back and the instants strictly\nincrease; two stops at one place are a dwell, the subject standing\nthere while the world's clock goes on. Between two stops the\nsubject moves at a constant speed along the line; before the first\nand after the last it stands at their place.",
@@ -1529,9 +1916,17 @@
             }
           ],
           "description": "`{ timed: { of: { line: … }, stops: … } }`."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Ref"
+            }
+          ],
+          "description": "`{ ref: name }`: a place or a timed line of `define`. A compiled\nscene holds none."
         }
       ],
-      "description": "A place over time: a constant place, keys of places on the shown clock,\nor a line timed by stops on the scene's clock."
+      "description": "A place over time: a constant place, keys of places on the shown clock,\na line timed by stops on the scene's clock, or a reference to one."
     },
     "Turn": {
       "additionalProperties": false,
@@ -1556,7 +1951,7 @@
               "$ref": "#/definitions/ExprAngle"
             }
           ],
-          "description": "The heading the turn starts from. An angle, or an expression the\nheading follows until the turn starts and turns from where it then\nis: one movement, never a swing back to a stated bearing."
+          "description": "The heading the turn starts from. An angle, or an expression the\nheading follows until the turn starts and turns from where it then\nis: one movement, never a swing back to a stated bearing. Left out,\nin a span of `then`, the heading the span before ends with, read\nonce."
         },
         "over_s": {
           "description": "The seconds `turns` take, more than zero.",
@@ -1569,7 +1964,7 @@
           "type": "number"
         },
         "start_s": {
-          "description": "Shown seconds at which the turn starts; 0 when left out.",
+          "description": "Shown seconds at which the turn starts; the start of its span when\nleft out, 0 for a camera of one span.",
           "format": "double",
           "type": "number"
         },
@@ -1580,6 +1975,31 @@
         }
       },
       "type": "object"
+    },
+    "Visible": {
+      "anyOf": [
+        {
+          "description": "Drawn, or not.",
+          "type": "boolean"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Near"
+            }
+          ],
+          "description": "`{ near, within_m, for_s }`: from when a timed line comes near."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/During"
+            }
+          ],
+          "description": "`{ from, for_s }`: from an instant of the film."
+        }
+      ],
+      "description": "`visible`: whether a layer is drawn, or the event that shows it for a\ntime of the film. Left out, it is drawn for the whole of it.\n\nAn event is the one place where a layer in the world reads the shown\nclock: `for_s` is seconds of picture, whatever the pace of the scene."
     },
     "When": {
       "anyOf": [
@@ -1639,11 +2059,18 @@
     "camera": {
       "$ref": "#/definitions/Camera"
     },
+    "define": {
+      "additionalProperties": {
+        "$ref": "#/definitions/Definition"
+      },
+      "description": "The parts several others read, by name: a line, a timed line, a\nplace. Each is read with `{ ref: name }`.",
+      "type": "object"
+    },
     "ground": {
       "$ref": "#/definitions/Ground"
     },
     "layers": {
-      "description": "Everything drawn, in order. This version reads `imagery` layers.",
+      "description": "Everything drawn, in order: this version reads `imagery`, `tileset`,\n`trail` and `text` layers.",
       "items": {
         "$ref": "#/definitions/Layer"
       },

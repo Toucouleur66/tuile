@@ -21,9 +21,12 @@ use tuile_atmosphere::SkyLook;
 use crate::atmosphere::{Air, Atmosphere, Haze, Preset, Towns};
 use crate::brought::Brought;
 use crate::camera::Camera;
+use crate::clearance::Lift;
 use crate::document::{At, Document, Pace};
 use crate::expr::Expr;
 use crate::look::{Exposure, GroundLight, WhiteBalance};
+use crate::marks::{Text, Trail};
+use crate::path::Path;
 use crate::sky::{Body, Direction, Ephemeris, Sun, Switch};
 use crate::source::{Ground, Layer, LayerKind};
 
@@ -59,9 +62,18 @@ pub struct ResolvedScene {
     pub imagery: Vec<Layer>,
     /// The 3D Tiles tilesets, in order.
     pub tilesets: Vec<Layer>,
+    /// The routes drawn as they are travelled, in order
+    /// ([`Trail::at`]).
+    pub trails: Vec<Trail>,
+    /// The names drawn at places, in order: those there is something to
+    /// write for.
+    pub texts: Vec<Text>,
     pub sky: ResolvedSky,
     pub atmosphere: ResolvedAtmosphere,
     pub look: ResolvedLook,
+    /// How far the eye is raised over its ground, once it was given
+    /// ([`ResolvedScene::over_ground`]).
+    pub(crate) lift: Option<Lift>,
 }
 
 /// The pace, compiled.
@@ -88,6 +100,43 @@ impl ResolvedScene {
         match &self.pace {
             ResolvedPace::Rate(rate) => rate * shown_s,
             ResolvedPace::Clock(clock) => clock.at(shown_s),
+        }
+    }
+
+    /// The first shown second, from the first picture on, at which the
+    /// scene's clock reaches `scene_s`; `None` when it never does.
+    pub fn shown_s(&self, scene_s: f64) -> Option<f64> {
+        if self.scene_s(0.0) >= scene_s {
+            return Some(0.0);
+        }
+        match &self.pace {
+            ResolvedPace::Rate(rate) => (*rate > 0.0).then(|| scene_s / rate),
+            ResolvedPace::Clock(clock) => {
+                let times = clock.times();
+                let after = times
+                    .iter()
+                    .position(|t| *t > 0.0 && clock.at(*t) >= scene_s)?;
+                let reached = |t: &f64| clock.at(*t) >= scene_s;
+                let mut low = after
+                    .checked_sub(1)
+                    .and_then(|before| times.get(before).copied())
+                    .unwrap_or(0.0)
+                    .max(0.0);
+                let mut high = *times.get(after)?;
+                // The clock never goes back, whatever its ease: halved down
+                // to two neighbouring doubles.
+                loop {
+                    let middle = low + (high - low) / 2.0;
+                    if middle <= low || middle >= high {
+                        return Some(high);
+                    }
+                    if reached(&middle) {
+                        high = middle;
+                    } else {
+                        low = middle;
+                    }
+                }
+            }
         }
     }
 }
@@ -198,10 +247,20 @@ pub fn compile(document: &Document) -> ResolvedScene {
         .and_then(|t| t.at.clone())
         .unwrap_or(At::Now);
     let pace = resolve_pace(document);
-    ResolvedScene {
+    // A valid document's references all resolve; one built in code and not
+    // validated keeps what it wrote, and draws nothing for it.
+    let root = Path::root();
+    let definitions = document.definitions(&root).unwrap_or_default();
+    let chapters = document.chapters();
+    let camera = document.camera.as_ref().map(|camera| {
+        camera
+            .resolved(&definitions, &chapters, &root)
+            .unwrap_or_else(|_| camera.clone())
+    });
+    let mut scene = ResolvedScene {
         at,
         pace,
-        camera: document.camera.clone(),
+        camera: None,
         ground: document.ground.clone(),
         imagery: layers_of(document, LayerKind::Imagery),
         tilesets: layers_of(document, LayerKind::Tileset),
@@ -212,7 +271,13 @@ pub fn compile(document: &Document) -> ResolvedScene {
             None => ResolvedAtmosphere::Air(Box::new(resolve_air(&Air::default()))),
         },
         look: resolve_look(document),
-    }
+        lift: None,
+        trails: Vec::new(),
+        texts: Vec::new(),
+    };
+    scene.camera = camera.map(|camera| scene.with_turns_begun(&camera));
+    (scene.trails, scene.texts) = crate::marks::compiled(&scene, document, &definitions, &chapters);
+    scene
 }
 
 /// The pace: a rate, or the clock's keys with their dates counted from

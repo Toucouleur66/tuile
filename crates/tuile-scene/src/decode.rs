@@ -200,6 +200,8 @@ pub(crate) enum Shape {
     Map,
     /// A map holding the key its type is told apart by ([`form`]).
     MapWithKey,
+    /// A map holding the second such key, for a type that has two.
+    MapWithOther,
 }
 
 impl Shape {
@@ -212,6 +214,7 @@ impl Shape {
             Shape::List => "list",
             Shape::Map => "map",
             Shape::MapWithKey => "map-with-key",
+            Shape::MapWithOther => "map-with-other",
         }
     }
 }
@@ -257,10 +260,11 @@ pub(crate) fn shaped<'de, D: de::Deserializer<'de>, T: Shaped<'de>>(
 fn later(name: &str) -> &'static [(&'static str, &'static str)] {
     match name {
         "Document" => crate::document::ROOT_LATER,
-        "Time" => crate::document::TIME_LATER,
         "Air" => crate::atmosphere::AIR_LATER,
         "Brought" | "BroughtBody" | "ConstantBody" => crate::brought::BROUGHT_LATER,
-        "Place" => crate::camera::PLACE_LATER,
+        "Place" | "NamedPlace" => crate::camera::PLACE_LATER,
+        "Clear" => crate::camera::CLEAR_LATER,
+        "CameraSpan" => crate::camera::SPAN_LATER,
         "Pose" => crate::camera::POSE_LATER,
         "Camera" => crate::camera::CAMERA_LATER,
         "TimedArgs" => crate::camera::TIMED_LATER,
@@ -274,42 +278,53 @@ fn later(name: &str) -> &'static [(&'static str, &'static str)] {
 
 /// What the reader checks on a type's node before the type reads it: the
 /// forms within one shape that a derive cannot see, and, for a type told
-/// apart by a key, that key.
+/// apart by a key or by two, those keys.
 #[derive(Default)]
 struct Form {
     check: Option<fn(&Value, &Path) -> Result<()>>,
-    key: Option<&'static str>,
+    keys: &'static [&'static str],
 }
 
 fn form(name: &str) -> Form {
     let check = |check| Form {
         check: Some(check),
-        key: None,
+        keys: &[],
     };
-    let operator = |check, key| Form {
+    let told = |check, keys| Form {
         check: Some(check),
-        key: Some(key),
+        keys,
     };
     match name {
-        "Expr" => operator(crate::expr::check_form, "keys"),
-        "ExprPlace" => operator(crate::camera::check_place_expr, "keys"),
-        "Track" => operator(crate::camera::check_track, "timed"),
-        "Heading" => operator(crate::camera::check_heading, "turn"),
-        "Gaze" => operator(crate::camera::check_gaze, "offset"),
+        "Expr" => told(crate::expr::check_form, &["keys"]),
+        "ExprPlace" => told(crate::camera::check_place_expr, &["keys"]),
+        "Track" => told(crate::camera::check_track, &["timed", "ref"]),
+        "Heading" => told(crate::camera::check_heading, &["turn", "course"]),
+        "Gaze" => told(crate::camera::check_gaze, &["offset"]),
+        "LineSource" => Form {
+            check: None,
+            keys: &["ref"],
+        },
+        "Definition" => told(crate::define::check_definition, &["line", "timed"]),
+        "Visible" => Form {
+            check: None,
+            keys: &["near"],
+        },
+        "Moment" => check(crate::document::check_moment),
+        "Time" => check(crate::document::check_time),
         "Line" => check(crate::camera::check_line),
         "When" => check(crate::document::check_when),
         "Pace" => check(crate::document::check_pace),
         "At" => check(crate::document::check_at),
         "Preset" => check(crate::atmosphere::check_preset),
         "Colour" => check(crate::brought::check_colour),
-        "Place" => check(crate::camera::check_place),
+        "Place" | "NamedPlace" => check(crate::camera::check_place),
         "Tiles" => check(crate::source::check_tiles),
         "Provider" => check(crate::source::check_provider),
         "AssetService" => check(crate::source::check_asset_service),
         "LayerKind" => check(crate::source::check_kind),
         "Body" => Form {
             check: Some(crate::sky::check_body),
-            key: Some("module"),
+            keys: &["module"],
         },
         _ => Form::default(),
     }
@@ -336,17 +351,20 @@ impl<'v> Node<'v> {
         .at(&self.path))
     }
 
-    fn shape(&self, key: Option<&str>) -> Shape {
+    fn shape(&self, keys: &[&str]) -> Shape {
         match self.value {
             Value::Null => Shape::Null,
             Value::Bool(_) => Shape::Bool,
             Value::Number(_) => Shape::Number,
             Value::String(_) => Shape::String,
             Value::Array(_) => Shape::List,
-            Value::Object(entries) => match key {
-                Some(key) if entries.contains_key(key) => Shape::MapWithKey,
-                _ => Shape::Map,
-            },
+            Value::Object(entries) => {
+                match keys.iter().position(|key| entries.contains_key(*key)) {
+                    Some(0) => Shape::MapWithKey,
+                    Some(_) => Shape::MapWithOther,
+                    None => Shape::Map,
+                }
+            }
         }
     }
 
@@ -536,7 +554,7 @@ impl<'v> de::Deserializer<'v> for Node<'v> {
             check(self.value, &self.path).map_err(Error::placed)?;
         }
         if variants == SHAPED {
-            let shape = self.shape(form.key);
+            let shape = self.shape(form.keys);
             let path = self.path.clone();
             return visitor
                 .visit_enum(Shaping { shape, node: self })

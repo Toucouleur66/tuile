@@ -6,13 +6,16 @@
 pub mod atmosphere;
 pub mod brought;
 pub mod camera;
+pub mod clearance;
 pub mod compile;
 mod decode;
+pub mod define;
 pub mod document;
 pub mod engine;
 pub mod error;
 pub mod expr;
 pub mod look;
+pub mod marks;
 pub mod path;
 pub mod read;
 pub mod schema;
@@ -25,15 +28,20 @@ pub mod view;
 pub mod write;
 
 pub use atmosphere::{Air, Atmosphere, Preset};
-pub use camera::{Camera, Follow, Gaze, Heading, Place, Pose, Track};
+pub use camera::{Camera, CameraSpan, Clear, Follow, Gaze, Heading, Place, Pose, Track};
+pub use clearance::{GroundNotGiven, GroundUnknown, GroundWanted};
 pub use compile::{compile, ResolvedPace, ResolvedScene};
-pub use document::{At, Authoring, Document, Pace, Time, When, LANGUAGE_VERSION};
+pub use define::{Define, Definition, NamedPlace, Ref};
+pub use document::{At, Authoring, Document, Moment, Pace, Time, When, LANGUAGE_VERSION};
 pub use error::{ErrorKind, Notation, SceneError};
 pub use expr::{Degrees, Ease, Expr, Key};
 pub use look::Look;
+pub use marks::{Text, Trail, Window};
 pub use path::Path;
 pub use sky::{Sky, Switch};
-pub use source::{AssetService, Ground, Layer, LayerKind, Provider, Scheme, Tiles, TilesetGround};
+pub use source::{
+    AssetService, Ground, Layer, LayerKind, Provider, Scheme, Tiles, TilesetGround, Visible,
+};
 pub use view::View;
 pub use write::Digest;
 

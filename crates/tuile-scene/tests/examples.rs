@@ -35,29 +35,24 @@ fn the_designs_look_reads() {
     assert_eq!(look.white_balance, [1.0; 3]);
 }
 
-/// The design's `time` example holds `chapters`, which this version does
-/// not read: refused by capability. Its `pace` that varies is read, as the
-/// scene's clock.
+/// The design's `time` example reads whole: its clock that varies, and its
+/// chapters.
 #[test]
-fn the_designs_time_is_refused_for_its_chapters_and_its_clock_reads() {
-    let error = fragment(include_str!("examples/design-7-time.yaml")).unwrap_err();
-    assert_eq!(error.path.pointer(), "/time/chapters");
-    assert!(
-        matches!(error.kind, ErrorKind::NotInThisVersion { .. }),
-        "{error}"
-    );
-    // Without its chapters, its clock reads: 1200 scene seconds at the
-    // 30th shown second, linear between keys, the world held after 90 s.
-    let without_chapters: String = include_str!("examples/design-7-time.yaml")
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("chapters"))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    let scene = fragment(&without_chapters).unwrap().compile();
+fn the_designs_time_reads() {
+    let document = fragment(include_str!("examples/design-7-time.yaml")).unwrap();
+    let chapters = document.time.as_ref().unwrap().chapters.clone().unwrap();
+    assert_eq!(chapters["climb"], 30.0);
+    // 1200 scene seconds at the 30th shown second, linear between keys, the
+    // world held after 90 s.
+    let scene = document.compile();
     assert_eq!(scene.scene_s(0.0), 0.0);
     assert_eq!(scene.scene_s(30.0), 1200.0);
     assert_eq!(scene.scene_s(40.0), 1300.0);
     assert_eq!(scene.scene_s(120.0), 5400.0);
+    // And read back: the first shown second a scene second is reached at.
+    assert_eq!(scene.shown_s(0.0), Some(0.0));
+    assert!((scene.shown_s(1300.0).unwrap() - 40.0).abs() < 1e-9);
+    assert_eq!(scene.shown_s(5401.0), None);
     // Its date alone reads.
     let document = fragment("time:\n  at: \"2026-06-21T13:05:00Z\"\n").unwrap();
     assert_eq!(
@@ -275,7 +270,7 @@ fn every_example_reads_back_from_both_notations() {
 /// digest each must reach. The digests were computed outside this crate.
 /// `authoring` is `evening` with an authoring tool's value beside it, and
 /// reaches the evening's digest.
-const SHARED: [(&str, &str); 9] = [
+const SHARED: [(&str, &str); 10] = [
     ("empty", include_str!("shared/empty.json")),
     ("evening", include_str!("shared/evening.json")),
     ("diagram", include_str!("shared/diagram.json")),
@@ -285,6 +280,7 @@ const SHARED: [(&str, &str); 9] = [
     ("authoring", include_str!("shared/authoring.json")),
     ("flyover", include_str!("shared/flyover.json")),
     ("turn", include_str!("shared/turn.json")),
+    ("film", include_str!("shared/film.json")),
 ];
 
 #[test]
@@ -333,7 +329,7 @@ fn the_first_scene_reads_in_both_notations_and_compiles() {
     for shown_s in [0.0, 1.5, 3600.0] {
         assert_eq!(
             scene.view_at(shown_s),
-            Some(View {
+            Ok(Some(View {
                 eye: Place {
                     lon: 0.1418,
                     lat: 42.9365,
@@ -342,7 +338,7 @@ fn the_first_scene_reads_in_both_notations_and_compiles() {
                 heading_deg: 290.0,
                 pitch_deg: 8.0,
                 field_deg: None,
-            })
+            }))
         );
     }
     assert_eq!(
@@ -406,7 +402,7 @@ fn the_empty_document_leaves_the_view_and_the_sources_to_the_host() {
         tuile_scene::ResolvedPace::Rate(tuile_scene::compile::REAL_TIME_PACE)
     );
     assert_eq!(scene.camera, None);
-    assert_eq!(scene.view_at(0.0), None);
+    assert_eq!(scene.view_at(0.0), Ok(None));
     assert_eq!(scene.ground, None);
     assert!(scene.imagery.is_empty());
 }
@@ -436,7 +432,8 @@ fn tilesets_come_from_three_places_and_keep_their_order() {
             asset: 96188,
         })
     );
-    assert_eq!(scene.tilesets[2].visible, Some(false));
+    assert_eq!(scene.tilesets[2].visible, Some(false.into()));
+    assert!(!scene.tilesets[2].drawn() && scene.tilesets[0].drawn());
     assert_eq!(scene.tilesets[0].visible, None);
 }
 

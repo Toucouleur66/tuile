@@ -243,6 +243,7 @@ pub fn open(text: &str, notation: Notation) -> Result<Opened, Refusal> {
 pub fn opened(document: &Document) -> Result<Opened, Refusal> {
     let scene = document.compile();
     sky(&scene)?;
+    marks(document)?;
     let (air, look, look_stated) = air_and_look(document, &scene)?;
     Ok(Opened {
         digest: document.digest().to_string(),
@@ -304,6 +305,19 @@ fn sky(scene: &ResolvedScene) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The layers this viewer does not draw yet.
+fn marks(document: &Document) -> Result<(), Refusal> {
+    for (i, layer) in document.layers.iter().flatten().enumerate() {
+        let what = match layer.kind {
+            tuile_scene::LayerKind::Trail => "a route: this viewer draws none yet",
+            tuile_scene::LayerKind::Text => "a name: this viewer draws none yet",
+            _ => continue,
+        };
+        return refuse(format!("/layers/{i}"), what);
+    }
+    Ok(())
+}
+
 /// The scene's clock, at the one rate this viewer's clock runs.
 fn clock(document: &Document, scene: &ResolvedScene) -> Result<Option<ClockSettings>, Refusal> {
     if document.time.is_none() {
@@ -345,6 +359,12 @@ fn view(scene: &ResolvedScene) -> Result<Option<Eye>, Refusal> {
         return refuse(
             "/camera/follow",
             "a camera that follows a subject: this viewer takes one start view",
+        );
+    }
+    if camera.then.is_some() {
+        return refuse(
+            "/camera/then",
+            "a camera of several spans: this viewer takes one start view",
         );
     }
     if camera.field_deg.is_some() {
@@ -528,6 +548,8 @@ fn ground(document: &Document) -> Result<Option<GroundFrom>, Refusal> {
             "a relief from the catalogue: this viewer has its host's relief, or one by `url` or `asset-service`",
         ),
         // The document refuses a relief from a template.
+        // The document refuses a relief from a definition.
+        Provider::Ref(_) => refuse("/ground/from/ref", "a relief from a definition"),
         Provider::Tiles(_) => refuse(
             format!("{from}/tiles"),
             "a relief from a template of tiles",
@@ -594,6 +616,10 @@ fn imagery(document: &Document) -> Result<Option<Imagery>, Refusal> {
                 "an imagery layer from the address of a description",
             )
         }
+        // The document refuses imagery from a definition.
+        Provider::Ref(_) => {
+            return refuse(format!("{from}/ref"), "an imagery layer from a definition")
+        }
     };
     Ok(Some(Imagery {
         name: layer.name.clone(),
@@ -631,11 +657,15 @@ fn tilesets(document: &Document) -> Result<Vec<Tileset>, Refusal> {
                 Provider::Tiles(_) => {
                     return refuse(format!("{from}/tiles"), "a tileset from a template of tiles")
                 }
+                // The document refuses a tileset from a definition.
+                Provider::Ref(_) => {
+                    return refuse(format!("{from}/ref"), "a tileset from a definition")
+                }
             };
             Ok(Tileset {
                 name: layer.name.clone(),
                 from,
-                visible: layer.visible.unwrap_or(true),
+                visible: layer.drawn(),
                 fit: TilesetFit {
                     detail: layer.detail.unwrap_or(1.0),
                     covers_ground: layer.replaces_ground(),
@@ -885,6 +915,18 @@ mod tests {
             (
                 "camera:\n  pose:\n    eye: { lon: 0, lat: 0, height_m: 0.5 }\n    heading_deg: 0\n    pitch_deg: 10\n",
                 "/camera/pose/eye/height_m",
+            ),
+            (
+                "camera:\n  then: [{ pose: { eye: { lon: 0, lat: 0, height_m: 1000 }, heading_deg: 0, pitch_deg: 10 }, until: 5 }]\n",
+                "/camera/then",
+            ),
+            (
+                "define:\n  peak: { lon: 0, lat: 0, height_m: 9 }\nlayers:\n  - { name: a, kind: text, from: { ref: peak }, text: Peak, size_ln: 30, colour: \"#ffffff\" }\n",
+                "/layers/0",
+            ),
+            (
+                "define:\n  walk: { timed: { of: { line: [[0, 0, 0], [1, 0, 0]] }, stops: [[0, 0], [1, 9]] } }\nlayers:\n  - { name: a, kind: trail, from: { ref: walk }, width_ln: 4, colour: \"#ffffff\" }\n",
+                "/layers/0",
             ),
             (
                 "ground:\n  from: { catalogue: example.terrain }\n",

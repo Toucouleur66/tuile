@@ -148,7 +148,7 @@ pub enum ErrorKind {
     NotAnExpression { count: usize },
     /// An operator of the language's design that this version does not
     /// evaluate yet.
-    #[error("the operator `{name}` is in the design of the scene language but not in this version of the model, which reads `keys` everywhere and `turn`, `timed` and `offset` where a heading, a place or a gaze is read")]
+    #[error("the operator `{name}` is in the design of the scene language but not in this version of the model, which reads `keys` everywhere and `turn`, `course`, `timed`, `ref` and `offset` where a heading, a place or a gaze is read")]
     OperatorNotInThisVersion { name: String },
     /// An operator of this version written where its value is not read: a
     /// `turn` where no heading is, a `timed` line where no place is.
@@ -165,7 +165,7 @@ pub enum ErrorKind {
     #[error("an item of `keys` is a pair [time, value], or [time, value, ease]")]
     NotAPair,
     /// Key times that do not strictly increase.
-    #[error("key times strictly increase: {time} does not come after {previous}")]
+    #[error("times strictly increase: {time} does not come after {previous}")]
     KeysOutOfOrder { previous: f64, time: f64 },
     /// A sequence that must never go back and does: a keyed pace whose
     /// scene time decreases, stops along a line whose place moves back.
@@ -236,6 +236,19 @@ pub enum ErrorKind {
     /// A key or a provider a layer of this kind does not take.
     #[error("`{field}` is not for a layer of kind `{kind}`")]
     NotForThisKind { field: String, kind: &'static str },
+    /// A `ref` to a name `define` does not hold.
+    #[error("`define` holds no `{name}`; it holds: {}", .known.join(", "))]
+    UnknownReference { name: String, known: Vec<String> },
+    /// A `ref` to a definition of a kind its place does not read.
+    #[error("`{name}` is {found}; {expected} is read here")]
+    WrongReference {
+        name: String,
+        expected: &'static str,
+        found: &'static str,
+    },
+    /// A chapter `time.chapters` does not hold.
+    #[error("`time.chapters` holds no `{name}`; it holds: {}", .known.join(", "))]
+    UnknownChapter { name: String, known: Vec<String> },
 }
 
 impl ErrorKind {
@@ -283,6 +296,9 @@ impl ErrorKind {
             Self::BadIdentifier { .. } => "bad-identifier",
             Self::OneProvider { .. } => "one-provider",
             Self::NotForThisKind { .. } => "not-for-this-kind",
+            Self::UnknownReference { .. } => "unknown-reference",
+            Self::WrongReference { .. } => "wrong-reference",
+            Self::UnknownChapter { .. } => "unknown-chapter",
             Self::Unreadable { .. } => "unreadable",
         }
     }

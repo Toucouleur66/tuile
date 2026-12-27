@@ -417,15 +417,35 @@ A property's value: a constant, or a function of the part's clock.
 """
 
 
+class Ref(TypedDict, closed=True):
+    """
+    `{ ref: name }`: what `define` holds under that name.
+    """
+    ref: str
+    """
+    A name of `define`.
+    """
+
+
 class Line(TypedDict, closed=True):
     """
-    A line written in place: its points, each with its height.
+    A line: its points, each with its height.
     """
     line: list[tuple[float, float, float]]
     """
     `[lon, lat, height_m]`: WGS 84 degrees and metres above the
     ellipsoid, at least two points.
     """
+
+
+LineSource: TypeAlias = Line | Ref
+"""
+A line read where one is needed: written in place, or a reference.
+
+- ``Line``: `{ line: … }`.
+
+- ``Ref``: `{ ref: name }`: a line of `define`. A compiled scene holds none.
+"""
 
 
 When: TypeAlias = float | At
@@ -448,9 +468,9 @@ class TimedArgs(TypedDict, closed=True):
     """
     `timed`'s arguments.
     """
-    of: Line
+    of: LineSource
     """
-    The line travelled.
+    The line travelled: written in place, or named in `define`.
     """
     stops: list[Stop]
     """
@@ -470,14 +490,16 @@ class Timed(TypedDict, closed=True):
     timed: TimedArgs
 
 
-Track: TypeAlias = ExprPlace | Timed
+Track: TypeAlias = ExprPlace | Timed | Ref
 """
 A place over time: a constant place, keys of places on the shown clock,
-or a line timed by stops on the scene's clock.
+a line timed by stops on the scene's clock, or a reference to one.
 
 - ``ExprPlace``: A place, or `{ keys: [[shown_s, place], …] }`.
 
 - ``Timed``: `{ timed: { of: { line: … }, stops: … } }`.
+
+- ``Ref``: `{ ref: name }`: a place or a timed line of `define`. A compiled scene holds none.
 """
 
 
@@ -530,6 +552,32 @@ A gaze: a place to look at, or an offset from one.
 """
 
 
+class CourseArgs(TypedDict, closed=True):
+    """
+    `course`'s arguments: the direction in which a timed line is travelled,
+    at the instant of the scene. Through a dwell it is that of the place
+    stood at.
+    """
+    of: Track
+    """
+    The timed line: written in place, or a `ref`.
+    """
+    over_m: NotRequired[float]
+    """
+    Metres of the line the direction is read over, half behind the
+    place and half ahead, more than zero: the longer, the gentler the
+    heading turns. Left out, the direction is that of the segment the
+    place is on, and changes at once at each point of the line.
+    """
+
+
+class Course(TypedDict, closed=True):
+    """
+    The `course` operator.
+    """
+    course: CourseArgs
+
+
 class TurnArgs(TypedDict, closed=True):
     """
     `turn`'s arguments: where it starts from, when, and how much it turns —
@@ -540,11 +588,14 @@ class TurnArgs(TypedDict, closed=True):
     """
     The heading the turn starts from. An angle, or an expression the
     heading follows until the turn starts and turns from where it then
-    is: one movement, never a swing back to a stated bearing.
+    is: one movement, never a swing back to a stated bearing. Left out,
+    in a span of `then`, the heading the span before ends with, read
+    once.
     """
     start_s: NotRequired[float]
     """
-    Shown seconds at which the turn starts; 0 when left out.
+    Shown seconds at which the turn starts; the start of its span when
+    left out, 0 for a camera of one span.
     """
     rate_deg_s: NotRequired[float]
     """
@@ -569,13 +620,15 @@ class Turn(TypedDict, closed=True):
     turn: TurnArgs
 
 
-Heading: TypeAlias = ExprAngle | Turn
+Heading: TypeAlias = ExprAngle | Turn | Course
 """
-A heading: an angle expression, or a turn.
+A heading: an angle expression, a turn, or the course of a timed line.
 
 - ``ExprAngle``: An angle, or `{ keys: … }` of angles, each read the short way.
 
 - ``Turn``: `{ turn: … }`: a turn, which may go round more than once.
+
+- ``Course``: `{ course: … }`: the direction a timed line is travelled along.
 """
 
 
@@ -610,6 +663,17 @@ class Follow(TypedDict, closed=True):
     """
 
 
+Moment: TypeAlias = float | str
+"""
+An instant of the film: a shown second, or the chapter of
+`time.chapters` at one.
+
+- ``float``: Seconds of picture after the first one.
+
+- ``str``: A name of `time.chapters`.
+"""
+
+
 class Pose(TypedDict, closed=True):
     """
     An eye and where it looks, each an expression of the shown clock.
@@ -630,10 +694,54 @@ class Pose(TypedDict, closed=True):
     """
 
 
+class CameraSpan(TypedDict, closed=True):
+    """
+    One span of `then`: a pose or a follow, and when it ends.
+    """
+    pose: NotRequired[Pose]
+    """
+    The eye where the pose puts it.
+    """
+    follow: NotRequired[Follow]
+    """
+    The eye behind a subject.
+    """
+    until: NotRequired[Moment]
+    """
+    When the span ends and the next one starts: a chapter of `time`, or
+    a shown second. Every span but the last states one; the last one's,
+    when stated, is the film's length.
+    """
+
+
+class Clear(TypedDict, closed=True):
+    """
+    The eye's clearance over the ground.
+    """
+    clearance_m: float
+    """
+    Metres the eye is held above the ground under it, at least 0. An eye
+    already higher is left where it is: the clearance only raises.
+    """
+    level: int
+    """
+    The level of the terrain source its ground is read at, along the
+    eye's path and before anything is played ([`crate::clearance`]): the
+    relief a renderer has loaded, finer or coarser, never moves the eye.
+    Where the source stops short of it, the deepest it has.
+    """
+    smooth_s: NotRequired[float]
+    """
+    The time constant the raise is smoothed with, shown seconds, more
+    than 0: the eye rises before a ridge and comes down after it, never
+    under its clearance. Left out, it follows the ground as it is.
+    """
+
+
 class Camera(TypedDict, closed=True):
     """
-    `camera`: in this version, one planned span — a pose or a follow — and
-    the field of view.
+    `camera`: a planned span — a pose or a follow — or several in sequence,
+    the field of view, the blend between spans and the clearance.
     """
     pose: NotRequired[Pose]
     """
@@ -642,6 +750,23 @@ class Camera(TypedDict, closed=True):
     follow: NotRequired[Follow]
     """
     The eye behind a subject, for the whole scene.
+    """
+    then: NotRequired[list[CameraSpan]]
+    """
+    Spans one after another, the first from the first picture, each to
+    its `until`.
+    """
+    blend_s: NotRequired[float]
+    """
+    Shown seconds each span of `then` takes over from the one before,
+    from the instant it starts; a cut when left out. The span before
+    goes on moving as it was: the view leaves it at its own speed and
+    joins the next at the next one's. Never longer than a span it leads
+    into.
+    """
+    clear: NotRequired[Clear]
+    """
+    The eye's clearance over the ground, for every span.
     """
     field_deg: NotRequired[ExprNumber]
     """
@@ -656,6 +781,40 @@ The word `daylight`.
 """
 
 
+class NamedPlace(TypedDict, closed=True):
+    """
+    A place of `define`: a place, and the name a layer may show there.
+    """
+    lon: float
+    """
+    Degrees, east positive, -180 to 180.
+    """
+    lat: float
+    """
+    Degrees, north positive, -90 to 90.
+    """
+    height_m: float
+    """
+    Metres above the WGS 84 ellipsoid.
+    """
+    name: NotRequired[str]
+    """
+    What the place is called: read by a `text` layer's `{ get: name }`.
+    """
+
+
+Definition: TypeAlias = Line | Timed | NamedPlace
+"""
+What a name of `define` holds.
+
+- ``Line``: `{ line: … }`: a line, with no times.
+
+- ``Timed``: `{ timed: … }`: a line given times.
+
+- ``NamedPlace``: A place, with a name or none.
+"""
+
+
 ProviderAssetService = TypedDict(
     'ProviderAssetService',
     {
@@ -667,6 +826,10 @@ ProviderAssetService = TypedDict(
 
 class ProviderCatalogue(TypedDict, closed=True):
     catalogue: str
+
+
+class ProviderRef(TypedDict, closed=True):
+    ref: str
 
 
 Scheme: TypeAlias = Literal['webmercator', 'geographic']
@@ -706,7 +869,7 @@ class ProviderUrl(TypedDict, closed=True):
     url: str
 
 
-Provider: TypeAlias = ProviderUrl | ProviderTiles | ProviderCatalogue | ProviderAssetService
+Provider: TypeAlias = ProviderUrl | ProviderTiles | ProviderCatalogue | ProviderAssetService | ProviderRef
 """
 Where a source comes from: its provider, and that provider's own way of
 naming the thing.
@@ -718,6 +881,8 @@ naming the thing.
 - ``ProviderCatalogue``: The id of an entry of the source catalogue the host loaded: lower case, `[a-z0-9._-]`.
 
 - ``ProviderAssetService``: An asset of an asset service the host configured.
+
+- ``ProviderRef``: A name of `define`: the timed line a `trail` draws, the place a `text` stands at.
 """
 
 
@@ -735,13 +900,42 @@ Ground = TypedDict(
 """
 
 
-LayerKind: TypeAlias = Literal['imagery', 'tileset']
+LayerKind: TypeAlias = Literal['imagery', 'tileset', 'trail', 'text']
 """
 The kinds of layer this version reads.
 
 - ``Literal['imagery']``: Pictures by tile, draped on the ground.
 
 - ``Literal['tileset']``: OGC 3D Tiles content, drawn over the globe: where it has content it takes the ground's place, unless it says it stands on the ground ([`TilesetGround`]); elsewhere the globe shows.
+
+- ``Literal['trail']``: A timed line of `define`, drawn up to the scene's clock: the route as it is travelled.
+
+- ``Literal['text']``: A text at a place of `define`: its name.
+"""
+
+
+Field: TypeAlias = Literal['name']
+"""
+The fields a layer may read of a place.
+
+- ``Literal['name']``: The place's name.
+"""
+
+
+class Get(TypedDict, closed=True):
+    """
+    `{ get: … }`: a field of what the layer reads.
+    """
+    get: Field
+
+
+TextOf: TypeAlias = str | Get
+"""
+`text`: what a `text` layer writes.
+
+- ``str``: These words.
+
+- ``Get``: `{ get: name }`: the name of the place, when it has one.
 """
 
 
@@ -756,6 +950,55 @@ layer.
 """
 
 
+During = TypedDict(
+    'During',
+    {
+        'from': Moment,
+        'for_s': float,
+    },
+    closed=True,
+)
+"""
+A layer shown from an instant of the film.
+"""
+
+
+class Near(TypedDict, closed=True):
+    """
+    A `text` shown each time a timed line comes within a distance of its
+    place.
+    """
+    near: Ref
+    """
+    The timed line of `define` that comes near.
+    """
+    within_m: float
+    """
+    Metres between the two places on the map, their heights left out,
+    more than zero.
+    """
+    for_s: float
+    """
+    Seconds of picture it is shown for, more than zero.
+    """
+
+
+Visible: TypeAlias = bool | Near | During
+"""
+`visible`: whether a layer is drawn, or the event that shows it for a
+time of the film. Left out, it is drawn for the whole of it.
+
+An event is the one place where a layer in the world reads the shown
+clock: `for_s` is seconds of picture, whatever the pace of the scene.
+
+- ``bool``: Drawn, or not.
+
+- ``Near``: `{ near, within_m, for_s }`: from when a timed line comes near.
+
+- ``During``: `{ from, for_s }`: from an instant of the film.
+"""
+
+
 Layer = TypedDict(
     'Layer',
     {
@@ -764,9 +1007,13 @@ Layer = TypedDict(
         'from': Provider,
         'credential': NotRequired[str],
         'attribution': NotRequired[str],
-        'visible': NotRequired[bool],
+        'visible': NotRequired[Visible],
         'detail': NotRequired[float],
         'ground': NotRequired[TilesetGround],
+        'width_ln': NotRequired[float],
+        'text': NotRequired[TextOf],
+        'size_ln': NotRequired[float],
+        'colour': NotRequired[Colour],
     },
     closed=True,
 )
@@ -904,8 +1151,8 @@ Pace: TypeAlias = float | KeysWhen
 
 class Time(TypedDict, closed=True):
     """
-    `time`: the scene's clock. This version reads its date, `at`, and its
-    `pace`: a constant, or keys of the clock.
+    `time`: the scene's clock. This version reads its date, `at`, its
+    `pace` — a constant, or keys of the clock — and its `chapters`.
     """
     at: NotRequired[At]
     """
@@ -915,6 +1162,11 @@ class Time(TypedDict, closed=True):
     """
     How the scene's clock follows the shown one: scene seconds for each
     shown second (1, real time, by default), or the clock's keys.
+    """
+    chapters: NotRequired[dict[str, float]]
+    """
+    Named instants of the film: shown seconds, by name. A span of the
+    camera ends at one, a layer appears at one.
     """
 
 
@@ -931,13 +1183,19 @@ class Document(TypedDict, closed=True):
     The language's version: 0.
     """
     time: NotRequired[Time]
+    define: NotRequired[dict[str, Definition]]
+    """
+    The parts several others read, by name: a line, a timed line, a
+    place. Each is read with `{ ref: name }`.
+    """
     sky: NotRequired[Sky]
     atmosphere: NotRequired[Atmosphere]
     look: NotRequired[Look]
     ground: NotRequired[Ground]
     layers: NotRequired[list[Layer]]
     """
-    Everything drawn, in order. This version reads `imagery` layers.
+    Everything drawn, in order: this version reads `imagery`, `tileset`,
+    `trail` and `text` layers.
     """
     camera: NotRequired[Camera]
     authoring: NotRequired[object]

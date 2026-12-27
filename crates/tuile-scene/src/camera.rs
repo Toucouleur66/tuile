@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-//! `camera`: where the eye is (section 9). This version reads one planned
-//! span, written as the camera's operator — `pose` or `follow` — and the
-//! field of view beside it:
+//! `camera`: where the eye is (section 9). This version reads planned
+//! spans: one, written as the camera's operator — `pose` or `follow` — or
+//! several in sequence, `then`; and beside them the field of view, how one
+//! span hands over to the next (`blend_s`) and the eye's clearance over the
+//! ground (`clear`):
 //!
 //! ```yaml
 //! camera:
@@ -26,14 +28,30 @@
 //!     look_at: { offset: { of: subject, up_m: 210 } }   # the subject when left out
 //! ```
 //!
+//! ```yaml
+//! camera:
+//!   then:                                   # one span after another
+//!     - follow: { subject: { ref: walk }, heading_deg: { course: { of: { ref: walk }, over_m: 600 } },
+//!                 pitch_deg: 27, distance_m: 1342 }
+//!       until: summit                       # a chapter of `time`, or a shown second
+//!     - follow: { subject: { ref: walk }, heading_deg: { turn: { rate_deg_s: 8 } },
+//!                 pitch_deg: 31, distance_m: 2915 }
+//!       until: 24                           # the last one's end is the film's length
+//!   blend_s: 2                              # from one span to the next
+//!   clear: { clearance_m: 60, level: 12 } # over the ground, for every span
+//! ```
+//!
+//! Every span reads the film's own shown clock, not one of its own. A
+//! `turn` in a span starts with the span, and one with no `from_deg` starts
+//! from the heading the span before ends with: read once, when the scene
+//! is compiled. Past the end of the last span the view holds.
+//!
 //! Every number of a pose and of `follow` is an expression on the shown
-//! clock (section 4): a constant, `keys`, and for a heading `turn`. A place
+//! clock (section 4): a constant, `keys`, and for a heading `turn`, or the
+//! `course` of a timed line. A place
 //! — the eye, the subject, the point an offset starts from — is a constant
-//! place, `keys` of places, or a line `timed` by stops on the scene's
-//! clock. `pose` and `follow` are operator objects like any other (one key,
-//! its arguments), so the camera's later forms — `look_at`, `then` with
-//! spans left to a hand — take their place beside them without a second
-//! encoding.
+//! place, `keys` of places, a line `timed` by stops on the scene's clock, or
+//! a `ref` to a place or a timed line of `define`.
 //!
 //! Units and frames: a place is WGS 84, longitude and latitude in degrees
 //! (east and north positive), its height in metres above the ellipsoid;
@@ -48,8 +66,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::decode::{self, refuse, Result, Shape, Shaped};
-use crate::document::When;
-use crate::error::ErrorKind;
+use crate::define::{Definitions, Ref};
+use crate::document::{Chapters, Moment, When};
+use crate::error::{ErrorKind, Found};
 use crate::expr::{self, short_way, Degrees, Expr, ExprValue};
 use crate::path::Path;
 
@@ -151,10 +170,10 @@ pub(crate) fn check_place_expr(value: &Value, path: &Path) -> Result<()> {
 
 /// An operator object read where its operator is the one key: `{ timed: …
 /// }` where a place is, `{ turn: … }` where a heading is. A map holding
-/// the key and others is refused as no expression.
-fn check_operator(value: &Value, path: &Path, operator: &str) -> Result<()> {
+/// one of `operators` and another key is refused as no expression.
+fn check_operator(value: &Value, path: &Path, operators: &[&str]) -> Result<()> {
     match value {
-        Value::Object(entries) if entries.contains_key(operator) => {
+        Value::Object(entries) if operators.iter().any(|o| entries.contains_key(*o)) => {
             expr::only_key(entries, path).map(|_| ())
         }
         _ => Ok(()),
@@ -164,7 +183,7 @@ fn check_operator(value: &Value, path: &Path, operator: &str) -> Result<()> {
 // ── A place over time ───────────────────────────────────────────────────
 
 /// A place over time: a constant place, keys of places on the shown clock,
-/// or a line timed by stops on the scene's clock.
+/// a line timed by stops on the scene's clock, or a reference to one.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(untagged)]
@@ -173,6 +192,9 @@ pub enum Track {
     Expr(Expr<Place>),
     /// `{ timed: { of: { line: … }, stops: … } }`.
     Timed(Timed),
+    /// `{ ref: name }`: a place or a timed line of `define`. A compiled
+    /// scene holds none.
+    Ref(Ref),
 }
 
 impl From<Place> for Track {
@@ -182,7 +204,7 @@ impl From<Place> for Track {
 }
 
 pub(crate) fn check_track(value: &Value, path: &Path) -> Result<()> {
-    check_operator(value, path, "timed")
+    check_operator(value, path, &["timed", "ref"])
 }
 
 impl<'de> Shaped<'de> for Track {
@@ -191,6 +213,7 @@ impl<'de> Shaped<'de> for Track {
     fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
         match shape {
             Shape::MapWithKey => node.newtype_variant().map(Track::Timed),
+            Shape::MapWithOther => node.newtype_variant().map(Track::Ref),
             _ => node.newtype_variant().map(Track::Expr),
         }
     }
@@ -215,8 +238,8 @@ pub struct Timed {
 #[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct TimedArgs {
-    /// The line travelled.
-    pub of: Line,
+    /// The line travelled: written in place, or named in `define`.
+    pub of: LineSource,
     /// `[where, when]`: where along the line the subject is at an instant
     /// of the scene. The places never go back and the instants strictly
     /// increase; two stops at one place are a dwell, the subject standing
@@ -235,7 +258,63 @@ pub(crate) const TIMED_LATER: &[(&str, &str)] = &[
     ("scale", "a timed line's `scale`"),
 ];
 
-/// A line written in place: its points, each with its height.
+/// A line read where one is needed: written in place, or a reference.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(untagged)]
+pub enum LineSource {
+    /// `{ line: … }`.
+    Line(Line),
+    /// `{ ref: name }`: a line of `define`. A compiled scene holds none.
+    Ref(Ref),
+}
+
+impl<'de> Shaped<'de> for LineSource {
+    const NAME: &'static str = "LineSource";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::MapWithKey => node.newtype_variant().map(LineSource::Ref),
+            _ => node.newtype_variant().map(LineSource::Line),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LineSource {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+impl LineSource {
+    /// The line; `None` for a reference, which a compiled scene never
+    /// holds.
+    pub fn line(&self) -> Option<&Line> {
+        match self {
+            LineSource::Line(line) => Some(line),
+            LineSource::Ref(_) => None,
+        }
+    }
+
+    /// The line's length, metres; 0 for a reference.
+    pub fn length_m(&self) -> f64 {
+        self.line().map_or(0.0, Line::length_m)
+    }
+
+    fn place_along(&self, metres: f64) -> Place {
+        self.line().map_or(NOWHERE, |line| line.place_along(metres))
+    }
+}
+
+/// The place read off what a valid compiled scene never holds: a line of no
+/// point, a reference left in place.
+const NOWHERE: Place = Place {
+    lon: 0.0,
+    lat: 0.0,
+    height_m: 0.0,
+};
+
+/// A line: its points, each with its height.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
@@ -330,11 +409,7 @@ impl Line {
         let points = self.ecef();
         let along = self.distances();
         let (Some(first), Some(last)) = (points.first(), points.last()) else {
-            return Place {
-                lon: 0.0,
-                lat: 0.0,
-                height_m: 0.0,
-            };
+            return NOWHERE;
         };
         if points.len() < 2 {
             return place(*first);
@@ -355,6 +430,77 @@ impl Line {
             0.0
         };
         place(a + (b - a) * s)
+    }
+
+    /// The line from its start to `metres` along it: every point passed,
+    /// then the place reached.
+    pub fn up_to(&self, metres: f64) -> Vec<Place> {
+        let mut passed: Vec<Place> = self
+            .line
+            .iter()
+            .zip(self.distances())
+            .take_while(|(_, along)| *along < metres)
+            .map(|([lon, lat, height_m], _)| Place {
+                lon: *lon,
+                lat: *lat,
+                height_m: *height_m,
+            })
+            .collect();
+        passed.push(self.place_along(metres));
+        passed
+    }
+
+    /// The direction of travel `metres` along the line, degrees clockwise
+    /// from north at that place; `None` where the line has no direction (no
+    /// length).
+    ///
+    /// Over `over_m` metres it is that of the straight line from half of
+    /// them behind to half ahead, held within the line's ends: it turns
+    /// with the place, without a jump at the line's points. With none it is
+    /// that of the segment the place is on, which jumps at each point.
+    pub fn course_at(&self, metres: f64, over_m: Option<f64>) -> Option<f64> {
+        let bearing = |from: Place, to: Place| {
+            let (east, north, _) = level(self.place_along(metres));
+            let way = ecef(to) - ecef(from);
+            let (e, n) = (way.dot(east), way.dot(north));
+            (e != 0.0 || n != 0.0).then(|| e.atan2(n).to_degrees())
+        };
+        over_m
+            .and_then(|over| {
+                let half = over / 2.0;
+                bearing(
+                    self.place_along((metres - half).max(0.0)),
+                    self.place_along(metres + half),
+                )
+            })
+            // A window whose two ends meet (a loop) has no direction: the
+            // segment's.
+            .or_else(|| {
+                let (from, to) = self.segment_at(metres)?;
+                bearing(from, to)
+            })
+    }
+
+    /// The segment the place `metres` along the line is on: the last with a
+    /// length that starts at or before it, or the first with one.
+    fn segment_at(&self, metres: f64) -> Option<(Place, Place)> {
+        let along = self.distances();
+        let long: Vec<usize> = (1..along.len())
+            .filter(|i| along[*i] > along[*i - 1])
+            .collect();
+        let i = long
+            .iter()
+            .rev()
+            .find(|i| along[**i - 1] <= metres)
+            .or_else(|| long.first())?;
+        let point = |i: usize| {
+            self.line.get(i).map(|[lon, lat, height_m]| Place {
+                lon: *lon,
+                lat: *lat,
+                height_m: *height_m,
+            })
+        };
+        Some((point(*i - 1)?, point(*i)?))
     }
 }
 
@@ -401,11 +547,17 @@ impl<'de> Deserialize<'de> for Along {
 }
 
 impl Along {
-    fn metres(&self, length: f64) -> f64 {
+    pub(crate) fn metres(&self, length: f64) -> f64 {
         match self {
             Along::Share(share) => share * length,
             Along::Metres(AlongMetres { along_m }) => *along_m,
         }
+    }
+}
+
+impl Timed {
+    pub(crate) fn check(&self, path: &Path, at_unix: Option<f64>) -> Result<()> {
+        self.timed.check(&path.key("timed"), at_unix)
     }
 }
 
@@ -500,7 +652,9 @@ impl Track {
     pub(crate) fn check(&self, path: &Path, at_unix: Option<f64>) -> Result<()> {
         match self {
             Track::Expr(_) => Ok(()),
-            Track::Timed(Timed { timed }) => timed.check(&path.key("timed"), at_unix),
+            Track::Timed(timed) => timed.check(path, at_unix),
+            // Resolved before it is checked.
+            Track::Ref(_) => Ok(()),
         }
     }
 
@@ -510,6 +664,7 @@ impl Track {
         match self {
             Track::Expr(e) => e.at(clocks.shown_s),
             Track::Timed(Timed { timed }) => timed.place_at(clocks.scene_s, clocks.at_unix),
+            Track::Ref(_) => NOWHERE,
         }
     }
 }
@@ -527,7 +682,7 @@ pub struct Clocks {
 
 // ── Headings ────────────────────────────────────────────────────────────
 
-/// A heading: an angle expression, or a turn.
+/// A heading: an angle expression, a turn, or the course of a timed line.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(untagged)]
@@ -536,6 +691,8 @@ pub enum Heading {
     Expr(Expr<Degrees>),
     /// `{ turn: … }`: a turn, which may go round more than once.
     Turn(Turn),
+    /// `{ course: … }`: the direction a timed line is travelled along.
+    Course(Course),
 }
 
 impl From<f64> for Heading {
@@ -545,7 +702,7 @@ impl From<f64> for Heading {
 }
 
 pub(crate) fn check_heading(value: &Value, path: &Path) -> Result<()> {
-    check_operator(value, path, "turn")
+    check_operator(value, path, &["turn", "course"])
 }
 
 impl<'de> Shaped<'de> for Heading {
@@ -554,6 +711,7 @@ impl<'de> Shaped<'de> for Heading {
     fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
         match shape {
             Shape::MapWithKey => node.newtype_variant().map(Heading::Turn),
+            Shape::MapWithOther => node.newtype_variant().map(Heading::Course),
             _ => node.newtype_variant().map(Heading::Expr),
         }
     }
@@ -562,6 +720,75 @@ impl<'de> Shaped<'de> for Heading {
 impl<'de> Deserialize<'de> for Heading {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         decode::shaped(deserializer)
+    }
+}
+
+/// The `course` operator.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct Course {
+    pub course: CourseArgs,
+}
+
+/// `course`'s arguments: the direction in which a timed line is travelled,
+/// at the instant of the scene. Through a dwell it is that of the place
+/// stood at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct CourseArgs {
+    /// The timed line: written in place, or a `ref`.
+    pub of: Track,
+    /// Metres of the line the direction is read over, half behind the
+    /// place and half ahead, more than zero: the longer, the gentler the
+    /// heading turns. Left out, the direction is that of the segment the
+    /// place is on, and changes at once at each point of the line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over_m: Option<f64>,
+}
+
+impl CourseArgs {
+    fn check(&self, path: &Path, at_unix: Option<f64>) -> Result<()> {
+        let of = path.key("of");
+        let Track::Timed(timed) = &self.of else {
+            return refuse(
+                &of,
+                ErrorKind::NotInThisVersion {
+                    what: "the course of a place that is no timed line".to_owned(),
+                },
+            );
+        };
+        timed.check(&of, at_unix)?;
+        decode::within(
+            timed.timed.of.length_m(),
+            &of,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            "the length of a line that has a course",
+        )?;
+        match self.over_m {
+            Some(over_m) => decode::within(
+                over_m,
+                &path.key("over_m"),
+                f64::MIN_POSITIVE,
+                f64::MAX,
+                "a length, more than zero",
+            ),
+            None => Ok(()),
+        }
+    }
+
+    fn at(&self, clocks: &Clocks) -> f64 {
+        let Track::Timed(Timed { timed }) = &self.of else {
+            return 0.0;
+        };
+        let metres = timed.metres_at(clocks.scene_s, clocks.at_unix);
+        timed
+            .of
+            .line()
+            .and_then(|line| line.course_at(metres, self.over_m))
+            .unwrap_or(0.0)
     }
 }
 
@@ -582,10 +809,13 @@ pub struct Turn {
 pub struct TurnArgs {
     /// The heading the turn starts from. An angle, or an expression the
     /// heading follows until the turn starts and turns from where it then
-    /// is: one movement, never a swing back to a stated bearing.
+    /// is: one movement, never a swing back to a stated bearing. Left out,
+    /// in a span of `then`, the heading the span before ends with, read
+    /// once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_deg: Option<Expr<Degrees>>,
-    /// Shown seconds at which the turn starts; 0 when left out.
+    /// Shown seconds at which the turn starts; the start of its span when
+    /// left out, 0 for a camera of one span.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_s: Option<f64>,
     /// Degrees a second, clockwise positive, for as long as the camera
@@ -606,22 +836,14 @@ const FULL_TURN_DEG: f64 = 360.0;
 
 impl TurnArgs {
     fn check(&self, path: &Path) -> Result<()> {
-        let Some(from) = &self.from_deg else {
-            return refuse(
-                path,
-                ErrorKind::NotInThisVersion {
-                    what:
-                        "a turn from the heading the previous span left, `turn` without `from_deg`,"
-                            .to_owned(),
-                },
-            );
-        };
-        from.within(
-            &path.key("from_deg"),
-            -360.0,
-            360.0,
-            "a heading, a full turn either way",
-        )?;
+        if let Some(from) = &self.from_deg {
+            from.within(
+                &path.key("from_deg"),
+                -360.0,
+                360.0,
+                "a heading, a full turn either way",
+            )?;
+        }
         let conflict = |key: &str| {
             refuse(
                 &path.key(key),
@@ -679,19 +901,53 @@ impl TurnArgs {
 }
 
 impl Heading {
-    fn check(&self, path: &Path) -> Result<()> {
+    /// `first`: whether no span comes before the one it is in.
+    fn check(&self, path: &Path, at_unix: Option<f64>, first: bool) -> Result<()> {
         match self {
             Heading::Expr(e) => e.within(path, -360.0, 360.0, "a heading, a full turn either way"),
-            Heading::Turn(Turn { turn }) => turn.check(&path.key("turn")),
+            Heading::Turn(Turn { turn }) => {
+                let path = path.key("turn");
+                if first && turn.from_deg.is_none() {
+                    // No span before it to have left a heading.
+                    return refuse(&path, ErrorKind::Missing { field: "from_deg" });
+                }
+                turn.check(&path)
+            }
+            Heading::Course(Course { course }) => course.check(&path.key("course"), at_unix),
         }
     }
 
-    /// Degrees clockwise from north at `t` shown seconds. Keys are read the
-    /// short way; a turn is not wrapped.
-    pub fn at(&self, t: f64) -> f64 {
+    /// Degrees clockwise from north at an instant: keys and a turn on the
+    /// shown clock, a course on the scene's. Keys are read the short way; a
+    /// turn is not wrapped.
+    pub fn at(&self, clocks: &Clocks) -> f64 {
         match self {
-            Heading::Expr(e) => e.at(t).0,
-            Heading::Turn(Turn { turn }) => turn.at(t),
+            Heading::Expr(e) => e.at(clocks.shown_s).0,
+            Heading::Turn(Turn { turn }) => turn.at(clocks.shown_s),
+            Heading::Course(Course { course }) => course.at(clocks),
+        }
+    }
+
+    fn resolved(&self, definitions: &Definitions, path: &Path) -> Result<Self> {
+        let Heading::Course(Course { course }) = self else {
+            return Ok(self.clone());
+        };
+        Ok(Heading::Course(Course {
+            course: CourseArgs {
+                of: definitions.track(&course.of, &path.key("course").key("of"))?,
+                over_m: course.over_m,
+            },
+        }))
+    }
+
+    /// The turn with its start and its origin filled: the start of its span
+    /// at `start_s`, and the heading `left` there by the span before.
+    pub(crate) fn begun(&mut self, start_s: f64, left: impl FnOnce() -> f64) {
+        if let Heading::Turn(Turn { turn }) = self {
+            turn.start_s.get_or_insert(start_s);
+            if turn.from_deg.is_none() {
+                turn.from_deg = Some(Expr::constant(Degrees(left())));
+            }
         }
     }
 }
@@ -732,10 +988,21 @@ impl Pose {
         }
     }
 
-    fn check(&self, path: &Path, at_unix: Option<f64>) -> Result<()> {
+    fn check(&self, path: &Path, at_unix: Option<f64>, first: bool) -> Result<()> {
         self.eye.check(&path.key("eye"), at_unix)?;
-        self.heading_deg.check(&path.key("heading_deg"))?;
+        self.heading_deg
+            .check(&path.key("heading_deg"), at_unix, first)?;
         check_pitch(&self.pitch_deg, &path.key("pitch_deg"))
+    }
+
+    fn resolved(&self, definitions: &Definitions, path: &Path) -> Result<Self> {
+        Ok(Pose {
+            eye: definitions.track(&self.eye, &path.key("eye"))?,
+            heading_deg: self
+                .heading_deg
+                .resolved(definitions, &path.key("heading_deg"))?,
+            pitch_deg: self.pitch_deg.clone(),
+        })
     }
 }
 
@@ -765,9 +1032,26 @@ pub struct Follow {
 }
 
 impl Follow {
-    fn check(&self, path: &Path, at_unix: Option<f64>) -> Result<()> {
+    fn resolved(&self, definitions: &Definitions, path: &Path) -> Result<Self> {
+        let look_at = match &self.look_at {
+            Some(gaze) => Some(gaze.resolved(definitions, &path.key("look_at"))?),
+            None => None,
+        };
+        Ok(Follow {
+            subject: definitions.track(&self.subject, &path.key("subject"))?,
+            heading_deg: self
+                .heading_deg
+                .resolved(definitions, &path.key("heading_deg"))?,
+            pitch_deg: self.pitch_deg.clone(),
+            distance_m: self.distance_m.clone(),
+            look_at,
+        })
+    }
+
+    fn check(&self, path: &Path, at_unix: Option<f64>, first: bool) -> Result<()> {
         self.subject.check(&path.key("subject"), at_unix)?;
-        self.heading_deg.check(&path.key("heading_deg"))?;
+        self.heading_deg
+            .check(&path.key("heading_deg"), at_unix, first)?;
         check_pitch(&self.pitch_deg, &path.key("pitch_deg"))?;
         self.distance_m.within(
             &path.key("distance_m"),
@@ -794,7 +1078,7 @@ pub enum Gaze {
 }
 
 pub(crate) fn check_gaze(value: &Value, path: &Path) -> Result<()> {
-    check_operator(value, path, "offset")
+    check_operator(value, path, &["offset"])
 }
 
 impl<'de> Shaped<'de> for Gaze {
@@ -885,6 +1169,20 @@ impl<'de> Deserialize<'de> for OffsetOf {
 }
 
 impl Gaze {
+    fn resolved(&self, definitions: &Definitions, path: &Path) -> Result<Self> {
+        match self {
+            Gaze::At(track) => definitions.track(track, path).map(Gaze::At),
+            Gaze::Offset(Offset { offset }) => {
+                let mut offset = offset.clone();
+                if let OffsetOf::At(track) = &offset.of {
+                    let at = path.key("offset").key("of");
+                    offset.of = OffsetOf::At(definitions.track(track, &at)?);
+                }
+                Ok(Gaze::Offset(Offset { offset }))
+            }
+        }
+    }
+
     fn check(&self, path: &Path, at_unix: Option<f64>) -> Result<()> {
         match self {
             Gaze::At(track) => track.check(path, at_unix),
@@ -914,9 +1212,101 @@ impl Gaze {
 
 // ── Camera ──────────────────────────────────────────────────────────────
 
-/// `camera`: in this version, one planned span — a pose or a follow — and
-/// the field of view.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// The eye's clearance over the ground.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct Clear {
+    /// Metres the eye is held above the ground under it, at least 0. An eye
+    /// already higher is left where it is: the clearance only raises.
+    pub clearance_m: f64,
+    /// The level of the terrain source its ground is read at, along the
+    /// eye's path and before anything is played ([`crate::clearance`]): the
+    /// relief a renderer has loaded, finer or coarser, never moves the eye.
+    /// Where the source stops short of it, the deepest it has.
+    pub level: u32,
+    /// The time constant the raise is smoothed with, shown seconds, more
+    /// than 0: the eye rises before a ridge and comes down after it, never
+    /// under its clearance. Left out, it follows the ground as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smooth_s: Option<f64>,
+}
+
+impl Clear {
+    /// `length_s`: the film's, which the path to clear needs.
+    fn check(&self, path: &Path, length_s: Option<f64>) -> Result<()> {
+        if length_s.is_none() {
+            return refuse(
+                path,
+                ErrorKind::NotInThisVersion {
+                    what: "a clearance over a path with no end (`then`, its last `until` stated, has one)"
+                        .to_owned(),
+                },
+            );
+        }
+        decode::within(
+            self.clearance_m,
+            &path.key("clearance_m"),
+            0.0,
+            f64::MAX,
+            "a clearance over the ground",
+        )?;
+        decode::within(
+            f64::from(self.level),
+            &path.key("level"),
+            0.0,
+            f64::from(crate::source::DEEPEST_LEVEL),
+            "a tile level",
+        )?;
+        match self.smooth_s {
+            Some(smooth_s) => decode::within(
+                smooth_s,
+                &path.key("smooth_s"),
+                f64::MIN_POSITIVE,
+                f64::MAX,
+                "a time constant, more than 0",
+            ),
+            None => Ok(()),
+        }
+    }
+}
+
+pub(crate) const CLEAR_LATER: &[(&str, &str)] =
+    &[("lead_s", "a clearance that looks ahead, `lead_s`,")];
+
+/// One span of `then`: a pose or a follow, and when it ends.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct CameraSpan {
+    /// The eye where the pose puts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pose: Option<Pose>,
+    /// The eye behind a subject.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
+    /// When the span ends and the next one starts: a chapter of `time`, or
+    /// a shown second. Every span but the last states one; the last one's,
+    /// when stated, is the film's length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<Moment>,
+}
+
+pub(crate) const SPAN_LATER: &[(&str, &str)] = &[
+    ("look_at", "a span that looks at a place, `look_at`,"),
+    ("keys", "a span keyed over time, `keys`,"),
+    ("hand", "a span left to a hand, `hand`,"),
+    ("planned", "what a span left to a hand plays, `planned`,"),
+    ("time", "what the scene's clock does in a span, `time`,"),
+    ("in_film", "what a render does with a span, `in_film`,"),
+    ("clear", "a clearance of one span, `clear`,"),
+    ("blend_s", "a blend of one span, `blend_s`,"),
+    ("field_deg", "a field of view of one span, `field_deg`,"),
+];
+
+/// `camera`: a planned span — a pose or a follow — or several in sequence,
+/// the field of view, the blend between spans and the clearance.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct Camera {
@@ -926,6 +1316,21 @@ pub struct Camera {
     /// The eye behind a subject, for the whole scene.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow: Option<Follow>,
+    /// Spans one after another, the first from the first picture, each to
+    /// its `until`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub then: Option<Vec<CameraSpan>>,
+    /// Shown seconds each span of `then` takes over from the one before,
+    /// from the instant it starts; a cut when left out. The span before
+    /// goes on moving as it was: the view leaves it at its own speed and
+    /// joins the next at the next one's. Never longer than a span it leads
+    /// into.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blend_s: Option<f64>,
+    /// The eye's clearance over the ground, for every span.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clear: Option<Clear>,
     /// The picture's vertical field of view, degrees, more than 0 and less
     /// than 180, on the shown clock; the host's own when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -935,10 +1340,7 @@ pub struct Camera {
 pub(crate) const CAMERA_LATER: &[(&str, &str)] = &[
     ("look_at", "a camera that looks at a place, `look_at`,"),
     ("keys", "a camera keyed over time, `keys`,"),
-    ("then", "a camera in spans, `then`,"),
     ("hand", "a camera left to a hand, `hand`,"),
-    ("clear", "a camera's clearance above the ground, `clear`,"),
-    ("blend_s", "the blend between spans, `blend_s`,"),
 ];
 
 /// The span a camera states.
@@ -948,47 +1350,190 @@ pub enum Span<'c> {
     Follow(&'c Follow),
 }
 
+/// A span and its place on the shown clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed<'c> {
+    pub span: Span<'c>,
+    /// The shown second it starts at.
+    pub start_s: f64,
+    /// The one it ends at, when it is stated.
+    pub end_s: Option<f64>,
+}
+
 const FIELD_BOUND: &str = "a field of view, more than 0 and less than 180 degrees";
+
+fn span_of<'c>(pose: &'c Option<Pose>, follow: &'c Option<Follow>) -> Option<Span<'c>> {
+    match (pose, follow) {
+        (Some(pose), _) => Some(Span::Pose(pose)),
+        (None, Some(follow)) => Some(Span::Follow(follow)),
+        (None, None) => None,
+    }
+}
+
+/// Exactly one of `pose` and `follow`, checked.
+fn check_span(
+    pose: &Option<Pose>,
+    follow: &Option<Follow>,
+    path: &Path,
+    at_unix: Option<f64>,
+    first: bool,
+) -> Result<()> {
+    match (pose, follow) {
+        (Some(_), Some(_)) => refuse(
+            &path.key("follow"),
+            ErrorKind::Conflict {
+                other: "pose".to_owned(),
+            },
+        ),
+        (None, None) => refuse(
+            path,
+            ErrorKind::Missing {
+                field: "pose` or `follow",
+            },
+        ),
+        (Some(pose), None) => pose.check(&path.key("pose"), at_unix, first),
+        (None, Some(follow)) => follow.check(&path.key("follow"), at_unix, first),
+    }
+}
+
+fn resolved_span(
+    pose: &Option<Pose>,
+    follow: &Option<Follow>,
+    definitions: &Definitions,
+    path: &Path,
+) -> Result<(Option<Pose>, Option<Follow>)> {
+    let pose = match pose {
+        Some(pose) => Some(pose.resolved(definitions, &path.key("pose"))?),
+        None => None,
+    };
+    let follow = match follow {
+        Some(follow) => Some(follow.resolved(definitions, &path.key("follow"))?),
+        None => None,
+    };
+    Ok((pose, follow))
+}
+
+impl CameraSpan {
+    pub(crate) fn heading_mut(&mut self) -> Option<&mut Heading> {
+        match (&mut self.pose, &mut self.follow) {
+            (Some(pose), _) => Some(&mut pose.heading_deg),
+            (None, Some(follow)) => Some(&mut follow.heading_deg),
+            (None, None) => None,
+        }
+    }
+}
 
 impl Camera {
     /// A camera held at one pose: the form of every version-0 document.
     pub fn fixed(pose: Pose) -> Self {
         Camera {
             pose: Some(pose),
-            follow: None,
-            field_deg: None,
+            ..Camera::default()
         }
     }
 
-    /// The span the camera states. A camera read or validated states one.
-    pub fn span(&self) -> Option<Span<'_>> {
-        match (&self.pose, &self.follow) {
-            (Some(pose), _) => Some(Span::Pose(pose)),
-            (None, Some(follow)) => Some(Span::Follow(follow)),
-            (None, None) => None,
-        }
+    /// The camera's spans in order, each with its shown seconds: the one of
+    /// a `pose` or a `follow`, or those of `then`. Read off a compiled
+    /// scene, whose chapters are seconds.
+    pub fn spans(&self) -> Vec<Placed<'_>> {
+        let Some(then) = &self.then else {
+            return span_of(&self.pose, &self.follow)
+                .map(|span| Placed {
+                    span,
+                    start_s: 0.0,
+                    end_s: None,
+                })
+                .into_iter()
+                .collect();
+        };
+        let mut start_s = 0.0;
+        then.iter()
+            .filter_map(|written| {
+                let end_s = match written.until {
+                    Some(Moment::Shown(seconds)) => Some(seconds),
+                    _ => None,
+                };
+                let placed = Placed {
+                    span: span_of(&written.pose, &written.follow)?,
+                    start_s,
+                    end_s,
+                };
+                start_s = end_s.unwrap_or(f64::INFINITY);
+                Some(placed)
+            })
+            .collect()
     }
 
+    /// The shown second the last span ends at, when it is stated: the
+    /// film's length.
+    pub fn length_s(&self) -> Option<f64> {
+        self.spans().last().and_then(|last| last.end_s)
+    }
+
+    /// The camera with every reference replaced by what it names, and every
+    /// chapter by its shown second.
+    pub(crate) fn resolved(
+        &self,
+        definitions: &Definitions,
+        chapters: &Chapters,
+        path: &Path,
+    ) -> Result<Self> {
+        let (pose, follow) = resolved_span(&self.pose, &self.follow, definitions, path)?;
+        let then = match &self.then {
+            None => None,
+            Some(spans) => {
+                let mut read = Vec::with_capacity(spans.len());
+                for (i, span) in spans.iter().enumerate() {
+                    let at = path.key("then").index(i);
+                    let (pose, follow) = resolved_span(&span.pose, &span.follow, definitions, &at)?;
+                    let until = match &span.until {
+                        Some(until) => {
+                            Some(Moment::Shown(until.shown_s(chapters, &at.key("until"))?))
+                        }
+                        None => None,
+                    };
+                    read.push(CameraSpan {
+                        pose,
+                        follow,
+                        until,
+                    });
+                }
+                Some(read)
+            }
+        };
+        Ok(Camera {
+            pose,
+            follow,
+            then,
+            ..self.clone()
+        })
+    }
+
+    /// The checks of a camera resolved by [`Camera::resolved`], each refusal
+    /// at the node as written.
     pub(crate) fn check(&self, path: &Path, at_unix: Option<f64>) -> Result<()> {
-        match (&self.pose, &self.follow) {
-            (Some(_), Some(_)) => {
-                return refuse(
-                    &path.key("follow"),
-                    ErrorKind::Conflict {
-                        other: "pose".to_owned(),
-                    },
-                )
+        match &self.then {
+            Some(spans) => {
+                if self.pose.is_some() || self.follow.is_some() {
+                    let other = if self.pose.is_some() {
+                        "pose"
+                    } else {
+                        "follow"
+                    };
+                    return refuse(
+                        &path.key("then"),
+                        ErrorKind::Conflict {
+                            other: other.to_owned(),
+                        },
+                    );
+                }
+                check_spans(spans, &path.key("then"), at_unix)?;
             }
-            (None, None) => {
-                return refuse(
-                    path,
-                    ErrorKind::Missing {
-                        field: "pose` or `follow",
-                    },
-                )
-            }
-            (Some(pose), None) => pose.check(&path.key("pose"), at_unix)?,
-            (None, Some(follow)) => follow.check(&path.key("follow"), at_unix)?,
+            None => check_span(&self.pose, &self.follow, path, at_unix, true)?,
+        }
+        self.check_blend(&path.key("blend_s"))?;
+        if let Some(clear) = &self.clear {
+            clear.check(&path.key("clear"), self.length_s())?;
         }
         if let Some(field) = &self.field_deg {
             // Open at both ends: no picture at 0°, none at 180°.
@@ -1008,6 +1553,67 @@ impl Camera {
         }
         Ok(())
     }
+
+    /// A blend joins two spans, and is over before the one it leads into.
+    fn check_blend(&self, path: &Path) -> Result<()> {
+        let Some(blend_s) = self.blend_s else {
+            return Ok(());
+        };
+        if self.then.is_none() {
+            return refuse(path, ErrorKind::Missing { field: "then" });
+        }
+        let shortest = self
+            .spans()
+            .iter()
+            .skip(1)
+            .filter_map(|placed| placed.end_s.map(|end| end - placed.start_s))
+            .fold(f64::MAX, f64::min);
+        decode::within(
+            blend_s,
+            path,
+            0.0,
+            shortest,
+            "a blend, no longer than a span it leads into",
+        )
+    }
+}
+
+/// The spans of `then`: at least one, each a pose or a follow, each but the
+/// last with an end, the ends strictly increasing.
+fn check_spans(spans: &[CameraSpan], path: &Path, at_unix: Option<f64>) -> Result<()> {
+    if spans.is_empty() {
+        return refuse(
+            path,
+            ErrorKind::WrongType {
+                expected: "at least one span",
+                found: Found::List,
+            },
+        );
+    }
+    let mut previous = 0.0;
+    for (i, span) in spans.iter().enumerate() {
+        let at = path.index(i);
+        check_span(&span.pose, &span.follow, &at, at_unix, i == 0)?;
+        match span.until {
+            Some(Moment::Shown(until)) if until > previous => previous = until,
+            Some(Moment::Shown(until)) => {
+                return refuse(
+                    &at.key("until"),
+                    ErrorKind::KeysOutOfOrder {
+                        previous,
+                        time: until,
+                    },
+                )
+            }
+            // Resolved to seconds before it is checked.
+            Some(Moment::Chapter(_)) => {}
+            None if i + 1 < spans.len() => {
+                return refuse(&at, ErrorKind::Missing { field: "until" })
+            }
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 /// Each number of a field of view, with its node.

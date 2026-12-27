@@ -85,6 +85,7 @@ fn the_schema_names_the_parts() {
             "atmosphere",
             "authoring",
             "camera",
+            "define",
             "ground",
             "layers",
             "look",

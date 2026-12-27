@@ -133,8 +133,8 @@ export type BroughtBody = {
 };
 
 /**
- * `camera`: in this version, one planned span — a pose or a follow — and
- * the field of view.
+ * `camera`: a planned span — a pose or a follow — or several in sequence,
+ * the field of view, the blend between spans and the clearance.
  */
 export type Camera = {
   /**
@@ -146,10 +146,71 @@ export type Camera = {
    */
   follow?: Follow;
   /**
+   * Spans one after another, the first from the first picture, each to
+   * its `until`.
+   */
+  then?: CameraSpan[];
+  /**
+   * Shown seconds each span of `then` takes over from the one before,
+   * from the instant it starts; a cut when left out. The span before
+   * goes on moving as it was: the view leaves it at its own speed and
+   * joins the next at the next one's. Never longer than a span it leads
+   * into.
+   */
+  blend_s?: number;
+  /**
+   * The eye's clearance over the ground, for every span.
+   */
+  clear?: Clear;
+  /**
    * The picture's vertical field of view, degrees, more than 0 and less
    * than 180, on the shown clock; the host's own when left out.
    */
   field_deg?: ExprNumber;
+};
+
+/**
+ * One span of `then`: a pose or a follow, and when it ends.
+ */
+export type CameraSpan = {
+  /**
+   * The eye where the pose puts it.
+   */
+  pose?: Pose;
+  /**
+   * The eye behind a subject.
+   */
+  follow?: Follow;
+  /**
+   * When the span ends and the next one starts: a chapter of `time`, or
+   * a shown second. Every span but the last states one; the last one's,
+   * when stated, is the film's length.
+   */
+  until?: Moment;
+};
+
+/**
+ * The eye's clearance over the ground.
+ */
+export type Clear = {
+  /**
+   * Metres the eye is held above the ground under it, at least 0. An eye
+   * already higher is left where it is: the clearance only raises.
+   */
+  clearance_m: number;
+  /**
+   * The level of the terrain source its ground is read at, along the
+   * eye's path and before anything is played ([`crate::clearance`]): the
+   * relief a renderer has loaded, finer or coarser, never moves the eye.
+   * Where the source stops short of it, the deepest it has.
+   */
+  level: number;
+  /**
+   * The time constant the raise is smoothed with, shown seconds, more
+   * than 0: the eye rises before a ridge and comes down after it, never
+   * under its clearance. Left out, it follows the ground as it is.
+   */
+  smooth_s?: number;
 };
 
 /**
@@ -185,9 +246,52 @@ export type ConstantBody = {
 };
 
 /**
+ * The `course` operator.
+ */
+export type Course = {
+  course: CourseArgs;
+};
+
+/**
+ * `course`'s arguments: the direction in which a timed line is travelled,
+ * at the instant of the scene. Through a dwell it is that of the place
+ * stood at.
+ */
+export type CourseArgs = {
+  /**
+   * The timed line: written in place, or a `ref`.
+   */
+  of: Track;
+  /**
+   * Metres of the line the direction is read over, half behind the
+   * place and half ahead, more than zero: the longer, the gentler the
+   * heading turns. Left out, the direction is that of the segment the
+   * place is on, and changes at once at each point of the line.
+   */
+  over_m?: number;
+};
+
+/**
  * The word `daylight`.
  */
 export type Daylight = "daylight";
+
+/**
+ * What a name of `define` holds.
+ */
+export type Definition =
+  /**
+   * `{ line: … }`: a line, with no times.
+   */
+  | Line
+  /**
+   * `{ timed: … }`: a line given times.
+   */
+  | Timed
+  /**
+   * A place, with a name or none.
+   */
+  | NamedPlace;
 
 /**
  * An angle in degrees: any finite number, read modulo a turn, interpolated
@@ -222,12 +326,18 @@ export type Document = {
    */
   scene: number;
   time?: Time;
+  /**
+   * The parts several others read, by name: a line, a timed line, a
+   * place. Each is read with `{ ref: name }`.
+   */
+  define?: { [key: string]: Definition };
   sky?: Sky;
   atmosphere?: Atmosphere;
   look?: Look;
   ground?: Ground;
   /**
-   * Everything drawn, in order. This version reads `imagery` layers.
+   * Everything drawn, in order: this version reads `imagery`, `tileset`,
+   * `trail` and `text` layers.
    */
   layers?: Layer[];
   camera?: Camera;
@@ -236,6 +346,20 @@ export type Document = {
    * again, never read by a player and outside the scene's digest.
    */
   authoring?: unknown;
+};
+
+/**
+ * A layer shown from an instant of the film.
+ */
+export type During = {
+  /**
+   * A chapter of `time`, or a shown second.
+   */
+  from: Moment;
+  /**
+   * Seconds of picture it is shown for, more than zero.
+   */
+  for_s: number;
 };
 
 /**
@@ -335,6 +459,15 @@ export type ExprPlace =
   | KeysPlace;
 
 /**
+ * The fields a layer may read of a place.
+ */
+export type Field =
+  /**
+   * The place's name.
+   */
+  | "name";
+
+/**
  * The eye behind a subject, at a distance, looking down at a pitch; the
  * gaze on the subject, or on a place of its own.
  */
@@ -379,6 +512,13 @@ export type Gaze =
   | Track;
 
 /**
+ * `{ get: … }`: a field of what the layer reads.
+ */
+export type Get = {
+  get: Field;
+};
+
+/**
  * `ground`: the relief everything stands on.
  */
 export type Ground = {
@@ -421,7 +561,7 @@ export type Haze = {
 };
 
 /**
- * A heading: an angle expression, or a turn.
+ * A heading: an angle expression, a turn, or the course of a timed line.
  */
 export type Heading =
   /**
@@ -431,7 +571,11 @@ export type Heading =
   /**
    * `{ turn: … }`: a turn, which may go round more than once.
    */
-  | Turn;
+  | Turn
+  /**
+   * `{ course: … }`: the direction a timed line is travelled along.
+   */
+  | Course;
 
 /**
  * The language's extension interfaces (section 5b, "The extension
@@ -567,9 +711,10 @@ export type Layer = {
    */
   attribution?: string;
   /**
-   * A tileset: whether it is drawn; `true` when left out.
+   * Whether it is drawn, or for a trail and a text the event that shows
+   * it for a time of the film; drawn throughout when left out.
    */
-  visible?: boolean;
+  visible?: Visible;
   /**
    * A tileset: how finely it is refined, more than 0; 1 when left out.
    * The screen-space error it is refined to is the host's threshold
@@ -582,6 +727,25 @@ export type Layer = {
    * (the default) or `kept`, its content standing on it.
    */
   ground?: TilesetGround;
+  /**
+   * A trail: its width in lines, thousandths of the picture's
+   * height, more than 0: the same drawing on a phone and in a 4K film.
+   */
+  width_ln?: number;
+  /**
+   * A text: what it writes. A place with no name to `get` is written
+   * nothing.
+   */
+  text?: TextOf;
+  /**
+   * A text: the height of its letters' em in lines, thousandths of the
+   * picture's height, more than 0.
+   */
+  size_ln?: number;
+  /**
+   * A trail or a text: its colour.
+   */
+  colour?: Colour;
 };
 
 /**
@@ -597,10 +761,19 @@ export type LayerKind =
    * takes the ground's place, unless it says it stands on the ground
    * ([`TilesetGround`]); elsewhere the globe shows.
    */
-  | "tileset";
+  | "tileset"
+  /**
+   * A timed line of `define`, drawn up to the scene's clock: the route
+   * as it is travelled.
+   */
+  | "trail"
+  /**
+   * A text at a place of `define`: its name.
+   */
+  | "text";
 
 /**
- * A line written in place: its points, each with its height.
+ * A line: its points, each with its height.
  */
 export type Line = {
   /**
@@ -609,6 +782,19 @@ export type Line = {
    */
   line: [number, number, number][];
 };
+
+/**
+ * A line read where one is needed: written in place, or a reference.
+ */
+export type LineSource =
+  /**
+   * `{ line: … }`.
+   */
+  | Line
+  /**
+   * `{ ref: name }`: a line of `define`. A compiled scene holds none.
+   */
+  | Ref;
 
 /**
  * `look`.
@@ -656,6 +842,62 @@ export type ModuleSource = {
    * declaration's digest, so the address may change and the scene not.
    */
   url: string;
+};
+
+/**
+ * An instant of the film: a shown second, or the chapter of
+ * `time.chapters` at one.
+ */
+export type Moment =
+  /**
+   * Seconds of picture after the first one.
+   */
+  | number
+  /**
+   * A name of `time.chapters`.
+   */
+  | string;
+
+/**
+ * A place of `define`: a place, and the name a layer may show there.
+ */
+export type NamedPlace = {
+  /**
+   * Degrees, east positive, -180 to 180.
+   */
+  lon: number;
+  /**
+   * Degrees, north positive, -90 to 90.
+   */
+  lat: number;
+  /**
+   * Metres above the WGS 84 ellipsoid.
+   */
+  height_m: number;
+  /**
+   * What the place is called: read by a `text` layer's `{ get: name }`.
+   */
+  name?: string;
+};
+
+/**
+ * A `text` shown each time a timed line comes within a distance of its
+ * place.
+ */
+export type Near = {
+  /**
+   * The timed line of `define` that comes near.
+   */
+  near: Ref;
+  /**
+   * Metres between the two places on the map, their heights left out,
+   * more than zero.
+   */
+  within_m: number;
+  /**
+   * Seconds of picture it is shown for, more than zero.
+   */
+  for_s: number;
 };
 
 /**
@@ -808,7 +1050,12 @@ export type Provider =
   /**
    * An asset of an asset service the host configured.
    */
-  | ProviderAssetService;
+  | ProviderAssetService
+  /**
+   * A name of `define`: the timed line a `trail` draws, the place a
+   * `text` stands at.
+   */
+  | ProviderRef;
 
 export type ProviderAssetService = {
   "asset-service": AssetService;
@@ -818,12 +1065,26 @@ export type ProviderCatalogue = {
   catalogue: string;
 };
 
+export type ProviderRef = {
+  ref: string;
+};
+
 export type ProviderTiles = {
   tiles: Tiles;
 };
 
 export type ProviderUrl = {
   url: string;
+};
+
+/**
+ * `{ ref: name }`: what `define` holds under that name.
+ */
+export type Ref = {
+  /**
+   * A name of `define`.
+   */
+  ref: string;
 };
 
 /**
@@ -896,6 +1157,19 @@ export type Sun =
 export type Switch = "on" | "off";
 
 /**
+ * `text`: what a `text` layer writes.
+ */
+export type TextOf =
+  /**
+   * These words.
+   */
+  | string
+  /**
+   * `{ get: name }`: the name of the place, when it has one.
+   */
+  | Get;
+
+/**
  * Imagery from a URL template.
  */
 export type Tiles = {
@@ -933,8 +1207,8 @@ export type TilesetGround =
   | "kept";
 
 /**
- * `time`: the scene's clock. This version reads its date, `at`, and its
- * `pace`: a constant, or keys of the clock.
+ * `time`: the scene's clock. This version reads its date, `at`, its
+ * `pace` — a constant, or keys of the clock — and its `chapters`.
  */
 export type Time = {
   /**
@@ -946,6 +1220,11 @@ export type Time = {
    * shown second (1, real time, by default), or the clock's keys.
    */
   pace?: Pace;
+  /**
+   * Named instants of the film: shown seconds, by name. A span of the
+   * camera ends at one, a layer appears at one.
+   */
+  chapters?: { [key: string]: number };
 };
 
 /**
@@ -960,9 +1239,9 @@ export type Timed = {
  */
 export type TimedArgs = {
   /**
-   * The line travelled.
+   * The line travelled: written in place, or named in `define`.
    */
-  of: Line;
+  of: LineSource;
   /**
    * `[where, when]`: where along the line the subject is at an instant
    * of the scene. The places never go back and the instants strictly
@@ -986,7 +1265,7 @@ export type Towns = {
 
 /**
  * A place over time: a constant place, keys of places on the shown clock,
- * or a line timed by stops on the scene's clock.
+ * a line timed by stops on the scene's clock, or a reference to one.
  */
 export type Track =
   /**
@@ -996,7 +1275,12 @@ export type Track =
   /**
    * `{ timed: { of: { line: … }, stops: … } }`.
    */
-  | Timed;
+  | Timed
+  /**
+   * `{ ref: name }`: a place or a timed line of `define`. A compiled
+   * scene holds none.
+   */
+  | Ref;
 
 /**
  * The `turn` operator.
@@ -1014,11 +1298,14 @@ export type TurnArgs = {
   /**
    * The heading the turn starts from. An angle, or an expression the
    * heading follows until the turn starts and turns from where it then
-   * is: one movement, never a swing back to a stated bearing.
+   * is: one movement, never a swing back to a stated bearing. Left out,
+   * in a span of `then`, the heading the span before ends with, read
+   * once.
    */
   from_deg?: ExprAngle;
   /**
-   * Shown seconds at which the turn starts; 0 when left out.
+   * Shown seconds at which the turn starts; the start of its span when
+   * left out, 0 for a camera of one span.
    */
   start_s?: number;
   /**
@@ -1036,6 +1323,27 @@ export type TurnArgs = {
    */
   over_s?: number;
 };
+
+/**
+ * `visible`: whether a layer is drawn, or the event that shows it for a
+ * time of the film. Left out, it is drawn for the whole of it.
+ *
+ * An event is the one place where a layer in the world reads the shown
+ * clock: `for_s` is seconds of picture, whatever the pace of the scene.
+ */
+export type Visible =
+  /**
+   * Drawn, or not.
+   */
+  | boolean
+  /**
+   * `{ near, within_m, for_s }`: from when a timed line comes near.
+   */
+  | Near
+  /**
+   * `{ from, for_s }`: from an instant of the film.
+   */
+  | During;
 
 /**
  * An instant of the scene: seconds after `time.at`, or a date.

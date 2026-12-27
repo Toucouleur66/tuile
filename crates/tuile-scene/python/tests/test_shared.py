@@ -74,6 +74,53 @@ class Shared(unittest.TestCase):
             },
         }
         self.assertTrue(check(flyover).digest.startswith("sha256:"))
+        # A route, and a place with no name under a text that reads it.
+        film: Document = {
+            "scene": 0,
+            "define": {
+                "route": {"line": [(6.208, 45.837, 494), (6.265, 45.845, 1685)]},
+                "walk": {"timed": {"of": {"ref": "route"}, "stops": [(0, 0), (1, 16200)]}},
+                "hut": {"lon": 6.22, "lat": 45.84, "height_m": 900},
+            },
+            "time": {"chapters": {"turn": 14}},
+            "camera": {
+                "then": [
+                    {
+                        "follow": {
+                            "subject": {"ref": "walk"},
+                            "heading_deg": {"course": {"of": {"ref": "walk"}, "over_m": 600}},
+                            "pitch_deg": 27,
+                            "distance_m": 1342,
+                        },
+                        "until": "turn",
+                    },
+                    {
+                        "follow": {
+                            "subject": {"ref": "walk"},
+                            "heading_deg": {"turn": {"rate_deg_s": 8}},
+                            "pitch_deg": 31,
+                            "distance_m": 2915,
+                        },
+                        "until": 24,
+                    },
+                ],
+                "blend_s": 2,
+                "clear": {"clearance_m": 60, "level": 12, "smooth_s": 1},
+            },
+            "layers": [
+                {"name": "way", "kind": "trail", "from": {"ref": "walk"}, "width_ln": 4, "colour": "#f2c14e"},
+                {
+                    "name": "hut",
+                    "kind": "text",
+                    "from": {"ref": "hut"},
+                    "text": {"get": "name"},
+                    "size_ln": 32,
+                    "colour": "#ffffff",
+                    "visible": {"near": {"ref": "walk"}, "within_m": 150, "for_s": 3},
+                },
+            ],
+        }
+        self.assertTrue(check(film).digest.startswith("sha256:"))
         glide: ExprNumber = {"keys": [(0, 1, "glide")]}  # pyright: ignore[reportAssignmentType]
         eye: Place = {"lon": 0, "lat": 0, "height_m": 0}
         with self.assertRaises(SceneRefusal) as caught:

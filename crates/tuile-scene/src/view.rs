@@ -12,10 +12,18 @@
 //! line of sight then runs from the eye to the subject or to the gaze, and
 //! its heading and pitch are measured in the eye's own level. Every number
 //! is `f64`, WGS 84 throughout.
+//!
+//! This is the one evaluation of a document's camera: a window, a page and
+//! a film ask it for the same instant and draw the same view. The spans of
+//! `then`, their blend and the clearance over the ground
+//! ([`crate::clearance`]) are all in it.
 
 use glam::DVec3;
 
-use crate::camera::{self, Clocks, Follow, Gaze, OffsetArgs, OffsetOf, Place, Span};
+use crate::camera::{
+    self, Camera, CameraSpan, Clocks, Follow, Gaze, OffsetArgs, OffsetOf, Place, Placed, Span,
+};
+use crate::clearance::GroundNotGiven;
 use crate::compile::ResolvedScene;
 use crate::expr::{short_way, Expr};
 
@@ -41,6 +49,30 @@ impl View {
     }
 }
 
+/// A view, and the point it looks at when it looks at one: an eye that is
+/// raised keeps its gaze.
+struct Sight {
+    view: View,
+    target: Option<DVec3>,
+}
+
+/// What a span gives at an instant, before it is a view: two of them blend
+/// here, about their subjects.
+enum Shot {
+    Free(View),
+    Behind(Rig),
+}
+
+/// An eye behind a subject.
+struct Rig {
+    subject: Place,
+    heading: f64,
+    pitch: f64,
+    distance: f64,
+    /// The point looked at, in the Earth-centred frame.
+    target: DVec3,
+}
+
 impl ResolvedScene {
     /// The two clocks at `shown_s` seconds of picture.
     pub fn clocks(&self, shown_s: f64) -> Clocks {
@@ -51,22 +83,252 @@ impl ResolvedScene {
         }
     }
 
+    /// The film's length in shown seconds: the end of the camera's last
+    /// span, when the document states it.
+    pub fn length_s(&self) -> Option<f64> {
+        self.camera.as_ref()?.length_s()
+    }
+
     /// The view at `shown_s` seconds of picture; `None` when the document
     /// leaves the eye to the host.
-    pub fn view_at(&self, shown_s: f64) -> Option<View> {
+    ///
+    /// A camera that states a clearance has no view until the scene was
+    /// given its ground ([`ResolvedScene::ground_wanted`], then
+    /// [`ResolvedScene::over_ground`]): refused, never given without it.
+    pub fn view_at(&self, shown_s: f64) -> Result<Option<View>, GroundNotGiven> {
+        let clear = self.camera.as_ref().and_then(|camera| camera.clear);
+        if clear.is_some() && self.lift.is_none() {
+            return Err(GroundNotGiven);
+        }
+        Ok(self.sight(shown_s).map(|sight| match &self.lift {
+            None => sight.view,
+            Some(lift) => sight.raised(lift.at(self.held(shown_s))),
+        }))
+    }
+
+    /// Past the last span's end the view holds.
+    fn held(&self, shown_s: f64) -> f64 {
+        self.length_s().map_or(shown_s, |end| shown_s.min(end))
+    }
+
+    fn sight(&self, shown_s: f64) -> Option<Sight> {
         let camera = self.camera.as_ref()?;
-        let clocks = self.clocks(shown_s);
         let field_deg = camera.field_deg.as_ref().map(|f| f.at(shown_s));
-        let view = match camera.span()? {
-            Span::Pose(pose) => View {
-                eye: pose.eye.place_at(&clocks),
-                heading_deg: pose.heading_deg.at(shown_s),
-                pitch_deg: pose.pitch_deg.at(shown_s),
-                field_deg,
+        let shown_s = self.held(shown_s);
+        let spans = camera.spans();
+        let i = spans
+            .iter()
+            .rposition(|placed| placed.start_s <= shown_s)
+            .unwrap_or(0);
+        Some(self.shot_of(&spans, i, shown_s)?.sight(field_deg))
+    }
+
+    /// Where the eye is at `shown_s`, at the latest in span `last`: at the
+    /// instant the next span takes over, where this one leaves it. Before
+    /// any clearance.
+    pub(crate) fn eye_before(&self, last: usize, shown_s: f64) -> Option<Place> {
+        let spans = self.camera.as_ref()?.spans();
+        let i = spans
+            .iter()
+            .rposition(|placed| placed.start_s <= shown_s)
+            .unwrap_or(0)
+            .min(last);
+        Some(self.shot_of(&spans, i, shown_s)?.sight(None).view.eye)
+    }
+
+    /// What span `i` gives at an instant, blended with the one before it
+    /// while it takes over.
+    fn shot_of(&self, spans: &[Placed<'_>], i: usize, shown_s: f64) -> Option<Shot> {
+        let clocks = self.clocks(shown_s);
+        let span = spans.get(i)?;
+        let previous = i.checked_sub(1).and_then(|before| spans.get(before));
+        let blend_s = self.camera.as_ref()?.blend_s;
+        Some(match (previous, blend_s) {
+            (Some(before), Some(blend_s)) if shown_s < span.start_s + blend_s => {
+                let handed_over = self.clocks(span.start_s);
+                // The way from one heading to the other, chosen where the
+                // blend starts and kept: two headings that come to face
+                // each other midway do not send the view the other way.
+                let way = short_way(
+                    shot(&before.span, &handed_over).heading(),
+                    shot(&span.span, &handed_over).heading(),
+                );
+                let share = (shown_s - span.start_s) / blend_s;
+                blend(
+                    shot(&before.span, &clocks),
+                    shot(&span.span, &clocks),
+                    share * share * (3.0 - 2.0 * share),
+                    way,
+                )
+            }
+            _ => shot(&span.span, &clocks),
+        })
+    }
+
+    /// The camera with each turn of `then` begun: at its span's start, from
+    /// the heading the span before ends with. Read once, here.
+    pub(crate) fn with_turns_begun(&self, camera: &Camera) -> Camera {
+        let mut camera = camera.clone();
+        let count = camera.then.as_ref().map_or(0, Vec::len);
+        for i in 1..count {
+            // The spans before `i` are begun: their headings can be read.
+            let spans = camera.spans();
+            let (Some(before), Some(span)) = (spans.get(i - 1), spans.get(i)) else {
+                break;
+            };
+            let start_s = span.start_s;
+            let left = shot(&before.span, &self.clocks(start_s))
+                .left(matches!(span.span, Span::Follow(_)));
+            let heading = camera
+                .then
+                .as_mut()
+                .and_then(|then| then.get_mut(i))
+                .and_then(CameraSpan::heading_mut);
+            if let Some(heading) = heading {
+                heading.begun(start_s, || left);
+            }
+        }
+        camera
+    }
+}
+
+fn shot(span: &Span<'_>, clocks: &Clocks) -> Shot {
+    match span {
+        Span::Pose(pose) => Shot::Free(View {
+            eye: pose.eye.place_at(clocks),
+            heading_deg: pose.heading_deg.at(clocks),
+            pitch_deg: pose.pitch_deg.at(clocks.shown_s),
+            field_deg: None,
+        }),
+        Span::Follow(follow) => Shot::Behind(rig(follow, clocks)),
+    }
+}
+
+/// What a share `s` of the way from `a` to `b` gives: exactly `a` at 0 and
+/// `b` at 1. Two eyes behind subjects blend about them — the subject along
+/// the great circle, then the heading, the pitch, the distance and what is
+/// looked at — and any other two eyes along the great circle between them:
+/// never along the chord, which goes through the ground. `way` is the
+/// signed way from the first heading to the second.
+fn blend(a: Shot, b: Shot, s: f64, way: f64) -> Shot {
+    if s <= 0.0 {
+        return a;
+    }
+    if s >= 1.0 {
+        return b;
+    }
+    let between = |x: f64, y: f64| x + (y - x) * s;
+    // The way as it is now, the same side round as where the blend started.
+    let now = way + short_way(way, b.heading() - a.heading());
+    let heading = b.heading() - now * (1.0 - s);
+    match (a, b) {
+        (Shot::Behind(a), Shot::Behind(b)) => {
+            let subject = along_the_ground(a.subject, b.subject, s);
+            let looks_past =
+                (a.target - camera::ecef(a.subject)).lerp(b.target - camera::ecef(b.subject), s);
+            Shot::Behind(Rig {
+                subject,
+                heading,
+                pitch: between(a.pitch, b.pitch),
+                distance: between(a.distance, b.distance),
+                target: camera::ecef(subject) + looks_past,
+            })
+        }
+        (a, b) => {
+            let (a, b) = (a.sight(None).view, b.sight(None).view);
+            Shot::Free(View {
+                eye: along_the_ground(a.eye, b.eye, s),
+                heading_deg: heading,
+                pitch_deg: between(a.pitch_deg, b.pitch_deg),
+                field_deg: None,
+            })
+        }
+    }
+}
+
+/// The place a share `s` of the way from `a` to `b` along the great circle
+/// of their verticals, its height a share of the way between theirs.
+fn along_the_ground(a: Place, b: Place, s: f64) -> Place {
+    if a == b {
+        return a;
+    }
+    let (from, to) = (camera::level(a).2, camera::level(b).2);
+    let across = from.cross(to);
+    let angle = across.length().atan2(from.dot(to));
+    let up = if angle > 0.0 {
+        // Two opposite verticals have no one great circle: any does.
+        let axis = across
+            .try_normalize()
+            .unwrap_or_else(|| from.any_orthonormal_vector());
+        let (sin, cos) = (angle * s).sin_cos();
+        from * cos + axis.cross(from) * sin
+    } else {
+        from
+    };
+    Place {
+        lon: up.y.atan2(up.x).to_degrees(),
+        lat: up.z.clamp(-1.0, 1.0).asin().to_degrees(),
+        height_m: a.height_m + (b.height_m - a.height_m) * s,
+    }
+}
+
+impl Shot {
+    /// The heading it states: a follow's is the one it stands back along.
+    fn heading(&self) -> f64 {
+        match self {
+            Shot::Free(view) => view.heading_deg,
+            Shot::Behind(rig) => rig.heading,
+        }
+    }
+
+    /// The heading it leaves to the span after it: to a follow the one it
+    /// states, so that the eye stays where it was; to a pose the one the
+    /// picture looks along.
+    fn left(self, to_a_follow: bool) -> f64 {
+        if to_a_follow {
+            self.heading()
+        } else {
+            self.sight(None).view.heading_deg
+        }
+    }
+
+    fn sight(self, field_deg: Option<f64>) -> Sight {
+        match self {
+            Shot::Free(view) => Sight {
+                view: View { field_deg, ..view },
+                target: None,
             },
-            Span::Follow(follow) => following(follow, &clocks, field_deg),
+            Shot::Behind(rig) => Sight {
+                view: rig.view(field_deg),
+                target: Some(rig.target),
+            },
+        }
+    }
+}
+
+impl Sight {
+    /// The view with its eye `metres` higher, still on what it looks at.
+    fn raised(self, metres: f64) -> View {
+        let view = self.view;
+        if metres <= 0.0 {
+            return view;
+        }
+        let eye = Place {
+            height_m: view.eye.height_m + metres,
+            ..view.eye
         };
-        Some(view)
+        let raised = View { eye, ..view };
+        match self
+            .target
+            .and_then(|target| aim(eye, camera::ecef(eye), target))
+        {
+            Some((heading, pitch_deg)) => View {
+                heading_deg: view.heading_deg + short_way(view.heading_deg, heading),
+                pitch_deg,
+                ..raised
+            },
+            None => raised,
+        }
     }
 }
 
@@ -78,29 +340,39 @@ fn direction(level: (DVec3, DVec3, DVec3), heading: f64, pitch: f64) -> DVec3 {
     (north * h.cos() + east * h.sin()) * p.cos() - up * p.sin()
 }
 
-fn following(follow: &Follow, clocks: &Clocks, field_deg: Option<f64>) -> View {
+fn rig(follow: &Follow, clocks: &Clocks) -> Rig {
     let t = clocks.shown_s;
     let subject = follow.subject.place_at(clocks);
-    let heading = follow.heading_deg.at(t);
-    let pitch = follow.pitch_deg.at(t);
-    let distance = follow.distance_m.at(t);
-    let subject_ecef = camera::ecef(subject);
-    let sight = direction(camera::level(subject), heading, pitch);
-    let eye_ecef = subject_ecef - sight * distance;
-    let target = match &follow.look_at {
-        None => subject_ecef,
-        Some(Gaze::At(track)) => camera::ecef(track.place_at(clocks)),
-        Some(Gaze::Offset(offset)) => offset_point(&offset.offset, subject, heading, clocks),
-    };
-    let eye = camera::place(eye_ecef);
-    let (sight_heading, sight_pitch) = aim(eye, eye_ecef, target).unwrap_or((heading, pitch));
-    View {
-        eye,
-        // Carried on from the stated heading, so that a turn reads on past
-        // a full circle instead of folding back at north.
-        heading_deg: heading + short_way(heading, sight_heading),
-        pitch_deg: sight_pitch,
-        field_deg,
+    let heading = follow.heading_deg.at(clocks);
+    Rig {
+        subject,
+        heading,
+        pitch: follow.pitch_deg.at(t),
+        distance: follow.distance_m.at(t),
+        target: match &follow.look_at {
+            None => camera::ecef(subject),
+            Some(Gaze::At(track)) => camera::ecef(track.place_at(clocks)),
+            Some(Gaze::Offset(offset)) => offset_point(&offset.offset, subject, heading, clocks),
+        },
+    }
+}
+
+impl Rig {
+    fn view(&self, field_deg: Option<f64>) -> View {
+        let (heading, pitch) = (self.heading, self.pitch);
+        let sight = direction(camera::level(self.subject), heading, pitch);
+        let eye_ecef = camera::ecef(self.subject) - sight * self.distance;
+        let eye = camera::place(eye_ecef);
+        let (sight_heading, sight_pitch) =
+            aim(eye, eye_ecef, self.target).unwrap_or((heading, pitch));
+        View {
+            eye,
+            // Carried on from the stated heading, so that a turn reads on past
+            // a full circle instead of folding back at north.
+            heading_deg: heading + short_way(heading, sight_heading),
+            pitch_deg: sight_pitch,
+            field_deg,
+        }
     }
 }
 

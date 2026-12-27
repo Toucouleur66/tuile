@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! The `trail` and `text` layers of a compiled scene: what each draws at an
+//! instant, in places and seconds. How a line and a text are drawn on a
+//! picture is the engine's; which part of the line, which words and when
+//! are said here, once, for a window and a film alike.
+//!
+//! A trail reads the scene's clock: it goes as far as its timed line has.
+//! An event of `visible` lasts a time of the picture. Its instants are
+//! found when the scene is compiled, so what is drawn at a shown second
+//! never depends on what was drawn before it, and playing back or starting
+//! midway draws the same.
+
+use crate::brought::Colour;
+use crate::camera::{self, Clocks, Place, Stop, Timed};
+use crate::compile::ResolvedScene;
+use crate::define::{Definitions, Ref};
+use crate::document::{Chapters, Document};
+use crate::path::Path;
+use crate::source::{Layer, LayerKind, Provider, TextOf, Visible};
+
+/// A time of the film: from one shown second, up to and without another.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    pub from_s: f64,
+    pub to_s: f64,
+}
+
+/// When a layer is shown; `None` is throughout.
+type Shown = Option<Vec<Window>>;
+
+fn shown_at(shown: &Shown, shown_s: f64) -> bool {
+    match shown {
+        None => true,
+        Some(windows) => windows
+            .iter()
+            .any(|w| (w.from_s..w.to_s).contains(&shown_s)),
+    }
+}
+
+/// A route, drawn as it is travelled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trail {
+    /// The layer's name.
+    pub name: String,
+    /// The timed line, no reference left in it.
+    pub series: Timed,
+    /// Thousandths of the picture's height.
+    pub width_ln: f64,
+    pub colour: Colour,
+    pub shown: Shown,
+}
+
+impl Trail {
+    /// The places the trail goes through at an instant: the line from its
+    /// start to where its series is. `None` when it is not shown, or has
+    /// not left its start.
+    pub fn at(&self, clocks: &Clocks) -> Option<Vec<Place>> {
+        if !shown_at(&self.shown, clocks.shown_s) {
+            return None;
+        }
+        let timed = &self.series.timed;
+        let metres = timed.metres_at(clocks.scene_s, clocks.at_unix);
+        (metres > 0.0)
+            .then(|| timed.of.line().map(|line| line.up_to(metres)))
+            .flatten()
+    }
+}
+
+/// Words at a place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Text {
+    /// The layer's name.
+    pub name: String,
+    pub at: Place,
+    /// What is written; never empty.
+    pub words: String,
+    /// The em, in thousandths of the picture's height.
+    pub size_ln: f64,
+    pub colour: Colour,
+    pub shown: Shown,
+}
+
+impl Text {
+    /// Whether it is on the picture at `shown_s` seconds of it.
+    pub fn shown_at(&self, shown_s: f64) -> bool {
+        shown_at(&self.shown, shown_s)
+    }
+}
+
+/// The trails and the texts of a valid document. A text with nothing to
+/// write — a place that has no name, words that are none — is no text.
+pub(crate) fn compiled(
+    scene: &ResolvedScene,
+    document: &Document,
+    definitions: &Definitions,
+    chapters: &Chapters,
+) -> (Vec<Trail>, Vec<Text>) {
+    let read = Reading {
+        scene,
+        definitions,
+        chapters,
+    };
+    let drawn = |kind: LayerKind| {
+        document
+            .layers
+            .iter()
+            .flatten()
+            .filter(move |layer| layer.kind == kind && layer.drawn())
+    };
+    (
+        drawn(LayerKind::Trail)
+            .filter_map(|layer| read.trail(layer))
+            .collect(),
+        drawn(LayerKind::Text)
+            .filter_map(|layer| read.text(layer))
+            .collect(),
+    )
+}
+
+struct Reading<'a> {
+    scene: &'a ResolvedScene,
+    definitions: &'a Definitions,
+    chapters: &'a Chapters,
+}
+
+fn reference(layer: &Layer) -> Option<Ref> {
+    match &layer.from {
+        Provider::Ref(name) => Some(Ref { name: name.clone() }),
+        _ => None,
+    }
+}
+
+impl Reading<'_> {
+    fn trail(&self, layer: &Layer) -> Option<Trail> {
+        let series = self
+            .definitions
+            .series(&reference(layer)?, &Path::root())
+            .ok()?;
+        Some(Trail {
+            name: layer.name.clone(),
+            series: series.clone(),
+            width_ln: layer.width_ln?,
+            colour: layer.colour.clone()?,
+            shown: self.shown(layer, None),
+        })
+    }
+
+    fn text(&self, layer: &Layer) -> Option<Text> {
+        let place = self
+            .definitions
+            .place(&reference(layer)?, &Path::root())
+            .ok()?;
+        let words = match layer.text.as_ref()? {
+            TextOf::Words(words) => words.clone(),
+            TextOf::Get(_) => place.name.clone()?,
+        };
+        if words.trim().is_empty() {
+            return None;
+        }
+        Some(Text {
+            name: layer.name.clone(),
+            at: place.place(),
+            words,
+            size_ln: layer.size_ln?,
+            colour: layer.colour.clone()?,
+            shown: self.shown(layer, Some(place.place())),
+        })
+    }
+
+    fn shown(&self, layer: &Layer, at: Option<Place>) -> Shown {
+        let lasting = |for_s: f64| {
+            move |from_s: f64| Window {
+                from_s,
+                to_s: from_s + for_s,
+            }
+        };
+        match (layer.visible.as_ref()?, at) {
+            (Visible::Always(_), _) => None,
+            (Visible::From(during), _) => Some(
+                during
+                    .from
+                    .shown_s(self.chapters, &Path::root())
+                    .into_iter()
+                    .map(lasting(during.for_s))
+                    .collect(),
+            ),
+            (Visible::Near(near), Some(at)) => {
+                let series = self.definitions.series(&near.near, &Path::root()).ok()?;
+                Some(
+                    self.arrivals(series, at, near.within_m)
+                        .into_iter()
+                        .map(lasting(near.for_s))
+                        .collect(),
+                )
+            }
+            (Visible::Near(_), None) => None,
+        }
+    }
+
+    /// The shown seconds at which `series` comes within `within_m` metres
+    /// of `at`: once for each time it does, the first picture among them
+    /// when it is there from the start.
+    fn arrivals(&self, series: &Timed, at: Place, within_m: f64) -> Vec<f64> {
+        entries(series, at, within_m)
+            .into_iter()
+            .filter_map(|metres| self.scene_s_at(series, metres))
+            .filter_map(|scene_s| self.scene.shown_s(scene_s))
+            .collect()
+    }
+
+    /// The first scene second at which the series is `metres` along its
+    /// line, or past it; `None` when it never is.
+    fn scene_s_at(&self, series: &Timed, metres: f64) -> Option<f64> {
+        let at_unix = self.scene.at_unix();
+        let length = series.timed.of.length_m();
+        let stops: Vec<(f64, f64)> = series
+            .timed
+            .stops
+            .iter()
+            .filter_map(|Stop(along, when)| {
+                Some((when.seconds_after(at_unix)?, along.metres(length)))
+            })
+            .collect();
+        let (t0, m0) = *stops.first()?;
+        if metres <= m0 {
+            // Where it stands before its first stop: there from the start.
+            return Some(t0.min(0.0));
+        }
+        stops.windows(2).find_map(|pair| {
+            let [(t0, m0), (t1, m1)] = pair else {
+                return None;
+            };
+            (*m1 >= metres && m1 > m0).then(|| t0 + (t1 - t0) * (metres - m0) / (m1 - m0))
+        })
+    }
+}
+
+/// The metres along the series' line at which it comes within `within_m`
+/// of `at`, on the map: both places are taken down to the ellipsoid, so a
+/// summit is near the path that passes under it.
+fn entries(series: &Timed, at: Place, within_m: f64) -> Vec<f64> {
+    let on_the_map = |place: Place| {
+        camera::ecef(Place {
+            height_m: 0.0,
+            ..place
+        })
+    };
+    let centre = on_the_map(at);
+    let Some(line) = series.timed.of.line() else {
+        return Vec::new();
+    };
+    let points: Vec<(f64, glam::DVec3)> = line
+        .distances()
+        .into_iter()
+        .zip(&line.line)
+        .map(|(along, [lon, lat, _])| {
+            let place = Place {
+                lon: *lon,
+                lat: *lat,
+                height_m: 0.0,
+            };
+            (along, on_the_map(place) - centre)
+        })
+        .collect();
+    let mut entries = Vec::new();
+    if points
+        .first()
+        .is_some_and(|(_, from)| from.length() <= within_m)
+    {
+        entries.push(0.0);
+    }
+    for pair in points.windows(2) {
+        let [(along_a, a), (along_b, b)] = pair else {
+            continue;
+        };
+        if a.length() <= within_m {
+            continue;
+        }
+        // Where |a + (b − a)·s| falls to `within_m`: the first root.
+        let way = *b - *a;
+        let (qa, qb, qc) = (
+            way.length_squared(),
+            a.dot(way),
+            a.length_squared() - within_m * within_m,
+        );
+        let inside = qb * qb - qa * qc;
+        if qa > 0.0 && inside >= 0.0 {
+            let s = (-qb - inside.sqrt()) / qa;
+            if (0.0..=1.0).contains(&s) {
+                entries.push(along_a + (along_b - along_a) * s);
+            }
+        }
+    }
+    entries
+}
