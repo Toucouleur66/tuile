@@ -10,6 +10,7 @@ mod cancel;
 mod drawer;
 mod globe;
 mod ground;
+pub mod host;
 pub mod local_store;
 pub mod memory;
 pub mod open;

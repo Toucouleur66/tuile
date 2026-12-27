@@ -72,6 +72,9 @@ impl TapeBake {
     /// The tile store's layers its sources need declared.
     pub fn store_layers(&self) -> Vec<tuile_tile_server::LayerDef> {
         let config = self.config();
+        if config.terrain_asset_id == crate::host::HOST_TERRAIN {
+            return crate::host::host_layers();
+        }
         let mut layers = crate::open::store_layers(
             self.ground,
             (config.terrain_asset_id, config.imagery_asset_id),
@@ -158,6 +161,14 @@ impl TapeBake {
             config.sources = Some(crate::globe::SourcesHandle(std::sync::Arc::new(
                 crate::open::OpenSources::new(self.cache_dir.clone()),
             )));
+        }
+        // A host's own ground, when the environment names one.
+        if let (crate::open::Ground::Ion, Ok(Some(host))) =
+            (self.ground, crate::host::HostGround::from_env())
+        {
+            config.terrain_asset_id = crate::host::HOST_TERRAIN;
+            config.imagery_asset_id = Some(crate::host::HOST_IMAGERY);
+            config.sources = Some(crate::globe::SourcesHandle(std::sync::Arc::new(host)));
         }
         // The far tiles' substitute and its rule, set before the digest.
         if let Some(substitute) = &self.substitute {
