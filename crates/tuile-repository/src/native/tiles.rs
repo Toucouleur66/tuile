@@ -32,15 +32,19 @@ impl TileRepository for TileStore {
         x: u32,
         y: u32,
     ) -> Result<Option<Tile>, RepoError> {
-        let content_type = match self.layer(layer) {
-            Ok(l) => l.content_type.clone(),
+        let described = match self.layer(layer) {
+            Ok(l) => l,
             Err(_) => return Err(RepoError::NotFound(format!("layer {layer}"))),
         };
         match self.get(layer, level, x, y).await {
-            Ok(Some(bytes)) => Ok(Some(Tile {
-                bytes: bytes.to_vec(),
-                content_type,
-            })),
+            Ok(Some(stored)) => {
+                let bytes = tuile_tile_server::packed::unpack(described, stored)
+                    .map_err(|e| RepoError::Store(e.to_string()))?;
+                Ok(Some(Tile {
+                    bytes: bytes.to_vec(),
+                    content_type: described.content_type.clone(),
+                }))
+            }
             Ok(None) => Ok(None),
             Err(e @ StoreError::OutOfGrid(_)) => Err(RepoError::NotFound(e.to_string())),
             Err(e) => Err(RepoError::Store(e.to_string())),

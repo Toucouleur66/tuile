@@ -14,6 +14,9 @@ set of archives per **zone** and per **layer**, served back by tile address.
 - [`archive`] writes and reads one immutable archive.
 - [`catalog`] is the list of layers, kept in the bucket itself.
 - [`content`] makes the store the engine's tile cache.
+- [`packed`] unpacks the tiles of a layer kept compressed, for whoever
+  reads a tile rather than its stored bytes.
+- [`document`] is what a client reads a layer by: a terrain's `layer.json`.
 - [`manifest`] is the list of archives a zone is made of, replaced by
   conditional writes.
 - [`store`] puts it together: a mutable buffer in memory, deltas, a

@@ -100,7 +100,9 @@ tuile-overlay    → glam, bytemuck (data and arithmetic: no other tuile crate, 
 tuile-raster     → tiff (deflate, LZW, JPEG only); flate2, weezl and image behind `test-support` (no other tuile
                    crate; native only, not built for wasm32)
 tuile-raster-bake → tuile-raster, tuile-terrain, pmtiles (reader and writer only), image, sha2, toml, serde,
-                   serde_json, bytes (native only, not built for wasm32; the bench depends on it)
+                   serde_json, bytes (native only, not built for wasm32; the bench depends on it);
+                   tuile-tile-server, object_store and tokio only behind the optional feature `store`, which bakes a
+                   terrain layer into a tile store
 tuile-geoid      → egm96 (no default features), async-trait, bytes, url, thiserror (no other tuile
                    crate; its grid fetched through the host's GridFetcher, which holds the cache)
 tuile-core       → tuile-budget (re-exported as `budget`), tuile-overlay (its drawn surface is a `DrawnGround`), tuile-b3dm, serde, glam (f64), gltf, image, texcomp (no GPU feature), bytes,

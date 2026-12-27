@@ -14,7 +14,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use common::*;
-use tuile_tile_server::{TileService, Upstream, UpstreamError};
+use tuile_tile_server::{etag_of, Source, TileService, Upstream, UpstreamError};
 
 struct Slow {
     calls: AtomicUsize,
@@ -96,4 +96,26 @@ async fn a_tile_the_source_does_not_have_is_none_and_the_etag_is_stable() {
         svc.tile(IMAGERY, 3, 99, 0).await.is_err(),
         "out of the grid"
     );
+}
+
+/// A layer kept compressed is answered plain, and its validator is that of
+/// what is answered.
+#[tokio::test]
+async fn a_tile_kept_compressed_is_answered_plain() {
+    let store = Arc::new(store_on(memory(), &TestClock::new(), eager()));
+    let plain = body(12, 4100, 2900, 1);
+    store
+        .put_plain(TERRAIN, 12, 4100, 2900, plain.clone())
+        .await
+        .expect("put");
+    let service = TileService::new(store, HashMap::new());
+    for from in [Source::Store, Source::Memory] {
+        let got = service
+            .tile(TERRAIN, 12, 4100, 2900)
+            .await
+            .expect("answers")
+            .expect("held");
+        assert_eq!((got.source, &got.bytes), (from, &plain));
+        assert_eq!(got.etag, etag_of(&plain));
+    }
 }

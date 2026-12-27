@@ -379,6 +379,7 @@ impl TileService {
         if let Some(bytes) = stored {
             self.counters.store.fetch_add(1, Ordering::Relaxed);
             served(layer, "store");
+            let bytes = crate::packed::unpack(l, bytes)?;
             let etag = etag_of(&bytes);
             self.hot_put(key, Some((bytes.clone(), etag.clone())));
             return Ok(Some(TileResponse {

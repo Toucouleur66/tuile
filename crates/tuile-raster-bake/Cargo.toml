@@ -11,6 +11,12 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Baking into a tile store (`store_layer`): what a store is, and nothing the
+# corridor's writer needs. Off by default, so that the bench, which writes a
+# corridor's files, links none of the tile server's stack.
+store = ["dep:tuile-tile-server", "dep:object_store", "dep:tokio"]
+
 # A tool, never linked by a renderer: it reads GeoTIFFs and writes archives.
 [dependencies]
 tuile-raster = { version = "0.20.0", path = "../tuile-raster" }
@@ -30,9 +36,21 @@ bytes = { workspace = true }
 pmtiles = { version = "0.24", default-features = false, features = ["iter-async", "write"] }
 # Encoding what the bake writes: JPEG tiles.
 image = { workspace = true }
+# The store's layers, its writer, its documents (`store`).
+tuile-tile-server = { version = "0.20.0", path = "../tuile-tile-server", optional = true }
+object_store = { version = "0.14.2", default-features = false, optional = true }
+# Tiles made on threads, handed to the store's writer.
+tokio = { workspace = true, features = ["sync", "rt"], optional = true }
 
 [dev-dependencies]
+# This crate with its `store` feature, for its own tests: a workspace test run
+# names no feature.
+tuile-raster-bake = { path = ".", features = ["store"] }
+# The rasters the tests write.
+tuile-raster = { version = "0.20.0", path = "../tuile-raster", features = ["test-support"] }
+tuile-core = { version = "0.20.0", path = "../tuile-core" }
 tempfile = { workspace = true }
+async-trait = { workspace = true }
 # Only to hold this crate's two small copies of its conventions (the grid's
 # archive coordinate, the writer) to the originals: see
 # `tests/pin_tile_server.rs`. Nothing that ships links it.

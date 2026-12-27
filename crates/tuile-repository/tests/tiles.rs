@@ -118,7 +118,11 @@ async fn the_portable_reader_answers_as_the_store_that_wrote() {
     let written = Catalog {
         layers: vec![
             layer("imagery", Grid::WebMercator, None),
-            layer("terrain", Grid::Geographic, Some(30)),
+            // Kept compressed: both readers hand the tile back plain.
+            LayerDef {
+                tile_compression: "gzip".into(),
+                ..layer("terrain", Grid::Geographic, Some(30))
+            },
         ],
     };
     catalog::write(memory.as_ref(), &written)
@@ -143,7 +147,7 @@ async fn the_portable_reader_answers_as_the_store_that_wrote() {
         ("imagery.absent", 7, 79, 50),
     ] {
         store
-            .put(name, level, x, y, Bytes::from(body(name, level, x, y)))
+            .put_plain(name, level, x, y, Bytes::from(body(name, level, x, y)))
             .await
             .expect("put");
         put.push((name, level, x, y));
@@ -181,6 +185,13 @@ async fn the_portable_reader_answers_as_the_store_that_wrote() {
         .await
         .expect("open");
     let native: &dyn TileRepository = &store;
+    for tiles in [&portable as &dyn TileRepository, native] {
+        assert_eq!(
+            answer(tiles, "terrain", 6, 100, 40).await,
+            "image/png terrain/6/100/40",
+            "a tile kept compressed is answered plain"
+        );
+    }
 
     // The same layers; the store that wrote keeps them in no order.
     let by_name = |mut layers: Vec<tuile_repository::LayerInfo>| {

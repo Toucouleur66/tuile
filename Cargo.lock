@@ -10861,8 +10861,10 @@ dependencies = [
 name = "tuile-raster-bake"
 version = "0.20.0"
 dependencies = [
+ "async-trait",
  "bytes",
  "image",
+ "object_store",
  "pmtiles",
  "serde",
  "serde_json",
@@ -10870,8 +10872,10 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.1.8+spec-1.1.0",
+ "tuile-core",
  "tuile-geoid",
  "tuile-raster",
+ "tuile-raster-bake",
  "tuile-terrain",
  "tuile-tile-server",
 ]
@@ -11110,6 +11114,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "flate2",
  "futures-util",
  "image",
  "metrics",

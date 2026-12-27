@@ -91,7 +91,7 @@ impl Role {
 }
 
 /// A box on the globe, degrees.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bounds {
     pub west: f64,
@@ -101,7 +101,7 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    fn check(&self, what: &str) -> Result<(), String> {
+    pub(crate) fn check(&self, what: &str) -> Result<(), String> {
         let ok = [self.west, self.south, self.east, self.north]
             .iter()
             .all(|v| v.is_finite())
@@ -216,7 +216,7 @@ struct LayerFile {
 }
 
 /// Lower-case ASCII, digits and `-`: the rule of every key of §3.2.
-fn is_key(s: &str) -> bool {
+pub(crate) fn is_key(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))

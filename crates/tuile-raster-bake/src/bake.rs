@@ -121,7 +121,7 @@ pub struct Description {
     pub layers: Vec<LayerDescription>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayerDescription {
     pub name: String,
@@ -313,7 +313,7 @@ impl SpoolFile {
 
 /// Runs `work(i)` for `i` in `0..count` on `jobs` threads; the first error
 /// stops the others.
-fn parallel(
+pub(crate) fn parallel(
     count: usize,
     jobs: usize,
     work: &(dyn Fn(usize) -> Result<(), String> + Sync),
@@ -351,9 +351,9 @@ fn parallel(
 /// its datum. A place nothing covers, or where the datum's grid has no
 /// value, is recorded as a failure (the trait cannot return one) and the
 /// bake refuses.
-struct DemHeights {
+pub(crate) struct DemHeights {
     rasters: Vec<Arc<dyn Raster>>,
-    vertical: ToEllipsoidal<RasterOffsets>,
+    vertical: Arc<ToEllipsoidal<RasterOffsets>>,
     footprint: GeoRect,
     /// The DEM's finest pixel, degrees (for the box average's sample count).
     pixel_deg: f64,
@@ -362,11 +362,31 @@ struct DemHeights {
 }
 
 impl DemHeights {
+    pub(crate) fn new(dem: &Dem, footprint: GeoRect, max_sub: u32) -> Self {
+        let rasters: Vec<Arc<dyn Raster>> = dem
+            .files
+            .iter()
+            .map(|f| f.clone() as Arc<dyn Raster>)
+            .collect();
+        let pixel_deg = rasters
+            .iter()
+            .map(|r| pixel_degrees(r.as_ref()))
+            .fold(f64::INFINITY, f64::min);
+        Self {
+            rasters,
+            vertical: dem.vertical.clone(),
+            footprint,
+            pixel_deg,
+            max_sub: max_sub.max(1),
+            failure: Mutex::new(None),
+        }
+    }
+
     fn fail(&self, message: String) {
         self.failure.lock().expect("failure").get_or_insert(message);
     }
 
-    fn take_failure(&self) -> Option<String> {
+    pub(crate) fn take_failure(&self) -> Option<String> {
         self.failure.lock().expect("failure").take()
     }
 
@@ -435,25 +455,63 @@ fn pixel_degrees(r: &dyn Raster) -> f64 {
     }
 }
 
+/// A terrain layer's inputs, opened, with what makes their heights
+/// ellipsoidal.
+pub(crate) struct Dem {
+    pub(crate) files: Vec<Arc<GeoTiff>>,
+    /// The datum's grid, when it reads one.
+    pub(crate) grid: Option<Arc<GeoTiff>>,
+    vertical: Arc<ToEllipsoidal<RasterOffsets>>,
+    /// What the files' caches may hold together, bytes.
+    pub(crate) cache_limit_bytes: u64,
+}
+
+impl Dem {
+    /// Opens the inputs of terrain layer `l`, each cache of `cache` bytes,
+    /// their datum stated by the description and held to the files' own.
+    pub(crate) fn open(l: &LayerDescription, base: &Path, cache: u64) -> Result<Self, String> {
+        let mut limit = 0;
+        let files = open_inputs(base, &l.inputs, cache, &mut limit)?;
+        let described = described_datum(&l.name, l.vertical.as_deref())?;
+        check_inputs_datum(l, &files, described)?;
+        if files.iter().any(|f| f.channels() != 1) {
+            return Err(format!("layer {}: a DEM has one channel", l.name));
+        }
+        let at = |e: tuile_geoid::DatumError| format!("layer {}: {e}", l.name);
+        let grid = match described.check_grid(l.grid.as_ref()).map_err(at)? {
+            None => None,
+            Some(p) => open_inputs(base, std::slice::from_ref(p), cache, &mut limit)?
+                .into_iter()
+                .next()
+                .map(|file| (p, file)),
+        };
+        let offsets = match &grid {
+            None => None,
+            Some((p, file)) => Some(
+                RasterOffsets::new(file.clone() as Arc<dyn Raster>)
+                    .map_err(|e| format!("layer {}: {}: {e}", l.name, p.display()))?,
+            ),
+        };
+        Ok(Self {
+            files,
+            grid: grid.map(|(_, file)| file),
+            vertical: Arc::new(described.to_ellipsoidal(offsets).map_err(at)?),
+            cache_limit_bytes: limit,
+        })
+    }
+}
+
 fn bake_terrain(
     layer: &Layer,
-    rasters: Vec<Arc<dyn Raster>>,
-    vertical: ToEllipsoidal<RasterOffsets>,
+    dem: &Dem,
     options: &BakeOptions,
     spool: &SpoolFile,
 ) -> Result<(), String> {
-    let pixel_deg = rasters
-        .iter()
-        .map(|r| pixel_degrees(r.as_ref()))
-        .fold(f64::INFINITY, f64::min);
-    let heights = Arc::new(DemHeights {
-        rasters,
-        vertical,
-        footprint: layer.bounds.rect(),
-        pixel_deg,
-        max_sub: options.max_supersample.max(1),
-        failure: Mutex::new(None),
-    });
+    let heights = Arc::new(DemHeights::new(
+        dem,
+        layer.bounds.rect(),
+        options.max_supersample,
+    ));
     let source = HeightfieldSource::new(heights.clone(), layer.max_level);
     let coords: Vec<TileCoord> = source
         .tiles()
@@ -660,7 +718,7 @@ fn bake_imagery(
 
 // ---- the corridor ----------------------------------------------------------
 
-fn sha256_file(path: &Path) -> Result<(String, u64), String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<(String, u64), String> {
     let mut f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -731,7 +789,7 @@ fn corridor_toml(desc: &Description, shas: &[String]) -> String {
 }
 
 /// Checks the description against what a layer can be.
-fn check(desc: &Description) -> Result<(), String> {
+pub(crate) fn check(desc: &Description) -> Result<(), String> {
     let mut names = BTreeSet::new();
     for l in &desc.layers {
         if !names.insert(l.name.as_str()) {
@@ -864,38 +922,16 @@ fn bake_into(
             sha256: String::new(),
         };
         let mut limit = 0u64;
-        let files = open_inputs(base, &l.inputs, plan.cache_per_input_bytes, &mut limit)?;
         let spool = SpoolFile::create(staging.join(format!(".{}.spool", l.name)))?;
-        let mut all: Vec<Arc<GeoTiff>> = files.clone();
-        match l.role {
+        let all: Vec<Arc<GeoTiff>> = match l.role {
             Role::Terrain => {
-                let described = described_datum(&l.name, l.vertical.as_deref())?;
-                check_inputs_datum(l, &files, described)?;
-                if files.iter().any(|f| f.channels() != 1) {
-                    return Err(format!("layer {}: a DEM has one channel", l.name));
-                }
-                let at = |e: tuile_geoid::DatumError| format!("layer {}: {e}", l.name);
-                let grid = match described.check_grid(l.grid.as_ref()).map_err(at)? {
-                    None => None,
-                    Some(p) => {
-                        let g = open_inputs(
-                            base,
-                            std::slice::from_ref(p),
-                            plan.cache_per_input_bytes,
-                            &mut limit,
-                        )?;
-                        all.extend(g.iter().cloned());
-                        let offsets = RasterOffsets::new(g[0].clone() as Arc<dyn Raster>)
-                            .map_err(|e| format!("layer {}: {}: {e}", l.name, p.display()))?;
-                        Some(offsets)
-                    }
-                };
-                let vertical = described.to_ellipsoidal(grid).map_err(at)?;
-                let rasters: Vec<Arc<dyn Raster>> =
-                    files.iter().map(|f| f.clone() as Arc<dyn Raster>).collect();
-                bake_terrain(&layer, rasters, vertical, options, &spool)?;
+                let dem = Dem::open(l, base, plan.cache_per_input_bytes)?;
+                limit += dem.cache_limit_bytes;
+                bake_terrain(&layer, &dem, options, &spool)?;
+                dem.files.into_iter().chain(dem.grid).collect()
             }
             Role::Imagery => {
+                let files = open_inputs(base, &l.inputs, plan.cache_per_input_bytes, &mut limit)?;
                 for f in &files {
                     if !matches!(f.channels(), 1 | 3 | 4) {
                         return Err(format!("layer {}: an image has 1, 3 or 4 channels", l.name));
@@ -904,8 +940,9 @@ fn bake_into(
                 let rasters: Vec<Arc<dyn Raster>> =
                     files.iter().map(|f| f.clone() as Arc<dyn Raster>).collect();
                 bake_imagery(&layer, &rasters, options, &spool)?;
+                files
             }
-        }
+        };
         let path = staging.join(&layer.archive);
         let tiles = spool.archive(l.role, &l.name, &path)?;
         let (sha, bytes) = sha256_file(&path)?;
