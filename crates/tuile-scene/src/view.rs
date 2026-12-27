@@ -23,6 +23,7 @@ use glam::DVec3;
 use crate::camera::{
     self, Camera, CameraSpan, Clocks, Follow, Gaze, OffsetArgs, OffsetOf, Place, Placed, Span,
 };
+use crate::clearance::GroundNotGiven;
 use crate::compile::ResolvedScene;
 use crate::expr::{short_way, Expr};
 
@@ -91,16 +92,18 @@ impl ResolvedScene {
     /// The view at `shown_s` seconds of picture; `None` when the document
     /// leaves the eye to the host.
     ///
-    /// A camera that states a clearance gives its raised view once the scene
-    /// was given its ground ([`ResolvedScene::over_ground`]); before, the
-    /// view as it is without it. A host asks
-    /// [`ResolvedScene::ground_wanted`] first.
-    pub fn view_at(&self, shown_s: f64) -> Option<View> {
-        let sight = self.sight(shown_s)?;
-        Some(match &self.lift {
+    /// A camera that states a clearance has no view until the scene was
+    /// given its ground ([`ResolvedScene::ground_wanted`], then
+    /// [`ResolvedScene::over_ground`]): refused, never given without it.
+    pub fn view_at(&self, shown_s: f64) -> Result<Option<View>, GroundNotGiven> {
+        let clear = self.camera.as_ref().and_then(|camera| camera.clear);
+        if clear.is_some() && self.lift.is_none() {
+            return Err(GroundNotGiven);
+        }
+        Ok(self.sight(shown_s).map(|sight| match &self.lift {
             None => sight.view,
             Some(lift) => sight.raised(lift.at(self.held(shown_s))),
-        })
+        }))
     }
 
     /// Past the last span's end the view holds.

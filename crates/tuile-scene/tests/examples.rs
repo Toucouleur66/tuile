@@ -329,7 +329,7 @@ fn the_first_scene_reads_in_both_notations_and_compiles() {
     for shown_s in [0.0, 1.5, 3600.0] {
         assert_eq!(
             scene.view_at(shown_s),
-            Some(View {
+            Ok(Some(View {
                 eye: Place {
                     lon: 0.1418,
                     lat: 42.9365,
@@ -338,7 +338,7 @@ fn the_first_scene_reads_in_both_notations_and_compiles() {
                 heading_deg: 290.0,
                 pitch_deg: 8.0,
                 field_deg: None,
-            })
+            }))
         );
     }
     assert_eq!(
@@ -402,7 +402,7 @@ fn the_empty_document_leaves_the_view_and_the_sources_to_the_host() {
         tuile_scene::ResolvedPace::Rate(tuile_scene::compile::REAL_TIME_PACE)
     );
     assert_eq!(scene.camera, None);
-    assert_eq!(scene.view_at(0.0), None);
+    assert_eq!(scene.view_at(0.0), Ok(None));
     assert_eq!(scene.ground, None);
     assert!(scene.imagery.is_empty());
 }

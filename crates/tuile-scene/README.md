@@ -164,7 +164,8 @@ shown second into a [`View`]: the eye, the heading, the pitch, the field.
 With `clear`, the host first reads the ground
 along the eye's path from its terrain source, at the level the document
 states ([`ResolvedScene::ground_wanted`](compile::ResolvedScene),
-`over_ground`): every view after that is the raised one, a continuous function
+`over_ground`), and until it has, `view_at` is an error that names
+`/camera/clear`: every view after that is the raised one, a continuous function
 of the shown second between two cuts, whatever relief a renderer has loaded.
 
 **The route and the names** are layers. A `trail` draws a timed line of

@@ -43,7 +43,7 @@ fn refused(cases: &[(String, &str, &str)]) {
 }
 
 fn view(scene: &ResolvedScene, shown_s: f64) -> View {
-    scene.view_at(shown_s).unwrap()
+    scene.view_at(shown_s).unwrap().unwrap()
 }
 
 /// Metres between two eyes.
@@ -422,9 +422,12 @@ fn over(scene: ResolvedScene, ground: &dyn Fn(f64, f64) -> f64) -> ResolvedScene
 #[test]
 fn the_eye_clears_the_ground() {
     for smooth in ["", ", smooth_s: 2"] {
-        let plain = cleared(smooth);
-        assert_eq!(plain.ground_wanted().unwrap().level, 12);
-        let s = over(plain.clone(), &ridges);
+        let asked = cleared(smooth);
+        assert_eq!(asked.ground_wanted().unwrap().level, 12);
+        // The same camera with no clearance.
+        let mut plain = asked.clone();
+        plain.camera.as_mut().unwrap().clear = None;
+        let s = over(asked, &ridges);
         assert_eq!(s.ground_wanted(), None);
         let (mut raised, mut left) = (0, 0);
         let mut previous: Option<(f64, f64)> = None;
@@ -528,15 +531,28 @@ fn the_ground_is_asked_for_along_the_path() {
          clear: { clearance_m: 60, level: 12 }\n",
     );
     assert_eq!(high.ground_wanted().unwrap().places, Vec::<[f64; 2]>::new());
-    assert_eq!(
-        high.clone().over_ground(&[]).unwrap().view_at(1.0),
-        high.view_at(1.0)
-    );
+    let eye = view(&high.over_ground(&[]).unwrap(), 1.0).eye;
+    assert_eq!(eye.height_m, 20_000.0);
     // No clearance, no ground asked.
     assert_eq!(
         scene(&format!("{WALK}camera: {{ {FOLLOW_WALK} }}\n")).ground_wanted(),
         None
     );
+}
+
+/// A camera that states a clearance has no view before its ground was given:
+/// an error that names it, at every instant, and never the view without it.
+#[test]
+fn no_view_is_given_without_its_clearance() {
+    let s = cleared("");
+    for t in [0.0, 50.0, 100.0, 1e6] {
+        let e = s.view_at(t).unwrap_err();
+        assert!(e.to_string().starts_with("/camera/clear: "), "{e}");
+    }
+    let s = over(s, &ridges);
+    assert!(s.view_at(50.0).unwrap().is_some());
+    // The film's own camera states one.
+    assert!(film().view_at(12.0).is_err());
 }
 
 /// Ground the source did not give is said, by the instant and the place.
@@ -683,12 +699,15 @@ fn a_name_is_never_required_and_never_made_up() {
     let s = scene(&format!(
         "{WALK}camera: {{ follow: {{ subject: {{ ref: hut }}, heading_deg: 0, pitch_deg: 5, distance_m: 90, look_at: {{ ref: hut }} }} }}\n"
     ));
-    assert!(s.view_at(0.0).is_some());
+    assert!(s.view_at(0.0).unwrap().is_some());
     // The whole film reads the same without its pass's name.
     let film = film_with(r#","name":"The pass""#, "").unwrap().compile();
     assert!(film.texts.is_empty());
-    assert_eq!(film.view_at(12.0), self::film().view_at(12.0));
     assert_eq!(film.trails, self::film().trails);
+    assert_eq!(
+        view(&over(film, &ridges), 12.0),
+        view(&over(self::film(), &ridges), 12.0)
+    );
     // `visible` left out: the whole film; so with `true`, and never with
     // `false`.
     for (visible, shown) in [

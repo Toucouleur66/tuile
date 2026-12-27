@@ -29,7 +29,7 @@ pub mod write;
 
 pub use atmosphere::{Air, Atmosphere, Preset};
 pub use camera::{Camera, CameraSpan, Clear, Follow, Gaze, Heading, Place, Pose, Track};
-pub use clearance::{GroundUnknown, GroundWanted};
+pub use clearance::{GroundNotGiven, GroundUnknown, GroundWanted};
 pub use compile::{compile, ResolvedPace, ResolvedScene};
 pub use define::{Define, Definition, NamedPlace, Ref};
 pub use document::{At, Authoring, Document, Moment, Pace, Time, When, LANGUAGE_VERSION};

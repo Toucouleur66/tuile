@@ -52,6 +52,12 @@ pub struct GroundWanted {
     pub places: Vec<[f64; 2]>,
 }
 
+/// A view asked of a scene whose camera states a clearance, before the scene
+/// was given the ground it is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("/camera/clear: the camera is held over its ground, and the scene was not given it: read the places of `ground_wanted`, then call `over_ground`")]
+pub struct GroundNotGiven;
+
 /// Ground the terrain source did not give, where the eye passes.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 #[error("the ground at {lon}, {lat}, under the eye at {shown_s} s, is not known, and the scene states a clearance over it")]
