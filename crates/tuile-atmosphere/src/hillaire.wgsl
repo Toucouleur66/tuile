@@ -1096,3 +1096,51 @@ fn city_light(p: vec3f, own: vec3f) -> vec3f {
     return town_light(night_lit(lon, lat), own);
 }
 
+
+// How low the air reaches (`tuile_atmosphere::air_floor`, its twin in
+// f64): the ground the air is read at is held above a floor under the
+// lowest dry ground on Earth, softly, by its height over the ellipsoid. A
+// surface that draws the sea as its floor — a tileset whose ocean is the
+// sea floor, a terrain with bathymetry — puts a coarse ocean tile's
+// vertices kilometres under the sea, each at its own depth; read there,
+// the air filled the sea down to its floor and the veil changed from one
+// vertex to the next, a fan of haze per coarse triangle.
+const AIR_FLOOR: f32 = -500.0;
+const AIR_FLOOR_SOFTNESS: f32 = 15.0;
+const AIR_LIFT_REACH: f32 = 24.0;
+const AIR_WGS84_A: f32 = 6378137.0;
+const AIR_WGS84_B: f32 = 6356752.314245;
+
+// How far the floor lifts ground at `height` over the ellipsoid:
+// s·ln(1 + e^((floor − h)/s)), nought past `AIR_LIFT_REACH` softnesses
+// over the floor.
+fn air_floor_lift(height: f32) -> f32 {
+    let x = (AIR_FLOOR - height) / AIR_FLOOR_SOFTNESS;
+    if (x < -AIR_LIFT_REACH) { return 0.0; }
+    return AIR_FLOOR_SOFTNESS * (max(x, 0.0) + log(1.0 + exp(-abs(x))));
+}
+
+// The ground the air is read at for the ground `ground`, both from the
+// eye, `earth` the Earth's centre from the eye (`atmosphere.earth.xyz`):
+// lifted along the ellipsoid's normal to the floor where it is under it,
+// the same point, bit for bit, where it is not. The height by Bowring's
+// one step, good to a metre in f32 at the Earth's radius.
+fn air_ground(ground: vec3f, earth: vec3f) -> vec3f {
+    let q = ground - earth;
+    let a = AIR_WGS84_A;
+    let b = AIR_WGS84_B;
+    let e2 = 1.0 - (b * b) / (a * a);
+    let ep2 = (a * a) / (b * b) - 1.0;
+    let p = length(q.xy);
+    let th = atan2(q.z * a, p * b);
+    let st = sin(th);
+    let ct = cos(th);
+    let lat = atan2(q.z + ep2 * b * st * st * st, p - e2 * a * ct * ct * ct);
+    let sl = sin(lat);
+    let cl = cos(lat);
+    let height = p * cl + q.z * sl - a * sqrt(1.0 - e2 * sl * sl);
+    let lift = air_floor_lift(height);
+    if (lift <= 0.0) { return ground; }
+    let lon = atan2(q.y, q.x);
+    return ground + vec3f(cl * cos(lon), cl * sin(lon), sl) * lift;
+}

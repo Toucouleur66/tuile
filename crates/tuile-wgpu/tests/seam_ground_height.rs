@@ -291,8 +291,8 @@ fn picture_under(
 /// coarser than level 5 the ellipsoid's own grid instead when `dense`.
 struct Fans {
     normals: bool,
-    /// The heights of the tiles of level 5 in column `.0`: its corners'
-    /// and its centre's, metres.
+    /// The heights of the tiles of level 5 from column `.0` east: their
+    /// corners' and their centres', metres.
     deep: Option<(u64, f64, f64)>,
     dense: bool,
 }
@@ -304,7 +304,7 @@ impl Fans {
         }
         let rect = GeographicTilingScheme::default().tile_rect(coord);
         let (corner, middle) = match self.deep {
-            Some((x, corner, middle)) if coord.level == 5 && coord.x == x => (corner, middle),
+            Some((x, corner, middle)) if coord.level == 5 && coord.x >= x => (corner, middle),
             _ => (0.0, 0.0),
         };
         let heights = [corner, corner, middle, corner, corner];
@@ -642,13 +642,25 @@ fn drawn(
 /// pixel (`tuile_core::seam::Footprint`, the film's reading too); a pixel
 /// nothing is drawn at in either picture is not read.
 fn largest_deviation(seen: &Picture, want: &Picture, camera: &Camera) -> f32 {
+    largest_deviation_over(seen, want, camera, &[16, 17], 16..20)
+}
+
+/// [`largest_deviation`] over the level-5 tiles of columns `xs` and rows
+/// `ys`.
+fn largest_deviation_over(
+    seen: &Picture,
+    want: &Picture,
+    camera: &Camera,
+    xs: &[u64],
+    ys: std::ops::Range<u64>,
+) -> f32 {
     let place = |id: TileId, fu: f64, fv: f64| {
         let r = rect_of(id);
         ground(r.west + fu * r.width(), r.south + fv * r.height(), 0.0)
     };
     let mut most = 0.0f32;
-    for x in [16u64, 17] {
-        for y in 16..20u64 {
+    for &x in xs {
+        for y in ys.clone() {
             let id = TileId::from_terrain(5, x, y);
             let corners: Option<Vec<glam::Vec2>> = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
                 .iter()
@@ -1040,4 +1052,76 @@ fn an_ancestor_standing_in_moves_no_finer_tile_and_leaves_no_hole() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("; "));
+}
+
+/// **(e) Ground drawn as the sea's floor is seen through the sea's air.**
+/// A surface may draw the sea as its floor — a tileset whose ocean is the
+/// sea floor, a terrain with bathymetry: a coarse ocean tile's vertices
+/// kilometres under the sea, each at its own depth. The air was read at
+/// those depths, as if it filled the sea down to its floor: a fan of haze
+/// per coarse triangle, stepping at the tiles' edges, seen from orbit.
+///
+/// The fine block as level-5 fans whose corners are 1 200 m and whose
+/// centres are 4 500 m under the sea, against the same block on the sea's
+/// surface, under the physical air, the sun 45° and 20° high, over a bright
+/// ground and over an ocean-dark one, from above and from afar: the
+/// largest deviation over the block's inner tiles, one pixel at a time
+/// (`largest_deviation_over`).
+///
+/// The bound: no more than the same block standing all at the air's floor
+/// (`tuile_atmosphere::air_floor::AIR_FLOOR_M`, under the lowest dry ground
+/// there is) departs from the sea's surface, and 1/255 at least, plus half
+/// a level for two pictures each quantised on its own — the sea floor is
+/// read at that floor, and the floor is where dry ground still keeps its
+/// own air. Read at the sea floor, the block was far past it.
+#[test]
+#[ignore = "slow: gpu: ground drawn as the sea's floor is seen through the sea's air, ~30 s under a software adapter"]
+fn ground_drawn_as_the_sea_floor_is_seen_through_the_seas_air() {
+    let Some(gpu) = gpu() else { return };
+    let t = TileId::from_terrain;
+    let ids: Vec<TileId> = (16..20u64)
+        .flat_map(|y| (16..20u64).map(move |x| t(5, x, y)))
+        .collect();
+    let floor = tuile_atmosphere::air_floor::AIR_FLOOR_M;
+    let (mut worst, mut failed) = (Vec::new(), Vec::new());
+    for colour in [[40u8, 70, 120], [6, 14, 30]] {
+        *FLAT_COLOUR.lock().expect("the colour") = colour;
+        let surface = fans(&ids, true, None);
+        let at_floor = fans(&ids, true, Some((16, floor, floor)));
+        let sea_floor = fans(&ids, true, Some((16, -1200.0, -4500.0)));
+        for (camera_name, camera, lon, lat) in cameras() {
+            for elevation in [45f64, 20.0] {
+                let light = sun(lon, lat, elevation.to_radians(), 90f64.to_radians());
+                let physical = camera.sky(light);
+                let view = camera.uniform(VIEWS[1].1, light);
+                let picture = |tiles: &[(TileId, DecodedTileContent)]| {
+                    drawn(&gpu, &[tiles], &camera, &view, Some(&physical))
+                };
+                let want = picture(&surface);
+                let inner = |seen: &Picture| {
+                    largest_deviation_over(seen, &want, &camera, &[17, 18], 17..19)
+                };
+                let floor_apart = inner(&picture(&at_floor));
+                let most = inner(&picture(&sea_floor));
+                let bound = floor_apart.max(1.0) + 0.5;
+                let case = format!(
+                    "{camera_name}, sun {elevation}°, ground {colour:?}: {most:.2} \
+                     (at the floor {floor_apart:.2}, bound {bound:.2})"
+                );
+                if most > bound {
+                    failed.push(case.clone());
+                }
+                worst.push(case);
+            }
+        }
+    }
+    println!(
+        "largest deviation from the sea's surface, 1/255: {}",
+        worst.join("; ")
+    );
+    assert!(
+        failed.is_empty(),
+        "the sea floor read past its bound: {}",
+        failed.join("; ")
+    );
 }

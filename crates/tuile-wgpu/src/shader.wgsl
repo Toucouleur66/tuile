@@ -846,7 +846,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         var facing = n;
         if (dot(facing, p) > 0.0) { facing = -facing; }
         let x = p - atmosphere.centre.xyz;
-        let ground = atmosphere.centre.xyz + normalize(x) * (atmosphere.centre.w + in.height);
+        // The ground drawn, and the ground the air is read at: never
+        // under the sea's floor (`air_ground`) — a surface whose ocean is
+        // the sea floor would fill the sea with air.
+        let drawn = atmosphere.centre.xyz + normalize(x) * (atmosphere.centre.w + in.height);
+        let ground = air_ground(drawn, atmosphere.earth.xyz);
+        let height = length(ground - atmosphere.centre.xyz) - atmosphere.centre.w;
         let ambient = max(
             atmosphere.ambient.xyz + atmosphere.sh_x.xyz * facing.x + atmosphere.sh_y.xyz * facing.y
                 + atmosphere.sh_z.xyz * facing.z,
@@ -857,7 +862,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         // the physical sky's own reflection is a later refinement.
         // The glint is the sun's where the air shows it from this water
         // (`lifted_towards`), as the film's.
-        let sun = lifted_towards(atmosphere.sun.xyz, normalize(x), in.height);
+        let sun = lifted_towards(atmosphere.sun.xyz, normalize(x), height);
         let water = sea_here(in.uv, in.world, albedo.rgb, layers > 0.0, share, atmosphere.eye.xyz, sun, fp);
         // Composed for the display; the air lights linear reflectance.
         let base = mix(sea_bottom(in.uv, albedo.rgb, share), sea_srgb_to_linear(water.rgb), water.a);

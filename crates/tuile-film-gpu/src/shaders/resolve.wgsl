@@ -315,7 +315,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
         var ground = p;
         if (physical) {
             let c = atmosphere.centre.xyz;
-            ground = meant_ground(p, a, e1, e2, held, c);
+            // Never under the sea's floor (`air_ground`): a surface whose
+            // ocean is the sea floor would fill the sea with air.
+            ground = air_ground(meant_ground(p, a, e1, e2, held, c), atmosphere.earth.xyz);
         } else if (frame.haze.w != 0.0) {
             // The haze's own sphere: through the eye, about the centre
             // `air_left` curves the ground away from.
