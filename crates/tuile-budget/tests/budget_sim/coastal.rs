@@ -254,8 +254,8 @@ fn passes(profile: Profile, seed: u64, secs: u64) -> Passes {
 const PASS_SEEDS: [u64; 3] = [11, 12, 13];
 
 /// The most derivations per sea ever worn the backward passes allow. The
-/// measured worst is 5.3 (the desktop, seed 12); before a candidate's sea
-/// stopped being preloaded the small viewer-sized phone reached 5.5.
+/// measured worst is 3.9 (both phones, seed 12); while an ancestor's sea
+/// was derived ahead the desktop reached 6.2 (seed 11).
 const DERIVATIONS_PER_WORN: u32 = 6;
 
 /// What every backward run guarantees: seas ordered and worn; no order
@@ -282,7 +282,7 @@ fn assert_passes(name: &str, seed: u64, r: &Passes) {
 /// is derived and ordered again (the order holds no decoded bytes); a sea
 /// whose room was taken waits before it is delivered again
 /// (`BudgetConfig::sea_yield`), rather than filling the room the next
-/// step to be taken again; a candidate's sea is not derived ahead
+/// step to be taken again; no sea is derived ahead of its tile
 /// (`BudgetConfig::sea_preload`). Nothing is shed ([`assert_passes`]).
 /// And the view shows no less sea for it: the seas worn, summed over the
 /// steps and the seeds, are no fewer than on main (8dbb8c8c, measured on

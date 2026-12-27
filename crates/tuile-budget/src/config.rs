@@ -108,14 +108,18 @@ pub struct SeaPreload {
     /// work nobody sees.
     pub candidates: bool,
     /// An ancestor's drape (the coarser cover a zoom-out falls back on).
+    /// Off by default: in the same passes these seas took the room of the
+    /// ones worn, and on the desktop half the derivations went with them.
+    /// A zoom-out may show a tile before its sea.
     pub ancestors: bool,
 }
 
 impl SeaPreload {
-    /// No candidate's sea; an ancestor's.
+    /// Neither a candidate's sea nor an ancestor's: a sea is derived for a
+    /// drape drawn or stood in with.
     pub const DEFAULT: Self = SeaPreload {
         candidates: false,
-        ancestors: true,
+        ancestors: false,
     };
 }
 
