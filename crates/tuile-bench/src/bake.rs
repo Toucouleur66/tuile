@@ -67,8 +67,8 @@ use crate::corridor::{
     archive_coord, digest_of, mercator_range, write_archive_streaming, Bounds, Layer, Role, Spec,
     CORRIDOR_FILE, MAX_LEVEL,
 };
-use crate::geotiff::GeoTiff;
-use crate::raster::{sample_first, Raster};
+use tuile_raster::geotiff::GeoTiff;
+use tuile_raster::raster::{sample_first, Raster};
 
 /// An imagery tile's side, pixels: the web-mercator grid's.
 pub const TILE_PIXELS: usize = 256;
@@ -375,7 +375,7 @@ impl DemHeights {
         let mut height = f64::from(h[0]);
         if let Some(geoid) = &self.geoid {
             let mut n = [0.0f32];
-            match crate::raster::sample(geoid.as_ref(), lon, lat, &mut n) {
+            match tuile_raster::raster::sample(geoid.as_ref(), lon, lat, &mut n) {
                 Ok(true) => height += f64::from(n[0]),
                 Ok(false) => {
                     self.fail(format!(
@@ -499,7 +499,7 @@ fn supersample(rasters: &[Arc<dyn Raster>], level: u32, x: u64, y: u64, cap: u32
     for r in rasters {
         let channels = r.channels();
         if !matches!(
-            crate::raster::sample(r.as_ref(), lon, lat, &mut probe[..channels]),
+            tuile_raster::raster::sample(r.as_ref(), lon, lat, &mut probe[..channels]),
             Ok(true)
         ) {
             continue;
@@ -538,7 +538,7 @@ fn render_tile(
                     for r in rasters {
                         let c = r.channels();
                         let buf: &mut [f32] = if c == 1 { &mut gray } else { &mut px[..c] };
-                        if crate::raster::sample(r.as_ref(), lon, lat, buf)? {
+                        if tuile_raster::raster::sample(r.as_ref(), lon, lat, buf)? {
                             found = Some(c);
                             break;
                         }

@@ -14,9 +14,9 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::tiff_writer::{write, Compression, Geo, Layout, Pixels, Predictor};
 use tuile_bench::bake::{bake, plan_memory, BakeOptions, BakeReport};
 use tuile_bench::corridor::{Corridor, Lookup, Role, StageOptions};
+use tuile_raster::tiff_writer::{write, Compression, Geo, Layout, Pixels, Predictor};
 use tuile_terrain::{AvailabilityRange, GeoRect, HeightfieldSource, Heights};
 
 /// The DEM's relief: a plane, metres above the ellipsoid.
@@ -640,7 +640,7 @@ async fn projected_imagery_lands_where_its_projection_puts_it() {
     let work = tempfile::tempdir().expect("dir");
     write_dem(&work.path().join("dem.tif"), None);
     // Painted by Lambert-93 x and y: red by easting, green by northing.
-    let crs = tuile_bench::crs::Crs::from_epsg(2154).expect("2154");
+    let crs = tuile_raster::crs::Crs::from_epsg(2154).expect("2154");
     // The plane box of the whole lon/lat box the level-4 tile reaches
     // (lon 0..22.5, lat 41..56), by its border points, plus a margin.
     let mut xs = Vec::new();

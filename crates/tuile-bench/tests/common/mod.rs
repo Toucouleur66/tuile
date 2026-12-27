@@ -8,8 +8,6 @@
 
 #![allow(dead_code)]
 
-pub mod tiff_writer;
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
