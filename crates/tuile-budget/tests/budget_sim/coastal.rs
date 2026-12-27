@@ -285,11 +285,18 @@ fn assert_passes(name: &str, seed: u64, r: &Passes) {
 /// step to be taken again; no sea is derived ahead of its tile
 /// (`BudgetConfig::sea_preload`). Nothing is shed ([`assert_passes`]).
 /// And the view shows no less sea for it: the seas worn, summed over the
-/// steps and the seeds, are no fewer than on main (8dbb8c8c, measured on
-/// this scenario and these seeds). The handheld's bar was measured again
-/// when a tile whose replacement is loading stopped fetching its own
-/// level (its seas rode on that level for the time of the swap): 96 524
-/// seas worn before, 92 731 after.
+/// steps and the seeds, are no fewer than measured on this scenario and
+/// these seeds. The handheld's bar was measured again when a tile whose
+/// replacement is loading stopped fetching its own level (its seas rode on
+/// that level for the time of the swap): 96 524 seas worn before, 92 731
+/// after.
+///
+/// Both phones' bars were lowered on purpose when a sea came to hold its
+/// tone gain, a quarter more bytes in the same share of the pool, and the
+/// ancestors' seas stopped being derived ahead: the handheld's from 92 731
+/// to 81 724 (86 767 with the larger sea alone), the small phone's from
+/// 34 845 to 32 444 (30 259 with the larger sea alone). The desktop's did
+/// not move: it shows 372 013.
 ///
 /// The bar was, until this measure, the seas ready within 4 s of their
 /// order on seed 11 alone: the small phone's 38 on main moved to 42 and 43
@@ -302,11 +309,11 @@ fn assert_passes(name: &str, seed: u64, r: &Passes) {
 )]
 fn coastal_backward_passes() {
     const SECS: u64 = 44;
-    // Main's seas worn summed over the steps, seeds 11, 12, 13.
-    for (profile, main_coverage) in [
+    // The seas worn summed over the steps, seeds 11, 12, 13.
+    for (profile, bar) in [
         (Profile::desktop(), [75_375, 67_387, 92_178]),
-        (Profile::handheld(), [31_232, 29_663, 31_836]),
-        (Profile::handheld_low(), [10_388, 12_152, 12_305]),
+        (Profile::handheld(), [26_275, 26_667, 28_782]),
+        (Profile::handheld_low(), [10_892, 11_273, 10_279]),
     ] {
         let name = profile.name;
         let mut coverage = 0;
@@ -315,10 +322,10 @@ fn coastal_backward_passes() {
             assert_passes(name, seed, &r);
             coverage += r.coverage;
         }
-        let main: u64 = main_coverage.iter().sum();
+        let bar: u64 = bar.iter().sum();
         assert!(
-            coverage >= main,
-            "{name}: {coverage} seas worn over the steps, main {main}: the view shows less sea"
+            coverage >= bar,
+            "{name}: {coverage} seas worn over the steps, {bar} measured: the view shows less sea"
         );
     }
 }
