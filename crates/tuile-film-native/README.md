@@ -59,7 +59,7 @@ impl Observer for Frames {
 
 | Binary | What it does |
 |---|---|
-| `tuile-film-produce` | A whole film from a tape of cameras: bake, render, join, all kept in the run store and resumable. |
+| `tuile-film-produce` | A whole film from a tape of cameras or a scene file: bake, render, join, all kept in the run store and resumable. |
 | `tuile-film-render` | Renders a film from its packs and the tile store, to an mp4, PNGs, or measurements. |
 | `tuile-film-serve` | The render as an HTTP service: `POST /segments`, `POST /compress`; asked with `Accept: application/x-ndjson`, each answered in lines of progress while it works ([`progress`]). |
 | `tuile-film-compress` | One film in, delivered by a profile (`h264`, `hevc-main10`, `mezzanine`, `copy`); or `--probe` a film. |
@@ -68,6 +68,8 @@ impl Observer for Frames {
 ```bash
 cargo run --release -p tuile-film-native --bin tuile-film-produce -- \
     flight.mcap --resolution 3840x2160 --fps 30 --sse 3
+cargo run --release -p tuile-film-native --bin tuile-film-produce -- \
+    walk.yaml --resolution 3840x2160 --fps 30
 cargo run --release -p tuile-film-native --bin tuile-film-render -- \
     packs/<scene> --out film.mp4 --frames 1:450
 cargo run --release -p tuile-film-native --bin tuile-film-compress -- \
@@ -75,6 +77,11 @@ cargo run --release -p tuile-film-native --bin tuile-film-compress -- \
 cargo run --release -p tuile-film-native --bin tuile-film-timelapse -- \
     sky.mcap place=0.14,42.94 height=4000 start=2026-10-19T00:00Z days=14 length=120 fps=60
 ```
+
+A scene file gives the film its camera — held over the relief it is baked
+from —, its route, its names, each frame's light, its air and look, and the
+sources it names; a flag wins over what it says. What a film cannot show as
+the document says is refused with the node's path.
 
 `tuile-film-render` has many more flags (codec, tone, calibration, stereo,
 atmosphere, overlays): its rustdoc page holds the full list, the same text it
