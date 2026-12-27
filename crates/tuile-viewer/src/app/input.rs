@@ -56,6 +56,8 @@ pub(super) struct Views {
     /// How far beside each eye's view the ground is chosen too, in radians
     /// (`Command::Margin`).
     pub(super) margin: f64,
+    /// Whether each frame is a picture of its own (`Command::Apart`).
+    pub(super) apart: bool,
 }
 
 impl App {

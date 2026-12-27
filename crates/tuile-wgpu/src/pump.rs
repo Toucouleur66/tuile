@@ -587,6 +587,26 @@ impl ContentPump {
         self.stitching = morphing;
     }
 
+    /// Whether the frames are drawn apart, each a picture of its own: every
+    /// band is where its plan has it at once ([`Morphing::AtOnce`]), one
+    /// part-way included. `false` until told otherwise.
+    ///
+    /// A camera stepped from one still to the next, waiting at each for its
+    /// tiles, leaves a band where the load found it: drawn metres off the
+    /// edge it is pinned to, a wall and a slit at a corner of the tile, and
+    /// another picture each time the tiles come in another order.
+    pub fn draw_apart(&mut self, apart: bool) {
+        let how = if apart {
+            Morphing::AtOnce
+        } else {
+            Morphing::Continuous
+        };
+        if self.stitching.is_some_and(|was| was != how) {
+            self.stitching = Some(how);
+            self.changed();
+        }
+    }
+
     /// Seconds a band takes to go to a tile that landed late: see
     /// [`LANDING_MORPH_SECONDS`].
     pub fn set_landing_morph(&mut self, seconds: f32) {
@@ -733,8 +753,13 @@ impl ContentPump {
         if !self.morphing.is_empty() {
             let prepared = &mut self.prepared;
             let mut moved = 0;
+            let at_once = setting == Some(Morphing::AtOnce);
             self.morphing.retain(|id| {
                 prepared.get_mut(id).is_some_and(|tile| {
+                    if at_once {
+                        moved += usize::from(tile.arrive(gpu));
+                        return false;
+                    }
                     let (morphs, by) = tile.morph(gpu, eye, now);
                     moved += usize::from(by);
                     morphs

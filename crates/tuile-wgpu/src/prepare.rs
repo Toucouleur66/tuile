@@ -849,6 +849,21 @@ impl PreparedTile {
         (goes_on, moved)
     }
 
+    /// Puts a band that morphs where its plan has it, at once. Returns
+    /// whether that moved it.
+    pub(crate) fn arrive(&mut self, gpu: &GpuContext) -> bool {
+        let Some(morph) = self.stitching.morph.take() else {
+            return false;
+        };
+        let any = f32::from(!self.stitching.told.is_nothing());
+        gpu.write_buffer(
+            &self.tile_buf,
+            STITCH_AT,
+            bytemuck::cast_slice(&[1.0f32, any, 0.0, 0.0]),
+        );
+        morph.written < 1.0
+    }
+
     /// How far the tile's band has morphed to the strips it was last given,
     /// from 0 (where it was) to 1 (arrived): `None` when it took them at
     /// once.

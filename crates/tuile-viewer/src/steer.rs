@@ -300,6 +300,9 @@ pub(crate) enum Command {
     /// How far beside the view the ground is chosen too, in degrees on every
     /// side, over the traversal's own margin.
     Margin(f64),
+    /// Whether each frame is a picture of its own, taken once its tiles are
+    /// there: nothing drawn part-way from what was drawn before it.
+    Apart(bool),
     /// Put a link to the present view on the clipboard.
     CopyLink,
     /// Go where the link on the clipboard says, if it holds one.

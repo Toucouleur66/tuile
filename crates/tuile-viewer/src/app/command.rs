@@ -156,6 +156,7 @@ impl App {
                     0.0
                 };
             }
+            Command::Apart(on) => self.views.apart = on,
             Command::CopyLink => self.copy_the_link(),
             Command::Snapshot => self.take_a_snapshot(),
             Command::PasteLink => self.go_to_the_copied_link(),
