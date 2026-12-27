@@ -134,6 +134,7 @@ fn look() -> impl Strategy<Value = Look> {
             Just(Exposure::Auto(Auto::Auto)),
             expr(-10.0, 10.0).prop_map(Exposure::Stops),
         ]),
+        proptest::option::of(expr(-10.0, 10.0)),
         proptest::option::of(expr(0.25, 4.0)),
         proptest::option::of(expr(0.0, 4.0)),
         proptest::option::of(prop_oneof![
@@ -143,8 +144,9 @@ fn look() -> impl Strategy<Value = Look> {
         proptest::option::of(prop_oneof![Just(GroundLight::Lit), Just(GroundLight::Flat)]),
     )
         .prop_map(
-            |(exposure_ev, contrast, saturation, white_balance, ground)| Look {
+            |(exposure_ev, compensation_ev, contrast, saturation, white_balance, ground)| Look {
                 exposure_ev,
+                compensation_ev,
                 contrast,
                 saturation,
                 white_balance,

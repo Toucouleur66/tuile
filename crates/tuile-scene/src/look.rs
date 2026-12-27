@@ -8,6 +8,7 @@
 //! ```yaml
 //! look:
 //!   exposure_ev: auto                  # or a number, or { keys: … }
+//!   compensation_ev: 0.3               # or { keys: … }
 //!   contrast: 1.05
 //!   saturation: 0.95
 //!   white_balance: daylight            # or three linear gains
@@ -82,6 +83,12 @@ pub enum GroundLight {
 pub struct Look {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exposure_ev: Option<Exposure>,
+    /// Stops the shot is opened by over what the camera meters; none when
+    /// left out. The whole picture takes it, where `exposure_ev` leaves a
+    /// ground that states the light it was photographed in as bright as it
+    /// was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compensation_ev: Option<Expr<f64>>,
     /// A power on the picture's luminance about middle grey.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contrast: Option<Expr<f64>>,
@@ -138,6 +145,10 @@ impl Look {
     pub(crate) fn check(&self, path: &Path) -> Result<()> {
         if let Some(Exposure::Stops(stops)) = &self.exposure_ev {
             tuned(stops, &path.key("exposure_ev"), tuning::LOOK_EXPOSURE_EV)?;
+        }
+        if let Some(stops) = &self.compensation_ev {
+            let knob = tuning::LOOK_COMPENSATION_EV;
+            tuned(stops, &path.key("compensation_ev"), knob)?;
         }
         if let Some(contrast) = &self.contrast {
             tuned(contrast, &path.key("contrast"), tuning::LOOK_CONTRAST)?;

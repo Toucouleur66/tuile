@@ -216,6 +216,7 @@ fn start_viewer_with(
         remembers,
         clock,
         air: tuile_atmosphere::AirTuning::default(),
+        compensation_ev: None,
         pinned_level: Some(profile.pinned_level),
         profile,
         retries: Some(retries),

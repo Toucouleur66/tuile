@@ -53,6 +53,7 @@ impl App {
         // Before anything reads the viewport: the bar decides how much of
         // the frame the view has.
         self.lay_out_the_credits();
+        self.open_the_shot();
         self.ease_the_camera(dt);
         // After the host spoke and the eye moved: whose sea is drawn, and
         // where this frame has it.
@@ -610,6 +611,18 @@ impl App {
                 self,
                 tuile_core::protocol::ClientMessage::ReserveFrame { bytes },
             );
+        }
+    }
+
+    /// Exposes the frame as the scene's keys say, before the host speaks: a
+    /// host that states a compensation of its own has the last word.
+    fn open_the_shot(&mut self) {
+        if self.active.is_none() {
+            return;
+        }
+        let wall = self.frame_wall();
+        if let Some(stops) = self.compensation.at(wall) {
+            self.atmosphere.look.compensation_ev = stops;
         }
     }
 

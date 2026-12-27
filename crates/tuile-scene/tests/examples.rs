@@ -270,7 +270,7 @@ fn every_example_reads_back_from_both_notations() {
 /// digest each must reach. The digests were computed outside this crate.
 /// `authoring` is `evening` with an authoring tool's value beside it, and
 /// reaches the evening's digest.
-const SHARED: [(&str, &str); 11] = [
+const SHARED: [(&str, &str); 12] = [
     ("empty", include_str!("shared/empty.json")),
     ("evening", include_str!("shared/evening.json")),
     ("diagram", include_str!("shared/diagram.json")),
@@ -282,6 +282,7 @@ const SHARED: [(&str, &str); 11] = [
     ("turn", include_str!("shared/turn.json")),
     ("film", include_str!("shared/film.json")),
     ("reflectance", include_str!("shared/reflectance.json")),
+    ("opened", include_str!("shared/opened.json")),
 ];
 
 #[test]

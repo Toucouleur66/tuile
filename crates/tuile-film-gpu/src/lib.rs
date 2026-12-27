@@ -3471,6 +3471,7 @@ impl FilmGpu {
             .try_normalize()
             .unwrap_or(base.to_sun.as_dvec3());
         let ground = self.ground_under(frame.eye, selection)?;
+        let compensation_ev = base.compensation_ev + light.illumination.compensation_ev;
         let key = atmosphere::LightKey {
             params,
             frame_eye: frame.eye,
@@ -3479,7 +3480,7 @@ impl FilmGpu {
             to_sun,
             moon: light.illumination.moon,
             instant: light.instant,
-            compensation_ev: light.illumination.compensation_ev,
+            compensation_ev,
         };
         if self.light_key == Some(key) {
             return Ok(());
@@ -3506,7 +3507,7 @@ impl FilmGpu {
             tuile_atmosphere::hillaire::Moment {
                 to_sun_ecef: to_sun,
                 moon,
-                compensation_ev: light.illumination.compensation_ev,
+                compensation_ev,
             },
             &metering,
             tuile_atmosphere::Calibration {

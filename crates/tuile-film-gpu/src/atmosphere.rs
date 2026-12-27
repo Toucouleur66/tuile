@@ -42,6 +42,7 @@ pub fn sky_look(look: &tuile_film::Look) -> tuile_atmosphere::SkyLook {
             camera: look.camera,
         },
         exposure_ev: look.exposure_ev,
+        compensation_ev: look.compensation_ev,
         white_balance: look.white_balance.to_array(),
         highlight_knee: look.highlight_knee,
         // The film's exposure is one for the frame and its saturation its

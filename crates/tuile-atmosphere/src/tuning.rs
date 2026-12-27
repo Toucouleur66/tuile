@@ -233,6 +233,13 @@ pub const LOOK_EXPOSURE_EV: Knob = knob(
     1,
     "the film's exposure, in stops, before the auto-exposure's",
 );
+pub const LOOK_COMPENSATION_EV: Knob = knob(
+    "TUILE_LOOK_COMPENSATION_EV",
+    "0.0",
+    (-10.0, 10.0),
+    1,
+    "stops a shot is opened by over the camera's own exposure, the ground's photographs with the rest",
+);
 pub const LOOK_CONTRAST: Knob = knob(
     "TUILE_LOOK_CONTRAST",
     "1.0",
@@ -291,7 +298,7 @@ pub const LOOK_LOCAL_TONE_LATITUDE: Knob = knob(
 );
 
 /// Every tuning value, in the order they are documented.
-pub const KNOBS: [Knob; 32] = [
+pub const KNOBS: [Knob; 33] = [
     TURBIDITY,
     AOD_550,
     MIE_SCALE_HEIGHT,
@@ -315,6 +322,7 @@ pub const KNOBS: [Knob; 32] = [
     VIEWER_MIE_G,
     VIEWER_STRENGTH,
     LOOK_EXPOSURE_EV,
+    LOOK_COMPENSATION_EV,
     LOOK_CONTRAST,
     LOOK_SATURATION,
     LOOK_SUN_LIGHT,
@@ -355,6 +363,7 @@ impl std::error::Error for TuningError {}
 pub struct LookTuning {
     pub reflectance: Option<f32>,
     pub exposure_ev: Option<f32>,
+    pub compensation_ev: Option<f32>,
     pub contrast: Option<f32>,
     pub saturation: Option<f32>,
     pub sun_light: Option<[f32; 3]>,
@@ -510,6 +519,7 @@ impl AirTuning {
         let look = LookTuning {
             reflectance: one(&REFLECTANCE)?.map(|v| v as f32),
             exposure_ev: one(&LOOK_EXPOSURE_EV)?.map(|v| v as f32),
+            compensation_ev: one(&LOOK_COMPENSATION_EV)?.map(|v| v as f32),
             contrast: one(&LOOK_CONTRAST)?.map(|v| v as f32),
             saturation: one(&LOOK_SATURATION)?.map(|v| v as f32),
             sun_light: three(&LOOK_SUN_LIGHT)?.map(rgb32),
@@ -618,6 +628,7 @@ mod tests {
             ("TUILE_AIR_VIEWER_MIE_G", "0.8"),
             ("TUILE_AIR_VIEWER_STRENGTH", "0.5"),
             ("TUILE_LOOK_EXPOSURE_EV", "0.5"),
+            ("TUILE_LOOK_COMPENSATION_EV", "-0.25"),
             ("TUILE_LOOK_CONTRAST", "1.1"),
             ("TUILE_LOOK_SATURATION", "1.2"),
             ("TUILE_LOOK_SUN_LIGHT", "2,2,2"),
@@ -663,6 +674,7 @@ mod tests {
             LookTuning {
                 reflectance: Some(5.0),
                 exposure_ev: Some(0.5),
+                compensation_ev: Some(-0.25),
                 contrast: Some(1.1),
                 saturation: Some(1.2),
                 sun_light: Some([2.0; 3]),

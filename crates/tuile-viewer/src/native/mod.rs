@@ -615,6 +615,7 @@ fn session(
         }),
         clock: scene.clock,
         air: scene.air,
+        compensation_ev: scene.compensation_ev,
         pinned_level: budget.pinned_level,
         profile: profile.clone(),
         retries,

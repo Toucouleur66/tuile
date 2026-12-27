@@ -1058,6 +1058,21 @@ fn linear_luminance(p: [u8; 3]) -> f64 {
 /// down with the sun `elevation` degrees up due south, the dataset stating
 /// `stated`: the middle pixel.
 fn baked_paving(gpu: &GpuContext, elevation: f64, stated: BakedFilter, name: &str) -> [u8; 3] {
+    baked_paving_under(
+        gpu,
+        elevation,
+        (stated, tuile_atmosphere::SkyLook::default()),
+        name,
+    )
+}
+
+/// [`baked_paving`], under a stated look.
+fn baked_paving_under(
+    gpu: &GpuContext,
+    elevation: f64,
+    (stated, look): (BakedFilter, tuile_atmosphere::SkyLook),
+    name: &str,
+) -> [u8; 3] {
     let eye = eye_at(0.0, 0.0, 30.0, 0.0, -89.9);
     let origin = eye.at;
     let paving = PAVING.map(srgb_to_linear);
@@ -1088,8 +1103,14 @@ fn baked_paving(gpu: &GpuContext, elevation: f64, stated: BakedFilter, name: &st
         view: view_of(&eye, origin),
         wall: 0.0,
     };
-    let p = shoot_stated(gpu, &tiles, origin, eye, frame, stated, name);
-    p.px(WIDTH / 2, HEIGHT / 2)
+    let mut renderer = TileRenderer::new(gpu, FORMAT);
+    renderer.set_baked_filter(stated);
+    renderer.set_air(Default::default(), look);
+    let view = view_for(&eye, origin, &frame);
+    let rgba = draw(gpu, &mut renderer, &tiles, &view, Some(&frame), name);
+    rgba.get_pixel(WIDTH / 2, HEIGHT / 2).0[..3]
+        .try_into()
+        .expect("three channels")
 }
 
 /// **The viewer shows a surface whose colour carries its light as the film
@@ -1129,6 +1150,39 @@ fn a_surface_carrying_its_light_is_its_photograph_under_the_reference_light() {
         (got / want - 1.0).abs() < 0.04,
         "a stated brightness of a half: {half:?}, luminance {got} against {want}"
     );
+}
+
+/// **A compensation opens the whole shot, a photographed ground with it**:
+/// a stop down, the ground that carries its light is half as bright. A stop
+/// of the look's own exposure leaves it as it was, its brightness being set
+/// against that exposure.
+#[test]
+fn a_compensation_moves_the_photographed_ground_an_exposure_does_not() {
+    let Some(gpu) = gpu() else { return };
+    let look = tuile_atmosphere::SkyLook::default();
+    let shown = |look, name: &str| {
+        let stated = BakedFilter::default();
+        linear_luminance(baked_paving_under(&gpu, 45.0, (stated, look), name))
+    };
+    let as_metered = shown(look, "compensation-none");
+    let compensated = shown(
+        tuile_atmosphere::SkyLook {
+            compensation_ev: -1.0,
+            ..look
+        },
+        "compensation-down",
+    );
+    let exposed = shown(
+        tuile_atmosphere::SkyLook {
+            exposure_ev: look.exposure_ev - 1.0,
+            ..look
+        },
+        "exposure-down",
+    );
+    let ratio = compensated / as_metered;
+    assert!((0.47..0.53).contains(&ratio), "{ratio} a stop down");
+    let ratio = exposed / as_metered;
+    assert!((0.97..1.03).contains(&ratio), "{ratio} by the exposure");
 }
 
 /// **Whether there is a physical atmosphere is stated frame by frame.** One

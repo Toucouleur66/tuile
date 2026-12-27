@@ -265,6 +265,9 @@ pub struct Start {
     /// The air's tuning: today's defaults, never the environment's, unless
     /// a scene says otherwise.
     pub air: tuile_atmosphere::AirTuning,
+    /// The look's compensation where a scene changes it as the film goes
+    /// ([`crate::scene::Opened::compensation_ev`]).
+    pub compensation_ev: Option<tuile_scene::Expr<f64>>,
     /// Where the eye's pictures go. `None`: read back synchronously — the
     /// step waits for its frame and its scan, and [`State::eyes`] and
     /// [`Headless::picture`] are that frame's, as a script wants. `Some`:
@@ -319,6 +322,7 @@ impl Start {
             tileset_fit: Vec::new(),
             pace: 0.0,
             air: tuile_atmosphere::AirTuning::default(),
+            compensation_ev: None,
             capture: None,
         }
     }
@@ -362,6 +366,7 @@ impl Start {
         }
         if let Some(opened) = &taken.opened {
             opened.tune(&mut self.air);
+            self.compensation_ev = opened.compensation_ev.clone();
         }
         if let Some(on) = &taken.on {
             self.tilesets = on.clone();
@@ -626,6 +631,7 @@ impl Headless {
                 // person's settings or the environment.
                 imagery_encode_level: tuile_wgpu::DEFAULT_ENCODE_LEVEL,
                 air: start.air,
+                compensation_ev: start.compensation_ev.clone(),
                 controls: true,
                 tilesets: start.tilesets_offered.clone(),
                 tilesets_on: start.tilesets.clone(),

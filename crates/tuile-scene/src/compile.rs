@@ -229,6 +229,8 @@ pub enum ResolvedExposure {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedLook {
     pub exposure: ResolvedExposure,
+    /// Stops over what the camera meters.
+    pub compensation_ev: Expr<f64>,
     pub contrast: Expr<f64>,
     pub saturation: Expr<f64>,
     /// Linear gains; daylight is the engine's default
@@ -393,6 +395,7 @@ fn resolve_look(document: &Document) -> ResolvedLook {
             None | Some(Exposure::Auto(_)) => ResolvedExposure::Auto,
             Some(Exposure::Stops(stops)) => ResolvedExposure::Stops(stops),
         },
+        compensation_ev: look.compensation_ev.unwrap_or_else(|| Expr::constant(0.0)),
         contrast: look
             .contrast
             .unwrap_or_else(|| Expr::constant(DEFAULT_CONTRAST)),

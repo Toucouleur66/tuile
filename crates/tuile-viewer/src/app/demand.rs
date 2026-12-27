@@ -47,6 +47,8 @@ pub(super) struct Busy {
     /// viewer's — and the picture changes with no camera or tile doing
     /// anything.
     pub animating: bool,
+    /// The scene's look is still changing the exposure.
+    pub exposing: bool,
     /// Tiles reached the GPU this frame.
     pub uploaded: usize,
     /// Tiles decoded and waiting for a frame's upload budget.
@@ -86,6 +88,7 @@ impl Busy {
             || self.touching
             || self.indicator
             || self.animating
+            || self.exposing
             || self.uploaded > 0
             || self.pending_uploads > 0
             || self.sliding > 0

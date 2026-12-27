@@ -13,6 +13,7 @@ mod budget_window;
 #[cfg_attr(not(feature = "control"), allow(dead_code))]
 pub(crate) mod capture;
 mod command;
+mod compensation;
 mod compression;
 mod credits;
 mod demand;
@@ -104,6 +105,9 @@ pub struct ViewerConfig {
     /// default, on a desktop as the `TUILE_AIR_*` tuning values say
     /// ([`tuile_atmosphere::tuning`]).
     pub air: tuile_atmosphere::AirTuning,
+    /// The look's compensation where a scene changes it as the film goes
+    /// ([`crate::scene::Opened::compensation_ev`]).
+    pub compensation_ev: Option<tuile_scene::Expr<f64>>,
     /// The level held in memory for the session, if any.
     pub pinned_level: Option<u32>,
     /// How hard the session may push the machine.
@@ -339,6 +343,8 @@ pub struct App {
     /// its clock running from the wall's — the instant each frame is lit
     /// for — its lights, its air and its look.
     atmosphere: tuile_wgpu::Atmosphere,
+    /// The exposure a scene opens its shot by.
+    compensation: compensation::Compensation,
     /// The sea a host states ([`crate::HostFrame::sea`]).
     sea: Option<tuile_sea::SeaField>,
     /// The sea the viewer states itself, while the person has it on and no
@@ -639,6 +645,7 @@ impl App {
             instant: atmosphere.instant(wall),
             sun: tuile_atmosphere::Sun::at_unix_seconds(atmosphere.instant(wall)),
             atmosphere,
+            compensation: compensation::Compensation::of(config.compensation_ev),
             sea: None,
             own_sea: None,
             water: crate::sea::Water::default(),

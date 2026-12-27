@@ -104,6 +104,7 @@ atmosphere:                           # or `off`
   air: { module: … }                  # the author's whole air
 look:
   exposure_ev: auto                   # or stops, or { keys: … }
+  compensation_ev: 0.3                # over what the camera meters, or { keys: … }
   contrast: 1.05
   saturation: 0.95
   white_balance: daylight             # or three linear gains

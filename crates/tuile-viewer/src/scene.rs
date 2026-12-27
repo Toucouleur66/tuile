@@ -48,6 +48,9 @@ pub struct Opened {
     /// Which of the look's values the document states: an exposure stated
     /// `auto` is the engine's own, whatever the viewer was tuned with.
     pub look_stated: LookStated,
+    /// The look's compensation, stops over what the camera meters, when it
+    /// changes as the film goes: read on the shown clock at every frame.
+    pub compensation_ev: Option<Expr<f64>>,
     /// Whether the document states an atmosphere or a look: the ground is
     /// then drawn lit, the air over it, as the scene asks.
     pub lit: bool,
@@ -63,6 +66,7 @@ pub struct Opened {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LookStated {
     pub exposure_ev: bool,
+    pub compensation_ev: bool,
     pub contrast: bool,
     pub saturation: bool,
 }
@@ -79,6 +83,9 @@ impl Opened {
         let stated = self.look_stated;
         if stated.exposure_ev {
             air.look.exposure_ev = self.look.exposure_ev;
+        }
+        if stated.compensation_ev {
+            air.look.compensation_ev = self.look.compensation_ev;
         }
         if stated.contrast {
             air.look.contrast = self.look.contrast;
@@ -256,6 +263,11 @@ pub fn opened(document: &Document) -> Result<Opened, Refusal> {
         air,
         look,
         look_stated,
+        compensation_ev: document
+            .look
+            .as_ref()
+            .and_then(|look| look.compensation_ev.clone())
+            .filter(|stops| stops.depends_on_time()),
         lit: document.atmosphere.is_some() || document.look.is_some(),
         ground: ground(document)?,
         imagery: imagery(document)?,
@@ -489,6 +501,10 @@ fn air_and_look(
             }
             look.exposure_ev = engine.look.exposure_ev;
             said.exposure_ev = true;
+        }
+        if stated.compensation_ev.is_some() {
+            look.compensation_ev = engine.look.compensation_ev;
+            said.compensation_ev = true;
         }
         if stated.contrast.is_some() {
             constant(scene.look.contrast.depends_on_time(), "contrast")?;
@@ -828,6 +844,17 @@ mod tests {
             .tune(&mut air);
         assert_eq!(air.look.exposure_ev, None);
         assert_eq!(air.params, tuned_before.params, "no atmosphere stated");
+        // A compensation is the look's, and one that moves is followed.
+        let opened = yaml("scene: 0\nlook:\n  compensation_ev: 0.7\n").expect("opens");
+        opened.tune(&mut air);
+        assert_eq!(air.look.compensation_ev, Some(0.7));
+        assert_eq!(opened.compensation_ev, None);
+        let moving = "scene: 0\nlook:\n  compensation_ev: { keys: [[0, 0.2], [4, 1]] }\n";
+        let opened = yaml(moving).expect("opens");
+        opened.tune(&mut air);
+        assert_eq!(air.look.compensation_ev, Some(0.2));
+        let stops = opened.compensation_ev.expect("one that moves");
+        assert!((stops.at(2.0) - 0.6).abs() < 1e-12);
         // Nothing said, nothing changed.
         let mut air = tuned_before;
         yaml("scene: 0\n").expect("opens").tune(&mut air);
