@@ -21,7 +21,7 @@ use tuile_core::traversal::{Config, ViewStateParams};
 use crate::engine::{Engine, Means};
 use crate::Cancel;
 
-pub use crate::engine::{budget_settings, casting_view, pose_view, GroundMemory, SessionConfig};
+pub use crate::engine::{budget_settings, frame_views, pose_view, GroundMemory, SessionConfig};
 pub(crate) use crate::tile::TextureMemo;
 #[cfg(test)]
 pub(crate) use crate::tile::{
