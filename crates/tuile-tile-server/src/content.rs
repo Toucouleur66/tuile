@@ -66,6 +66,18 @@ fn parse(key: &str) -> Option<(&str, u8, u32, u32)> {
 }
 
 impl StoreContent {
+    /// The tile whose stored bytes are `stored`: unpacked as its layer says.
+    fn plain(&self, key: &str, layer: &str, stored: Bytes) -> Option<Bytes> {
+        let layer = self.store.layer(layer).ok()?;
+        match crate::packed::unpack(layer, stored) {
+            Ok(plain) => Some(plain),
+            Err(e) => {
+                tracing::warn!(key, error = %e, "stored tile unreadable; treated as a miss");
+                None
+            }
+        }
+    }
+
     /// [`ContentStore::get`] as the store has it, before what stands for no
     /// imagery is read as an absence.
     async fn stored(&self, key: &str, (layer, z, x, y): (&str, u8, u32, u32)) -> Option<Bytes> {
@@ -127,7 +139,10 @@ impl ContentStore for StoreContent {
             crate::store::empty_tile_seen(layer, "read");
             return Some(ABSENT);
         }
-        Some(found)
+        if is_absent(&found) {
+            return Some(found);
+        }
+        self.plain(key, layer, found)
     }
 
     /// From the zones projected by their indexes: the layer first, then its
@@ -205,7 +220,7 @@ impl ContentStore for StoreContent {
                 .put(&absent, z, x, y, Bytes::from_static(ABSENT_MARKER))
                 .await
         } else {
-            self.store.put(layer, z, x, y, value).await
+            self.store.put_plain(layer, z, x, y, value).await
         };
         if let Err(e) = result {
             tracing::debug!(key, error = %e, "tile store write declined");

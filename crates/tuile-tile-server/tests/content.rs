@@ -62,6 +62,13 @@ async fn engine_keys_land_in_the_layers_and_come_back_from_another_process() {
         Some(body(LEVEL, X0, Y0, 1)),
         "readable before any flush"
     );
+    // The terrain layer states gzip: kept packed, handed back plain above.
+    let stored = writer.get(TERRAIN, 0, 1, 0).await.expect("read");
+    assert_eq!(
+        stored.expect("held").get(..2),
+        Some(&[0x1f, 0x8b][..]),
+        "stored as the layer says"
+    );
     writer.flush_all().await.expect("flush");
 
     let other = StoreContent::new(Arc::new(
@@ -287,9 +294,12 @@ async fn each_place_a_tile_is_read_from_is_recorded_under_its_name() {
         .expect("put");
     let mesh = Bytes::from_static(b"a terrain tile");
     writer
-        .put(TERRAIN, 0, 1, 0, mesh.clone())
+        .put_plain(TERRAIN, 0, 1, 0, mesh.clone())
         .await
         .expect("put");
+    // What a fetch weighs is what was fetched: the mesh as it is stored.
+    let packed = writer.get(TERRAIN, 0, 1, 0).await.expect("read");
+    let packed = packed.expect("held").len() as u64;
     writer.flush_all().await.expect("flush");
 
     let store = Arc::new(on(&objects).with_absences(Arc::new(Counted::default())));
@@ -330,7 +340,7 @@ async fn each_place_a_tile_is_read_from_is_recorded_under_its_name() {
         Some(mesh.clone())
     );
     assert_eq!(fetches("bucket", "mesh", "hit"), 1);
-    assert_eq!(bytes("bucket", "mesh"), mesh.len() as u64);
+    assert_eq!(bytes("bucket", "mesh"), packed);
 
     // Projected: read from the projection, nobody else asked.
     let [w, s, e, n] =

@@ -70,6 +70,36 @@ impl AvailabilityRange {
             end_y: last(row(rect.north), ny),
         })
     }
+
+    /// The tiles of `level` lying **wholly inside** `rect` (radians): what a
+    /// source with data over `rect` and nothing beyond it can make without
+    /// guessing. An edge of `rect` within a millionth of a tile of a tile's
+    /// edge is on it. `None` when no tile fits.
+    pub fn within(rect: GeoRect, level: u32) -> Option<Self> {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        const ON_THE_EDGE: f64 = 1e-6;
+        let scheme = GeographicTilingScheme::default();
+        let (nx, ny) = (scheme.tiles_x(level), scheme.tiles_y(level));
+        let column = |lon: f64| (lon + PI) / (2.0 * PI) * nx as f64;
+        let row = |lat: f64| (lat + FRAC_PI_2) / PI * ny as f64;
+        // The first whole tile after an edge, and one past the last whole
+        // tile before one.
+        let first = |f: f64| (f - ON_THE_EDGE).ceil().max(0.0) as u64;
+        let end = |f: f64, n: u64| ((f + ON_THE_EDGE).floor().max(0.0) as u64).min(n);
+        let (start_x, start_y) = (first(column(rect.west)), first(row(rect.south)));
+        let (end_x, end_y) = (end(column(rect.east), nx), end(row(rect.north), ny));
+        (start_x < end_x && start_y < end_y).then(|| Self {
+            start_x,
+            start_y,
+            end_x: end_x - 1,
+            end_y: end_y - 1,
+        })
+    }
+
+    /// How many tiles the range holds.
+    pub fn count(&self) -> u64 {
+        (self.end_x - self.start_x + 1) * (self.end_y - self.start_y + 1)
+    }
 }
 
 /// The JSON carried by a tile's `metadata` extension (quantized-mesh extension
@@ -384,6 +414,39 @@ mod tests {
         assert_eq!(
             AvailabilityRange::covering(GeoRect::from_degrees(1.0, 1.0, 1.0, 2.0), 3),
             None
+        );
+    }
+
+    /// The tiles within a rectangle are exactly those whose own rectangle
+    /// lies inside it; a rectangle on tile edges holds the tiles up to them.
+    #[test]
+    fn the_tiles_within_a_footprint_lie_wholly_inside_it() {
+        let rect = GeoRect::from_degrees(6.8, 45.8, 6.95, 45.9);
+        let scheme = GeographicTilingScheme::default();
+        for level in 8..=14u32 {
+            let within = AvailabilityRange::within(rect, level);
+            let touched = AvailabilityRange::covering(rect, level).expect("an area");
+            for x in touched.start_x..=touched.end_x {
+                for y in touched.start_y..=touched.end_y {
+                    let t = scheme.tile_rect(TileCoord::new(level, x, y));
+                    let whole = t.west >= rect.west
+                        && t.east <= rect.east
+                        && t.south >= rect.south
+                        && t.north <= rect.north;
+                    assert_eq!(
+                        within.is_some_and(|r| r.contains(x, y)),
+                        whole,
+                        "{level}/{x}/{y}"
+                    );
+                }
+            }
+        }
+        // Level 8 tiles are 0.7 degrees wide: none fits in 0.15.
+        assert_eq!(AvailabilityRange::within(rect, 8), None);
+        let on_edges = GeoRect::from_degrees(0.0, 0.0, 90.0, 45.0);
+        assert_eq!(
+            AvailabilityRange::within(on_edges, 2),
+            AvailabilityRange::covering(on_edges, 2)
         );
     }
 
