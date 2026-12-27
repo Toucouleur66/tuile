@@ -41,9 +41,7 @@ pub(crate) fn init_tracing(quiet: bool) {
         .init();
 }
 
-/// The key the phone's settings page keeps the imagery compression under:
-/// `off`, `auto`, `bc7` or `astc`.
-pub(crate) const IMAGERY_COMPRESSION_KEY: &str = "imagery_compression";
+pub(crate) use crate::host::{IMAGERY_COMPRESSION_KEY, LIGHTING_KEY};
 
 /// How the imagery is held on the GPU: what `--imagery-compression` said,
 /// else what the person chose in the system's settings page for the
@@ -144,10 +142,6 @@ pub(crate) fn tilesets_on(
     }
     kept()
 }
-
-/// The key of the phone's settings switch that lights the ground: a
-/// boolean, off by default (`crate::lighting`).
-pub(crate) const LIGHTING_KEY: &str = "lighting";
 
 /// Whether the ground is lit: what `--lighting` said, else the phone's
 /// settings switch, else what the person last chose in the menu (`kept`),

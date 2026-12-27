@@ -140,7 +140,7 @@ pub(crate) struct SnapshotSettings {
 }
 
 /// The folder a snapshot goes into: the settings', else `Pictures/Tuile` in
-/// the home directory. `None` where there is no home to find.
+/// the home directory (an iPhone's `Documents`: `crate::host::made_here`). `None` where there is no home to find.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn folder(settings: &SnapshotSettings) -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -150,7 +150,8 @@ pub(crate) fn folder(settings: &SnapshotSettings) -> Option<std::path::PathBuf> 
             Some(rest) => home.map(|h| h.join(rest)),
             None => Some(std::path::PathBuf::from(path)),
         },
-        None => home.map(|h| h.join("Pictures").join("Tuile")),
+        None => crate::host::made_here(&crate::host::Machine)
+            .map(|made| made.join("Pictures").join("Tuile")),
     }
 }
 

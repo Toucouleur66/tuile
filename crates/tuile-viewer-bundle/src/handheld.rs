@@ -631,7 +631,7 @@ mod tests {
             );
         }
         // The viewer reads the switch under the same key.
-        assert!(include_str!("../../tuile-viewer/src/native/settings.rs")
+        assert!(include_str!("../../tuile-viewer/src/host.rs")
             .contains("pub(crate) const LIGHTING_KEY: &str = \"lighting\";"));
         let info = plist::Value::from_file(dir.path().join("Info.plist")).expect("a plist");
         let key = bundled_key("SOME_TOKEN");

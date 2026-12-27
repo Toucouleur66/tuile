@@ -217,6 +217,18 @@ impl BudgetSample {
 /// The legend of every budget view, for the help.
 pub const BUDGET_LEGEND: [&str; 4] = tuile_ui::budget_text::LEGEND;
 
+pub use crate::embed::{ImageryChoice, TilesetChoice};
+
+/// The entries of the viewers' shared menu over these layers and tilesets,
+/// by section: what macOS, a page and the phones draw their menus from. For
+/// a front end with controls of its own to check itself against.
+pub fn shared_menu(
+    layers: &[ImageryChoice],
+    tilesets: &[TilesetChoice],
+) -> Vec<(&'static str, Vec<String>)> {
+    crate::menu::titles(layers, tilesets)
+}
+
 /// The folder the window's snapshots go into by default (`Pictures/Tuile`
 /// in the home directory): where the terminal saves a capture when it is
 /// not told. `None` where there is no home.

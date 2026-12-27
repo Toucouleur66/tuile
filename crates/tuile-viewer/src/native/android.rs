@@ -296,6 +296,30 @@ pub(crate) fn copy(text: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// The menu's lines, as `menu::handheld::as_text` writes them, for the button
+/// over the view. The button shows from the first call on.
+pub(crate) fn menu(lines: &str) {
+    with_activity(|env, activity| {
+        let lines = env.new_string(lines)?;
+        env.call_method(
+            activity,
+            jni_str!("menu"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::Object(&lines)],
+        )?;
+        Ok(())
+    });
+}
+
+/// The oldest line of the menu chosen and not taken yet, by its number.
+pub(crate) fn take_menu_choice() -> Option<usize> {
+    with_activity(|env, activity| {
+        env.call_method(activity, jni_str!("takeMenuChoice"), jni_sig!("()I"), &[])?
+            .i()
+    })
+    .and_then(|id| usize::try_from(id).ok())
+}
+
 /// The text on the clipboard.
 pub(crate) fn paste() -> Option<String> {
     call_string("paste")

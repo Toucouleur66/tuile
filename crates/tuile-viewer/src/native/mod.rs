@@ -53,6 +53,9 @@ pub(crate) fn keep_the_view(link: Option<&str>) {
 /// session — a file in the application's support directory, removed when
 /// none is on.
 pub(crate) fn keep_tilesets_on(on: &[i64]) {
+    // The page's one switch is for all of them, and the next launch reads it
+    // first: a choice made one by one takes its place.
+    host::keep_switch(settings::SHOW_TILESETS_KEY, false);
     let Some(file) = host::tilesets_on_file(&host::Machine) else {
         return;
     };
@@ -71,6 +74,10 @@ pub(crate) fn keep_tilesets_on(on: &[i64]) {
 /// for the next session — a file in the application's support directory,
 /// removed when it is off, the default.
 pub(crate) fn keep_compression(choice: tuile_wgpu::ImageryCompression) {
+    host::keep_word(
+        host::IMAGERY_COMPRESSION_KEY,
+        crate::app::compression_name(choice),
+    );
     let Some(file) = host::compression_file(&host::Machine) else {
         return;
     };
@@ -94,8 +101,10 @@ pub(crate) fn compression_kept() -> Option<tuile_wgpu::ImageryCompression> {
 
 /// Keeps `lighting`, whether the person last asked for the ground lit, for
 /// the next session — a file in the application's support directory,
-/// removed when it is off, the default.
+/// removed when it is off, the default, and the switch of a phone's settings
+/// page, which the next launch reads first.
 pub(crate) fn keep_lighting(lighting: crate::lighting::Lighting) {
+    host::keep_switch(host::LIGHTING_KEY, lighting.is_on());
     let Some(file) = host::lighting_file(&host::Machine) else {
         return;
     };

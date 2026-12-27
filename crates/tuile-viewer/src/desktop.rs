@@ -222,6 +222,15 @@ pub(crate) fn adopt_the_loop() {
     system::adopt_the_loop();
 }
 
+/// The view of the phone's window, once there is one: what the caption is
+/// laid over, and the menu's button (`crate::menu`).
+#[cfg(all(target_os = "ios", feature = "application"))]
+pub(crate) fn view_of_the_window(
+    mtm: objc2::MainThreadMarker,
+) -> Option<objc2::rc::Retained<objc2_ui_kit::UIView>> {
+    system::root(mtm)?.view()
+}
+
 /// Asks the person for a configuration file, with the system's open panel,
 /// and queues it for import. Only a Mac has the panel; elsewhere the file
 /// arrives from the system (a share, *Open in…*).
@@ -833,7 +842,7 @@ mod system {
 
     /// The window's root view controller: what an alert is presented on, and
     /// whose view the caption is laid over.
-    fn root(mtm: MainThreadMarker) -> Option<Retained<UIViewController>> {
+    pub(super) fn root(mtm: MainThreadMarker) -> Option<Retained<UIViewController>> {
         let _ = mtm;
         // SAFETY: a class method with no arguments, on the main thread. Asked
         // for as an `Option` rather than through the binding, which panics on

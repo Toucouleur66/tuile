@@ -29,8 +29,12 @@
 //! The menu itself is built with `muda`, the menu crate already in this
 //! workspace's lock file, on macOS with the `application` feature. A page
 //! builds the same table into menus that open from a button over the view
-//! (`crate::web::menu`). Elsewhere there is no menu and the keys are all
-//! there is, exactly as before.
+//! (`crate::web::menu`); a phone, the same way, into the system's own menus
+//! (`handheld`). A terminal has its keys instead, and says which entries
+//! they cover (`tuile-terminal`, `parity`). Elsewhere there is no menu and
+//! the keys are all there is.
+//!
+//! An entry added to [`layout`] is thereby on every viewer that has a menu.
 
 use crate::embed::{ImageryChoice, TilesetChoice};
 use crate::snapshot::Snapshot;
@@ -47,7 +51,8 @@ pub(crate) const DIAGNOSTICS: [&str; 9] = [
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(
     not(any(
-        all(target_os = "macos", feature = "application"),
+        all(any(target_os = "macos", target_os = "ios"), feature = "application"),
+        target_os = "android",
         target_arch = "wasm32"
     )),
     allow(dead_code)
@@ -188,7 +193,10 @@ impl State {
     /// What the check marks show: the state without its clock, which moves
     /// every frame and marks nothing.
     #[cfg_attr(
-        not(all(target_os = "macos", feature = "application")),
+        not(any(
+            all(any(target_os = "macos", target_os = "ios"), feature = "application"),
+            target_os = "android"
+        )),
         allow(dead_code)
     )]
     pub(crate) fn marked(self) -> Self {
@@ -282,7 +290,8 @@ impl Ask {
     /// an item that is an action and not a state.
     #[cfg_attr(
         not(any(
-            all(target_os = "macos", feature = "application"),
+            all(any(target_os = "macos", target_os = "ios"), feature = "application"),
+            target_os = "android",
             target_arch = "wasm32"
         )),
         allow(dead_code)
@@ -361,7 +370,8 @@ pub(crate) fn key(c: char) -> Option<Ask> {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     not(any(
-        all(target_os = "macos", feature = "application"),
+        all(any(target_os = "macos", target_os = "ios"), feature = "application"),
+        target_os = "android",
         target_arch = "wasm32"
     )),
     allow(dead_code)
@@ -388,7 +398,8 @@ pub(crate) enum Entry {
 /// the platform's menu is built.
 #[cfg_attr(
     not(any(
-        all(target_os = "macos", feature = "application"),
+        all(any(target_os = "macos", target_os = "ios"), feature = "application"),
+        target_os = "android",
         target_arch = "wasm32"
     )),
     allow(dead_code)
@@ -531,12 +542,29 @@ pub(crate) fn layout(
     sections
 }
 
+/// The titles of the entries one can choose, by section.
+#[cfg(feature = "offscreen")]
+pub(crate) fn titles(
+    layers: &[ImageryChoice],
+    tilesets: &[TilesetChoice],
+) -> Vec<(&'static str, Vec<String>)> {
+    let title = |entry| match entry {
+        Entry::Item { title, .. } => Some(title),
+        Entry::Separator | Entry::Note { .. } => None,
+    };
+    layout(layers, tilesets)
+        .into_iter()
+        .map(|(section, entries)| (section, entries.into_iter().filter_map(title).collect()))
+        .collect()
+}
+
 /// The switches of what is sent to a collector: each only when the
 /// configuration names somewhere to send it — a menu offers nothing that
 /// would do nothing.
 #[cfg_attr(
     not(any(
-        all(target_os = "macos", feature = "application"),
+        all(any(target_os = "macos", target_os = "ios"), feature = "application"),
+        target_os = "android",
         target_arch = "wasm32"
     )),
     allow(dead_code)
@@ -782,8 +810,25 @@ mod platform {
     pub(crate) use crate::web::menu::Installed;
 }
 
+/// A phone: the system's menus, from a button over the view.
+#[cfg(any(
+    all(target_os = "ios", feature = "application"),
+    target_os = "android",
+    test
+))]
+mod handheld;
+
+#[cfg(all(target_os = "ios", feature = "application"))]
+#[path = "menu/ios.rs"]
+mod platform;
+
+#[cfg(target_os = "android")]
+#[path = "menu/android.rs"]
+mod platform;
+
 #[cfg(not(any(
-    all(target_os = "macos", feature = "application"),
+    all(any(target_os = "macos", target_os = "ios"), feature = "application"),
+    target_os = "android",
     target_arch = "wasm32"
 )))]
 mod platform {
