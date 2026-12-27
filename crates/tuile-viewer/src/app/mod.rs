@@ -106,7 +106,7 @@ pub struct ViewerConfig {
     /// ([`tuile_atmosphere::tuning`]).
     pub air: tuile_atmosphere::AirTuning,
     /// The look's compensation where a scene changes it as the film goes
-    /// ([`crate::scene::Opened::compensation_ev`]).
+    /// ([`crate::scene::Air::compensation_ev`]).
     pub compensation_ev: Option<tuile_scene::Expr<f64>>,
     /// The level held in memory for the session, if any.
     pub pinned_level: Option<u32>,

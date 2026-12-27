@@ -163,7 +163,7 @@ pub struct OffscreenStart {
     /// The air's tuning.
     pub air: tuile_atmosphere::AirTuning,
     /// The look's compensation where a scene changes it as the film goes
-    /// ([`crate::scene::Opened::compensation_ev`]).
+    /// ([`crate::scene::Air::compensation_ev`]).
     pub compensation_ev: Option<tuile_scene::Expr<f64>>,
     /// Whether the on-screen controls (the compass, the zoom buttons) are
     /// drawn into the frame and take the pointer first, as in a window.

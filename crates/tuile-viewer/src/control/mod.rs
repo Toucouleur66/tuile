@@ -266,7 +266,7 @@ pub struct Start {
     /// a scene says otherwise.
     pub air: tuile_atmosphere::AirTuning,
     /// The look's compensation where a scene changes it as the film goes
-    /// ([`crate::scene::Opened::compensation_ev`]).
+    /// ([`crate::scene::Air::compensation_ev`]).
     pub compensation_ev: Option<tuile_scene::Expr<f64>>,
     /// Where the eye's pictures go. `None`: read back synchronously — the
     /// step waits for its frame and its scan, and [`State::eyes`] and
