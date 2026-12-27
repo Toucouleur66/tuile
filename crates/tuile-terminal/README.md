@@ -111,6 +111,9 @@ Location* (over a remote shell the machine is not where the person is), and the
 four views of the drawn budget window (*Cumulative*, *Levels With an Issue*,
 *Preload Reservoir*, *Sum From Now*).
 
+**Record Session** writes the camera, the sky, the progress and the notes, without
+the pictures a window's recording has.
+
 What is chosen lasts for the session: the terminal reads the choices the window
 keeps and writes none.
 
