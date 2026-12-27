@@ -1,0 +1,46 @@
+[package]
+name = "tuile-extension"
+description = "What a host links to add its own geometry and its own pass over the picture to a scene: the contract, wgpu-free"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+# Data and arithmetic: no renderer, no engine core, no I/O. A host's extension
+# is written against this alone, and runs in every renderer.
+[dependencies]
+tuile-overlay = { version = "0.20.0", path = "../tuile-overlay" }
+glam = { workspace = true }
+# The frame's inputs are plain bytes a renderer uploads.
+bytemuck = { workspace = true }
+# A manifest is data: its JSON form, and the digest a film records.
+# `float_roundtrip`: a manifest read back from its JSON has the digest it was
+# written with.
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2 = "0.11"
+thiserror = { workspace = true }
+# `ParamType` is one of the scene document's own types, and these derive its
+# schema and its TypeScript and Python (`tuile-scene`, which says why each).
+schemars = "1.2.3"
+specta = { version = "=2.0.0-rc.29", features = ["derive"], optional = true }
+# The shader profile's check: the parser the renderers use, at their version.
+naga = { version = "30.0.1", features = ["wgsl-in", "glsl-out"], optional = true }
+
+[features]
+# Checks a pass against the shader profile (`check`): a host turns it on in
+# its own tests.
+check = ["dep:naga"]
+types = ["dep:specta"]
+
+[[test]]
+name = "profile"
+required-features = ["check"]

@@ -10468,6 +10468,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuile-extension"
+version = "0.20.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.33.2",
+ "naga",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "specta",
+ "thiserror 2.0.18",
+ "tuile-overlay",
+]
+
+[[package]]
 name = "tuile-farm"
 version = "0.20.0"
 dependencies = [
@@ -10951,13 +10967,13 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "sha2",
  "specta",
  "specta-serde",
  "thiserror 2.0.18",
  "tuile-atmosphere",
  "tuile-camera",
  "tuile-core",
+ "tuile-extension",
  "tuile-overlay",
  "yaml-rust2",
 ]

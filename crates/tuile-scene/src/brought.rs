@@ -66,20 +66,7 @@ impl Interface {
     }
 }
 
-/// The type of a module's parameter: the language's value types (section
-/// 4, "Values").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "types", derive(specta::Type))]
-#[serde(rename_all = "lowercase")]
-pub enum ParamType {
-    Number,
-    Angle,
-    Point,
-    Pose,
-    Colour,
-    Text,
-    Bool,
-}
+pub use tuile_extension::ParamType;
 
 /// Where a module's bytes come from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
