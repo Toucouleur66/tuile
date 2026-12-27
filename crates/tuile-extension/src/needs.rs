@@ -213,7 +213,7 @@ mod tests {
         assert!(Heights::answer(&[], &needs).is_err());
         for wrong in [coarser, short, hole] {
             assert!(
-                Heights::answer(&[wrong.clone()], &needs).is_err(),
+                Heights::answer(std::slice::from_ref(&wrong), &needs).is_err(),
                 "{wrong:?}"
             );
         }

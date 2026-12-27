@@ -381,7 +381,7 @@ pub(crate) mod tests {
     fn a_use_without_what_it_needs_is_refused_by_name() {
         let mut registry = Registry::of(vec![spans(with(2.0, 12.0))], &film(10.0)).expect("sound");
         let mut refusals = vec![
-            registry.record().err().expect("no rows yet"),
+            registry.record().expect_err("no rows yet"),
             registry.uses()[0].instance().err().expect("no heights yet"),
         ];
         let held = &mut registry.uses_mut()[0];
