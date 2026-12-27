@@ -183,8 +183,8 @@ async fn start(
     // The worker's one thread is also where the page's messages arrive — the
     // camera, the acks: a burst answered from memory must let them in.
     let server = server
-        .with_breather(BURST, Arc::new(breathe))
-        .with_clock(clock());
+        .with_breather(BURST, Arc::new(tuile_web::host::breathe))
+        .with_clock(tuile_web::host::clock());
     // The decode pool takes its jobs in the order the budget ranks the loads
     // waiting on them.
     tuile_web::decode::follow(server.load_ranks());
@@ -210,16 +210,6 @@ async fn start(
     post(&ToPage::Started);
     tell_the_page_the_budget();
     Ok(())
-}
-
-/// The session's clock: the worker's own monotonic time. The core's default
-/// on wasm counts steps, not time — a budget timing its loads out on it
-/// would cancel them by the number of steps they took.
-fn clock() -> tuile_core::runtime::Clock {
-    let origin = web_time::Instant::now();
-    Arc::new(move || {
-        tuile_core::budget::Micros(origin.elapsed().as_micros().min(u128::from(u64::MAX)) as u64)
-    })
 }
 
 /// How often the budget's signals go to the page: as often as the session
@@ -292,18 +282,6 @@ fn tell_the_page_the_budget() {
 /// idle with work queued. Yielding before each step lets everything that
 /// has landed in the meantime be answered by that one step.
 const BURST: usize = 1;
-
-/// A pause on the worker's timer: a macrotask, so the messages queued behind
-/// the server's burst are delivered before it goes on. A promise alone would
-/// not do — its continuation is a microtask, which runs before them.
-fn breathe() -> tuile_core::runtime::Pause {
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        let _ = scope().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 0);
-    });
-    Box::pin(async move {
-        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-    })
-}
 
 /// The loader's handles, which the page's messages act on.
 struct Handles {
