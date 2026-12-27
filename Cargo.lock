@@ -10906,6 +10906,7 @@ dependencies = [
  "specta-serde",
  "thiserror 2.0.18",
  "tuile-atmosphere",
+ "tuile-camera",
  "tuile-core",
  "yaml-rust2",
 ]

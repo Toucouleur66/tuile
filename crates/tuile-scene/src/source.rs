@@ -610,17 +610,18 @@ pub struct Layer {
     /// (the default) or `kept`, its content standing on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ground: Option<TilesetGround>,
-    /// A trail: its width, in pixels of the picture, more than 0.
+    /// A trail: its width in lines, thousandths of the picture's
+    /// height, more than 0: the same drawing on a phone and in a 4K film.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub width_px: Option<f64>,
+    pub width_ln: Option<f64>,
     /// A text: what it writes. A place with no name to `get` is written
     /// nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<TextOf>,
-    /// A text: the height of its letters' em, in pixels of the picture,
-    /// more than 0.
+    /// A text: the height of its letters' em in lines, thousandths of the
+    /// picture's height, more than 0.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub size_px: Option<f64>,
+    pub size_ln: Option<f64>,
     /// A trail or a text: its colour.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub colour: Option<Colour>,
@@ -628,8 +629,8 @@ pub struct Layer {
 
 pub(crate) const LAYER_LATER: &[(&str, &str)] = &[
     ("width_m", "a width on the ground, `width_m`,"),
-    ("width_ln", "a width in lines of the picture, `width_ln`,"),
-    ("size_ln", "a size in lines of the picture, `size_ln`,"),
+    ("width_px", "a width in pixels, `width_px`,"),
+    ("size_px", "a size in pixels, `size_px`,"),
     ("opacity", "a layer's opacity, `opacity`,"),
     (
         "accept",
@@ -654,14 +655,14 @@ impl Layer {
                 "a tileset's detail, more than 0",
             )?;
         }
-        for (key, size) in [("width_px", self.width_px), ("size_px", self.size_px)] {
+        for (key, size) in [("width_ln", self.width_ln), ("size_ln", self.size_ln)] {
             if let Some(size) = size {
                 decode::within(
                     size,
                     &path.key(key),
                     f64::MIN_POSITIVE,
                     f64::MAX,
-                    "pixels of the picture, more than 0",
+                    "lines of the picture, more than 0",
                 )?;
             }
         }
@@ -764,9 +765,9 @@ impl Layer {
             ("attribution", self.attribution.is_some(), sourced),
             ("detail", self.detail.is_some(), &[Tileset]),
             ("ground", self.ground.is_some(), &[Tileset]),
-            ("width_px", self.width_px.is_some(), &[Trail]),
+            ("width_ln", self.width_ln.is_some(), &[Trail]),
             ("text", self.text.is_some(), &[Text]),
-            ("size_px", self.size_px.is_some(), &[Text]),
+            ("size_ln", self.size_ln.is_some(), &[Text]),
             ("colour", self.colour.is_some(), &[Trail, Text]),
         ];
         for (key, stated, kinds) in written {
@@ -782,8 +783,8 @@ impl Layer {
         }
         let required: &[&'static str] = match self.kind {
             Imagery | Tileset => &[],
-            Trail => &["width_px", "colour"],
-            Text => &["text", "size_px", "colour"],
+            Trail => &["width_ln", "colour"],
+            Text => &["text", "size_ln", "colour"],
         };
         for (key, stated, _) in written {
             if !stated && required.contains(&key) {

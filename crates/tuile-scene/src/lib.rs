@@ -6,6 +6,7 @@
 pub mod atmosphere;
 pub mod brought;
 pub mod camera;
+pub mod clearance;
 pub mod compile;
 mod decode;
 pub mod define;
@@ -28,6 +29,7 @@ pub mod write;
 
 pub use atmosphere::{Air, Atmosphere, Preset};
 pub use camera::{Camera, CameraSpan, Clear, Follow, Gaze, Heading, Place, Pose, Track};
+pub use clearance::{GroundUnknown, GroundWanted};
 pub use compile::{compile, ResolvedPace, ResolvedScene};
 pub use define::{Define, Definition, NamedPlace, Ref};
 pub use document::{At, Authoring, Document, Moment, Pace, Time, When, LANGUAGE_VERSION};
@@ -40,7 +42,7 @@ pub use sky::{Sky, Switch};
 pub use source::{
     AssetService, Ground, Layer, LayerKind, Provider, Scheme, Tiles, TilesetGround, Visible,
 };
-pub use view::{GroundUnknown, View};
+pub use view::View;
 pub use write::Digest;
 
 /// Read a document from its JSON notation.

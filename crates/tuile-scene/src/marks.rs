@@ -46,8 +46,8 @@ pub struct Trail {
     pub name: String,
     /// The timed line, no reference left in it.
     pub series: Timed,
-    /// Pixels of the picture.
-    pub width_px: f64,
+    /// Thousandths of the picture's height.
+    pub width_ln: f64,
     pub colour: Colour,
     pub shown: Shown,
 }
@@ -76,8 +76,8 @@ pub struct Text {
     pub at: Place,
     /// What is written; never empty.
     pub words: String,
-    /// The em, in pixels of the picture.
-    pub size_px: f64,
+    /// The em, in thousandths of the picture's height.
+    pub size_ln: f64,
     pub colour: Colour,
     pub shown: Shown,
 }
@@ -141,7 +141,7 @@ impl Reading<'_> {
         Some(Trail {
             name: layer.name.clone(),
             series: series.clone(),
-            width_px: layer.width_px?,
+            width_ln: layer.width_ln?,
             colour: layer.colour.clone()?,
             shown: self.shown(layer, None),
         })
@@ -163,7 +163,7 @@ impl Reading<'_> {
             name: layer.name.clone(),
             at: place.place(),
             words,
-            size_px: layer.size_px?,
+            size_ln: layer.size_ln?,
             colour: layer.colour.clone()?,
             shown: self.shown(layer, Some(place.place())),
         })

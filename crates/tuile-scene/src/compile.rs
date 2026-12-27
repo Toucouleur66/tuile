@@ -21,6 +21,7 @@ use tuile_atmosphere::SkyLook;
 use crate::atmosphere::{Air, Atmosphere, Haze, Preset, Towns};
 use crate::brought::Brought;
 use crate::camera::Camera;
+use crate::clearance::Lift;
 use crate::document::{At, Document, Pace};
 use crate::expr::Expr;
 use crate::look::{Exposure, GroundLight, WhiteBalance};
@@ -70,6 +71,9 @@ pub struct ResolvedScene {
     pub sky: ResolvedSky,
     pub atmosphere: ResolvedAtmosphere,
     pub look: ResolvedLook,
+    /// How far the eye is raised over its ground, once it was given
+    /// ([`ResolvedScene::over_ground`]).
+    pub(crate) lift: Option<Lift>,
 }
 
 /// The pace, compiled.
@@ -267,6 +271,7 @@ pub fn compile(document: &Document) -> ResolvedScene {
             None => ResolvedAtmosphere::Air(Box::new(resolve_air(&Air::default()))),
         },
         look: resolve_look(document),
+        lift: None,
         trails: Vec::new(),
         texts: Vec::new(),
     };

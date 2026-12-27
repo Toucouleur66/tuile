@@ -15,13 +15,13 @@
 //!
 //! This is the one evaluation of a document's camera: a window, a page and
 //! a film ask it for the same instant and draw the same view. The spans of
-//! `then`, their blend and the clearance over the ground are all in it; the
-//! ground alone is the host's, asked for by [`ResolvedScene::view_over`].
+//! `then`, their blend and the clearance over the ground
+//! ([`crate::clearance`]) are all in it.
 
 use glam::DVec3;
 
 use crate::camera::{
-    self, Camera, CameraSpan, Clocks, Follow, Gaze, OffsetArgs, OffsetOf, Place, Span,
+    self, Camera, CameraSpan, Clocks, Follow, Gaze, OffsetArgs, OffsetOf, Place, Placed, Span,
 };
 use crate::compile::ResolvedScene;
 use crate::expr::{short_way, Expr};
@@ -46,14 +46,6 @@ impl View {
     pub fn forward(&self) -> DVec3 {
         direction(camera::level(self.eye), self.heading_deg, self.pitch_deg)
     }
-}
-
-/// The ground under the eye is not known, so its clearance is not either.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GroundUnknown {
-    /// The view as it is before any clearance: what a host that draws
-    /// ground as it arrives shows until then, and a film never does.
-    pub view: View,
 }
 
 /// A view, and the point it looks at when it looks at one: an eye that is
@@ -99,51 +91,56 @@ impl ResolvedScene {
     /// The view at `shown_s` seconds of picture; `None` when the document
     /// leaves the eye to the host.
     ///
-    /// Before the clearance over the ground, which the document cannot know:
-    /// a host draws from [`ResolvedScene::view_over`], which is this view
-    /// when the camera states no `clear`.
+    /// A camera that states a clearance gives its raised view once the scene
+    /// was given its ground ([`ResolvedScene::over_ground`]); before, the
+    /// view as it is without it. A host asks
+    /// [`ResolvedScene::ground_wanted`] first.
     pub fn view_at(&self, shown_s: f64) -> Option<View> {
-        self.sight(shown_s).map(|sight| sight.view)
+        let sight = self.sight(shown_s)?;
+        Some(match &self.lift {
+            None => sight.view,
+            Some(lift) => sight.raised(lift.at(self.held(shown_s))),
+        })
     }
 
-    /// The view at `shown_s` seconds of picture over the ground the host
-    /// draws: `ground` is its height in metres above the ellipsoid at a
-    /// longitude and a latitude in degrees, `None` where it is not known.
-    ///
-    /// The eye is raised to its clearance (`camera.clear`), never lowered;
-    /// a view that looks at a point is turned to look at it from there.
-    /// Where the ground under the eye is not known the clearance is refused
-    /// with the view as it was, for the host to say what that is worth.
-    pub fn view_over(
-        &self,
-        shown_s: f64,
-        ground: &dyn Fn(f64, f64) -> Option<f64>,
-    ) -> Option<Result<View, GroundUnknown>> {
-        let sight = self.sight(shown_s)?;
-        let Some(clear) = self.camera.as_ref()?.clear else {
-            return Some(Ok(sight.view));
-        };
-        let eye = sight.view.eye;
-        Some(match ground(eye.lon, eye.lat) {
-            Some(height_m) => Ok(sight.raised(height_m + clear.clearance_m)),
-            None => Err(GroundUnknown { view: sight.view }),
-        })
+    /// Past the last span's end the view holds.
+    fn held(&self, shown_s: f64) -> f64 {
+        self.length_s().map_or(shown_s, |end| shown_s.min(end))
     }
 
     fn sight(&self, shown_s: f64) -> Option<Sight> {
         let camera = self.camera.as_ref()?;
         let field_deg = camera.field_deg.as_ref().map(|f| f.at(shown_s));
-        // Past the last span's end the view holds.
-        let shown_s = camera.length_s().map_or(shown_s, |end| shown_s.min(end));
-        let clocks = self.clocks(shown_s);
+        let shown_s = self.held(shown_s);
         let spans = camera.spans();
         let i = spans
             .iter()
             .rposition(|placed| placed.start_s <= shown_s)
             .unwrap_or(0);
+        Some(self.shot_of(&spans, i, shown_s)?.sight(field_deg))
+    }
+
+    /// Where the eye is at `shown_s`, at the latest in span `last`: at the
+    /// instant the next span takes over, where this one leaves it. Before
+    /// any clearance.
+    pub(crate) fn eye_before(&self, last: usize, shown_s: f64) -> Option<Place> {
+        let spans = self.camera.as_ref()?.spans();
+        let i = spans
+            .iter()
+            .rposition(|placed| placed.start_s <= shown_s)
+            .unwrap_or(0)
+            .min(last);
+        Some(self.shot_of(&spans, i, shown_s)?.sight(None).view.eye)
+    }
+
+    /// What span `i` gives at an instant, blended with the one before it
+    /// while it takes over.
+    fn shot_of(&self, spans: &[Placed<'_>], i: usize, shown_s: f64) -> Option<Shot> {
+        let clocks = self.clocks(shown_s);
         let span = spans.get(i)?;
         let previous = i.checked_sub(1).and_then(|before| spans.get(before));
-        let shot = match (previous, camera.blend_s) {
+        let blend_s = self.camera.as_ref()?.blend_s;
+        Some(match (previous, blend_s) {
             (Some(before), Some(blend_s)) if shown_s < span.start_s + blend_s => {
                 let handed_over = self.clocks(span.start_s);
                 // The way from one heading to the other, chosen where the
@@ -162,8 +159,7 @@ impl ResolvedScene {
                 )
             }
             _ => shot(&span.span, &clocks),
-        };
-        Some(shot.sight(field_deg))
+        })
     }
 
     /// The camera with each turn of `then` begun: at its span's start, from
@@ -308,14 +304,14 @@ impl Shot {
 }
 
 impl Sight {
-    /// The view with its eye at `floor_m` when it is under it.
-    fn raised(self, floor_m: f64) -> View {
+    /// The view with its eye `metres` higher, still on what it looks at.
+    fn raised(self, metres: f64) -> View {
         let view = self.view;
-        if view.eye.height_m >= floor_m {
+        if metres <= 0.0 {
             return view;
         }
         let eye = Place {
-            height_m: floor_m,
+            height_m: view.eye.height_m + metres,
             ..view.eye
         };
         let raised = View { eye, ..view };

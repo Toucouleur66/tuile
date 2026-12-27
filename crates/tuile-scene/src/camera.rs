@@ -38,7 +38,7 @@
 //!                 pitch_deg: 31, distance_m: 2915 }
 //!       until: 24                           # the last one's end is the film's length
 //!   blend_s: 2                              # from one span to the next
-//!   clear: { clearance_m: 60 }              # over the ground, for every span
+//!   clear: { clearance_m: 60, level: 12 } # over the ground, for every span
 //! ```
 //!
 //! Every span reads the film's own shown clock, not one of its own. A
@@ -1218,16 +1218,61 @@ impl Gaze {
 #[serde(deny_unknown_fields)]
 pub struct Clear {
     /// Metres the eye is held above the ground under it, at least 0. An eye
-    /// already higher is left where it is: the clearance only raises. The
-    /// ground is the engine's own, read as it is drawn
-    /// ([`crate::ResolvedScene::view_over`]).
+    /// already higher is left where it is: the clearance only raises.
     pub clearance_m: f64,
+    /// The level of the terrain source its ground is read at, along the
+    /// eye's path and before anything is played ([`crate::clearance`]): the
+    /// relief a renderer has loaded, finer or coarser, never moves the eye.
+    /// Where the source stops short of it, the deepest it has.
+    pub level: u32,
+    /// The time constant the raise is smoothed with, shown seconds, more
+    /// than 0: the eye rises before a ridge and comes down after it, never
+    /// under its clearance. Left out, it follows the ground as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smooth_s: Option<f64>,
 }
 
-pub(crate) const CLEAR_LATER: &[(&str, &str)] = &[
-    ("lead_s", "a clearance that looks ahead, `lead_s`,"),
-    ("smooth_s", "a clearance smoothed over time, `smooth_s`,"),
-];
+impl Clear {
+    /// `length_s`: the film's, which the path to clear needs.
+    fn check(&self, path: &Path, length_s: Option<f64>) -> Result<()> {
+        if length_s.is_none() {
+            return refuse(
+                path,
+                ErrorKind::NotInThisVersion {
+                    what: "a clearance over a path with no end (`then`, its last `until` stated, has one)"
+                        .to_owned(),
+                },
+            );
+        }
+        decode::within(
+            self.clearance_m,
+            &path.key("clearance_m"),
+            0.0,
+            f64::MAX,
+            "a clearance over the ground",
+        )?;
+        decode::within(
+            f64::from(self.level),
+            &path.key("level"),
+            0.0,
+            f64::from(crate::source::DEEPEST_LEVEL),
+            "a tile level",
+        )?;
+        match self.smooth_s {
+            Some(smooth_s) => decode::within(
+                smooth_s,
+                &path.key("smooth_s"),
+                f64::MIN_POSITIVE,
+                f64::MAX,
+                "a time constant, more than 0",
+            ),
+            None => Ok(()),
+        }
+    }
+}
+
+pub(crate) const CLEAR_LATER: &[(&str, &str)] =
+    &[("lead_s", "a clearance that looks ahead, `lead_s`,")];
 
 /// One span of `then`: a pose or a follow, and when it ends.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1488,13 +1533,7 @@ impl Camera {
         }
         self.check_blend(&path.key("blend_s"))?;
         if let Some(clear) = &self.clear {
-            decode::within(
-                clear.clearance_m,
-                &path.key("clear").key("clearance_m"),
-                0.0,
-                f64::MAX,
-                "a clearance over the ground",
-            )?;
+            clear.check(&path.key("clear"), self.length_s())?;
         }
         if let Some(field) = &self.field_deg {
             // Open at both ends: no picture at 0°, none at 180°.
