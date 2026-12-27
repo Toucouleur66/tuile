@@ -44,6 +44,10 @@ glam = { workspace = true }
 # The sines, arctangents and powers of a scene's evaluation: the same bits on
 # every target, where the platforms' own differ in the last place.
 libm = { workspace = true }
+# The value types an extension's parameters share with the document's, and the
+# canonical form and digest both are named by. Data and arithmetic: no
+# renderer, wasm-clean.
+tuile-extension = { version = "0.20.0", path = "../tuile-extension" }
 # The YAML 1.2 event parser the strict profile is read through (`read`).
 # Pure Rust, no unsafe in its parser, builds for wasm32. Pre-1.0: see the
 # crate's README, "Dependencies".
@@ -51,8 +55,6 @@ yaml-rust2 = { version = "0.13.2", default-features = false }
 # The emitted JSON Schema of the document (`schema`), generated from the
 # types, never written by hand.
 schemars = "1.2.3"
-# The document's digest: SHA-256 of its canonical JSON (`write`).
-sha2 = "0.11"
 # The language surfaces' document types (`types`), derived from the model's
 # own types and their serde attributes: the derive collects them, and the
 # module writes each language from that collection. Off by default: a test
@@ -62,7 +64,7 @@ specta = { version = "=2.0.0-rc.29", features = ["derive"], optional = true }
 specta-serde = { version = "=0.0.16", optional = true }
 
 [features]
-types = ["dep:specta", "dep:specta-serde"]
+types = ["dep:specta", "dep:specta-serde", "tuile-extension/types"]
 
 [[test]]
 name = "types"

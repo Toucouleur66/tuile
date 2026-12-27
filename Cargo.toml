@@ -13,6 +13,7 @@ members = [
     "crates/tuile-budget-sim",
     "crates/tuile-ground",
     "crates/tuile-cesium-ion",
+    "crates/tuile-extension",
     "crates/tuile-farm",
     "crates/tuile-film",
     "crates/tuile-overlay",

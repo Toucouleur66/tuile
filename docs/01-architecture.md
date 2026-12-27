@@ -24,6 +24,7 @@ tuile/
 │   ├── tuile-sea/             # the procedural sea: its field, waves and shader
 │   ├── tuile-ui/              # on-screen controls (compass, tilt, zoom), no renderer
 │   ├── tuile-overlay/         # geometry a host hands a renderer to draw in the world
+│   ├── tuile-extension/       # what a host links to add its own pass over the picture: the contract, no renderer
 │   │   — scenes
 │   ├── tuile-scene/           # the scene document: model, refusals, canonical form, digest, schema; no I/O
 │   │   ├── web/               # tuile-scene-web: the model for browsers and Node (wasm-bindgen), and the npm package for JS and TS
@@ -103,6 +104,8 @@ tuile-raster-bake → tuile-raster, tuile-terrain, pmtiles (reader and writer on
                    serde_json, bytes (native only, not built for wasm32; the bench depends on it);
                    tuile-tile-server, object_store and tokio only behind the optional feature `store`, which bakes a
                    terrain layer into a tile store
+tuile-extension  → tuile-overlay, glam, bytemuck, serde, schemars, sha2; naga behind the `check` feature (the contract an
+                   extension is written against: no renderer, no GPU, no engine core; see docs/explorations/extensions.md)
 tuile-geoid      → egm96 (no default features), async-trait, bytes, url, thiserror (no other tuile
                    crate; its grid fetched through the host's GridFetcher, which holds the cache)
 tuile-core       → tuile-budget (re-exported as `budget`), tuile-overlay (its drawn surface is a `DrawnGround`), tuile-b3dm, serde, glam (f64), gltf, image, texcomp (no GPU feature), bytes,
@@ -113,7 +116,7 @@ tuile-terrain    → tuile-core                      (all I/O through TileFetche
 tuile-planetary  → tuile-core, tuile-terrain       (generic over TerrainSource × ImageryProvider)
 tuile-camera, tuile-ui, tuile-atmosphere, tuile-sea → tuile-core (renderer-agnostic)
 tuile-cesium-ion, tuile-bing → tuile-core (+ terrain, planetary); the core does not know they exist
-tuile-scene      → tuile-atmosphere (its defaults, ranges and parameters), tuile-camera and tuile-overlay (a view's camera, a route's and a name's shapes on its picture); serde, schemars, yaml-rust2, sha2; specta behind the `types` feature
+tuile-scene      → tuile-atmosphere (its defaults, ranges and parameters), tuile-camera and tuile-overlay (a view's camera, a route's and a name's shapes on its picture), tuile-extension (the value types and the digest they share); serde, schemars, yaml-rust2, sha2; specta behind the `types` feature
 tuile-scene-web, tuile-scene-python → tuile-scene — the package's whole surface, its code and declarations written by the binding macros
 tuile-wgpu       → tuile-core, tuile-atmosphere, tuile-sea, tuile-overlay, wgpu, texcomp ("gpu"), bytemuck
 tuile-viewer     → tuile-wgpu, tuile-planetary, tuile-camera, tuile-ui, winit; native fetchers and
