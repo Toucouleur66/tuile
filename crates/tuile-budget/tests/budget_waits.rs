@@ -255,6 +255,52 @@ fn the_floor_counts_only_under_ground_not_drawn_yet() {
     assert_eq!(waits(&settle(&mut r)), NOTHING, "drawn with its own tile");
 }
 
+/// What the view needs is on its way also while loads that it does not wait for
+/// have every slot, whether it was never tried or is due for another try.
+#[test]
+fn what_waits_for_a_slot_is_loading() {
+    for is_late in [false, true] {
+        let mut c = Rig::interactive_config();
+        c.pinned_level = Some(2);
+        c.max_in_flight[Class::TerrainMesh] = 1;
+        let mut r = Rig::new(c);
+        let (a, far) = (t(4, 5, 5), t(2, 3, 3));
+        let mut need = drawn(&[a]);
+        if is_late {
+            r.step(&need);
+            fail(&mut r, mesh(a), Failure::UnderWay);
+        }
+        // Of the floor, but not under what is in view.
+        need.ancestors.push((far, need_of(far)));
+        let ds = r.idle_for(&need, Micros::from_secs(2));
+        assert!(r.pending.contains_key(&mesh(far)), "{:?}", r.pending);
+        assert!(!r.pending.contains_key(&mesh(a)), "it has a slot");
+        let said: Vec<_> = ds.iter().map(waits).collect();
+        assert!(all(&said, LOADING), "late: {is_late}, {said:?}");
+        let d = r.settle(&need, 20);
+        assert_eq!(waits(&d), NOTHING);
+    }
+}
+
+/// Its origin is what it waits for then, not the slot that the probe has.
+#[test]
+fn what_waits_for_a_failing_origin_is_not_loading_for_want_of_a_slot() {
+    let mut c = Rig::interactive_config();
+    c.max_in_flight[Class::TerrainMesh] = 1;
+    let mut r = Rig::new(c);
+    let (a, b) = (t(3, 2, 2), t(3, 3, 2));
+    let first = drawn(&[a]);
+    // Until its origin is down, and it is the probe.
+    for _ in 0..4 {
+        until_tried(&mut r, &first, mesh(a));
+        fail(&mut r, mesh(a), Failure::Transient);
+    }
+    until_tried(&mut r, &first, mesh(a));
+    let d = r.step(&drawn(&[a, b]));
+    assert!(!r.pending.contains_key(&mesh(b)), "it is tried");
+    assert_eq!(waits(&d), FAILING);
+}
+
 /// An origin that is down is asked for one thing at a time. What waits for its
 /// turn meanwhile, never tried itself, is failing: an origin is down only after
 /// loads of it failed.
