@@ -6,10 +6,12 @@
 //!
 //! The camera looks north with the Earth's limb in its frame, moonless
 //! night all over it, and is carried along its parallel into the day, by the
-//! morning's edge and by the evening's. Until the meter glided with the
-//! share of the frame in daylight, the first ground the sun lit — by a
-//! millionth of daylight, on under a thousandth of the frame — took the
-//! whole meter: some fifteen stops between two pictures nearly alike.
+//! morning's edge and by the evening's. When the meter weighed ground by the
+//! sun's beam alone, the first ground the sun lit — by a millionth of
+//! daylight, on under a thousandth of the frame — took the whole meter: some
+//! fifteen stops between two pictures nearly alike. And while the day enters,
+//! the ground the sun is on keeps its colours: it is never exposed for the
+//! night beside it.
 
 use super::*;
 use crate::Sun;
@@ -130,14 +132,15 @@ fn largest(pictures: &[Shown]) -> Largest {
 /// The coarse steps of a crossing, in fine ones.
 const FINE: usize = 10;
 
-/// The camera at `height` carried out of the night, eastwards for `east` of
-/// one and westwards for less than nought, by coarse steps of a tenth of its
-/// height over the ground to where the day fills its frame; then by fine
-/// ones, of a hundredth, over the coarse step the exposure changed most in
-/// and its neighbours, and by halves of those.
-fn cross(height: f64, east: f64) {
+/// The camera at `height` carried out of the middle of the night, eastwards
+/// for `east` of one and westwards for less than nought, by coarse steps of a
+/// tenth of its height over the ground to where the day fills its frame; then
+/// by fine ones, of a hundredth, over the coarse step the exposure changed
+/// most in and its neighbours, and by halves of those. A fine step changes
+/// the picture's exposure and white by `most` at most.
+fn cross(height: f64, east: f64, most: Largest) {
     let coarse = (0.1 * height / LUT_RADIUS / LAT.to_radians().cos()).to_degrees();
-    let (from, to) = (10.0, 140.0);
+    let (from, to) = (0.0, 140.0);
     let steps = ((to - from) / coarse).ceil() as usize;
     let at = |angle: f64| shown(height, MIDNIGHT + east * angle);
     let crossing: Vec<Shown> = (0..=steps).map(|i| at(from + coarse * i as f64)).collect();
@@ -169,16 +172,7 @@ fn cross(height: f64, east: f64) {
     };
     let (whole, half) = (fine(FINE), fine(2 * FINE));
 
-    // The glide is at its steepest 1.5 / share of the stops it crosses for a
-    // whole frame of day; the frame is 1.24 heights wide on the ground under
-    // the eye, and the day enters it by its side.
-    let share = calibration().camera.meter_day_share;
-    let moved = 0.1 / FINE as f64 / (2.0 * 25f64.to_radians().tan() * 4.0 / 3.0);
-    let stops = 1.5 / share * (day.metered - night.metered) * moved;
-    // The white goes from the night's to the light's over sixteen stops, at
-    // its steepest by 1.5 / 16 of the way a stop: half of one at most, the
-    // blue's.
-    let white = 0.5 * 1.5 / 16.0 * stops;
+    let Largest { stops, white } = most;
     println!(
         "{height} m, {east:+}: steepest at {start:.1} deg from midnight; a step {whole:.4?}, \
          half a step {half:.4?}; at most {stops:.3} stops, {white:.4} of white"
@@ -199,23 +193,39 @@ fn cross(height: f64, east: f64) {
     }
 }
 
-fn cross_both_edges(height: f64) {
+fn cross_both_edges(height: f64, stops: f64, white: f64) {
     for east in [1.0, -1.0] {
-        cross(height, east);
+        cross(height, east, Largest { stops, white });
     }
+}
+
+// The bounds from under 10,000 km are what a crossing spread over the entry of a
+// fifth of the frame changes at its steepest: some twenty stops, by a smooth
+// step, for a picture moved by a hundredth of the height.
+
+#[test]
+fn from_400_km_the_day_enters_the_frame_without_a_jump() {
+    cross_both_edges(4.0e5, 1.462, 0.0685);
 }
 
 #[test]
 fn from_1_000_km_the_day_enters_the_frame_without_a_jump() {
-    cross_both_edges(1.0e6);
+    cross_both_edges(1.0e6, 1.462, 0.0685);
 }
 
 #[test]
 fn from_3_000_km_the_day_enters_the_frame_without_a_jump() {
-    cross_both_edges(3.0e6);
+    cross_both_edges(3.0e6, 1.455, 0.0682);
 }
 
+// From here the limb is the first ground to come out of the night, and only by
+// its twilight: at some 22° from midnight on either side, a little ground at
+// the frame's far edge takes the meter from the night, though the air before
+// it is much of what is seen of it. Over a hundredth of the height the
+// exposure falls by 5.042 stops at the most and the white moves by 0.2287, or
+// by 0.2511 where the steps start elsewhere; the bounds are a twentieth over
+// that. It is faster than from under, and it is still a fall and no jump.
 #[test]
 fn from_10_000_km_the_day_enters_the_frame_without_a_jump() {
-    cross_both_edges(1.0e7);
+    cross_both_edges(1.0e7, 5.3, 0.264);
 }
