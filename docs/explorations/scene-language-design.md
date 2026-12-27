@@ -1148,7 +1148,7 @@ camera:
       planned: { use: orbit, with: { about: { ref: summit }, radius_m: 1200, turns: 1, over_s: 20 } }
       until: { tap: continue, after_s: 20 }
     - follow: { subject: { series: flight }, pitch_deg: 25, distance_m: 400 }
-  clear: { clearance_m: 60 }               # holds for every span, a hand's included
+  clear: { clearance_m: 60, level: 12 }    # holds for every span, a hand's included
   blend_s: 2                               # how one span hands over to the next
 ```
 
@@ -1161,6 +1161,21 @@ A pose expression of time, as the proposal describes: `follow`, `look_at`,
   `{ frame: [flight, summit] }`: the eye and the distance that hold named
   things in the picture, with a margin in lines. An author who does not
   think in metres writes a shot this way.
+- **A heading may be the way travelled.** `heading_deg: { course: { of: {
+  ref: walk }, over_m: 600 } }` is the direction a timed line is travelled
+  in, read over so many metres of the line, half behind the place and half
+  ahead: the longer, the gentler it turns. It is a function of the place, so
+  it stands still through a dwell and does not depend on the pace. Without
+  `over_m` it is the segment's, and changes at once at each point.
+- **A turn goes on from where the last span ended.** In a span of `then`, a
+  `turn` with no `from_deg` starts from the heading the span before ends
+  with, read once when the scene is compiled.
+- **`clear` reads its ground once.** The ground is the terrain source's at
+  the stated `level`, along the eye's own path, before anything is played or
+  baked. The raise is then a continuous function of the shown second between
+  two cuts, the same in a window and in a film; relief that arrives finer
+  later never moves the eye. `smooth_s` is the time constant of the smooth
+  curve never under it; left out, the eye follows the ground as it is.
 - **Shots are parts.** `orbit`, `fly-along`, `reveal`, `top-down` ship as a
   library document (section 5), written in the language itself.
 
@@ -1260,7 +1275,7 @@ cameras).
 ```yaml
 camera:
   then: [ … ]
-  clear:         { clearance_m: 60 }
+  clear:         { clearance_m: 60, level: 12 }
   keep_visible:  { subject: { series: flight } }
   keep_in_zone:  { subject: { series: flight }, zone: { left: 0.2, right: 0.8, top: 0.15, bottom: 0.7 } }
 ```

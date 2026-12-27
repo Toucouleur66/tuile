@@ -136,8 +136,9 @@ subject, a heading and pitch at which it is looked at, a distance; the eye
 stands back along them). A span of `then` ends at its `until`: a chapter of
 `time.chapters`, or a shown second. The last one's is the film's length.
 `blend_s` is the shown seconds a span takes over from the one before, from the
-instant it starts, a cut when left out; `clear: { clearance_m }` raises the
-eye to its clearance over the ground the engine draws, and never lowers it.
+instant it starts, a cut when left out; `clear: { clearance_m,
+level, smooth_s }` raises the eye to its clearance over the ground, never
+lowers it, and smooths the raise when `smooth_s` says over what time.
 Four operators are read only where they mean something:
 
 - `turn`, in a heading: `{ turn: { from_deg, start_s, rate_deg_s } }`, or
@@ -160,11 +161,18 @@ Four operators are read only where they mean something:
 
 [`ResolvedScene::view_at`](compile::ResolvedScene) evaluates the camera at a
 shown second into a [`View`]: the eye, the heading, the pitch, the field.
-`view_over` is the same view over the host's ground, with its clearance.
+With `clear`, the host first reads the ground
+along the eye's path from its terrain source, at the level the document
+states ([`ResolvedScene::ground_wanted`](compile::ResolvedScene),
+`over_ground`): every view after that is the raised one, a continuous function
+of the shown second between two cuts, whatever relief a renderer has loaded.
 
 **The route and the names** are layers. A `trail` draws a timed line of
-`define` up to the scene's clock, `width_px` wide. A `text` writes, at a place
-of `define`, words or `{ get: name }`, `size_px` tall. Neither a `text` layer
+`define` up to the scene's clock, `width_ln` wide. A `text` writes, at a place
+of `define`, words or `{ get: name }`, `size_ln` tall, both in lines, thousandths
+of the picture's height: a phone, a desktop and a 4K film show the same drawing.
+A name is drawn over the relief, a mountain before its place included, so
+that it can always be read. Neither a `text` layer
 nor a place's `name` is ever required, and none is made up: a place with no
 name is a place like any other, and a layer that reads the name it has not
 writes nothing. `visible` left out draws the layer throughout; `{ from:
@@ -287,12 +295,12 @@ flat`, which belongs to the renderers' lighting, not to the atmosphere crate.
 
 A chapter at a date of the scene; `needs` and `import`; a definition other
 than a line, a timed line or a place; a span left to a hand, a blend, a field
-or a clearance of one span, a clearance smoothed over time; a camera-wide
+or a clearance of one span, a clearance over a path with no end; a camera-wide
 `look_at` and a pose's `looks_at`, a pose's roll, a height above the ground; a
 timed line's `law`, `start`,
 `arrive`, `between` and `scale`, its `heights` and points without a height;
-a tileset shown for a time of the film; sizes in lines
-of the picture (`width_ln`, `size_ln`) or on the ground (`width_m`); layer
+a tileset shown for a time of the film; sizes in pixels
+of the picture (`width_px`, `size_px`) or on the ground (`width_m`); layer
 kinds other than `imagery`, `tileset`, `trail` and `text`, a layer's opacity and
 `accept`, an imagery layer's visibility; the providers `archive`, `inline`, `tile-service`,
 `host` and `collection`, an imagery layer from a TileJSON
