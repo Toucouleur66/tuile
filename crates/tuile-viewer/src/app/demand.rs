@@ -65,6 +65,9 @@ pub(super) struct Busy {
     /// change spread over several frames by their share of vertices, each
     /// frame the next part of it.
     pub placing: bool,
+    /// A host's colours for the ground on their way to the GPU, a part a
+    /// frame.
+    pub laying: bool,
 }
 
 impl Busy {
@@ -90,6 +93,7 @@ impl Busy {
             || self.loading
             || self.recording
             || self.placing
+            || self.laying
     }
 }
 
@@ -194,9 +198,8 @@ pub(super) struct Settings {
     pub overlays: u64,
     /// The host's shapes in the world, as last set or rebased.
     pub shapes: u64,
-    /// The colours a host lays over the ground: how much of each, over
-    /// where, and which sheets, by their address.
-    pub paint: Option<([f32; tuile_wgpu::PAINT_SHEETS], [f64; 4], usize)>,
+    /// The colours a host lays over the ground.
+    pub paint: Option<Paint>,
     /// The shadows a host asks for.
     pub shadows: Option<tuile_wgpu::Shadows>,
     /// The air and its light, as the host and the checkbox leave them.
@@ -208,6 +211,18 @@ pub(super) struct Settings {
     pub sea: Option<tuile_sea::SeaField>,
     /// The diagnostic view, the labels forced and the wireframe.
     pub view: (usize, bool, bool),
+}
+
+/// A host's colours over the ground, as a picture depends on them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Paint {
+    pub strength: [f32; tuile_wgpu::PAINT_SHEETS],
+    pub bounds: [f64; 4],
+    /// Which sheets, by their address.
+    pub sheets: usize,
+    /// Whether they are still on their way: once they are there, the
+    /// picture is another.
+    pub laying: bool,
 }
 
 /// What one picture is drawn from.
@@ -544,6 +559,31 @@ mod tests {
         assert!(repaint.due(&now), "the imagery is back");
     }
 
+    fn sheets_on_their_way() -> Paint {
+        Paint {
+            strength: [0.5, 0.0, 0.0, 0.0],
+            bounds: [0.0; 4],
+            sheets: 1,
+            laying: true,
+        }
+    }
+
+    /// A host's sheets laid over several frames are drawn once they are
+    /// there, under a camera that has not moved.
+    #[test]
+    fn sheets_that_have_arrived_are_drawn() {
+        let mut repaint = Repaint::default();
+        let mut now = picture();
+        now.settings.paint = Some(sheets_on_their_way());
+        repaint.shown(now.clone());
+        assert!(!repaint.due(&now));
+        now.settings.paint = Some(Paint {
+            laying: false,
+            ..sheets_on_their_way()
+        });
+        assert!(repaint.due(&now));
+    }
+
     /// A still view is drawn once and then not again: the same picture,
     /// turn after turn, with the clock running at its real rate, asks for
     /// no frame.
@@ -601,7 +641,7 @@ mod tests {
             ),
             (
                 "a host's colour over the ground",
-                Box::new(|p| p.settings.paint = Some(([0.5, 0.0, 0.0, 0.0], [0.0; 4], 1))),
+                Box::new(|p| p.settings.paint = Some(sheets_on_their_way())),
             ),
             (
                 "the air switched off",

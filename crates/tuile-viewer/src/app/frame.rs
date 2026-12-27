@@ -62,6 +62,7 @@ impl App {
             return;
         }
         self.take_this_frames_share_of_the_stream();
+        self.lay_the_paint();
         self.render_split.stream = super::RenderSplit::lap(&mut last);
         // After the eye has moved for this frame — the host's drive, the
         // ease, a glide, a tape — so the packing origin is where it is drawn.
@@ -222,6 +223,13 @@ impl App {
                 .is_some_and(|a| !a.pump.converged || a.pump.pending_uploads() > 0)
     }
 
+    /// Whether a host's sheets for the ground are still on their way.
+    pub(super) fn paint_laying(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.renderer.paint_laying())
+    }
+
     /// What this frame's picture would be drawn from: see
     /// [`super::demand::Picture`].
     fn picture_inputs(&self) -> super::demand::Picture {
@@ -238,9 +246,11 @@ impl App {
                 overlays: self.overlays_made_of.unwrap_or(0),
                 shapes: self.shapes_revision,
                 shadows: self.shadows,
-                paint: self.paint.as_ref().map(|paint| {
-                    let sheets = std::sync::Arc::as_ptr(&paint.sheets);
-                    (paint.strength, paint.bounds, sheets as usize)
+                paint: self.paint.as_ref().map(|paint| super::demand::Paint {
+                    strength: paint.strength,
+                    bounds: paint.bounds,
+                    sheets: std::sync::Arc::as_ptr(&paint.sheets) as usize,
+                    laying: self.paint_laying(),
                 }),
                 atmosphere,
                 air: self.air,
@@ -420,6 +430,29 @@ impl App {
         // same recorded numbers, with nothing to drift between them.
         self.run_the_tape();
         self.watch_for_a_sudden_turn();
+    }
+
+    /// Uploads the next part of a host's colours for the ground, in what the
+    /// tiles left of the frame's upload deadline.
+    fn lay_the_paint(&mut self) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if !active.renderer.paint_laying() {
+            return;
+        }
+        let deadline = active.pump.deadline(self.refresh_hz);
+        let tiles = active.pump.last_uploads();
+        let left = tuile_core::budget::FrameDeadline {
+            bytes: deadline
+                .bytes
+                .minus(tuile_core::budget::Bytes(tiles.uploaded_bytes)),
+            time: tuile_core::budget::Micros(
+                deadline.time.0.saturating_sub(tiles.upload_wall_micros),
+            ),
+            ..deadline
+        };
+        active.renderer.lay_paint(&active.gpu, left);
     }
 
     /// Sends the camera, takes whatever the server has produced up to this

@@ -227,6 +227,7 @@ impl App {
             loading: self.loading_now(),
             recording: self.records_every_frame(),
             placing: self.overlays.grounded_pending(),
+            laying: self.paint_laying(),
         };
         self.waves_only = busy.only_animating();
         self.demand.saw(Instant::now(), busy);

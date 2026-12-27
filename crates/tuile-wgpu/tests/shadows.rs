@@ -10,6 +10,7 @@
 //! states it.
 
 use glam::{DVec3, Mat4, Vec3};
+use tuile_core::budget::{Bytes, FrameDeadline, Micros};
 use tuile_core::content::{DecodedMesh, DecodedTexture, DecodedTileContent, MaterialDesc};
 use tuile_overlay::{OverlayBlend, OverlayDepth, OverlayMesh, OverlayShadow};
 use tuile_wgpu::{
@@ -417,7 +418,7 @@ fn a_floor_alone_casts_nothing_on_itself() {
 /// map never takes one of theirs.
 #[test]
 fn the_suns_map_is_held_only_while_shadows_are_drawn_and_charged_for_it() {
-    use tuile_core::budget::{Budget, BudgetConfig, Bytes};
+    use tuile_core::budget::{Budget, BudgetConfig};
     let Some(gpu) = gpu() else { return };
     let units = gpu.device.limits().max_sampled_textures_per_shader_stage;
     assert_eq!(
@@ -868,6 +869,8 @@ fn a_hosts_colour_is_the_grounds_own_where_its_sheet_lies() {
         let paint = strength.map(paint);
         let asked = paint.as_ref().map(|paint| (paint, origin));
         renderer.set_paint(&gpu, asked).expect("sheets it can lay");
+        renderer.lay_paint(&gpu, FrameDeadline::UNBOUNDED);
+        renderer.set_paint(&gpu, asked).expect("sheets it can lay");
         let held = renderer.paint_bytes();
         let pixels = render_with(&gpu, &mut renderer, &floor, None, &uniform);
         (pixels, held)
@@ -931,4 +934,78 @@ fn ground_cut_for_a_surface_casts_nothing() {
     let (whole, cut) = (share(None), share(over));
     assert!(whole < 0.5, "the wall shades the floor behind it: {whole}");
     assert!(cut > 0.98, "cut away, it shades nothing: {cut}");
+}
+
+/// **Sheets are uploaded a part a frame, and what was drawn stays until the
+/// new ones are whole.** Four large sheets, a deadline of one mebibyte a
+/// frame: no frame writes more than that and one band of rows, the picture
+/// of every frame but the last is the one of the sheets before, and the last
+/// is the new colour's.
+#[test]
+fn sheets_on_their_way_leave_the_picture_as_it_was() {
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+    if !renderer.paint_available() {
+        eprintln!("SKIP: this device's ground stage has no unit for a host's paint");
+        return;
+    }
+    const SIDE_TEXELS: u32 = 1024;
+    let (floor, uniform) = floor_on_the_map(false);
+    let origin = floor.local_origin_ecef;
+    let floor = prepare(&gpu, &floor, origin);
+    let half = 3.0 / tuile_core::geo::WGS84_A;
+    let plain = |colour: [u8; 4], count: usize| tuile_wgpu::GroundPaint {
+        bounds: [-half, -half, half, half],
+        sheets: std::sync::Arc::new(vec![
+            tuile_wgpu::Sheet {
+                width: SIDE_TEXELS,
+                height: SIDE_TEXELS,
+                rgba: colour.repeat((SIDE_TEXELS * SIDE_TEXELS) as usize),
+            };
+            count
+        ]),
+        strength: [1.0; 4],
+    };
+    let (red, green) = (plain([255, 0, 0, 255], 1), plain([0, 255, 0, 255], 4));
+    renderer.set_paint(&gpu, Some((&red, origin))).expect("red");
+    renderer.lay_paint(&gpu, FrameDeadline::UNBOUNDED);
+    renderer.set_paint(&gpu, Some((&red, origin))).expect("red");
+    let before = render_with(&gpu, &mut renderer, &floor, None, &uniform);
+
+    let share = FrameDeadline {
+        bytes: Bytes(1 << 20),
+        time: Micros::NEVER,
+        encode_blocks: u64::MAX,
+    };
+    // Thirty-two rows and the levels under them.
+    let band = u64::from(32 * SIDE_TEXELS * 4 * 2);
+    let (mut frames, mut moved) = (0, 0);
+    loop {
+        renderer
+            .set_paint(&gpu, Some((&green, origin)))
+            .expect("green");
+        if !renderer.paint_laying() {
+            break;
+        }
+        assert_eq!(
+            render_with(&gpu, &mut renderer, &floor, None, &uniform),
+            before,
+            "frame {frames} is not the picture before"
+        );
+        assert!(renderer.paint_bytes() >= red.bytes() + green.bytes());
+        let wrote = renderer.lay_paint(&gpu, share);
+        assert!(
+            wrote <= share.bytes.0 + band,
+            "frame {frames} wrote {wrote}"
+        );
+        frames += 1;
+        moved += wrote;
+    }
+    assert_eq!(moved, green.bytes(), "every level of every sheet, once");
+    assert!(frames >= (green.bytes() / (share.bytes.0 + band)) as u32);
+    let after = render_with(&gpu, &mut renderer, &floor, None, &uniform);
+    let middle = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
+    let (was, is) = (&before[middle..middle + 2], &after[middle..middle + 2]);
+    assert!(was[0] > 60 && was[1] < 8, "red first: {was:?}");
+    assert!(is[1] > 60 && is[0] < 8, "then green: {is:?}");
 }

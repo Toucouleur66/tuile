@@ -12,6 +12,7 @@ mod host;
 mod in_place;
 mod ops;
 mod overlay;
+mod paint_sheets;
 mod points;
 mod prepare;
 mod pump;

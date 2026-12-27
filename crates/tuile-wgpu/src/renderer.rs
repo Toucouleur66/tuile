@@ -5,10 +5,9 @@
 //! the render pass; this type owns the pipelines and the view uniform.
 
 use crate::context::{GpuContext, SunMaps};
-use crate::ground_paint::{
-    GroundPaint, GroundPaintUniform, PaintRefusal, PaintSheets, PaintTexture,
-};
+use crate::ground_paint::{GroundPaint, GroundPaintUniform, PaintRefusal, PaintSheets};
 use crate::host::TargetLayout;
+use crate::paint_sheets::{Laying, PaintTexture};
 use crate::prepare::{PreparedTile, Vertex};
 use glam::Mat4;
 use tuile_atmosphere::AerialPerspective;
@@ -256,6 +255,8 @@ pub struct TileRenderer {
 struct Paint {
     uniform: wgpu::Buffer,
     sheets: PaintTexture,
+    /// The sheets asked for since, on their way.
+    laying: Option<Laying>,
 }
 
 impl Paint {
@@ -269,6 +270,7 @@ impl Paint {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 }),
             sheets: PaintTexture::empty(&gpu.device),
+            laying: None,
         }
     }
 }
@@ -1103,15 +1105,29 @@ impl TileRenderer {
 
     /// The GPU bytes the sheets laid over the ground hold, their mips with
     /// them: charged to the graphics budget with the frame, beside
-    /// [`Self::shadow_map_bytes`]; zero without any.
+    /// [`Self::shadow_map_bytes`]; zero without any. While sheets are on
+    /// their way, theirs and those of the sheets still drawn.
     pub fn paint_bytes(&self) -> u64 {
-        self.paint.as_ref().map_or(0, |held| held.sheets.bytes)
+        self.paint.as_ref().map_or(0, |held| {
+            held.sheets.bytes + held.laying.as_ref().map_or(0, |laying| laying.bytes)
+        })
+    }
+
+    /// Whether sheets asked for are still on their way
+    /// ([`Self::lay_paint`]).
+    pub fn paint_laying(&self) -> bool {
+        self.paint
+            .as_ref()
+            .is_some_and(|held| held.laying.is_some())
     }
 
     /// The colours this frame lays over the ground, from the frame's render
     /// origin — or none, the default, which lets go of the sheets held.
     /// Sheets already held are not uploaded again: a strength moved every
     /// frame costs a uniform, and the sheets stay held at none.
+    ///
+    /// Other sheets are uploaded by [`Self::lay_paint`], a part a frame, and
+    /// drawn once whole: until then the frame shows the sheets it had.
     ///
     /// What cannot be laid is refused and nothing of it is drawn: the ground
     /// is then the ground, as without it.
@@ -1130,22 +1146,55 @@ impl TileRenderer {
             Some(Ok(laid)) => (Some(laid), Ok(())),
             Some(Err(why)) => (None, Err(why)),
         };
-        let uniform = laid.map_or_else(GroundPaintUniform::default, |(paint, origin)| {
-            paint.uniform(origin)
-        });
+        let mut uniform = GroundPaintUniform::default();
+        let mut let_go = false;
+        match laid {
+            None => {
+                held.laying = None;
+                let_go = held.sheets.of.is_some();
+            }
+            Some((paint, origin)) => {
+                if held.sheets.holds(paint) {
+                    held.laying = None;
+                    held.sheets.of = Some(paint.clone());
+                } else if !held.laying.as_ref().is_some_and(|l| l.is_of(paint)) {
+                    held.laying = Some(Laying::begin(&gpu.device, paint));
+                }
+                if let Some(drawn) = &held.sheets.of {
+                    uniform = drawn.uniform(origin);
+                }
+            }
+        }
         gpu.queue
             .write_buffer(&held.uniform, 0, bytemuck::bytes_of(&uniform));
-        // The new sheets are made and bound before the old ones go.
-        let sheets = match laid {
-            Some((paint, _)) if !held.sheets.holds(paint) => {
-                PaintTexture::of(&gpu.device, &gpu.queue, paint)
-            }
-            None if !held.sheets.is_empty() => PaintTexture::empty(&gpu.device),
-            _ => return said,
-        };
-        held.sheets = sheets;
-        self.bind_the_view_again(gpu);
+        if let_go {
+            held.sheets = PaintTexture::empty(&gpu.device);
+            self.bind_the_view_again(gpu);
+        }
         said
+    }
+
+    /// Uploads what `deadline` has room for of the sheets on their way
+    /// ([`Self::set_paint`]), one band of rows at the least; the bytes
+    /// written. The last of them bound, the next [`Self::set_paint`] draws
+    /// them, and only then do the old ones go.
+    pub fn lay_paint(
+        &mut self,
+        gpu: &GpuContext,
+        deadline: tuile_core::budget::FrameDeadline,
+    ) -> u64 {
+        let Some(held) = &mut self.paint else {
+            return 0;
+        };
+        let Some(laying) = &mut held.laying else {
+            return 0;
+        };
+        let moved = laying.lay(&gpu.queue, deadline);
+        if let Some(whole) = held.laying.take_if(|laying| laying.is_done()) {
+            held.sheets = whole.done();
+            self.bind_the_view_again(gpu);
+        }
+        moved
     }
 
     /// Group 0 again, both as it is with the sun's maps held and without,
