@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::canonical::Digest;
 use crate::{
-    FrameContext, FrameOut, ParamDecl, Params, Readiness, TextureDecl, Textures, UniformField,
-    UniformLayout, MOST_TEXTURES,
+    FrameContext, FrameOut, Heights, Needs, ParamDecl, Params, Readiness, Span, TextureDecl,
+    Textures, UniformField, UniformLayout, MOST_TEXTURES,
 };
 
 /// Why something of an extension is not taken, in a sentence.
@@ -34,6 +34,13 @@ pub trait Extension: Shareable + 'static {
     /// What it is and contributes: data, read once when it is registered.
     fn manifest(&self) -> &Manifest;
 
+    /// What a use with `params` reads of the scene over the pictures of
+    /// `span`: a function of these alone, asked once, before a film is baked.
+    fn needs(&self, params: &Params, span: &Span) -> Needs {
+        let _ = (params, span);
+        Needs::default()
+    }
+
     /// An instance, from its constant parameters, which fills the textures
     /// it declared. Refused with a sentence that names the cause.
     fn instance(&self, setup: &mut Setup<'_>) -> Result<Box<dyn Instance>, Refusal>;
@@ -43,6 +50,9 @@ pub trait Extension: Shareable + 'static {
 #[derive(Debug)]
 pub struct Setup<'a> {
     pub params: &'a Params,
+    /// The relief it asked for ([`Extension::needs`]), in its order. The rows
+    /// it asked for are read in every frame (`FrameContext::rows`).
+    pub heights: &'a [Heights],
     pub textures: &'a mut Textures,
 }
 
@@ -116,9 +126,25 @@ impl Manifest {
 
     /// Held to every rule that needs no shader read.
     pub fn check(&self) -> Result<(), Refusal> {
-        self.fault().map_or(Ok(()), |why| {
-            Err(Refusal(format!("extension `{}`: {why}", self.id)))
-        })
+        let refused = |why| Err(self.refusal(Refusal(why)));
+        self.fault().map_or(Ok(()), refused)
+    }
+
+    /// `why`, naming the extension.
+    pub(crate) fn refusal(&self, why: Refusal) -> Refusal {
+        Refusal(format!("extension `{}`: {why}", self.id))
+    }
+
+    /// Whether it and `other` have one identifier, or one prefix.
+    pub(crate) fn shares_a_name(&self, other: &Self) -> bool {
+        self.id == other.id || self.prefix == other.prefix
+    }
+
+    pub(crate) fn clash(&self, other: &Self) -> Refusal {
+        Refusal(format!(
+            "extension `{}` takes the names of `{}`",
+            self.id, other.id
+        ))
     }
 
     fn fault(&self) -> Option<String> {

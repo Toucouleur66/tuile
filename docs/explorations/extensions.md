@@ -237,6 +237,9 @@ that must agree on the same identifier and parameters.
 pub trait Extension: 'static {
     /// What it is and what it contributes: data, read once at registration.
     fn manifest(&self) -> &Manifest;
+    /// What a use reads of the scene over the film: relief at a level, the
+    /// rows of named sources. Asked once, before the bake; nothing by default.
+    fn needs(&self, params: &Params, span: &Span) -> Needs { Needs::default() }
     /// An instance for one layer: its constant parameters, and the bytes of
     /// the textures it declared. Refused with a sentence that names the cause.
     fn instance(&self, setup: &Setup<'_>) -> Result<Box<dyn Instance>, Refusal>;
@@ -291,7 +294,8 @@ reach another instance.
 ### 2.4 Registration
 
 - **The viewer.** `ViewerHost` gains one method with an empty default,
-  `fn extensions(&self) -> Vec<Arc<dyn Extension>>`, asked once with the
+  `fn extensions(&self) -> Offered` (what the host was built with; a scene's
+  use is `Offered::used(id, version, with)`), asked once with the
   other answers, before the window exists. The registry is checked then
   (section 4.4) and a refusal is a sentence shown as `ViewerHost::connect`'s
   errors are. `FrameHost` is not the place: it is per-frame and not `Send`
@@ -910,7 +914,12 @@ compatible version: a render node that does not refuses the job before its
 first frame, naming them. The film records, beside the scene's digest, each
 extension's identifier, exact version and the digest of its manifest, so two
 renders can be told apart when an extension changed under the same scene.
-The record is a type of the contract crate (`FilmRecord`, proposed), written
+It is in two halves: what was baked for the extensions (`pack`: the digest of
+what each asked for and of the rows it read), and what each is drawn with
+(`drawn`: version, manifest, parameters). A change of the second renders again
+from the same pack, and an empty half adds nothing to a name. It is known before
+a GPU is set up (`Registry::record`).
+The record is a type of the contract crate (`FilmRecord`), written
 by the film and read back by whoever compares two renders.
 
 What an extension reads of a host's data is baked with the film (section

@@ -24,6 +24,13 @@ no wall clock.
 - `FrameContext`, `Readiness`, `FilmRecord`: a frame's inputs, whether the
   instance is ready for it, and what a film keeps of who drew it;
 - `Rows` and `BakedRows`: a host's data, live or baked with a film;
+- `Offered`: what a host was built with. A scene's use of it is asked by
+  identifier, version and parameters (`Offered::used`), and refused with what
+  the host has;
+- `Registry`: the uses, checked, each asked once what it reads of the scene
+  over the film (`Extension::needs`: relief at a level, the rows of named
+  sources). Its `record`, known before a GPU is set up, says apart what the
+  extensions change of the film's pack and what is only drawn;
 - `wgsl`: the declarations a pass is assembled with, the same in every
   renderer;
 - `check` (feature `check`): the shader profile, for a host's own tests. The

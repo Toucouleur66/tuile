@@ -281,7 +281,9 @@ pub(crate) fn is_word(text: &str) -> bool {
 }
 
 /// A parameter's value at a frame.
-#[derive(Debug, Clone, PartialEq)]
+// Written with its type, so that no two values have one digest.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ParamValue {
     /// A number, or an angle in radians.
     Number(f64),
@@ -299,7 +301,8 @@ pub enum ParamValue {
 
 /// An instance's parameters at a frame, each of its declared type and within
 /// its range, those left out at their defaults.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(transparent)]
 pub struct Params(BTreeMap<String, ParamValue>);
 
 impl Params {
