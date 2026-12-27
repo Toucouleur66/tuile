@@ -135,7 +135,8 @@ fn each_form_is_refused_at_its_node() {
         (
             pose_with("heading_deg", "{ turn: { rate_deg_s: 8 } }"),
             "/camera/pose/heading_deg/turn",
-            |k| matches!(k, ErrorKind::NotInThisVersion { .. }),
+            // No span before it to have left a heading.
+            |k| *k == ErrorKind::Missing { field: "from_deg" },
         ),
         (
             pose_with("heading_deg", "{ turn: { from_deg: 0, rate_deg_s: 8, turns: 1 } }"),

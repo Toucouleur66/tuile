@@ -123,7 +123,7 @@ fn unknown_fields_and_parts_not_in_this_version() {
     let e = yaml("scene: 0\nlook:\n  contrst: 1\n");
     assert_eq!(e.path.pointer(), "/look/contrst");
     assert!(matches!(e.kind, ErrorKind::UnknownField { ref field, .. } if field == "contrst"));
-    for part in ["define", "import", "needs"] {
+    for part in ["import", "needs"] {
         let e = yaml(&format!("scene: 0\n{part}: {{}}\n"));
         assert_eq!(e.path.pointer(), format!("/{part}"));
         assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
@@ -408,7 +408,7 @@ fn scene(body: &str) -> SceneError {
 const POSE: &str = "camera:\n  pose:\n    eye: { lon: 2, lat: 46, height_m: 2000 }\n";
 
 #[test]
-fn a_camera_is_one_span_in_this_version() {
+fn a_camera_states_a_span() {
     let e = scene("camera: {}\n");
     assert_eq!(e.path.pointer(), "/camera");
     assert_eq!(
@@ -417,7 +417,7 @@ fn a_camera_is_one_span_in_this_version() {
             field: "pose` or `follow"
         }
     );
-    for later in ["look_at", "keys", "then", "hand", "clear"] {
+    for later in ["look_at", "keys", "hand"] {
         let e = scene(&format!("camera:\n  {later}: {{}}\n"));
         assert_eq!(e.path.pointer(), format!("/camera/{later}"));
         assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");

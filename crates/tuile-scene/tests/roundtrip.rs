@@ -180,7 +180,11 @@ fn document() -> impl Strategy<Value = Document> {
             ),
         ]),
     )
-        .prop_map(|(at, pace)| Time { at, pace });
+        .prop_map(|(at, pace)| Time {
+            at,
+            pace,
+            chapters: None,
+        });
     (
         (
             proptest::option::of(time),
@@ -342,6 +346,7 @@ fn camera() -> impl Strategy<Value = Camera> {
             pose,
             follow,
             field_deg: field.map(Expr::constant),
+            ..Camera::default()
         })
 }
 
@@ -398,6 +403,10 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
             visible: None,
             detail: None,
             ground: None,
+            width_px: None,
+            text: None,
+            size_px: None,
+            colour: None,
         });
     let tileset = (
         prop_oneof![
@@ -421,9 +430,13 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
             from,
             credential: None,
             attribution,
-            visible,
+            visible: visible.map(Into::into),
             detail,
             ground,
+            width_px: None,
+            text: None,
+            size_px: None,
+            colour: None,
         });
     prop::collection::vec(prop_oneof![imagery, tileset], 0..5).prop_map(|items| {
         items

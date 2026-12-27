@@ -46,6 +46,54 @@ export const flyover: Document = {
 
 export const flyoverDigest: string = check(flyover).digest;
 
+// A film's forms: parts named once, spans one after another, the course of a
+// walk, a turn that goes on from it, a clearance, a route, and a name shown as
+// the walk passes. The second place has no name, and needs none.
+export const film: Document = {
+  scene: 0,
+  define: {
+    route: { line: [[6.208, 45.837, 494], [6.265, 45.845, 1685]] },
+    walk: { timed: { of: { ref: "route" }, stops: [[0, 0], [1, 16200]] } },
+    summit: { lon: 6.239, lat: 45.841, height_m: 2351, name: "The summit" },
+    hut: { lon: 6.22, lat: 45.84, height_m: 900 },
+  },
+  time: { chapters: { turn: 14, end: 24 } },
+  camera: {
+    then: [
+      {
+        follow: {
+          subject: { ref: "walk" },
+          heading_deg: { course: { of: { ref: "walk" }, over_m: 600 } },
+          pitch_deg: 27,
+          distance_m: 1342,
+        },
+        until: "turn",
+      },
+      {
+        follow: { subject: { ref: "walk" }, heading_deg: { turn: { rate_deg_s: 8 } }, pitch_deg: 31, distance_m: 2915 },
+        until: "end",
+      },
+    ],
+    blend_s: 2,
+    clear: { clearance_m: 60 },
+  },
+  layers: [
+    { name: "way", kind: "trail", from: { ref: "walk" }, width_px: 4, colour: "#f2c14e" },
+    {
+      name: "summit",
+      kind: "text",
+      from: { ref: "summit" },
+      text: { get: "name" },
+      size_px: 32,
+      colour: "#ffffff",
+      visible: { near: { ref: "walk" }, within_m: 150, for_s: 3 },
+    },
+    { name: "hut", kind: "text", from: { ref: "hut" }, text: { get: "name" }, size_px: 32, colour: "#ffffff" },
+  ],
+};
+
+export const filmDigest: string = check(film).digest;
+
 // @ts-expect-error a word the model does not read
 export const stars: Document = { scene: 0, sky: { stars: "maybe" } };
 // @ts-expect-error a key the model does not know

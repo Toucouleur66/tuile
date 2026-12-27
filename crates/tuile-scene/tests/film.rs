@@ -1,0 +1,761 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! A whole film from one document: what is named once and read by several,
+//! spans in sequence, the eye's clearance, the route and the names. Each
+//! form read, refused at its node, and measured.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use tuile_scene::camera;
+use tuile_scene::compile::ResolvedScene;
+use tuile_scene::{from_json, from_yaml, Document, ErrorKind, Place, View};
+
+const FILM: &str = include_str!("shared/film.json");
+
+fn film() -> ResolvedScene {
+    from_json(FILM).unwrap_or_else(|e| panic!("{e}")).compile()
+}
+
+/// The film with `from` replaced by `to`, which must be in it.
+fn film_with(from: &str, to: &str) -> Result<Document, tuile_scene::SceneError> {
+    let compact: serde_json::Value = serde_json::from_str(FILM).unwrap();
+    let text = tuile_scene::write::canonical(&compact);
+    assert!(text.contains(from), "the film holds {from}\n{text}");
+    from_json(&text.replace(from, to))
+}
+
+fn document(body: &str) -> Document {
+    from_yaml(&format!("scene: 0\n{body}")).unwrap_or_else(|e| panic!("{e}\n{body}"))
+}
+
+fn scene(body: &str) -> ResolvedScene {
+    document(body).compile()
+}
+
+/// Each body is refused at its node, by its name.
+fn refused(cases: &[(String, &str, &str)]) {
+    for (body, at, code) in cases {
+        let e = from_yaml(&format!("scene: 0\n{body}")).expect_err(body);
+        assert_eq!(e.path.pointer(), *at, "{body}\n{e}");
+        assert_eq!(e.kind.code(), *code, "{body}\n{e}");
+    }
+}
+
+fn view(scene: &ResolvedScene, shown_s: f64) -> View {
+    scene.view_at(shown_s).unwrap()
+}
+
+/// Metres between two eyes.
+fn apart(a: &View, b: &View) -> f64 {
+    camera::ecef(a.eye).distance(camera::ecef(b.eye))
+}
+
+/// Degrees between two lines of sight.
+fn turned(a: &View, b: &View) -> f64 {
+    a.forward()
+        .dot(b.forward())
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees()
+}
+
+// ── What is named once ──────────────────────────────────────────────────
+
+const WALK: &str = "\
+define:
+  route: { line: [[6.20, 45.80, 500], [6.21, 45.80, 600], [6.21, 45.81, 700]] }
+  walk: { timed: { of: { ref: route }, stops: [[0, 0], [1, 100]] } }
+  peak: { lon: 6.21, lat: 45.80, height_m: 1500, name: Peak }
+  hut: { lon: 6.205, lat: 45.80, height_m: 550 }
+";
+
+const FOLLOW_WALK: &str =
+    "follow: { subject: { ref: walk }, heading_deg: 70, pitch_deg: 30, distance_m: 900 }";
+
+/// A reference is what it names: the same views as the same thing written
+/// in place, bit for bit, though the documents are two and so are their
+/// digests.
+#[test]
+fn a_reference_is_what_it_names() {
+    let named = document(&format!("{WALK}camera: {{ {FOLLOW_WALK} }}\n"));
+    let in_place = document(
+        "camera: { follow: { subject: { timed: { of: { line: [[6.20, 45.80, 500], [6.21, 45.80, 600], [6.21, 45.81, 700]] }, \
+         stops: [[0, 0], [1, 100]] } }, heading_deg: 70, pitch_deg: 30, distance_m: 900 } }\n",
+    );
+    assert_ne!(named.digest(), in_place.digest());
+    let (a, b) = (named.compile(), in_place.compile());
+    for n in 0..=110 {
+        assert_eq!(a.view_at(f64::from(n)), b.view_at(f64::from(n)), "at {n}");
+    }
+    // A place, read as an eye and as the point an offset starts from.
+    let eye = scene(&format!(
+        "{WALK}camera: {{ pose: {{ eye: {{ ref: hut }}, heading_deg: 0, pitch_deg: 5 }} }}\n"
+    ));
+    assert_eq!(
+        view(&eye, 3.0).eye,
+        Place {
+            lon: 6.205,
+            lat: 45.80,
+            height_m: 550.0
+        }
+    );
+    // And the document keeps its references as written.
+    assert!(named
+        .to_canonical_json()
+        .contains(r#""subject":{"ref":"walk"}"#));
+    assert_eq!(from_yaml(&named.to_yaml()).unwrap(), named);
+}
+
+#[test]
+fn a_reference_is_refused_where_it_is_written() {
+    let pose = |eye: &str| {
+        format!("{WALK}camera: {{ pose: {{ eye: {eye}, heading_deg: 0, pitch_deg: 5 }} }}\n")
+    };
+    refused(&[
+        (
+            pose("{ ref: lake }"),
+            "/camera/pose/eye/ref",
+            "unknown-reference",
+        ),
+        (
+            pose("{ ref: route }"),
+            "/camera/pose/eye/ref",
+            "wrong-reference",
+        ),
+        (
+            pose("{ ref: walk, lon: 6 }"),
+            "/camera/pose/eye",
+            "not-an-expression",
+        ),
+        (
+            pose("{ ref: 3 }"),
+            "/camera/pose/eye/ref",
+            "number-for-string",
+        ),
+        (
+            WALK.replace("{ ref: route }", "{ ref: peak }"),
+            "/define/walk/timed/of/ref",
+            "wrong-reference",
+        ),
+        // A timed line that reads itself reads no line: nothing goes round.
+        (
+            WALK.replace("{ ref: route }", "{ ref: walk }"),
+            "/define/walk/timed/of/ref",
+            "wrong-reference",
+        ),
+        // Checked where it is defined, though nothing reads it.
+        (
+            WALK.replace("[1, 100]", "[1.5, 100]"),
+            "/define/walk/timed/stops/1/0",
+            "out-of-range",
+        ),
+        (
+            WALK.replace("lat: 45.80, height_m: 550", "lat: 95, height_m: 550"),
+            "/define/hut/lat",
+            "out-of-range",
+        ),
+        (
+            "define: { flight: { source: { gives: series } } }\n".to_owned(),
+            "/define/flight/source",
+            "not-in-this-version",
+        ),
+        (
+            "define: { \"a b\": { lon: 0, lat: 0, height_m: 0 } }\n".to_owned(),
+            "/define/a b",
+            "bad-identifier",
+        ),
+        (
+            "look: { contrast: { ref: walk } }\n".to_owned(),
+            "/look/contrast/ref",
+            "operator-not-here",
+        ),
+    ]);
+}
+
+// ── The course ──────────────────────────────────────────────────────────
+
+/// A corner: due east, then due north. The heading is the way travelled,
+/// turns through the corner without a jump over the metres stated, and
+/// jumps at it when none are.
+#[test]
+fn a_course_is_the_way_travelled() {
+    let course = |over: &str| {
+        scene(&format!(
+            "{WALK}camera: {{ follow: {{ subject: {{ ref: walk }}, pitch_deg: 30, distance_m: 900, \
+             heading_deg: {{ course: {{ of: {{ ref: walk }}{over} }} }} }} }}\n"
+        ))
+    };
+    let heading = |s: &ResolvedScene, t: f64| view(s, t).heading_deg;
+    // 776 m east, then 1111 m north, in 100 s: the corner at about 41 s.
+    let gentle = course(", over_m: 300");
+    assert!((heading(&gentle, 10.0) - 90.0).abs() < 0.1);
+    assert!(heading(&gentle, 90.0).abs() < 0.1);
+    let step = |s: &ResolvedScene| {
+        (0..1000)
+            .map(|n| f64::from(n) / 10.0)
+            .map(|t| (heading(s, t + 0.1) - heading(s, t)).abs())
+            .fold(0.0, f64::max)
+    };
+    // 90° over 300 m at 19 m/s: under 2° in a tenth of a second.
+    assert!(step(&gentle) < 2.0, "{}", step(&gentle));
+    assert!(step(&course("")) > 80.0, "{}", step(&course("")));
+    refused(&[
+        (
+            format!("{WALK}camera: {{ pose: {{ eye: {{ ref: hut }}, pitch_deg: 5, heading_deg: {{ course: {{ of: {{ ref: hut }} }} }} }} }}\n"),
+            "/camera/pose/heading_deg/course/of",
+            "not-in-this-version",
+        ),
+        (
+            format!("{WALK}camera: {{ pose: {{ eye: {{ ref: hut }}, pitch_deg: 5, heading_deg: {{ course: {{ of: {{ ref: walk }}, over_m: 0 }} }} }} }}\n"),
+            "/camera/pose/heading_deg/course/over_m",
+            "out-of-range",
+        ),
+    ]);
+}
+
+// ── Spans ───────────────────────────────────────────────────────────────
+
+fn spans(rest: &str) -> String {
+    format!(
+        "time: {{ chapters: {{ turn: 10, end: 30 }} }}\n{WALK}camera:\n  then:\n    \
+         - {{ {FOLLOW_WALK}, until: turn }}\n    \
+         - {{ follow: {{ subject: {{ ref: walk }}, heading_deg: {{ turn: {{ rate_deg_s: 8 }} }}, pitch_deg: 50, distance_m: 400 }}, until: end }}\n{rest}"
+    )
+}
+
+/// Each span has its own seconds, cut or blended; the last one's end is
+/// the film's length and the view holds past it.
+#[test]
+fn spans_follow_each_other() {
+    let s = scene(&spans(""));
+    let first = scene(&format!("{WALK}camera: {{ {FOLLOW_WALK} }}\n"));
+    let second = scene(&format!(
+        "{WALK}camera: {{ follow: {{ subject: {{ ref: walk }}, heading_deg: {{ turn: {{ from_deg: 70, start_s: 10, rate_deg_s: 8 }} }}, pitch_deg: 50, distance_m: 400 }} }}\n"
+    ));
+    assert_eq!(s.length_s(), Some(30.0));
+    for t in [0.0, 5.0, 9.999] {
+        assert_eq!(s.view_at(t), first.view_at(t), "at {t}");
+    }
+    for t in [10.0, 17.0, 30.0] {
+        assert_eq!(s.view_at(t), second.view_at(t), "at {t}");
+    }
+    assert_eq!(s.view_at(300.0), s.view_at(30.0));
+    assert_eq!(first.length_s(), None);
+}
+
+/// A turn that says no origin turns on from the heading the span before
+/// ended with: no swing, whatever that heading was.
+#[test]
+fn a_turn_goes_on_from_where_the_last_span_ended() {
+    for heading in [
+        "70",
+        "{ keys: [[0, 10], [10, 200]] }",
+        "{ course: { of: { ref: walk }, over_m: 200 } }",
+    ] {
+        let s =
+            scene(&spans("").replacen("heading_deg: 70", &format!("heading_deg: {heading}"), 1));
+        let (before, after) = (view(&s, 10.0 - 1e-6), view(&s, 10.0));
+        let swing = (after.heading_deg - before.heading_deg + 180.0).rem_euclid(360.0) - 180.0;
+        // The two eyes stand at two distances: their verticals differ by
+        // under 0.01°, and nothing else does.
+        assert!(swing.abs() < 0.02, "{heading}: {swing}");
+        // From there at its rate, 8° a second.
+        let turned = view(&s, 20.0).heading_deg - after.heading_deg;
+        assert!((turned - 80.0).abs() < 0.02, "{heading}: {turned}");
+    }
+}
+
+/// Over `blend_s` the view leaves the first span at its speed and joins the
+/// second at the second's, with no jump at either end, and never nearer the
+/// subject than the nearer of the two.
+#[test]
+fn a_blend_hands_over_without_a_jump() {
+    let cut = scene(&spans(""));
+    let s = scene(&spans("  blend_s: 2\n"));
+    assert!(
+        apart(&view(&cut, 9.999), &view(&cut, 10.0)) > 400.0,
+        "the cut"
+    );
+    // Exactly the first at the start and the second at the end.
+    assert_eq!(s.view_at(9.9), cut.view_at(9.9));
+    let first = scene(&format!("{WALK}camera: {{ {FOLLOW_WALK} }}\n"));
+    assert_eq!(s.view_at(10.0), first.view_at(10.0));
+    assert_eq!(s.view_at(12.0), cut.view_at(12.0));
+    let h = 1e-3;
+    let speed = |t: f64| apart(&view(&s, t), &view(&s, t + h)) / h;
+    for t in [10.0, 12.0] {
+        let (before, after) = (speed(t - h), speed(t));
+        assert!(
+            (before - after).abs() < 3.0,
+            "at {t}: {before} vs {after} m/s"
+        );
+    }
+    let mut previous = view(&s, 9.9);
+    for n in 0..=230 {
+        let now = view(&s, 9.9 + f64::from(n) / 100.0);
+        assert!(apart(&previous, &now) < 12.0 && turned(&previous, &now) < 1.0);
+        let subject = s.camera.as_ref().unwrap().spans()[1];
+        let camera::Span::Follow(follow) = subject.span else {
+            panic!("a follow")
+        };
+        let place = follow
+            .subject
+            .place_at(&s.clocks(9.9 + f64::from(n) / 100.0));
+        let away = camera::ecef(now.eye).distance(camera::ecef(place));
+        assert!((399.9..=900.1).contains(&away), "{away} m from its subject");
+        previous = now;
+    }
+}
+
+/// Two poses a third of the way round the Earth: the eye goes over the
+/// ground, not through it.
+#[test]
+fn a_blend_never_takes_the_chord() {
+    let pose = |lon: f64, until: &str| {
+        format!("- {{ pose: {{ eye: {{ lon: {lon}, lat: 0, height_m: 5000 }}, heading_deg: 350, pitch_deg: 10 }}{until} }}")
+    };
+    let s = scene(&format!(
+        "camera:\n  then:\n    {}\n    {}\n  blend_s: 10\n",
+        pose(0.0, ", until: 5"),
+        pose(120.0, "").replace("350", "10"),
+    ));
+    for n in 0..=100 {
+        let v = view(&s, 5.0 + f64::from(n) / 10.0);
+        assert!((v.eye.height_m - 5000.0).abs() < 1e-3, "{}", v.eye.height_m);
+        // The short way through north, 350° to 370°.
+        let heading = (v.heading_deg + 180.0).rem_euclid(360.0) - 180.0;
+        assert!((-10.001..=10.001).contains(&heading), "{heading}");
+    }
+    assert!((view(&s, 10.0).eye.lon - 60.0).abs() < 1e-9);
+}
+
+#[test]
+fn spans_are_refused_at_their_nodes() {
+    let one = |then: &str| format!("{WALK}camera: {{ then: {then} }}\n");
+    refused(&[
+        (one("[]"), "/camera/then", "wrong-type"),
+        (one("[{ until: 3 }]"), "/camera/then/0", "missing"),
+        (
+            one(&format!("[{{ {FOLLOW_WALK} }}, {{ {FOLLOW_WALK} }}]")),
+            "/camera/then/0",
+            "missing",
+        ),
+        (
+            one(&format!("[{{ {FOLLOW_WALK}, until: 5 }}, {{ {FOLLOW_WALK}, until: 5 }}]")),
+            "/camera/then/1/until",
+            "keys-out-of-order",
+        ),
+        (
+            one(&format!("[{{ {FOLLOW_WALK}, until: {{ tap: go }} }}]")),
+            "/camera/then/0/until/tap",
+            "not-in-this-version",
+        ),
+        (
+            one(&format!("[{{ {FOLLOW_WALK}, hand: orbit }}]")),
+            "/camera/then/0/hand",
+            "not-in-this-version",
+        ),
+        // No span before it to have left a heading.
+        (
+            one("[{ follow: { subject: { ref: walk }, heading_deg: { turn: { rate_deg_s: 8 } }, pitch_deg: 5, distance_m: 9 } }]"),
+            "/camera/then/0/follow/heading_deg/turn",
+            "missing",
+        ),
+        (spans("").replace("until: turn", "until: launch"), "/camera/then/0/until", "unknown-chapter"),
+        (spans("").replace("turn: 10", "turn: -1"), "/time/chapters/turn", "out-of-range"),
+        (
+            spans("").replace("turn: 10", "turn: \"2026-06-21T06:30:00Z\""),
+            "/time/chapters/turn",
+            "not-in-this-version",
+        ),
+        (spans("  blend_s: 21\n"), "/camera/blend_s", "out-of-range"),
+        (
+            format!("{WALK}camera: {{ {FOLLOW_WALK}, blend_s: 2 }}\n"),
+            "/camera/blend_s",
+            "missing",
+        ),
+        (spans(&format!("  {FOLLOW_WALK}\n")), "/camera/then", "conflict"),
+        (spans("  clear: { clearance_m: -1 }\n"), "/camera/clear/clearance_m", "out-of-range"),
+        (spans("  clear: { clearance_m: 60, smooth_s: 2 }\n"), "/camera/clear/smooth_s", "not-in-this-version"),
+    ]);
+}
+
+// ── The clearance ───────────────────────────────────────────────────────
+
+/// Never under the ground and its clearance, never lowered by it, the gaze
+/// kept; and where the ground is not known, said so.
+#[test]
+fn the_eye_clears_the_ground() {
+    let s = scene(&format!(
+        "{WALK}camera: {{ {FOLLOW_WALK}, clear: {{ clearance_m: 60 }} }}\n"
+    ));
+    // A ridge across the way: some eyes are under it, some are not.
+    let ground = |lon: f64, _: f64| Some(700.0 + 900.0 * ((lon - 6.19) * 400.0).sin());
+    let (mut raised, mut left) = (0, 0);
+    for n in 0..=100 {
+        let t = f64::from(n);
+        let (plain, over) = (view(&s, t), s.view_over(t, &ground).unwrap().unwrap());
+        let floor = ground(plain.eye.lon, plain.eye.lat).unwrap() + 60.0;
+        assert!(over.eye.height_m >= floor && over.eye.height_m >= plain.eye.height_m);
+        assert_eq!((over.eye.lon, over.eye.lat), (plain.eye.lon, plain.eye.lat));
+        if plain.eye.height_m >= floor {
+            assert_eq!(over, plain);
+            left += 1;
+        } else {
+            assert_eq!(over.eye.height_m, floor);
+            // Still on its subject.
+            let camera = s.camera.as_ref().unwrap();
+            let place = camera
+                .follow
+                .as_ref()
+                .unwrap()
+                .subject
+                .place_at(&s.clocks(t));
+            let to = (camera::ecef(place) - camera::ecef(over.eye)).normalize();
+            assert!(over.forward().dot(to) > 1.0 - 1e-12);
+            raised += 1;
+        }
+    }
+    assert!(raised > 10 && left > 10, "{raised} raised, {left} left");
+    let unknown = s.view_over(3.0, &|_, _| None).unwrap().unwrap_err();
+    assert_eq!(Some(unknown.view), s.view_at(3.0));
+    // With no clearance stated the ground is not even asked.
+    let free = scene(&format!("{WALK}camera: {{ {FOLLOW_WALK} }}\n"));
+    let over = free.view_over(3.0, &|_, _| panic!("asked"));
+    assert_eq!(over.unwrap().ok(), free.view_at(3.0));
+}
+
+// ── The route and the names ─────────────────────────────────────────────
+
+fn layer(rest: &str) -> String {
+    format!("time: {{ pace: 2, chapters: {{ late: 30 }} }}\n{WALK}layers:\n  - {{ {rest} }}\n")
+}
+
+const TRAIL: &str = "name: way, kind: trail, from: { ref: walk }, width_px: 4, colour: \"#f2c14e\"";
+const TEXT: &str =
+    "name: names, kind: text, from: { ref: peak }, text: { get: name }, size_px: 32, colour: \"#ffffff\"";
+
+/// The route is drawn as far as its subject is, through every point passed,
+/// and its length only grows.
+#[test]
+fn a_trail_goes_as_far_as_its_series() {
+    let s = scene(&layer(TRAIL));
+    let [trail] = s.trails.as_slice() else {
+        panic!("one trail")
+    };
+    let line = trail.series.timed.of.line().unwrap();
+    assert_eq!(trail.at(&s.clocks(0.0)), None, "nothing travelled yet");
+    let length = |t: f64| {
+        let places = trail.at(&s.clocks(t)).unwrap();
+        let points: Vec<_> = places.iter().map(|p| camera::ecef(*p)).collect();
+        points.windows(2).map(|p| p[0].distance(p[1])).sum::<f64>()
+    };
+    // Two scene seconds a shown one: the whole line in fifty.
+    for t in [1.0, 10.0, 25.0, 40.0, 49.0] {
+        let expected = line.length_m() * t / 50.0;
+        assert!((length(t) - expected).abs() < 1e-6, "at {t}");
+    }
+    assert!((length(80.0) - line.length_m()).abs() < 1e-6);
+    assert_eq!(
+        trail.at(&s.clocks(80.0)).unwrap().len(),
+        3,
+        "no point twice"
+    );
+}
+
+/// A caption lasts its seconds of picture from when the walk comes near,
+/// whatever the pace, and is found from any instant without playing to it.
+#[test]
+fn a_name_is_shown_as_the_walk_passes() {
+    for pace in ["1", "2", "20"] {
+        let s = scene(
+            &layer(&format!(
+                "{TEXT}, visible: {{ near: {{ ref: walk }}, within_m: 100, for_s: 3 }}"
+            ))
+            .replace("pace: 2", &format!("pace: {pace}")),
+        );
+        let [text] = s.texts.as_slice() else {
+            panic!("one text")
+        };
+        assert_eq!(text.words, "Peak");
+        let shown: Vec<f64> = (0..20_000)
+            .map(|n| f64::from(n) / 100.0)
+            .filter(|t| text.shown_at(*t))
+            .collect();
+        let (first, last) = (shown[0], shown[shown.len() - 1]);
+        assert!((last - first - 3.0).abs() < 0.021, "{first} to {last}");
+        // Where the walk is then: 100 m from the peak on the map, which its
+        // 900 m above the path do not count for.
+        let walk = &s.trails;
+        assert!(walk.is_empty());
+        let camera::Track::Timed(series) = walk_of(&s) else {
+            panic!("a series")
+        };
+        let place = series.timed.place_at(s.scene_s(first), None);
+        let on_the_map = |lon, lat| {
+            camera::ecef(Place {
+                lon,
+                lat,
+                height_m: 0.0,
+            })
+        };
+        let away = on_the_map(place.lon, place.lat).distance(on_the_map(6.21, 45.80));
+        // A hundredth of a second at the fastest pace is 4 m.
+        assert!((95.0..=100.01).contains(&away), "{away} m");
+    }
+}
+
+/// The walk of [`WALK`], read through a camera that follows it.
+fn walk_of(_: &ResolvedScene) -> camera::Track {
+    let s = scene(&format!("{WALK}camera: {{ {FOLLOW_WALK} }}\n"));
+    s.camera.unwrap().follow.unwrap().subject
+}
+
+/// A walk that comes back past a place names it twice.
+#[test]
+fn a_name_is_shown_each_time() {
+    let there_and_back = layer(&format!(
+        "{TEXT}, visible: {{ near: {{ ref: walk }}, within_m: 50, for_s: 1 }}"
+    ))
+    .replace(
+        "[6.21, 45.81, 700]",
+        "[6.22, 45.80, 700], [6.20, 45.80, 500]",
+    );
+    let s = scene(&there_and_back);
+    let times: Vec<bool> = (0..6000)
+        .map(|n| s.texts[0].shown_at(f64::from(n) / 100.0))
+        .collect();
+    let shown = times.windows(2).filter(|w| !w[0] && w[1]).count();
+    assert_eq!(shown, 2);
+}
+
+/// A name is the author's to give or not. No text layer, no caption; a
+/// place without a name is a place everywhere, and a layer that reads the
+/// name it has not writes nothing; and a text that says nothing of when it
+/// is shown is shown throughout.
+#[test]
+fn a_name_is_never_required_and_never_made_up() {
+    // No `text` layer.
+    let s = scene(&layer(TRAIL));
+    assert!(s.texts.is_empty());
+    // A place with no name: an eye, a gaze, the place a text stands at.
+    let unnamed = TEXT.replace("ref: peak", "ref: hut");
+    for visible in [
+        "",
+        ", visible: true",
+        ", visible: { near: { ref: walk }, within_m: 100, for_s: 3 }",
+        ", visible: { from: late, for_s: 3 }",
+    ] {
+        let read = document(&layer(&format!("{unnamed}{visible}")));
+        assert!(read.compile().texts.is_empty(), "{visible}");
+        read.validate().unwrap();
+    }
+    assert!(scene(&layer(TEXT).replace("name: Peak", "name: \"\""))
+        .texts
+        .is_empty());
+    let s = scene(&format!(
+        "{WALK}camera: {{ follow: {{ subject: {{ ref: hut }}, heading_deg: 0, pitch_deg: 5, distance_m: 90, look_at: {{ ref: hut }} }} }}\n"
+    ));
+    assert!(s.view_at(0.0).is_some());
+    // The whole film reads the same without its pass's name.
+    let film = film_with(r#","name":"The pass""#, "").unwrap().compile();
+    assert!(film.texts.is_empty());
+    assert_eq!(film.view_at(12.0), self::film().view_at(12.0));
+    assert_eq!(film.trails, self::film().trails);
+    // `visible` left out: the whole film; so with `true`, and never with
+    // `false`.
+    for (visible, shown) in [
+        ("", true),
+        (", visible: true", true),
+        (", visible: false", false),
+    ] {
+        let s = scene(&layer(&format!("{TEXT}{visible}")));
+        assert_eq!(s.texts.len(), usize::from(shown), "{visible}");
+        for t in [0.0, 25.0, 1e6] {
+            assert_eq!(s.texts.iter().any(|x| x.shown_at(t)), shown, "{visible}");
+        }
+    }
+}
+
+#[test]
+fn a_layer_appears_at_a_chapter() {
+    for body in [TRAIL, TEXT] {
+        let s = scene(&layer(&format!(
+            "{body}, visible: {{ from: late, for_s: 3 }}"
+        )));
+        let shown = |t: f64| {
+            s.texts.iter().any(|x| x.shown_at(t))
+                || s.trails.iter().any(|x| x.at(&s.clocks(t)).is_some())
+        };
+        assert_eq!(
+            [29.99, 30.0, 32.99, 33.0].map(shown),
+            [false, true, true, false],
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn marks_are_refused_at_their_nodes() {
+    let without = |body: &str, key: &str| layer(&body.replace(key, ""));
+    refused(&[
+        (without(TRAIL, ", width_px: 4"), "/layers/0", "missing"),
+        (
+            without(TRAIL, ", colour: \"#f2c14e\""),
+            "/layers/0",
+            "missing",
+        ),
+        (without(TEXT, ", size_px: 32"), "/layers/0", "missing"),
+        (
+            without(TEXT, ", text: { get: name }"),
+            "/layers/0",
+            "missing",
+        ),
+        (
+            layer(&TRAIL.replace("ref: walk", "ref: route")),
+            "/layers/0/from/ref",
+            "wrong-reference",
+        ),
+        (
+            layer(&TEXT.replace("ref: peak", "ref: walk")),
+            "/layers/0/from/ref",
+            "wrong-reference",
+        ),
+        (
+            layer(&TRAIL.replace("ref: walk", "catalogue: x")),
+            "/layers/0/from",
+            "not-in-this-version",
+        ),
+        (
+            layer(&TRAIL.replace("width_px: 4", "width_px: 0")),
+            "/layers/0/width_px",
+            "out-of-range",
+        ),
+        (
+            layer(&TRAIL.replace("width_px", "width_ln")),
+            "/layers/0/width_ln",
+            "not-in-this-version",
+        ),
+        (
+            layer(&TRAIL.replace("width_px: 4", "width_px: 4, size_px: 4")),
+            "/layers/0/size_px",
+            "not-for-this-kind",
+        ),
+        (
+            layer(&TEXT.replace("get: name", "get: height")),
+            "/layers/0/text/get",
+            "unknown-word",
+        ),
+        (
+            layer(&format!(
+                "{TRAIL}, visible: {{ near: {{ ref: walk }}, within_m: 9, for_s: 3 }}"
+            )),
+            "/layers/0/visible/near",
+            "not-for-this-kind",
+        ),
+        (
+            layer(&format!(
+                "{TEXT}, visible: {{ near: {{ ref: peak }}, within_m: 9, for_s: 3 }}"
+            )),
+            "/layers/0/visible/near/ref",
+            "wrong-reference",
+        ),
+        (
+            layer(&format!(
+                "{TEXT}, visible: {{ near: {{ ref: walk }}, for_s: 3 }}"
+            )),
+            "/layers/0/visible",
+            "missing",
+        ),
+        (
+            layer(&format!("{TEXT}, visible: {{ from: dawn, for_s: 3 }}")),
+            "/layers/0/visible/from",
+            "unknown-chapter",
+        ),
+        (
+            layer(&format!("{TEXT}, visible: {{ from: late, for_s: 0 }}")),
+            "/layers/0/visible/for_s",
+            "out-of-range",
+        ),
+        (
+            layer(
+                "name: a, kind: tileset, from: { catalogue: a }, visible: { from: late, for_s: 3 }",
+            ),
+            "/layers/0/visible",
+            "not-in-this-version",
+        ),
+        (
+            layer("name: a, kind: tileset, from: { ref: walk }"),
+            "/layers/0/from/ref",
+            "not-in-this-version",
+        ),
+    ]);
+}
+
+// ── The film ────────────────────────────────────────────────────────────
+
+/// The whole of it: 24 s, no jump of the eye or of the gaze at 50 pictures
+/// a second, the turn going on from the course, the pass's name for three
+/// seconds between the second and the third passages, and the walk's dwells
+/// under a clock that goes on.
+#[test]
+fn the_film_plays() {
+    let s = film();
+    assert_eq!(s.length_s(), Some(24.0));
+    let ground = |_: f64, _: f64| Some(0.0);
+    let at = |t: f64| s.view_over(t, &ground).unwrap().unwrap();
+    let mut previous = at(0.0);
+    for n in 1..=1200 {
+        let now = at(f64::from(n) / 50.0);
+        // The eye's fastest is drawing back at the end, some 400 m/s.
+        assert!(
+            apart(&previous, &now) < 12.0,
+            "picture {n}: {} m",
+            apart(&previous, &now)
+        );
+        assert!(
+            turned(&previous, &now) < 1.0,
+            "picture {n}: {}°",
+            turned(&previous, &now)
+        );
+        previous = now;
+    }
+    // From the course, eight degrees a second for ten.
+    let turn = at(24.0).heading_deg - at(16.0).heading_deg;
+    assert!((turn - 64.0).abs() < 0.1, "{turn}");
+    let course = view(&s, 14.0).heading_deg;
+    assert!((70.0..=90.0).contains(&course), "east-north-east: {course}");
+    let [name] = s.texts.as_slice() else {
+        panic!("one name")
+    };
+    let shown: Vec<f64> = (0..2400)
+        .map(|n| f64::from(n) / 100.0)
+        .filter(|t| name.shown_at(*t))
+        .collect();
+    assert!((shown.len() as f64 / 100.0 - 3.0).abs() < 0.011);
+    assert!(shown[0] > 8.0 && shown[0] < 14.0, "{}", shown[0]);
+    // The dwell at the third passage: the trail stands, the sun moves.
+    let trail = &s.trails[0];
+    let (a, b) = (s.clocks(14.0), s.clocks(15.0));
+    assert!(b.scene_s > a.scene_s + 300.0);
+    assert_eq!(trail.at(&a), trail.at(&b));
+}
+
+/// Compiling reads nothing but the document: the same, whenever.
+#[test]
+fn the_film_compiles_alike_from_both_notations() {
+    let document = from_json(FILM).unwrap();
+    let yaml = from_yaml(&document.to_yaml()).unwrap();
+    assert_eq!(yaml, document);
+    assert_eq!(yaml.compile(), document.compile());
+    // A name that is not there is a refusal, not a blank.
+    let e = film_with(r#""subject":{"ref":"walk"}"#, r#""subject":{"ref":"run"}"#).unwrap_err();
+    assert_eq!(
+        e.kind,
+        ErrorKind::UnknownReference {
+            name: "run".into(),
+            known: vec!["pass".into(), "route".into(), "walk".into()],
+        }
+    );
+}
