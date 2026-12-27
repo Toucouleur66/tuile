@@ -10865,6 +10865,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "image",
+ "libm",
  "object_store",
  "pmtiles",
  "serde",

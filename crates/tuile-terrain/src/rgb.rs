@@ -270,6 +270,7 @@ impl RgbTerrainSource {
             max_level: self.max_level(),
             vertices_per_side: self.vertices_per_side,
             outside: Outside::Ellipsoid,
+            normal_reach_m: 0.0,
         }
     }
 
