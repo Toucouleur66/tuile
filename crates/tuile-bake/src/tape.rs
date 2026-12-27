@@ -52,6 +52,11 @@ pub struct TapeBake {
     /// ([`crate::substitute`]). `None`: no substitute, and the scene and
     /// its packs are the ones they always were.
     pub substitute: Option<crate::substitute::Substitute>,
+    /// The host's own sources, asked for the terrain and the imagery by
+    /// asset number in place of `ground`'s: a relief made here, an archive.
+    /// A pack is named by those numbers, which are the host's to keep apart
+    /// from any other source's. `None`: `ground`'s.
+    pub sources: Option<crate::SourcesHandle>,
 }
 
 impl TapeBake {
@@ -125,7 +130,24 @@ impl TapeBake {
 
     /// Whether a bake of it needs an ion token.
     pub fn needs_token(&self) -> bool {
-        self.ground.needs_token()
+        self.sources.is_none() && self.ground.needs_token()
+    }
+
+    /// The relief this bake's ground is made of, read at `level` under each
+    /// of `places` (longitude and latitude, degrees):
+    /// [`tuile_terrain::heights_at`] of its own terrain source. What a
+    /// camera held over its ground is worked out from, before it is baked.
+    pub async fn relief(
+        &self,
+        level: u32,
+        places: &[[f64; 2]],
+    ) -> Result<Vec<Option<f64>>, String> {
+        let source = crate::globe::relief_source(&self.config())
+            .await
+            .map_err(|e| e.to_string())?;
+        tuile_terrain::heights_at(source.as_ref(), level, places)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// The globe as this bake sets it, before a session is opened on it.
@@ -167,6 +189,9 @@ impl TapeBake {
             config.sources = Some(crate::globe::SourcesHandle(std::sync::Arc::new(
                 crate::open::OpenSources::new(self.cache_dir.clone()),
             )));
+        }
+        if let Some(sources) = &self.sources {
+            config.sources = Some(sources.clone());
         }
         // The far tiles' substitute and its rule, set before the digest.
         if let Some(substitute) = &self.substitute {
@@ -471,6 +496,7 @@ mod tests {
             night_lights: None,
             night: Default::default(),
             substitute: None,
+            sources: None,
         }
     }
 
@@ -657,6 +683,7 @@ attribution = "the pictures' owner"
             substitute: Some(
                 crate::substitute::Substitute::read("film.tuile", file, 2).expect("read"),
             ),
+            sources: None,
             ..bake()
         }
     }

@@ -7,7 +7,7 @@
 //! [`open`] reads a document in either notation (`tuile_scene`), compiles
 //! it and says what it asks of the viewer in the viewer's own terms: where
 //! the eye starts ([`Eye`]), the clock ([`ClockSettings`]), the air and the
-//! look ([`AtmosphereParams`], [`LookTuning`]), the relief ([`GroundFrom`]),
+//! look ([`Air`]), the relief ([`GroundFrom`]),
 //! the imagery ([`Imagery`]) and the 3D Tiles ([`Tileset`]). Each is then
 //! handed to what the viewer already has for it — the start view, the
 //! clock's settings, the air's tuning, the configuration's sources, the
@@ -19,15 +19,15 @@
 //! says. What it leaves out stays the viewer's: the person's choices, the
 //! flags, the host's sources.
 
-use tuile_atmosphere::{AtmosphereParams, ClockSettings, LookTuning};
+use tuile_atmosphere::ClockSettings;
 use tuile_core::raster::Pictures;
-use tuile_scene::compile::{Composition, ResolvedAtmosphere, ResolvedExposure, ResolvedSun};
-use tuile_scene::sky::Ephemeris;
+use tuile_scene::host::{self, refuse};
 use tuile_scene::{
     At, Degrees, Document, Expr, Heading, Layer, Provider, ResolvedPace, ResolvedScene, Scheme,
-    Switch, Track,
+    Track,
 };
 
+pub use tuile_scene::host::{Air, LookStated, Refusal};
 pub use tuile_scene::Notation;
 
 /// What a scene asks of the viewer.
@@ -40,64 +40,15 @@ pub struct Opened {
     pub view: Option<Eye>,
     /// The scene's clock; `None` when the document says nothing of time.
     pub clock: Option<ClockSettings>,
-    /// The medium of the air; `None` when the document states no
-    /// atmosphere, which leaves the viewer's own.
-    pub air: Option<AtmosphereParams>,
-    /// The look's values the document states; the rest unset.
-    pub look: LookTuning,
-    /// Which of the look's values the document states: an exposure stated
-    /// `auto` is the engine's own, whatever the viewer was tuned with.
-    pub look_stated: LookStated,
-    /// The look's compensation, stops over what the camera meters, when it
-    /// changes as the film goes: read on the shown clock at every frame.
-    pub compensation_ev: Option<Expr<f64>>,
-    /// Whether the document states an atmosphere or a look: the ground is
-    /// then drawn lit, the air over it, as the scene asks.
-    pub lit: bool,
+    /// The air and the look the document states, over the viewer's
+    /// ([`tuile_scene::host::Air::tune`]).
+    pub air: Air,
     /// The relief; `None` is the viewer's own.
     pub ground: Option<GroundFrom>,
     /// The imagery layer; `None` is the viewer's own.
     pub imagery: Option<Imagery>,
     /// The 3D Tiles over the globe, in the document's order.
     pub tilesets: Vec<Tileset>,
-}
-
-/// Which of the look's values a document states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LookStated {
-    pub exposure_ev: bool,
-    pub compensation_ev: bool,
-    pub contrast: bool,
-    pub saturation: bool,
-    pub photo_shade: bool,
-}
-
-impl Opened {
-    /// The viewer's air, tuned as the scene says: its medium in place of
-    /// the viewer's, and each value of the look it states. What the scene
-    /// leaves out stays as the viewer was tuned (its defaults, or the
-    /// `TUILE_AIR_*` values of a desktop's environment).
-    pub fn tune(&self, air: &mut tuile_atmosphere::AirTuning) {
-        if let Some(params) = self.air {
-            air.params = params;
-        }
-        let stated = self.look_stated;
-        if stated.exposure_ev {
-            air.look.exposure_ev = self.look.exposure_ev;
-        }
-        if stated.compensation_ev {
-            air.look.compensation_ev = self.look.compensation_ev;
-        }
-        if stated.photo_shade {
-            air.look.photo_shade = self.look.photo_shade;
-        }
-        if stated.contrast {
-            air.look.contrast = self.look.contrast;
-        }
-        if stated.saturation {
-            air.look.saturation = self.look.saturation;
-        }
-    }
 }
 
 /// The eye, in the units the viewer's start view takes: degrees and metres
@@ -204,42 +155,6 @@ impl Default for TilesetFit {
     }
 }
 
-/// A scene the viewer does not open, and why: the node, as a JSON Pointer
-/// into the document (empty for the whole of it), and the sentence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal {
-    pub path: String,
-    pub why: String,
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.path.is_empty() {
-            write!(f, "the scene: {}", self.why)
-        } else {
-            write!(f, "the scene's {}: {}", self.path, self.why)
-        }
-    }
-}
-
-impl std::error::Error for Refusal {}
-
-fn refuse<T>(path: impl Into<String>, why: impl Into<String>) -> Result<T, Refusal> {
-    Err(Refusal {
-        path: path.into(),
-        why: why.into(),
-    })
-}
-
-/// The notation a file's name says: `.json`, or `.yaml` and `.yml`.
-pub fn notation_of(path: &std::path::Path) -> Option<Notation> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "json" => Some(Notation::Json),
-        "yaml" | "yml" => Some(Notation::Yaml),
-        _ => None,
-    }
-}
-
 /// Reads `text` in `notation` and says what it asks of the viewer, or the
 /// first thing it says that the viewer refuses.
 pub fn open(text: &str, notation: Notation) -> Result<Opened, Refusal> {
@@ -257,72 +172,17 @@ pub fn open(text: &str, notation: Notation) -> Result<Opened, Refusal> {
 /// What `document` asks of the viewer: see [`open`].
 pub fn opened(document: &Document) -> Result<Opened, Refusal> {
     let scene = document.compile();
-    sky(&scene)?;
+    host::sky(&scene)?;
     marks(document)?;
-    let (air, look, look_stated) = air_and_look(document, &scene)?;
     Ok(Opened {
         digest: document.digest().to_string(),
         view: view(&scene)?,
         clock: clock(document, &scene)?,
-        air,
-        look,
-        look_stated,
-        compensation_ev: document
-            .look
-            .as_ref()
-            .and_then(|look| look.compensation_ev.clone())
-            .filter(|stops| stops.depends_on_time()),
-        lit: document.atmosphere.is_some() || document.look.is_some(),
+        air: host::air(document, &scene)?,
         ground: ground(document)?,
         imagery: imagery(document)?,
         tilesets: tilesets(document)?,
     })
-}
-
-/// The sky this viewer draws: the Sun, the Moon and the stars where the
-/// date puts them, nothing else.
-fn sky(scene: &ResolvedScene) -> Result<(), Refusal> {
-    let sky = &scene.sky;
-    if sky.backdrop.is_some() {
-        return refuse(
-            "/sky/backdrop",
-            "a backdrop: this viewer runs no module and draws its own stars",
-        );
-    }
-    if !sky.bodies.is_empty() {
-        return refuse(
-            "/sky/bodies",
-            "a body of the author's: this viewer draws only the Sun and the Moon",
-        );
-    }
-    match sky.sun {
-        ResolvedSun::Real => {}
-        ResolvedSun::Off => {
-            return refuse(
-                "/sky/sun",
-                "the Sun switched off: this viewer places the Sun from the date",
-            )
-        }
-        ResolvedSun::Fixed(_) => {
-            return refuse(
-                "/sky/sun",
-                "a Sun set by hand: this viewer places the Sun from the date",
-            )
-        }
-    }
-    if sky.moon == Ephemeris::Off {
-        return refuse(
-            "/sky/moon",
-            "the Moon switched off: this viewer draws the Moon from the date",
-        );
-    }
-    if sky.stars == Switch::Off {
-        return refuse(
-            "/sky/stars",
-            "the stars switched off: this viewer always draws them",
-        );
-    }
-    Ok(())
 }
 
 /// The layers this viewer does not draw yet.
@@ -449,84 +309,6 @@ fn view(scene: &ResolvedScene) -> Result<Option<Eye>, Refusal> {
         heading: pose.heading_deg,
         pitch: pose.pitch_deg,
     }))
-}
-
-/// The air and the look, at the scene's first instant — refused when they
-/// change with time, which this viewer's air does not follow yet — and
-/// everything the engine does not take, refused by its node.
-fn air_and_look(
-    document: &Document,
-    scene: &ResolvedScene,
-) -> Result<(Option<AtmosphereParams>, LookTuning, LookStated), Refusal> {
-    if let ResolvedAtmosphere::Air(air) = &scene.atmosphere {
-        if let Composition::Shipped(medium) = &air.composition {
-            let varies = medium.aerosol_turbidity.depends_on_time()
-                || air.thickness_m.depends_on_time()
-                || air.ground_albedo.depends_on_time();
-            if varies && document.atmosphere.is_some() {
-                return refuse(
-                    "/atmosphere",
-                    "an atmosphere that changes with time: this viewer draws the air of the scene's first instant only",
-                );
-            }
-        }
-    } else {
-        return refuse(
-            "/atmosphere",
-            "a scene without air: this viewer draws the air whenever it lights the ground",
-        );
-    }
-    let engine = tuile_scene::engine::air_at(scene, 0.0, 0.0);
-    if let Some(first) = engine.not_taken.first() {
-        return refuse(first.path.pointer(), first.why);
-    }
-    let mut look = LookTuning::default();
-    let mut said = LookStated::default();
-    if let Some(stated) = &document.look {
-        if scene.look.white_balance != [1.0; 3] {
-            return refuse(
-                "/look/white_balance",
-                "a white balance other than daylight: this viewer's look has none to set",
-            );
-        }
-        let constant = |varies: bool, key: &str| {
-            if varies {
-                refuse(
-                    format!("/look/{key}"),
-                    "a look that changes with time: this viewer grades with the scene's first values only",
-                )
-            } else {
-                Ok(())
-            }
-        };
-        if stated.exposure_ev.is_some() {
-            if let ResolvedExposure::Stops(stops) = &scene.look.exposure {
-                constant(stops.depends_on_time(), "exposure_ev")?;
-            }
-            look.exposure_ev = engine.look.exposure_ev;
-            said.exposure_ev = true;
-        }
-        if stated.compensation_ev.is_some() {
-            look.compensation_ev = engine.look.compensation_ev;
-            said.compensation_ev = true;
-        }
-        if stated.photo_shade.is_some() {
-            look.photo_shade = engine.look.photo_shade;
-            said.photo_shade = true;
-        }
-        if stated.contrast.is_some() {
-            constant(scene.look.contrast.depends_on_time(), "contrast")?;
-            look.contrast = engine.look.contrast;
-            said.contrast = true;
-        }
-        if stated.saturation.is_some() {
-            constant(scene.look.saturation.depends_on_time(), "saturation")?;
-            look.saturation = engine.look.saturation;
-            said.saturation = true;
-        }
-    }
-    let air = document.atmosphere.as_ref().and(engine.params);
-    Ok((air, look, said))
 }
 
 /// An asset of a service, as the viewer numbers its host's assets.
@@ -707,6 +489,7 @@ fn tilesets(document: &Document) -> Result<Vec<Tileset>, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tuile_atmosphere::LookTuning;
 
     const VALLEY: &str = include_str!("../scenes/valley.yaml");
     const VALLEY_JSON: &str = include_str!("../scenes/valley.json");
@@ -738,15 +521,18 @@ mod tests {
         assert_eq!(clock.start, tuile_atmosphere::Start::At(1_782_061_920.0));
         assert_eq!(clock.rate, 30.0);
         assert_eq!(clock.offset, 0.0);
-        assert!(opened.lit);
+        assert!(opened.air.lit);
         // `clarity: 0.75` between the clear (1.3) and hazy (4.0) presets.
         let turbidity = 0.75 * 1.3 + 0.25 * 4.0;
         let expected = tuile_atmosphere::AtmosphereParams::default().with_turbidity(turbidity);
-        let air = opened.air.expect("an air");
+        let air = opened.air.params.expect("an air");
         assert_eq!(air.mie_scattering, expected.mie_scattering);
-        assert_eq!(opened.look.contrast, Some(1.1));
-        assert_eq!(opened.look.saturation, None, "not stated: the viewer's own");
-        assert_eq!(opened.look.exposure_ev, None);
+        assert_eq!(opened.air.look.contrast, Some(1.1));
+        assert_eq!(
+            opened.air.look.saturation, None,
+            "not stated: the viewer's own"
+        );
+        assert_eq!(opened.air.look.exposure_ev, None);
         assert_eq!(
             opened.ground,
             Some(GroundFrom::Url(
@@ -840,8 +626,8 @@ mod tests {
         };
         let mut air = tuned_before;
         let opened = yaml(VALLEY).expect("opens");
-        opened.tune(&mut air);
-        assert_eq!(air.params, opened.air.expect("an air"));
+        opened.air.tune(&mut air);
+        assert_eq!(air.params, opened.air.params.expect("an air"));
         assert_eq!(air.look.contrast, Some(1.1), "stated");
         assert_eq!(air.look.saturation, Some(0.9), "left as tuned");
         assert_eq!(air.look.exposure_ev, Some(0.5), "left as tuned");
@@ -849,23 +635,25 @@ mod tests {
         let mut air = tuned_before;
         yaml("scene: 0\nlook:\n  exposure_ev: auto\n")
             .expect("opens")
+            .air
             .tune(&mut air);
         assert_eq!(air.look.exposure_ev, None);
         assert_eq!(air.params, tuned_before.params, "no atmosphere stated");
         // A compensation is the look's, and one that moves is followed.
         let opened = yaml("scene: 0\nlook:\n  compensation_ev: 0.7\n").expect("opens");
-        opened.tune(&mut air);
+        opened.air.tune(&mut air);
         assert_eq!(air.look.compensation_ev, Some(0.7));
-        assert_eq!(opened.compensation_ev, None);
+        assert_eq!(opened.air.compensation_ev, None);
         let moving = "scene: 0\nlook:\n  compensation_ev: { keys: [[0, 0.2], [4, 1]] }\n";
         let opened = yaml(moving).expect("opens");
-        opened.tune(&mut air);
+        opened.air.tune(&mut air);
         assert_eq!(air.look.compensation_ev, Some(0.2));
-        let stops = opened.compensation_ev.expect("one that moves");
+        let stops = opened.air.compensation_ev.expect("one that moves");
         assert!((stops.at(2.0) - 0.6).abs() < 1e-12);
         // Photographs shaded, by the numbers stated and the engine's own.
         yaml("scene: 0\nlook:\n  photo_shade: { own_facing: 0.25 }\n")
             .expect("opens")
+            .air
             .tune(&mut air);
         let look = tuile_atmosphere::SkyLook::default().tuned(&air);
         let expected = tuile_atmosphere::PhotoShade {
@@ -875,7 +663,7 @@ mod tests {
         assert_eq!(look.photo_shade, Some(expected));
         // Nothing said, nothing changed.
         let mut air = tuned_before;
-        yaml("scene: 0\n").expect("opens").tune(&mut air);
+        yaml("scene: 0\n").expect("opens").air.tune(&mut air);
         assert_eq!(air, tuned_before);
     }
 
@@ -894,9 +682,9 @@ mod tests {
         let opened = yaml("scene: 0\n").expect("opens");
         assert_eq!(opened.view, None);
         assert_eq!(opened.clock, None);
-        assert_eq!(opened.air, None);
-        assert_eq!(opened.look, LookTuning::default());
-        assert!(!opened.lit);
+        assert_eq!(opened.air.params, None);
+        assert_eq!(opened.air.look, LookTuning::default());
+        assert!(!opened.air.lit);
         assert_eq!(opened.ground, None);
         assert_eq!(opened.imagery, None);
         assert!(opened.tilesets.is_empty());
@@ -1058,18 +846,5 @@ mod tests {
         ] {
             yaml(&format!("scene: 0\n{part}")).expect("opens");
         }
-    }
-
-    #[test]
-    fn a_files_name_says_its_notation() {
-        use std::path::Path;
-        assert_eq!(
-            notation_of(Path::new("a/valley.yaml")),
-            Some(Notation::Yaml)
-        );
-        assert_eq!(notation_of(Path::new("valley.YML")), Some(Notation::Yaml));
-        assert_eq!(notation_of(Path::new("valley.json")), Some(Notation::Json));
-        assert_eq!(notation_of(Path::new("valley.toml")), None);
-        assert_eq!(notation_of(Path::new("valley")), None);
     }
 }

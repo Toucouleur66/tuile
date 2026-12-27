@@ -27,7 +27,7 @@ const LONGEST_SCENE: u64 = 1024 * 1024;
 /// configuration are read: the air, and the tilesets.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Taken {
-    /// The scene, for its air and its look ([`Opened::tune`], through
+    /// The scene, for its air and its look ([`Opened::air`], through
     /// `settings::scene`).
     pub opened: Option<Opened>,
     /// The scene's tilesets, on offer beside the host's.
@@ -55,7 +55,7 @@ impl Taken {
 /// The scene file at `path`, opened, or the sentence that says why not.
 pub(crate) fn read(path: &Path) -> Result<Opened, String> {
     let named = path.display();
-    let notation = crate::scene::notation_of(path)
+    let notation = crate::scene::Notation::of_file(path)
         .ok_or_else(|| format!("--scene {named}: a scene is a .yaml, .yml or .json file"))?;
     let size = std::fs::metadata(path)
         .map_err(|e| format!("--scene {named}: {e}"))?
@@ -131,7 +131,7 @@ pub(crate) fn apply(
             clock.rate = scene.rate;
         }
     }
-    if opened.lit && lighting.is_none() {
+    if opened.air.lit && lighting.is_none() {
         *lighting = Some(crate::lighting::Lighting::On);
     }
     match &opened.ground {
@@ -396,7 +396,7 @@ mod tests {
             ]
         );
         let mut air = tuile_atmosphere::AirTuning::default();
-        taken.opened.as_ref().expect("the scene").tune(&mut air);
+        taken.opened.as_ref().expect("the scene").air.tune(&mut air);
         assert_eq!(air.look.contrast, Some(1.1));
     }
 

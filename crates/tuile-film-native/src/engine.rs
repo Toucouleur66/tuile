@@ -31,6 +31,10 @@ pub struct Rendering {
     /// The sun's azimuth and elevation, in degrees, where the film begins.
     /// `None`: the look's own direction.
     pub sun: Option<(f64, f64)>,
+    /// The scene the film is written as, when it is: its route, its names
+    /// and each frame's light, drawn with the ground
+    /// ([`tuile_film::SceneFilm::overlays`]). It is in the film's name.
+    pub scene: Option<tuile_film::SceneFilm>,
 }
 
 /// How a film is to be rendered, as a caller writes it — the command line of
@@ -409,8 +413,60 @@ impl RenderSpec {
             codec: Some(self.codec.clone()),
             bitrate: self.mbps.map_or(0, |mbps| (mbps * 1e6) as u32),
             sun: self.sun,
+            scene: None,
         })
     }
+
+    /// The rendering of `film`, over this spec: the scene's air and look
+    /// over the environment's, its tileset, and the instants its document
+    /// dates. What the spec states itself wins over the scene.
+    pub fn rendering_of(&self, film: &tuile_film::SceneFilm) -> Result<Rendering, Error> {
+        if film.instant(1).is_some() && (self.clock.is_some() || self.sun.is_some()) {
+            return Err(
+                "the scene dates its frames, and their light is asked again: --clock or --sun"
+                    .into(),
+            );
+        }
+        let mut air = tuile_atmosphere::AirTuning::from_env()?;
+        film.tune(&mut air);
+        let mut spec = self.clone();
+        spec.atmosphere |= film.lit();
+        if let (None, Some(tileset)) = (&spec.tileset, &film.sources().tileset) {
+            let asset = asset_of(&tileset.from)?;
+            spec.tileset = Some(format!("ion:{asset}"));
+            spec.tileset_sse = spec
+                .tileset_sse
+                .or(Some(crate::tileset::TILESET_ERROR_PX / tileset.detail));
+        }
+        if let (None, Some(first)) = (&spec.clock, film.instant(1)) {
+            // Where the scene's clock is keyed no one step says it: each
+            // frame's light is the scene's own, and this is its start.
+            let clock = tuile_tape::Clock {
+                start_utc: first,
+                seconds_per_frame: 0.0,
+            };
+            spec.clock = Some(clock.to_arg());
+        }
+        let mut rendering = spec.rendering_under(&air)?;
+        rendering.scene = Some(film.clone());
+        Ok(rendering)
+    }
+}
+
+/// The name a scene gives the service a film is baked from.
+const SERVICE: &str = "ion";
+
+/// The asset a scene names, of the one service there is.
+pub fn asset_of(from: &tuile_scene::AssetService) -> Result<i64, Error> {
+    if from.service != SERVICE {
+        return Err(format!(
+            "the scene names the asset service {:?}: a film's is {SERVICE:?}",
+            from.service
+        )
+        .into());
+    }
+    // At most 2^53 - 1: the document's own bound.
+    Ok(from.asset as i64)
 }
 
 impl RenderSpec {
@@ -472,7 +528,9 @@ pub fn film_prefix(packs: &str, rendering: &Rendering) -> String {
 #[cfg(test)]
 const FROZEN_DEFAULT_LOOK: &str = "ff9e7af3dbfa95e5";
 
-const LATER_FIELDS: [&str; 14] = [
+const LATER_FIELDS: [&str; 15] = [
+    // A film from a tape: no scene, the films there were.
+    ", scene: None",
     ", clock: None",
     ", sun_scale: 1.0",
     ", moon_scale: 1.0",
@@ -670,7 +728,17 @@ impl Engine {
             self.rendering.bitrate,
             self.rendering.codec.as_deref(),
         )?;
-        let drawn = render(&sources, &film, &order, &mut (), sink.as_mut(), &mut ()).await;
+        let mut scene = self
+            .rendering
+            .scene
+            .as_ref()
+            .map(|scene| scene.overlays(order.look));
+        let mut nothing = ();
+        let overlays: &mut dyn tuile_film::Overlays = match &mut scene {
+            Some(scene) => scene,
+            None => &mut nothing,
+        };
+        let drawn = render(&sources, &film, &order, overlays, sink.as_mut(), &mut ()).await;
         say_revalidations(frames, &sources);
         drawn?;
         Ok(())
@@ -876,6 +944,7 @@ mod tests {
             codec: None,
             bitrate: 12_000_000,
             sun: None,
+            scene: None,
         }
     }
 
@@ -924,6 +993,7 @@ mod tests {
             night_lights: None,
             night: Default::default(),
             substitute: None,
+            sources: None,
         }
     }
 

@@ -1062,6 +1062,7 @@ mod tests {
             },
             heights: vec![tuile_overlay::ground::HeightReference::Ground; 2],
             anchors: Vec::new(),
+            ..Default::default()
         }
     }
 

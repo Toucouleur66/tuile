@@ -266,7 +266,7 @@ pub struct Start {
     /// a scene says otherwise.
     pub air: tuile_atmosphere::AirTuning,
     /// The look's compensation where a scene changes it as the film goes
-    /// ([`crate::scene::Opened::compensation_ev`]).
+    /// ([`crate::scene::Air::compensation_ev`]).
     pub compensation_ev: Option<tuile_scene::Expr<f64>>,
     /// Where the eye's pictures go. `None`: read back synchronously — the
     /// step waits for its frame and its scan, and [`State::eyes`] and
@@ -365,8 +365,8 @@ impl Start {
             self.pace = clock.rate;
         }
         if let Some(opened) = &taken.opened {
-            opened.tune(&mut self.air);
-            self.compensation_ev = opened.compensation_ev.clone();
+            opened.air.tune(&mut self.air);
+            self.compensation_ev = opened.air.compensation_ev.clone();
         }
         if let Some(on) = &taken.on {
             self.tilesets = on.clone();

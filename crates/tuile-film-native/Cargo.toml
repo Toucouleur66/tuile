@@ -50,6 +50,8 @@ bytemuck = { workspace = true }
 # The sun of a frame's instant, when a clock is given (`Order::clock`).
 tuile-atmosphere = { version = "0.20.0", path = "../tuile-atmosphere", features = ["wgpu"] }
 # The clock of a time-lapse, as its tape's maker writes it.
+# A film given as a scene file (`scene`).
+tuile-scene = { version = "0.20.0", path = "../tuile-scene" }
 tuile-tape = { version = "0.20.0", path = "../tuile-tape" }
 tuile-farm = { version = "0.20.0", path = "../tuile-farm" }
 tuile-film = { version = "0.20.0", path = "../tuile-film" }

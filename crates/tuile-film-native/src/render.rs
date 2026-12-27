@@ -152,18 +152,10 @@ fn with_covering(
     keys
 }
 
-/// The light of `frame` under `clock`: the sun of its instant from the
-/// Earth's centre (a planet's radius at an astronomical unit is 0.0025°),
-/// the instant itself for the renderer to place the Moon and the stars from
-/// the frame's own eye, and the rest the look's.
+/// The light of `frame` under `clock`: its instant's
+/// ([`FrameLight::at_instant`]).
 pub fn clocked_light(clock: &tuile_tape::Clock, frame: u32, look: &Look) -> FrameLight {
-    let instant = clock.instant(frame);
-    let mut light = FrameLight::of(look);
-    let to_sun = tuile_atmosphere::Sun::at_unix_seconds(instant).direction_ecef;
-    if to_sun.is_finite() {
-        light.illumination.to_sun_ecef = to_sun;
-    }
-    light.with_instant(instant)
+    FrameLight::at_instant(clock.instant(frame), look)
 }
 
 /// The light frame `frame` is lit by — one path, in this order:
@@ -1810,6 +1802,7 @@ mod tests {
             },
             heights: vec![tuile_film::HeightReference::Ground],
             anchors: Vec::new(),
+            ..Default::default()
         };
         let mut grounded = tuile_film::Placer::default();
         grounded.set("posts", vec![shape]).expect("whole");

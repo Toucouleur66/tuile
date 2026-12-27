@@ -1044,6 +1044,7 @@ mod tests {
             },
             heights: vec![HeightReference::Ground; places.len()],
             anchors: Vec::new(),
+            ..Default::default()
         };
         let mut placer = Placer::default();
         placer.set("ribbon", vec![mesh]).expect("whole");

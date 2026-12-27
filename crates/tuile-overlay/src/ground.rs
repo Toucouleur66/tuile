@@ -76,6 +76,19 @@ pub enum HeightReference {
     Span { from: u32, to: u32, at: f32 },
 }
 
+/// What becomes of a mesh over a place where no ground is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Missing {
+    /// The mesh is placed whole or not at all: it waits for its ground.
+    #[default]
+    Wait,
+    /// It is cut there: the triangles whose every vertex has its ground are
+    /// placed, the others left out, and a mesh with none draws nothing. For
+    /// a line that runs on past the ground a renderer holds. It is whole
+    /// again when that ground is drawn.
+    Cut,
+}
+
 /// A mesh that stands on the ground: see the module.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct GroundedMesh {
@@ -88,6 +101,8 @@ pub struct GroundedMesh {
     /// Longitude and latitude, radians, of each anchor
     /// [`HeightReference::Anchor`] and [`HeightReference::Span`] name.
     pub anchors: Vec<[f64; 2]>,
+    /// Where no ground is drawn under it.
+    pub missing: Missing,
 }
 
 impl GroundedMesh {
@@ -166,8 +181,9 @@ pub trait DrawnGround {
 
 /// `mesh` placed on `ground`: every vertex moved up its vertical by the
 /// height of its reference. `None` when the ground under one of them is not
-/// known — a mesh is placed whole or not at all — or when the mesh is
-/// faulty ([`GroundedMesh::fault`]).
+/// known — a mesh is placed whole or not at all, unless it says otherwise
+/// ([`Missing::Cut`]) — or when the mesh is faulty
+/// ([`GroundedMesh::fault`]).
 ///
 /// The normals are kept as stated: a mesh lit by its normals should stand
 /// on anchors, which move it rigidly; one draped on the ground vertex by
@@ -191,10 +207,8 @@ pub fn place(mesh: &GroundedMesh, ground: &dyn DrawnGround) -> Option<OverlayMes
         *slot
     };
     let origin = DVec3::from_array(mesh.mesh.origin_ecef);
-    let mut moved: Vec<DVec3> = Vec::with_capacity(mesh.mesh.positions.len());
-    for (p, height) in mesh.mesh.positions.iter().zip(&mesh.heights) {
-        let at = origin + DVec3::from_array(p.map(f64::from));
-        let lift = match *height {
+    let mut lift = |at: DVec3, height: HeightReference| -> Option<DVec3> {
+        Some(match height {
             HeightReference::Ellipsoid => DVec3::ZERO,
             HeightReference::Ground => {
                 let [lon, lat, _] = ground.place_of(at);
@@ -211,26 +225,51 @@ pub fn place(mesh: &GroundedMesh, ground: &dyn DrawnGround) -> Option<OverlayMes
                 let t = f64::from(t);
                 ground.up_at(lon, lat) * (a + (b - a) * t)
             }
-        };
-        moved.push(at + lift);
+        })
+    };
+    let mut moved: Vec<Option<(DVec3, DVec3)>> = Vec::with_capacity(mesh.mesh.positions.len());
+    for (p, height) in mesh.mesh.positions.iter().zip(&mesh.heights) {
+        let at = origin + DVec3::from_array(p.map(f64::from));
+        let vertex = lift(at, *height).map(|lift| (at, at + lift));
+        if vertex.is_none() && mesh.missing == Missing::Wait {
+            return None;
+        }
+        moved.push(vertex);
     }
     // The origin moves with the shape, so that the offsets stay as short as
-    // they were stated: by the first vertex's lift.
-    let lifted = mesh
-        .mesh
-        .positions
-        .first()
-        .zip(moved.first())
-        .map_or(DVec3::ZERO, |(p, m)| {
-            *m - (origin + DVec3::from_array(p.map(f64::from)))
-        });
+    // they were stated: by the first placed vertex's lift.
+    let lifted = moved
+        .iter()
+        .flatten()
+        .next()
+        .map_or(DVec3::ZERO, |(stated, placed)| *placed - *stated);
     let new_origin = origin + lifted;
     placed.origin_ecef = new_origin.to_array();
     placed.positions = moved
         .iter()
-        .map(|m| (*m - new_origin).as_vec3().to_array())
+        .map(|vertex| {
+            vertex.map_or([0.0; 3], |(_, placed)| {
+                (placed - new_origin).as_vec3().to_array()
+            })
+        })
         .collect();
+    if moved.iter().any(Option::is_none) {
+        placed.indices = standing(&placed.indices, &moved);
+    }
     Some(placed)
+}
+
+/// The triangles whose three vertices were placed.
+fn standing<T>(indices: &[u32], placed: &[Option<T>]) -> Vec<u32> {
+    let known = |i: &u32| placed.get(*i as usize).is_some_and(Option::is_some);
+    indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|triangle| triangle.iter().all(known))
+        .flatten()
+        .copied()
+        .collect()
 }
 
 /// The rectangle (west, south, east, north) of every place `mesh` asks the
@@ -305,6 +344,14 @@ struct Held {
     /// The ground under it changed since `placed` was made, and it was not
     /// placed again.
     behind: bool,
+}
+
+impl Held {
+    /// Placed, and cut to nothing ([`Missing::Cut`]).
+    fn cut_away(&self) -> bool {
+        !self.stated.mesh.indices.is_empty()
+            && self.placed.as_ref().is_some_and(|m| m.indices.is_empty())
+    }
 }
 
 /// The shapes a host stands on the ground, by layer, and where they stand:
@@ -447,12 +494,13 @@ impl Placer {
         (self.pending && !self.is_empty()) || self.dropped
     }
 
-    /// Every mesh that has a placement, layer by layer in the order the
+    /// Every mesh that has a placement and something to draw, layer by layer in the order the
     /// layers were first set, each as last placed.
     pub fn meshes(&self) -> impl Iterator<Item = &OverlayMesh> {
         self.layers
             .iter()
-            .flat_map(|(_, meshes)| meshes.iter().filter_map(|h| h.placed.as_ref()))
+            .flat_map(|(_, meshes)| meshes.iter().filter(|h| !h.cut_away()))
+            .filter_map(|h| h.placed.as_ref())
     }
 
     /// How many meshes stand on the ground as it is, how many are drawn

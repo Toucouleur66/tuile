@@ -10515,8 +10515,10 @@ dependencies = [
  "tuile-core",
  "tuile-overlay",
  "tuile-pack",
+ "tuile-scene",
  "tuile-sea",
  "tuile-terrain",
+ "tuile-ui",
 ]
 
 [[package]]
@@ -10587,6 +10589,7 @@ dependencies = [
  "tuile-planetary",
  "tuile-radiometry",
  "tuile-repository",
+ "tuile-scene",
  "tuile-storage-foyer",
  "tuile-tape",
  "tuile-terrain",
@@ -10951,6 +10954,7 @@ dependencies = [
  "tuile-atmosphere",
  "tuile-camera",
  "tuile-core",
+ "tuile-overlay",
  "yaml-rust2",
 ]
 

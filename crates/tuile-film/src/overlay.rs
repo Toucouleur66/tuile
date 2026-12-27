@@ -13,6 +13,7 @@ use tuile_pack::BakedView;
 use crate::{EyePair, FrameCamera, FrameLight};
 
 pub use tuile_overlay::ground::{GroundedMesh, HeightReference, Placement, Placer};
+pub use tuile_overlay::Picture;
 pub use tuile_overlay::{
     Eye, OverlayBlend, OverlayDepth, OverlayEyes, OverlayMesh, OverlayShadow, MIN_SHADOW_TEXELS,
 };

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-//! A whole film from a tape of cameras, in one command.
+//! A whole film from a tape of cameras or a scene file, in one command.
 //!
 //! ```text
 //! tuile-film-produce flight.mcap
+//! tuile-film-produce walk.yaml
 //! tuile-film-produce flight.mcap --resolution 3840x2160 --fps 30 --sse 3 --imagery 3954
 //! ```
 //!
@@ -12,6 +13,11 @@
 //! resampled by the wall instants it states onto `--fps`. A tape that states
 //! none, written frame by frame by a tool, is one picture a camera
 //! ([`tuile_tape::film`]). `--frames` counts the film's frames.
+//!
+//! A scene file (`tuile-scene`: `.json`, `.yaml` or `.yml`) gives the film
+//! its camera, held over the relief it is baked from, its route, its names,
+//! each frame's light, its air and look, and the sources it names; a flag
+//! wins over what it says.
 //!
 //! The tape's frames are cut in packs and each pack in parts; each pack is
 //! baked, each part rendered to a segment, several packs at once
@@ -56,7 +62,7 @@ use clap::Parser;
 use tuile_bake::tape::TapeBake;
 use tuile_farm::produce::{produce, Host, Journal, Order, ProduceError, Stretch};
 use tuile_farm::{ObjectRunStore, RunStore};
-use tuile_film_native::engine::{Engine, RenderSpec, Rendering, StereoPacking, StereoSpec};
+use tuile_film_native::engine::{Engine, RenderSpec, StereoPacking, StereoSpec};
 use tuile_film_native::setup::tile_store;
 use tuile_film_native::Error;
 
@@ -66,8 +72,9 @@ use tuile_film_native::Error;
     about = "Bake, render in parts and join a whole film, kept in the run store"
 )]
 struct Args {
-    /// The tape of cameras, a recorded session or one frame a camera: a
-    /// file here, or `store:<key>`, an object of the run store.
+    /// The tape of cameras, a recorded session or one frame a camera, or a
+    /// scene file (`.json`, `.yaml`, `.yml`): a file here, or
+    /// `store:<key>`, an object of the run store.
     tape: String,
     /// First and last frame, `first:last`. Default: the whole tape.
     #[arg(long, value_parser = stretch)]
@@ -400,10 +407,9 @@ fn content(text: &str) -> Result<tuile_pack::Content, String> {
     }
 }
 
-/// How the film is rendered, as the command line says.
-/// The rendering `args` ask for; the tape's clock, if it states one, when
-/// `--clock` does not give another.
-fn rendering(args: &Args, tape_clock: Option<tuile_tape::Clock>) -> Result<Rendering, Error> {
+/// How the film is rendered, as the command line says; the tape's clock, if
+/// it states one, when `--clock` does not give another.
+fn spec(args: &Args, tape_clock: Option<tuile_tape::Clock>) -> RenderSpec {
     RenderSpec {
         fps: args.fps,
         scale: args.scale,
@@ -463,7 +469,49 @@ fn rendering(args: &Args, tape_clock: Option<tuile_tape::Clock>) -> Result<Rende
         }),
         ..RenderSpec::default()
     }
-    .rendering()
+}
+
+/// What the film's cameras are read from.
+enum Cameras {
+    Tape {
+        poses: Vec<tuile_tape::Frame>,
+        clock: Option<tuile_tape::Clock>,
+    },
+    Scene(Box<tuile_film::SceneFilm>),
+}
+
+impl Cameras {
+    /// The file `args` name, a scene's by its extension, a tape otherwise.
+    async fn of(
+        args: &Args,
+        store: &dyn RunStore,
+        scratch: &std::path::Path,
+    ) -> Result<Self, Error> {
+        let extension = std::path::Path::new(&args.tape)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|_| tuile_scene::Notation::of_file(args.tape.as_ref()).is_some());
+        if let Some(extension) = extension {
+            let name = format!("scene.{extension}");
+            let file = here_or_fetched(store, &args.tape, scratch, &name).await?;
+            let film = tuile_film_native::scene::read(&file, f64::from(args.fps.max(1)))?;
+            return Ok(Self::Scene(Box::new(film)));
+        }
+        let tape = here_or_fetched(store, &args.tape, scratch, "tape.mcap").await?;
+        let cameras = TapeBake::film_poses_of(&tape, args.fps.max(1))?;
+        println!("TAPE {}", cameras.timing);
+        Ok(Self::Tape {
+            poses: cameras.frames,
+            clock: tuile_tape::Clock::of_tape(&tape).map_err(|e| e.to_string())?,
+        })
+    }
+
+    fn frames(&self) -> u32 {
+        match self {
+            Self::Tape { poses, .. } => poses.len() as u32,
+            Self::Scene(film) => film.frames(),
+        }
+    }
 }
 
 /// What it came to, as an exit code.
@@ -500,16 +548,13 @@ async fn run(args: Args) -> Result<Ended, Error> {
     let store = Arc::new(ObjectRunStore::from_env()?);
     // What the render reads is kept here while the film is made.
     let scratch = tempfile::tempdir()?;
-    let tape = here_or_fetched(store.as_ref(), &args.tape, scratch.path(), "tape.mcap").await?;
     // The frame rate the film is joined at, below: the one a recording is
-    // resampled to.
+    // resampled to, and a scene is cut at.
     let fps = args.fps.max(1);
-    let cameras = TapeBake::film_poses_of(&tape, fps)?;
-    println!("TAPE {}", cameras.timing);
-    let poses = cameras.frames;
+    let cameras = Cameras::of(&args, store.as_ref(), scratch.path()).await?;
     let whole = Stretch {
         first: 1,
-        last: poses.len() as u32,
+        last: cameras.frames(),
     };
     let frames = args.frames.unwrap_or(whole);
     if frames.last > whole.last {
@@ -527,14 +572,12 @@ async fn run(args: Args) -> Result<Ended, Error> {
         );
         return Ok(Ended::Usage);
     }
-    let tape_clock = tuile_tape::Clock::of_tape(&tape).map_err(|e| e.to_string())?;
-    let rendering = rendering(&args, tape_clock)?;
-    let bake = TapeBake {
+    let mut bake = TapeBake {
         // Needed only if a pack is to be baked: a production whose packs are
         // there renders without it, and a bake without it says so.
         token: std::env::var("TUILE_ION_TOKEN").unwrap_or_default(),
         cache_dir: std::env::var("TUILE_CACHE_DIR").ok().map(Into::into),
-        poses,
+        poses: Vec::new(),
         viewport: (f64::from(args.resolution.0), f64::from(args.resolution.1)),
         sse: args.sse,
         terrain: args.terrain,
@@ -550,6 +593,17 @@ async fn run(args: Args) -> Result<Ended, Error> {
                 .unwrap_or(tuile_bake::open::NightSpec::default().texels),
         },
         substitute: None,
+        sources: None,
+    };
+    let rendering = match cameras {
+        Cameras::Tape { poses, clock } => {
+            bake.poses = poses;
+            spec(&args, clock).rendering()?
+        }
+        Cameras::Scene(film) => {
+            let film = tuile_film_native::scene::set_out(*film, &mut bake).await?;
+            spec(&args, None).rendering_of(&film)?
+        }
     };
     let bake = match &args.substitute {
         Some(file) => {
@@ -742,12 +796,43 @@ mod tests {
         // H.264, the one encoding whose parts join: the machine's own encoder
         // gives it, whichever the machine has.
         assert_eq!(args.codec, "h264");
-        let rendering = rendering(&args, None).expect("rendering");
+        let rendering = spec(&args, None).rendering().expect("rendering");
         assert_eq!(
             rendering.bitrate, 0,
             "the encoder's own, by the picture's size"
         );
         assert!(rendering.order.look.haze.is_none());
+    }
+
+    /// A scene file is told from a tape by its name, and a film reads it at
+    /// the command's cadence; a refusal names the file and the node.
+    #[tokio::test]
+    async fn a_scene_file_is_a_film() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ObjectRunStore::local(&dir.path().join("store"), tuile_farm::Tuning::default())
+            .expect("store");
+        let file = dir.path().join("walk.json");
+        let text = include_str!("../../../tuile-scene/tests/shared/film.json");
+        std::fs::write(&file, text).expect("write");
+        let asked = |file: &std::path::Path| {
+            parsed(&format!("tuile-film-produce {} --fps 25", file.display())).expect("parse")
+        };
+        let read = Cameras::of(&asked(&file), &store, dir.path())
+            .await
+            .expect("read");
+        assert!(matches!(read, Cameras::Scene(_)));
+        assert_eq!(read.frames(), 600);
+        store.put(&file, "scenes/walk.json").await.expect("put");
+        let kept = std::path::Path::new("store:scenes/walk.json");
+        let read = Cameras::of(&asked(kept), &store, dir.path()).await;
+        assert_eq!(read.expect("fetched").frames(), 600);
+        std::fs::write(&file, "{\"scene\":0}").expect("write");
+        let e = Cameras::of(&asked(&file), &store, dir.path()).await;
+        let said = e.err().expect("no camera").to_string();
+        assert!(
+            said.contains("walk.json") && said.contains("/camera"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -774,7 +859,7 @@ mod tests {
         assert_eq!(args.content, tuile_pack::Content::Both);
         assert!(args.render_again && !args.bake_again);
         assert_eq!((args.at_once, args.step_minutes), (2, Some(30)));
-        let rendering = rendering(&args, None).expect("rendering");
+        let rendering = spec(&args, None).rendering().expect("rendering");
         assert_eq!(rendering.order.fps, 25);
         assert_eq!(rendering.sun, Some((255.0, 10.0)));
         assert_eq!(rendering.bitrate, 45_000_000);
@@ -846,7 +931,7 @@ mod tests {
             assert!(parsed(line).is_err(), "{line}");
         }
         let args = parsed("tuile-film-produce t.mcap --sky-light 1,2").expect("parse");
-        assert!(rendering(&args, None).is_err());
+        assert!(spec(&args, None).rendering().is_err());
         // An error for no tileset.
         assert!(parsed("tuile-film-produce t.mcap --tileset-sse 8").is_err());
     }
@@ -857,7 +942,8 @@ mod tests {
     fn a_tileset_is_drawn_over_the_globe_as_asked() {
         let args =
             parsed("tuile-film-produce t.mcap --tileset ion:7 --tileset-sse 8").expect("parse");
-        let tileset = rendering(&args, None)
+        let tileset = spec(&args, None)
+            .rendering()
             .expect("rendering")
             .order
             .tileset
@@ -868,7 +954,8 @@ mod tests {
         );
         assert_eq!(tileset.sse, 8.0);
         let none = parsed("tuile-film-produce t.mcap").expect("parse");
-        assert!(rendering(&none, None)
+        assert!(spec(&none, None)
+            .rendering()
             .expect("rendering")
             .order
             .tileset

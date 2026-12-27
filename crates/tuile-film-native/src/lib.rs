@@ -22,6 +22,7 @@ pub mod observe;
 pub mod progress;
 pub mod reference;
 pub mod render;
+pub mod scene;
 pub mod seams;
 pub mod serve;
 pub mod setup;

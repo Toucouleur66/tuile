@@ -431,6 +431,19 @@ impl FrameLight {
         }
     }
 
+    /// The light of an instant, Unix seconds UTC: the sun of it from the
+    /// Earth's centre (a planet's radius at an astronomical unit is
+    /// 0.0025°), the instant itself for the renderer to place the Moon and
+    /// the stars from the frame's own eye, and the rest the look's.
+    pub fn at_instant(instant: f64, look: &Look) -> Self {
+        let mut light = Self::of(look);
+        let to_sun = tuile_atmosphere::Sun::at_unix_seconds(instant).direction_ecef;
+        if to_sun.is_finite() {
+            light.illumination.to_sun_ecef = to_sun;
+        }
+        light.with_instant(instant)
+    }
+
     /// With the frame's instant stated, Unix seconds UTC.
     pub fn with_instant(self, instant: f64) -> Self {
         Self {
