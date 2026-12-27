@@ -732,27 +732,32 @@ pub fn pose_view(pose: &tuile_tape::Frame, viewport: (f64, f64)) -> ViewStatePar
     )
 }
 
-/// A tape pose as the traversal's camera, with what casts a shadow into
-/// it when there is a sun (`to_sun`, a unit vector toward it from the
-/// Earth's centre): the camera's view carrying
-/// [`tuile_core::traversal::Casting`], its reach the one a film draws
+/// A tape pose as the traversal's views of one frame: the camera's and,
+/// when there is a sun (`to_sun`, a unit vector toward it from the Earth's
+/// centre), one more that selects what casts a shadow into it
+/// ([`tuile_core::traversal::Casting`]), its reach the one a film draws
 /// shadows to from that eye ([`tuile_core::sun_map::shadow_reach`]).
-pub fn casting_view(
+///
+/// Two views, not one that is both: a casting view's ground is drawn in the
+/// sun's map alone, and asks for no picture past the coarsest.
+pub fn frame_views(
     pose: &tuile_tape::Frame,
     viewport: (f64, f64),
     to_sun: Option<glam::DVec3>,
-) -> ViewStateParams {
-    let mut view = pose_view(pose, viewport);
-    view.casting = to_sun.map(|to_sun| {
-        let eye = DVec3::from_array(pose.position);
-        tuile_core::traversal::Casting {
-            to_sun,
-            reach: tuile_core::sun_map::shadow_reach(tuile_core::geo::ecef_to_geodetic(eye).height),
-            sweep: None,
-            priced_at: None,
-        }
+) -> Vec<ViewStateParams> {
+    let camera = pose_view(pose, viewport);
+    let Some(to_sun) = to_sun else {
+        return vec![camera];
+    };
+    let height = tuile_core::geo::ecef_to_geodetic(camera.position).height;
+    let mut casting = camera;
+    casting.casting = Some(tuile_core::traversal::Casting {
+        to_sun,
+        reach: tuile_core::sun_map::shadow_reach(height),
+        sweep: None,
+        priced_at: None,
     });
-    view
+    vec![camera, casting]
 }
 
 /// What of a budget decides what a frame contains, as one line: the

@@ -212,9 +212,9 @@ pub fn bake_frames(
                     .iter()
                     .enumerate()
                     .step_by(2)
-                    .map(|(i, pose)| {
+                    .flat_map(|(i, pose)| {
                         let sun = source.sun(at(coming.start + i));
-                        crate::session::casting_view(pose, job.viewport, sun)
+                        crate::session::frame_views(pose, job.viewport, sun)
                     })
                     .collect();
                 if let Err(e) = session.ahead(coming) {
@@ -223,8 +223,8 @@ pub fn bake_frames(
                 }
             }
             let at = Instant::now();
-            let view = crate::session::casting_view(&pose, job.viewport, source.sun(number));
-            let frame = match session.frame(vec![view]) {
+            let views = crate::session::frame_views(&pose, job.viewport, source.sun(number));
+            let frame = match session.frame(views) {
                 Ok(frame) => frame,
                 Err(e) => {
                     failed = Some(format!("frame {number}: {e}"));

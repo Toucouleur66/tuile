@@ -36,8 +36,8 @@ pub use globe::{
 };
 pub use packed::PackedError;
 pub use session::{
-    budget_settings, casting_view, exact_budget, exact_traversal, pose_view, EncodedTexture,
-    Finish, Frame, FrameError, GroundMemory, Session, SessionConfig, TileGeometry,
+    budget_settings, exact_budget, exact_traversal, frame_views, pose_view, EncodedTexture, Finish,
+    Frame, FrameError, GroundMemory, Session, SessionConfig, TileGeometry,
 };
 /// What a caller already holds, so a bake never fetches it twice. See
 /// [`GlobeConfig::held_drape`].
