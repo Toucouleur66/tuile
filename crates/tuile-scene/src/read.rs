@@ -228,8 +228,13 @@ impl YamlReader<'_> {
                     let (event, mark) = self.next(path)?;
                     let key = match event {
                         Event::MappingEnd => break,
-                        Event::Scalar(text, _, anchor, tag) => {
+                        Event::Scalar(text, style, anchor, tag) => {
                             plain_node(path, anchor, tag.is_some())?;
+                            // A merge key is YAML 1.1's; the profile has
+                            // none. Quoted, it is a key like any other.
+                            if text == "<<" && style == TScalarStyle::Plain {
+                                return Err(SceneError::new(path.clone(), ErrorKind::YamlAnchor));
+                            }
                             text
                         }
                         Event::Alias(_) => {
@@ -240,10 +245,6 @@ impl YamlReader<'_> {
                         }
                         _ => return Err(yaml_syntax(path, mark, "expected a key")),
                     };
-                    // A merge key is YAML 1.1's; the profile has none.
-                    if key == "<<" {
-                        return Err(SceneError::new(path.clone(), ErrorKind::YamlAnchor));
-                    }
                     if entries.contains_key(&key) {
                         return Err(SceneError::new(
                             path.clone(),

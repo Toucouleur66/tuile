@@ -455,6 +455,21 @@ fn asset_service() -> impl Strategy<Value = Provider> {
         .prop_map(|(service, asset)| Provider::AssetService(AssetService { service, asset }))
 }
 
+/// A key that YAML 1.1 reads as a merge is quoted, and is then a key like
+/// any other, in a block and inside a list.
+#[test]
+fn a_merge_keys_name_is_a_key_when_quoted() {
+    let document = from_json(
+        r#"{ "scene": 0, "authoring": { "<<": { "<<": 1 }, "in": [{ "<<": "a" }, [{ "<<": 2 }]] } }"#,
+    )
+    .unwrap();
+    let yaml = document.to_yaml();
+    assert!(yaml.contains("\"<<\":"), "{yaml}");
+    let read = from_yaml(&yaml).unwrap();
+    assert_eq!(read, document);
+    assert_eq!(read.digest(), document.digest());
+}
+
 proptest! {
     #[test]
     fn a_document_survives_both_notations(document in document()) {
