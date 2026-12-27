@@ -492,7 +492,7 @@ pub struct PreparedTile {
     pub(crate) edges: tuile_core::stitch::Edges,
     pub(crate) cell: Option<(u32, u64, u64)>,
     /// The box its meshes fill, ECEF, along the ways there: east, north, up.
-    pub(crate) bounds: Option<tuile_core::math::Obb>,
+    pub(crate) boxed: Option<tuile_core::math::Obb>,
     /// The meshes as they came, normals included: what a mesh that gains
     /// vertices on an edge is made again from — and what the drawn surface
     /// is answered from on the CPU, shared ([`Self::kept_meshes`]).
@@ -1546,7 +1546,7 @@ pub(crate) fn prepare_in(
         tile_buf,
         edges,
         cell,
-        bounds: bounds_of(origin, content.transform_local, &source),
+        boxed: bounds_of(origin, content.transform_local, &source),
         source: source.into(),
         alone: false,
         stitching: Stitching::default(),

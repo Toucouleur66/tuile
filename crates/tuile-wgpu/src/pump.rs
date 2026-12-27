@@ -597,7 +597,7 @@ impl ContentPump {
             view,
             self.drawn_tiles
                 .iter()
-                .filter_map(|t| self.prepared.get(t)?.bounds),
+                .filter_map(|t| self.prepared.get(t)?.boxed),
         )
     }
 
