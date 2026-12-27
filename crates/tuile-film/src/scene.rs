@@ -104,7 +104,7 @@ impl SceneFilm {
         };
         host::sky(&scene)?;
         Ok(Self {
-            air: host::air(document, &scene)?,
+            air: drawn_air(document, &scene)?,
             sources: SceneSources::of(document)?,
             digest: document.digest().to_string(),
             scene: Arc::new(scene),
@@ -252,6 +252,25 @@ impl Overlays for SceneOverlays {
             &self.look,
         ))
     }
+}
+
+/// The engine's air and look ([`host::air`]), less what a film does not
+/// draw of them.
+fn drawn_air(document: &Document, scene: &ResolvedScene) -> Result<host::Air, Refusal> {
+    let air = host::air(document, scene)?;
+    if air.compensation_ev.is_some() {
+        return refuse(
+            "/look/compensation_ev",
+            "a compensation that changes with time: a film is opened by one value throughout",
+        );
+    }
+    if air.stated.photo_shade {
+        return refuse(
+            "/look/photo_shade",
+            "photographs shaded: a film lights them as a reflectance",
+        );
+    }
+    Ok(air)
 }
 
 impl SceneSources {

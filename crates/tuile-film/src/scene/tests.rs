@@ -128,6 +128,14 @@ fn what_a_film_cannot_show_is_refused_by_name() {
             "/look/contrast",
         ),
         (
+            format!(r##"{then},"look":{{"compensation_ev":{{"keys":[[0,0],[3,1]]}}}}"##),
+            "/look/compensation_ev",
+        ),
+        (
+            format!(r##"{then},"look":{{"photo_shade":{{}}}}"##),
+            "/look/photo_shade",
+        ),
+        (
             format!(r##"{then},"ground":{{"from":{{"url":"https://t.example/layer.json"}}}}"##),
             "/ground/from",
         ),
