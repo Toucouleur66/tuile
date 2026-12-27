@@ -10215,9 +10215,9 @@ dependencies = [
  "tracing-subscriber",
  "tuile-core",
  "tuile-raster",
+ "tuile-raster-bake",
  "tuile-tape",
  "tuile-terrain",
- "tuile-tile-server",
  "url",
 ]
 
@@ -10241,6 +10241,7 @@ dependencies = [
  "tuile-film-native",
  "tuile-mp4",
  "tuile-native-fetchers",
+ "tuile-raster-bake",
  "tuile-tape",
  "tuile-terrain",
  "tuile-viewer",
@@ -10852,6 +10853,24 @@ dependencies = [
  "tiff",
  "tuile-raster",
  "weezl",
+]
+
+[[package]]
+name = "tuile-raster-bake"
+version = "0.20.0"
+dependencies = [
+ "bytes",
+ "image",
+ "pmtiles",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml 1.1.8+spec-1.1.0",
+ "tuile-raster",
+ "tuile-terrain",
+ "tuile-tile-server",
 ]
 
 [[package]]

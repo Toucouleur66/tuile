@@ -25,11 +25,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use common::{build, get, get_and_leave, get_then_close, records, standard, Built, Plan};
-use tuile_bench::corridor::{Corridor, Role, StageOptions};
+use tuile_bench::corridor::{Corridor, StageOptions};
 use tuile_bench::network::{DrawKey, Profile};
 use tuile_bench::server::{
     self, ChannelSink, Collector, Config, Handle, RequestSink, ServerRequest,
 };
+use tuile_raster_bake::corridor::Role;
 use tuile_terrain::{HeightfieldSource, HttpTerrainSource, TerrainSource, TileCoord};
 
 async fn start(

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use pmtiles::{Compression, TileType};
-use tuile_bench::corridor::{archive_coord, open_reader, write_archive, Role, MAX_LEVEL};
+use tuile_raster_bake::corridor::{archive_coord, open_reader, write_archive, Role, MAX_LEVEL};
 use tuile_tile_server::{archive, Grid};
 
 /// Addresses of a level of a grid of `(width, height)` tiles: the corners, the

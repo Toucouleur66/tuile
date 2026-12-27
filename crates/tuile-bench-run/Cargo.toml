@@ -41,6 +41,7 @@ tuile-film-native = { version = "0.20.0", path = "../tuile-film-native", feature
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tuile-raster-bake = { version = "0.20.0", path = "../tuile-raster-bake" }
 # A synthetic world for a whole run: a flat heightfield and one grey picture,
 # served in process.
 async-trait = { workspace = true }

@@ -14,9 +14,10 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use tuile_bench::bake::{bake, plan_memory, BakeOptions, BakeReport};
-use tuile_bench::corridor::{Corridor, Lookup, Role, StageOptions};
+use tuile_bench::corridor::{Corridor, Lookup, StageOptions};
 use tuile_raster::tiff_writer::{write, Compression, Geo, Layout, Pixels, Predictor};
+use tuile_raster_bake::bake::{bake, plan_memory, BakeOptions, BakeReport};
+use tuile_raster_bake::corridor::Role;
 use tuile_terrain::{AvailabilityRange, GeoRect, HeightfieldSource, Heights};
 
 /// The DEM's relief: a plane, metres above the ellipsoid.

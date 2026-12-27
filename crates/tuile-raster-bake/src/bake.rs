@@ -61,14 +61,14 @@ use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use tuile_raster::geotiff::GeoTiff;
+use tuile_raster::raster::{sample_first, Raster};
 use tuile_terrain::{GeoRect, HeightfieldSource, Heights, TileCoord};
 
 use crate::corridor::{
     archive_coord, digest_of, mercator_range, write_archive_streaming, Bounds, Layer, Role, Spec,
     CORRIDOR_FILE, MAX_LEVEL,
 };
-use tuile_raster::geotiff::GeoTiff;
-use tuile_raster::raster::{sample_first, Raster};
 
 /// An imagery tile's side, pixels: the web-mercator grid's.
 pub const TILE_PIXELS: usize = 256;

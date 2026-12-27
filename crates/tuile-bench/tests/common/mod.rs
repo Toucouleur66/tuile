@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
-use tuile_bench::corridor::{digest_of, write_archive, Bounds, Layer, Role};
+use tuile_raster_bake::corridor::{digest_of, write_archive, Bounds, Layer, Role};
 use tuile_terrain::{GeoRect, HeightfieldSource, Heights, TileCoord};
 
 /// The corridor's bounds: two degrees by two, which the relief covers.

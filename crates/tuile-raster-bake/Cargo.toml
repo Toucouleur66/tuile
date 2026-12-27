@@ -1,0 +1,37 @@
+[package]
+name = "tuile-raster-bake"
+description = "Georeferenced rasters baked into tiles: quantized-mesh terrain and JPEG imagery as PMTiles archives, with bounded memory"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+# A tool, never linked by a renderer: it reads GeoTIFFs and writes archives.
+[dependencies]
+tuile-raster = { version = "0.20.0", path = "../tuile-raster" }
+tuile-terrain = { version = "0.20.0", path = "../tuile-terrain" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = "1.1"
+# The archive's checksum and the corridor's digest.
+sha2 = "0.11"
+bytes = { workspace = true }
+# The archive format, read from memory and written: only the reader and the
+# writer (no object store, no HTTP client, no memory map). The workspace's
+# patched fork, as the tile server uses it.
+pmtiles = { version = "0.24", default-features = false, features = ["iter-async", "write"] }
+# Encoding what the bake writes: JPEG tiles.
+image = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# Only to hold this crate's two small copies of its conventions (the grid's
+# archive coordinate, the writer) to the originals: see
+# `tests/pin_tile_server.rs`. Nothing that ships links it.
+tuile-tile-server = { version = "0.20.0", path = "../tuile-tile-server" }
+tokio = { workspace = true }
