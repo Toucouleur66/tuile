@@ -223,7 +223,7 @@ impl TapeBake {
         if let Some(sources) = &self.sources {
             config.sources = Some(sources.clone());
         }
-        let _ = Self::address;
+        self.address(&mut config);
         // The far tiles' substitute and its rule, set before the digest.
         if let Some(substitute) = &self.substitute {
             config = config.with_substitute(substitute.source.clone(), substitute.rule());

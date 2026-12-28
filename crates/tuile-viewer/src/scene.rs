@@ -815,7 +815,7 @@ mod tests {
             ),
             (
                 include_str!("../../tuile-scene/tests/examples/catalogue.yaml"),
-                Some("/layers/0/credential"),
+                Some("/layers/1"),
             ),
             (
                 include_str!("../../tuile-scene/tests/examples/tilesets.yaml"),
