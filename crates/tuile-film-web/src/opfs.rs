@@ -7,6 +7,13 @@
 //!
 //! A file is written whole or not at all: its writable stream writes aside
 //! and replaces the file when it is closed.
+//!
+//! A store holds the names of its directory, never a handle to it: a handle
+//! is a JavaScript object, which is neither `Send` nor `Sync`, and the
+//! directory is found again from the global scope's storage for each call.
+//! The store can then be kept where a machine's would be — behind the
+//! `Send + Sync` contracts the render's caches are written against — with
+//! nothing unsound said of it.
 
 use async_trait::async_trait;
 use js_sys::{Array, Promise, Reflect, Uint8Array};
@@ -22,7 +29,8 @@ use web_sys::{
 /// The artifacts under one directory of the origin's private file system.
 #[derive(Debug, Clone)]
 pub struct Opfs {
-    root: FileSystemDirectoryHandle,
+    /// The directory's names, from the top of the private file system.
+    under: Vec<String>,
 }
 
 fn said(error: &JsValue) -> String {
@@ -76,16 +84,35 @@ impl Opfs {
     /// The artifacts under the directory `under` of the origin's private
     /// file system, made when it is not there.
     pub async fn open(under: &str) -> Result<Self, ArtifactError> {
-        let fail = |e: String| ArtifactError::new(under, e);
-        let top: FileSystemDirectoryHandle = resolved(storage().map_err(fail)?.get_directory())
+        let store = Self {
+            under: under
+                .split('/')
+                .filter(|n| !n.is_empty())
+                .map(String::from)
+                .collect(),
+        };
+        if store.under.iter().any(|n| n == "." || n == "..") {
+            return Err(ArtifactError::new(under, "no `.` or `..` in a directory"));
+        }
+        store.root(under).await?;
+        Ok(store)
+    }
+
+    /// The store's directory, found again from the top, made when it was
+    /// taken away since.
+    async fn root(&self, key: &str) -> Result<FileSystemDirectoryHandle, ArtifactError> {
+        let fail = |e: String| ArtifactError::new(key, e);
+        let mut at: FileSystemDirectoryHandle = resolved(storage().map_err(fail)?.get_directory())
             .await
             .map_err(|e| fail(said(&e)))?;
-        let names: Vec<&str> = under.split('/').filter(|n| !n.is_empty()).collect();
-        let root = Self { root: top }
-            .directory(under, &names, true)
-            .await?
-            .ok_or_else(|| fail("not made".into()))?;
-        Ok(Self { root })
+        let options = FileSystemGetDirectoryOptions::new();
+        options.set_create(true);
+        for name in &self.under {
+            at = resolved(at.get_directory_handle_with_options(name, &options))
+                .await
+                .map_err(|e| fail(said(&e)))?;
+        }
+        Ok(at)
     }
 
     /// The directory `names` below the root; `None` when it is not there and
@@ -98,7 +125,7 @@ impl Opfs {
     ) -> Result<Option<FileSystemDirectoryHandle>, ArtifactError> {
         let options = FileSystemGetDirectoryOptions::new();
         options.set_create(create);
-        let mut at = self.root.clone();
+        let mut at = self.root(key).await?;
         for name in names {
             match resolved(at.get_directory_handle_with_options(name, &options)).await {
                 Ok(next) => at = next,
@@ -205,3 +232,10 @@ impl Artifacts for Opfs {
         Ok(keys)
     }
 }
+
+/// What the module says of the store, held to by the compiler: it can be
+/// kept behind a `Send + Sync` contract.
+const _: fn() = || {
+    fn shared<T: Send + Sync>() {}
+    shared::<Opfs>();
+};

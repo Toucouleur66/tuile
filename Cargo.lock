@@ -11181,6 +11181,7 @@ dependencies = [
  "js-sys",
  "tuile-film",
  "tuile-mp4",
+ "tuile-repository",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",

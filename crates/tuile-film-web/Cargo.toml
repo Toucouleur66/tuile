@@ -25,6 +25,8 @@ tuile-mp4 = { version = "0.21.0", path = "../tuile-mp4" }
 # so a `--workspace` build on a machine skips it.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-channel = { workspace = true }
+# The render's chunk cache: its contract, kept in the private file system.
+tuile-repository = { version = "0.21.0", path = "../tuile-repository" }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
