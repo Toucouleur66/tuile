@@ -185,15 +185,14 @@ impl ViewerHost for Catalogued {
     }
 
     fn imagery(&self) -> Vec<ImageryChoice> {
-        let mut layers = self.inner.imagery();
-        layers.extend(crate::catalogue::layers(
+        crate::catalogue::listed(
+            self.inner.imagery(),
             &self.catalogue,
             &Provided {
                 named: &|name| provided(name, &self.inner.identity()).is_some(),
                 host: host_token(&self.inner.identity()),
             },
-        ));
-        layers
+        )
     }
 
     fn tilesets(&self) -> Vec<crate::embed::TilesetChoice> {

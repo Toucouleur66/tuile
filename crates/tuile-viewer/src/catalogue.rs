@@ -180,6 +180,40 @@ pub(crate) fn layers(catalogue: &Catalogue, provided: &Provided<'_>) -> Vec<Imag
         .collect()
 }
 
+/// The Imagery menu's layers: the host's, then the catalogue's
+/// ([`layers`]), **one entry per map**. A host layer that is a catalogue
+/// entry's map by another route ([`ImageryChoice::same_as`]) stands for
+/// it: the entry is not listed again, and what the entry says the map
+/// shows is said of the host's layer where the host says nothing.
+pub(crate) fn listed(
+    host: Vec<ImageryChoice>,
+    catalogue: &Catalogue,
+    provided: &Provided<'_>,
+) -> Vec<ImageryChoice> {
+    let entry = |id: &str| catalogue.sources().iter().find(|s| s.id == id);
+    let mut listed: Vec<ImageryChoice> = host
+        .into_iter()
+        .map(|mut layer| {
+            if layer.depicts.is_none() {
+                layer.depicts = layer
+                    .same_as
+                    .as_deref()
+                    .and_then(entry)
+                    .and_then(|s| s.depicts)
+                    .map(|d| d.words().to_owned());
+            }
+            layer
+        })
+        .collect();
+    let repeated: Vec<String> = listed.iter().filter_map(|l| l.same_as.clone()).collect();
+    listed.extend(
+        layers(catalogue, provided)
+            .into_iter()
+            .filter(|layer| !repeated.contains(&layer.key)),
+    );
+    listed
+}
+
 /// The name an entry is listed under: one whose terms do not allow
 /// commercial use says so.
 fn listed_name(source: &Source) -> String {
@@ -196,6 +230,7 @@ fn layer_of(source: &Source, listing: &Listing) -> ImageryChoice {
         ImageryChoice::new(&source.id, &name, asset_of(&source.id), &source.attribution)
             .cached_as(&format!("catalogue-{}", source.id));
     choice.note = listing.note();
+    choice.depicts = source.depicts.map(|d| d.words().to_owned());
     choice
 }
 
@@ -511,6 +546,7 @@ schema_version = 1
 id = "example.open"
 name = "Open aerial"
 kind = "imagery"
+depicts = "aerial-photograph"
 reader = "tile-template"
 template = "https://a.example.org/{z}/{x}/{y}.jpg"
 crs = 3857
@@ -554,6 +590,32 @@ attribution = "(c) Relief"
         let loaded = Catalogue::read(DOCUMENT.as_bytes()).expect("a document");
         assert!(loaded.refusals.is_empty(), "{:?}", loaded.refusals);
         loaded.catalogue
+    }
+
+    /// **One entry per map.** A host layer that is a catalogue entry's map
+    /// by another route stands for it: the entry is not listed again, and
+    /// the host's layer says what the entry says the map shows. Every other
+    /// entry is listed, saying what it shows where the catalogue says it.
+    #[test]
+    fn a_map_is_listed_once_saying_what_it_shows() {
+        let host = vec![
+            ImageryChoice::new("aerial", "Aerial", 2, "a").same_map_as("example.open"),
+            ImageryChoice::new("mine", "Mine", 7, "b"),
+        ];
+        let listed = listed(host, &catalogue(), &Provided::everything());
+        let titles: Vec<String> = listed.iter().map(ImageryChoice::listed_title).collect();
+        assert_eq!(
+            titles,
+            [
+                "Aerial · aerial photograph",
+                "Mine",
+                "Keyed aerial (not for commercial use)",
+                "National grid",
+            ]
+        );
+        assert_eq!(listed[0].asset, 2, "the host's layer stands");
+        let keys: Vec<&str> = listed.iter().map(|l| l.key.as_str()).collect();
+        assert!(!keys.contains(&"example.open"), "{keys:?}");
     }
 
     /// Raster entries are listed; one whose credential is missing is greyed

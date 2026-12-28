@@ -456,12 +456,12 @@ pub(crate) fn layout(
         .enumerate()
         .map(|(index, layer)| match &layer.note {
             None => Entry::Item {
-                title: layer.name.clone(),
+                title: layer.listed_title(),
                 ask: Box::new(Ask::Imagery(index)),
                 key: None,
             },
             Some(note) => Entry::Note {
-                title: format!("{} — {note}", layer.name),
+                title: format!("{} — {note}", layer.listed_title()),
             },
         })
         .collect();

@@ -512,6 +512,30 @@ mod tests {
 
     const TEMPLATE: &str = "kind = \"imagery\"\nreader = \"tile-template\"\ncrs = 3857\n";
 
+    /// A raster layer says what its pictures show, in a word a menu turns
+    /// into words; left out, it says nothing.
+    #[test]
+    fn a_raster_layer_says_what_it_depicts() {
+        use crate::entry::Depicts;
+        let entry = |extra: &str| {
+            let text = format!(
+                "schema_version = 1\n[[source]]\nid = \"example.one\"\nname = \"One\"\n\
+                 licence = \"CC0-1.0\"\nattribution = \"x\"\n{TEMPLATE}\
+                 template = \"https://t.example.org/{{z}}/{{x}}/{{y}}\"\n{extra}"
+            );
+            let loaded = read(&text);
+            assert!(loaded.refusals.is_empty(), "{:?}", loaded.refusals);
+            loaded.catalogue.sources()[0].depicts
+        };
+        for depicts in Depicts::ALL {
+            let said = entry(&format!("depicts = \"{}\"\n", depicts.word()));
+            assert_eq!(said, Some(depicts));
+        }
+        assert_eq!(entry(""), None);
+        assert_eq!(Depicts::AerialPhotograph.words(), "aerial photograph");
+        assert_eq!(Depicts::TopographicMap.words(), "topographic map");
+    }
+
     /// A credential is a name: a value, a token in the URL or in a
     /// parameter, or a name that is not one, is refused.
     #[test]
@@ -745,6 +769,8 @@ mod tests {
             ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\nbbox = [10.0, 5.0, 20.0, 1.0]\n", "bbox"),
             ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\nzoom = [5, 2]\n", "zoom"),
             ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\nbody = \"pluto\"\n", "body"),
+            ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\ndepicts = \"road-map\"\n", "depicts"),
+            ("kind = \"imagery\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\ncrs = 3857\ndepicts = \"photo\"\n", "depicts"),
             ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\npermissions = { may_store = \"maybe\" }\n", "permissions.may_store"),
             ("kind = \"tileset\"\nreader = \"3d-tiles\"\nurl = \"https://t.example.org/t.json\"\ncapture = { grain = \"vintage\", datetime = \"2023\", end_datetime = \"2024\", documented_by = \"https://example.org\" }\n", "capture.datetime"),
         ];

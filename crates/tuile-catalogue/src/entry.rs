@@ -10,6 +10,7 @@
 //! | `name` | what a person reads |
 //! | `kind` | `imagery`, `map`, `overlay` (drawn above a base), `terrain`, `tileset` (3D Tiles) |
 //! | `collection` | the group it is listed under (STAC `collection`) |
+//! | `depicts` | a raster layer: what its pictures show — `aerial-photograph`, `satellite-image`, `road-map`, `topographic-map`, `shaded-relief`, `night-lights`, `labels` — for a menu to say beside its name |
 //! | `description` | text for a reader (STAC `description`) |
 //! | `fallback` | a raster layer: the id of the source drawn where it has nothing, shallower than its first level or outside its box; the host's base layer when absent |
 //! | `content` | a tileset: its 3D Tiles content formats (`b3dm`, `i3dm`, `pnts`, `cmpt`, `glb`, `gltf`), so a host lists one it cannot draw as not yet drawable |
@@ -95,6 +96,70 @@ impl Kind {
     /// Whether it is draped on the ground as pictures.
     pub fn is_raster(self) -> bool {
         matches!(self, Self::Imagery | Self::Map | Self::Overlay)
+    }
+}
+
+/// What a raster layer's pictures show: the nature of the map, for a
+/// person choosing among layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Depicts {
+    /// Photographs taken from aircraft, orthorectified.
+    AerialPhotograph,
+    /// Images taken from orbit, or a mosaic of them.
+    SatelliteImage,
+    /// A drawn map of roads, places and land use.
+    RoadMap,
+    /// A drawn map of the relief, the land and what stands on it: a
+    /// national survey's, typically.
+    TopographicMap,
+    /// The relief drawn as light and shade, with or without land cover.
+    ShadedRelief,
+    /// The lights of the night side, seen from orbit.
+    NightLights,
+    /// Names and roads alone, drawn over another layer.
+    Labels,
+}
+
+impl Depicts {
+    /// Every value, in the order a menu would group them.
+    pub const ALL: [Self; 7] = [
+        Self::AerialPhotograph,
+        Self::SatelliteImage,
+        Self::RoadMap,
+        Self::TopographicMap,
+        Self::ShadedRelief,
+        Self::NightLights,
+        Self::Labels,
+    ];
+
+    /// The word a document writes.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::AerialPhotograph => "aerial-photograph",
+            Self::SatelliteImage => "satellite-image",
+            Self::RoadMap => "road-map",
+            Self::TopographicMap => "topographic-map",
+            Self::ShadedRelief => "shaded-relief",
+            Self::NightLights => "night-lights",
+            Self::Labels => "labels",
+        }
+    }
+
+    /// What a person reads: lower case, to stand beside a name.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::AerialPhotograph => "aerial photograph",
+            Self::SatelliteImage => "satellite image",
+            Self::RoadMap => "road map",
+            Self::TopographicMap => "topographic map",
+            Self::ShadedRelief => "shaded relief",
+            Self::NightLights => "night lights",
+            Self::Labels => "labels",
+        }
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|d| d.word() == text)
     }
 }
 
@@ -396,6 +461,8 @@ pub struct Source {
     pub body: Body,
     /// The group it is listed under (STAC `collection`).
     pub collection: Option<String>,
+    /// A raster layer: what its pictures show.
+    pub depicts: Option<Depicts>,
     /// What a reader should know of it, as text (STAC `description`).
     pub description: Option<String>,
     /// The source drawn where this one has nothing: shallower than its
@@ -530,6 +597,7 @@ impl Source {
             kind,
             body,
             collection: raw.collection.filter(|c| !c.trim().is_empty()),
+            depicts: read_depicts(kind, raw.depicts.as_deref())?,
             description: raw.description.filter(|d| !d.trim().is_empty()),
             fallback: raw.fallback,
             footprints: raw.footprints,
@@ -735,6 +803,24 @@ fn check_id(id: &str) -> Result<(), Fault> {
             format!("{id:?} is not an id: [a-z0-9][a-z0-9._-]*, at most 128"),
         ))
     }
+}
+
+/// What a raster layer shows, where it says: a word of [`Depicts`], and
+/// only on a raster layer.
+fn read_depicts(kind: Kind, text: Option<&str>) -> Result<Option<Depicts>, Fault> {
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    if !kind.is_raster() {
+        return Err(Fault::at("depicts", "only a raster layer depicts"));
+    }
+    let words: Vec<&str> = Depicts::ALL.iter().map(|d| d.word()).collect();
+    Depicts::read(text).map(Some).ok_or_else(|| {
+        Fault::at(
+            "depicts",
+            format!("{text:?} is not what a map depicts: {}", words.join(", ")),
+        )
+    })
 }
 
 fn read_body(text: Option<&str>) -> Result<Body, Fault> {

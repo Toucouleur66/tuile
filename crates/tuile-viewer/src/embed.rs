@@ -227,12 +227,29 @@ pub struct ImageryChoice {
     /// What its pictures are: photographs, the default, or the ground's own
     /// colour.
     pub pictures: tuile_wgpu::Pictures,
+    /// What the map shows, in words — "aerial photograph", "road map" —
+    /// said beside its name in the menu; `None`, the default, says nothing.
+    pub depicts: Option<String>,
+    /// The id of the catalogue entry that is this same map, fetched by
+    /// another route: that entry is not listed beside it, and what the entry
+    /// says of the map (`depicts`) is said of this layer. `None`, the
+    /// default, for a layer no catalogue entry repeats.
+    pub same_as: Option<String>,
 }
 
 impl ImageryChoice {
     /// Whether it can be chosen.
     pub fn can_be_chosen(&self) -> bool {
         self.note.is_none()
+    }
+
+    /// What the menu lists it as: its name, and what it shows where that is
+    /// said.
+    pub fn listed_title(&self) -> String {
+        match &self.depicts {
+            Some(depicts) => format!("{} · {depicts}", self.name),
+            None => self.name.clone(),
+        }
     }
 }
 
@@ -263,7 +280,17 @@ impl ImageryChoice {
             substitute: None,
             note: None,
             pictures: tuile_wgpu::Pictures::default(),
+            depicts: None,
+            same_as: None,
         }
+    }
+
+    /// The same layer, said to be the catalogue entry `id` by another
+    /// route (see [`ImageryChoice::same_as`]).
+    #[must_use]
+    pub fn same_map_as(mut self, id: &str) -> Self {
+        self.same_as = Some(id.to_owned());
+        self
     }
 
     /// The same layer, its pictures what `pictures` says.
