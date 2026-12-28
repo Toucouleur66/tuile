@@ -81,6 +81,7 @@ const OTHERS: [(&str, Kind); 34] = [
     ("camera.white_adaptation", Kind::F32),
     ("camera.meter_reflectance", Kind::F64),
     ("camera.meter_floor", Kind::F64),
+    ("camera.shown_floor", Kind::F32),
     // Not a number: checked, not written.
     ("sun.limb_darkening.law", Kind::F64),
 ];

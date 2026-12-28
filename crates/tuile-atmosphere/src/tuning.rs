@@ -167,6 +167,13 @@ pub const METER_FLOOR: Knob = knob(
     1,
     "the floor of the meter's log-average luminance, in units of the night floor's light: under it every part of the frame counts as dark as any other",
 );
+pub const SHOWN_FLOOR: Knob = knob(
+    "TUILE_AIR_SHOWN_FLOOR",
+    air_default_text!("camera.shown_floor"),
+    (1e-4, 1.0),
+    1,
+    "the least brightness, on the picture, of ground lit by the night floor, against noon's, where the camera is exposed for brighter ground in the same frame: a night side beside a day side; an engine before it showed 0.0625",
+);
 pub const VEIL_BOUND: Knob = knob(
     "TUILE_AIR_VEIL_BOUND",
     air_default_text!("look.veil_bound"),
@@ -313,6 +320,7 @@ pub const KNOBS: [Knob; 33] = [
     WHITE_ADAPTATION,
     METER_REFLECTANCE,
     METER_FLOOR,
+    SHOWN_FLOOR,
     VEIL_BOUND,
     VEIL_RELEASE,
     MARCH_STEPS,
@@ -496,6 +504,7 @@ impl AirTuning {
             white_adaptation: f(one(&WHITE_ADAPTATION)?, c.white_adaptation),
             meter_reflectance: one(&METER_REFLECTANCE)?.unwrap_or(c.meter_reflectance),
             meter_floor: one(&METER_FLOOR)?.unwrap_or(c.meter_floor),
+            shown_floor: f(one(&SHOWN_FLOOR)?, c.shown_floor),
         };
         let steps = |k: &Knob, or: u32| -> Result<u32, TuningError> {
             match one(k)? {
@@ -624,6 +633,7 @@ mod tests {
             ("TUILE_AIR_WHITE_ADAPTATION", "0.5"),
             ("TUILE_AIR_METER_REFLECTANCE", "0.25"),
             ("TUILE_AIR_METER_FLOOR", "4"),
+            ("TUILE_AIR_SHOWN_FLOOR", "0.0625"),
             ("TUILE_AIR_VEIL_BOUND", "3"),
             ("TUILE_AIR_MARCH_STEPS", "16"),
             ("TUILE_AIR_MARCH_STEPS_HIGH", "32"),
@@ -658,6 +668,7 @@ mod tests {
                 white_adaptation: 0.5,
                 meter_reflectance: 0.25,
                 meter_floor: 4.0,
+                shown_floor: 0.0625,
             }
         );
         assert_eq!((t.veil_bound, t.march_steps), (3.0, [16, 32]));
@@ -719,6 +730,8 @@ mod tests {
             ("TUILE_AIR_GROUND_ALBEDO", "1.5"),
             ("TUILE_AIR_EXPOSURE_FOLLOWS", "1"),
             ("TUILE_AIR_METER_REFLECTANCE", "0"),
+            ("TUILE_AIR_SHOWN_FLOOR", "0"),
+            ("TUILE_AIR_SHOWN_FLOOR", "2"),
             ("TUILE_AIR_VEIL_BOUND", "-1"),
             ("TUILE_AIR_VEIL_BOUND", "101"),
             ("TUILE_AIR_VEIL_RELEASE", "-0.5"),

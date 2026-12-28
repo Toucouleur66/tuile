@@ -96,6 +96,10 @@ pub struct CameraResponse {
     /// under which a part of the frame counts as dark as any other —, in
     /// units of the night floor's light on level ground.
     pub meter_floor: f64,
+    /// [`ReferenceIllumination::SHOWN_FLOOR`]: the least brightness, on the
+    /// picture, of ground lit by the night floor, against noon's, where the
+    /// camera is exposed for brighter ground in the same frame.
+    pub shown_floor: f32,
 }
 
 /// The meter's statistic is a log-average luminance over the frame —
@@ -121,6 +125,7 @@ impl CameraResponse {
         white_adaptation: ReferenceIllumination::WHITE_ADAPTATION,
         meter_reflectance: crate::hillaire::METER_REFLECTANCE,
         meter_floor: METER_FLOOR,
+        shown_floor: ReferenceIllumination::SHOWN_FLOOR,
     };
 
     /// [`shown_ev`] under this camera's `follows` and `night_depth_ev`.
@@ -224,8 +229,10 @@ impl ReferenceIllumination {
     /// The least brightness, on the picture, of ground lit by the floor,
     /// against noon's: what the floor is raised to where the camera is
     /// exposed for brighter ground in the same frame — a night side seen
-    /// beside a day side: dark blue-grey, a sixteenth of noon.
-    pub const SHOWN_FLOOR: f32 = 1.0 / 16.0;
+    /// beside a day side: dark blue-grey, a sixty-fourth of noon. The
+    /// default of [`CameraResponse::shown_floor`], which a host states
+    /// otherwise; an engine before it showed a sixteenth.
+    pub const SHOWN_FLOOR: f32 = crate::air_defaults::CAMERA_SHOWN_FLOOR;
 
     /// How far the camera's white balance goes towards a light's white:
     /// about a third — a golden hour stays golden, a sunset red.

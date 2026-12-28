@@ -337,6 +337,11 @@ fn the_look_and_the_camera_are_todays_to_the_bit() {
     );
     same("meter reflectance", hillaire::METER_REFLECTANCE, 0.18f64);
     same("meter floor", illumination::METER_FLOOR, 1.0f64);
+    same(
+        "shown floor",
+        illumination::ReferenceIllumination::SHOWN_FLOOR,
+        0.015625f32,
+    );
     let _ = look::LUMA;
 }
 
