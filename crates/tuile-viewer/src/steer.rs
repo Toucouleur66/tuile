@@ -370,7 +370,9 @@ pub(crate) enum Command {
 }
 
 /// Which of `layers` a person, a flag, a URL or a script means by `text`: a
-/// layer's key, or its name, in any case. One reading for all four.
+/// layer's key, its name, or the catalogue entry it stands for
+/// ([`crate::embed::ImageryChoice::same_as`]), in any case. One reading for
+/// all four.
 pub(crate) fn layer_named(
     layers: &[crate::embed::ImageryChoice],
     text: &str,
@@ -378,7 +380,11 @@ pub(crate) fn layer_named(
     let wanted = text.trim();
     layers
         .iter()
-        .position(|l| l.key.eq_ignore_ascii_case(wanted) || l.name.eq_ignore_ascii_case(wanted))
+        .position(|l| {
+            l.key.eq_ignore_ascii_case(wanted)
+                || l.name.eq_ignore_ascii_case(wanted)
+                || l.same_as.as_deref().is_some_and(|_| false)
+        })
         .ok_or_else(|| {
             let known: Vec<&str> = layers.iter().map(|l| l.key.as_str()).collect();
             format!(
@@ -1025,6 +1031,17 @@ mod tests {
         let refused = layer_named(&layers, "road").expect_err("not a layer");
         assert!(refused.contains("aerial, labels, satellite"), "{refused}");
         assert!(layer_named(&[], "aerial").is_err());
+    }
+
+    /// A layer that stands for a catalogue entry's map is found by that
+    /// entry's id too: a scene or a link that named the entry still opens
+    /// the map, listed once.
+    #[test]
+    fn a_layer_is_found_by_the_entry_it_stands_for() {
+        let mut layers = three_layers();
+        layers[1] = layers[1].clone().same_map_as("example.labelled");
+        assert_eq!(layer_named(&layers, "example.labelled"), Ok(1));
+        assert_eq!(layer_named(&layers, "Example.Labelled"), Ok(1));
     }
 
     /// `snapshot` saves the picture, and takes nothing: a URL from outside

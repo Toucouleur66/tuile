@@ -148,19 +148,24 @@ impl ViewerHost for Public {
         vec![
             // Asset 2, under the namespace its tiles have always been stored
             // in, so a session after this change starts as warm as before.
+            // Each is a map the built-in catalogue also lists, by another
+            // route: named here, the menu lists it once.
             ImageryChoice::new("aerial", "Aerial", AERIAL, PHOTOGRAPHY)
-                .cached_as(&tuile_bing::cache_namespace("Aerial")),
+                .cached_as(&tuile_bing::cache_namespace("Aerial"))
+                .same_map_as("ion.bing-aerial"),
             // The same photography with roads and place names drawn over it.
             ImageryChoice::new(
                 "labels",
                 "Aerial with labels",
                 AERIAL_WITH_LABELS,
                 PHOTOGRAPHY,
-            ),
+            )
+            .same_map_as("ion.bing-aerial-labels"),
             // One cloudless mosaic of the whole planet from a single
             // instrument: coarser, and the same colour everywhere. Served on
             // the geographic grid, where the two above are web-mercator.
-            ImageryChoice::new("satellite", "Satellite", SATELLITE_MOSAIC, MOSAIC),
+            ImageryChoice::new("satellite", "Satellite", SATELLITE_MOSAIC, MOSAIC)
+                .same_map_as("ion.sentinel-2"),
             // France only, and sharper than any of the three over it; soft
             // ground everywhere else. Fetched without ion — see the template.
             ImageryChoice::new(
@@ -168,7 +173,8 @@ impl ViewerHost for Public {
                 "Orthophoto France",
                 ORTHO_FR,
                 ORTHO_FR_ATTRIBUTION,
-            ),
+            )
+            .same_map_as("fr.ign.ortho"),
         ]
     }
 
