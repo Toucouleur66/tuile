@@ -223,6 +223,18 @@ export interface ViewerOptions {
    * that can only push, limited by origin and rate on the collector's side.
    */
   telemetry?: TelemetryOptions;
+  /**
+   * A scene document to open on: its text, YAML or JSON, or the JSON
+   * object. Its start view, its time, its air and its look are the page's
+   * where the page states none of its own (`view`, `time`, `timeOffset`,
+   * `timeRate`, `lighting` win over it). A scene whose camera moves, whose
+   * clock is keyed or that draws a trail or a name is played on the shown
+   * clock from the first picture ({@link Viewer.scene}). A page draws
+   * the sources of its `sources` and `tilesets`: a scene naming its own
+   * ground or layers of pictures is refused, with the node, and so is
+   * anything else it says that the viewer cannot draw.
+   */
+  scene?: string | object;
 }
 
 /** A collector to send the viewer's performance numbers to. */
@@ -391,6 +403,12 @@ export interface Viewer {
    * link would refuse.
    */
   budget(query: string): void;
+  /**
+   * Plays, pauses or moves along the scene the viewer opened on, as a
+   * `tuile://scene?…` link does: `"playing=off"`, `"at=12.5"`,
+   * `"playing=on&at=0"`. Throws on a key or a value the link would refuse.
+   */
+  scene(query: string): void;
   /** Drapes another of the page's imagery layers, by key or name. */
   imagery(layer: string): void;
   /** How finely the ground is chosen: 1 as it is, 2 each tile as from half as far, within [0.25, 4]. */

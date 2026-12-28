@@ -138,6 +138,8 @@ export async function createViewer(container, options) {
     steepFaces: o.steepFaces,
     // Off unless the host names a collector: nothing is sent by default.
     telemetry: o.telemetry ?? undefined,
+    // A scene document, as its text (YAML or JSON) or as a JSON object.
+    scene: o.scene == null || typeof o.scene === "string" ? o.scene : JSON.stringify(o.scene),
   };
 
   const listeners = new Map(EVENTS.map((kind) => [kind, new Set()]));
@@ -325,6 +327,16 @@ class Viewer {
    */
   budget(query) {
     this.#live().budget(String(query));
+  }
+
+  /**
+   * Plays, pauses or moves along the scene the viewer opened on, as a
+   * `tuile://scene?…` link does a desktop viewer: `"playing=off"`,
+   * `"at=12.5"`, `"playing=on&at=0"`. A key or a value the link would
+   * refuse throws, and nothing changes.
+   */
+  scene(query) {
+    this.#live().scene(String(query));
   }
 
   /** Releases the GPU, the worker and every listener. The viewer is unusable after. */

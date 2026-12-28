@@ -196,18 +196,15 @@ pub fn open(text: &str, notation: Notation) -> Result<Opened, Refusal> {
     opened(&document)
 }
 
-/// The layers this viewer does not draw yet.
-fn marks(document: &Document) -> Result<(), Refusal> {
+/// The layers this viewer does not draw yet: a host's extension.
+fn extensions(document: &Document) -> Result<(), Refusal> {
     for (i, layer) in document.layers.iter().flatten().enumerate() {
-        let what = match layer.kind {
-            tuile_scene::LayerKind::Trail => "a route: this viewer draws none yet",
-            tuile_scene::LayerKind::Text => "a name: this viewer draws none yet",
-            tuile_scene::LayerKind::Extension => {
-                "a host's extension: this viewer does not play a scene's extension layers yet"
-            }
-            _ => continue,
-        };
-        return refuse(format!("/layers/{i}"), what);
+        if layer.kind == tuile_scene::LayerKind::Extension {
+            return refuse(
+                format!("/layers/{i}"),
+                "a host's extension: this viewer does not play a scene's extension layers yet",
+            );
+        }
     }
     Ok(())
 }
@@ -218,10 +215,10 @@ pub fn opened(document: &Document) -> Result<Opened, Refusal> {
     host::sky(&scene)?;
     let moving = moves(&scene)?;
     let keyed = matches!(scene.pace, ResolvedPace::Clock(_));
+    extensions(document)?;
     // A trail and a name change with the shown second: played, on a still
     // camera too.
-    let marked = false;
-    marks(document)?;
+    let marked = !scene.trails.is_empty() || !scene.texts.is_empty();
     let view = if moving {
         start_of(&scene)?
     } else {
@@ -230,7 +227,7 @@ pub fn opened(document: &Document) -> Result<Opened, Refusal> {
     let played = (moving || keyed || marked).then(|| Played {
         length_s: scene.length_s(),
         drives_the_eye: moving,
-        sets_the_instant: true,
+        sets_the_instant: document.time.is_some(),
         scene: std::sync::Arc::new(scene.clone()),
     });
     Ok(Opened {

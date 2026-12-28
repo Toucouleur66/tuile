@@ -371,8 +371,42 @@ impl Options {
         let Some(text) = &self.scene else {
             return Ok(None);
         };
-        let _ = text;
-        Ok(None)
+        let notation = if text.trim_start().starts_with('{') {
+            crate::scene::Notation::Json
+        } else {
+            crate::scene::Notation::Yaml
+        };
+        let opened = crate::scene::open(text, notation).map_err(|r| format!("scene: {r}"))?;
+        let sources = [
+            (opened.ground.is_some(), "/ground"),
+            (opened.imagery.is_some(), "/layers"),
+            (!opened.tilesets.is_empty(), "/layers"),
+        ];
+        if let Some((_, at)) = sources.iter().find(|(named, _)| *named) {
+            return Err(format!(
+                "scene: {at}: a page draws the sources of its `sources` and `tilesets` options"
+            ));
+        }
+        let mut air = tuile_atmosphere::AirTuning::default();
+        opened.air.tune(&mut air);
+        let timed = self.time.is_some() || self.time_offset.is_some() || self.time_rate.is_some();
+        Ok(Some(PageScene {
+            view: opened
+                .view
+                .filter(|_| self.view.is_none())
+                .map(|eye| StartView {
+                    lon: eye.lon,
+                    lat: eye.lat,
+                    altitude: eye.altitude,
+                    heading: eye.heading,
+                    pitch: eye.pitch,
+                }),
+            clock: opened.clock.filter(|_| !timed),
+            air,
+            compensation_ev: opened.air.compensation_ev.clone(),
+            played: opened.played,
+            lit: opened.air.lit && self.lighting.is_none(),
+        }))
     }
 
     pub(crate) fn clock(&self) -> Result<tuile_atmosphere::ClockSettings, String> {

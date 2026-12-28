@@ -120,11 +120,15 @@ fn start_viewer_with(
     let (_, layers) = options.sources.choices().map_err(|e| JsError::new(&e))?;
     // Per viewer, for the viewer's life and a little past it: a few strings.
     let layers: &'static [crate::embed::ImageryChoice] = Box::leak(layers.into_boxed_slice());
+    // The scene the page opens on, under the page's own view, time and
+    // lighting.
+    let scene = options.scene().map_err(|e| JsError::new(&e))?;
     let asked = options
         .view
         .map(super::options::ViewSpec::view)
         .transpose()
-        .map_err(|e| JsError::new(&e))?;
+        .map_err(|e| JsError::new(&e))?
+        .or(scene.as_ref().and_then(|scene| scene.view));
     // A view the page names is the view, as the flags are a desktop's; with
     // none, the viewer opens where it was left, as an application started
     // from its icon does.
@@ -149,7 +153,12 @@ fn start_viewer_with(
         super::system::compression_kept(&options.name).unwrap_or(options.imagery_compression);
     // Whether the ground is lit: what the page said, else what the person
     // last chose in the menu, else off — the desktop's order.
-    let lighting = options.lighting(|| super::system::lighting_kept(&options.name));
+    let lit = scene.as_ref().is_some_and(|scene| scene.lit);
+    let lighting = if lit {
+        crate::lighting::Lighting::On
+    } else {
+        options.lighting(|| super::system::lighting_kept(&options.name))
+    };
     // The procedural sea, in the same order.
     let sea = options.sea(|| super::system::sea_kept(&options.name));
     let handheld = options.profile == ProfileChoice::Handheld;
@@ -199,7 +208,14 @@ fn start_viewer_with(
     super::imagery::begin();
     let launch = session::start(&plan);
     let retries = Retries::new(move || session::start(&plan));
-    let clock = options.clock().map_err(|e| JsError::new(&e))?;
+    let clock = match scene.as_ref().and_then(|scene| scene.clock) {
+        Some(clock) => clock,
+        None => options.clock().map_err(|e| JsError::new(&e))?,
+    };
+    let (air, compensation_ev, played) = match scene {
+        Some(scene) => (scene.air, scene.compensation_ev, scene.played),
+        None => (tuile_atmosphere::AirTuning::default(), None, None),
+    };
     let max_altitude = options.max_altitude().map_err(|e| JsError::new(&e))?;
     let tileset_filter = options.tileset_filter().map_err(|e| JsError::new(&e))?;
     let steep_faces = options.steep_faces().map_err(|e| JsError::new(&e))?;
@@ -215,9 +231,9 @@ fn start_viewer_with(
         requests: crate::desktop::listen(),
         remembers,
         clock,
-        air: tuile_atmosphere::AirTuning::default(),
-        compensation_ev: None,
-        played: None,
+        air,
+        compensation_ev,
+        played,
         pinned_level: Some(profile.pinned_level),
         profile,
         retries: Some(retries),
@@ -455,18 +471,16 @@ impl WebViewer {
     /// same bounds. A key or a value the link would refuse is an error
     /// naming it, and nothing changes.
     pub fn budget(&self, query: &str) -> Result<(), JsError> {
-        let url = format!(
-            "{}://budget?{}",
-            crate::steer::scheme(),
-            query.trim_start_matches('?')
-        );
-        let commands = crate::steer::parse_url(&url).map_err(|e| JsError::new(&e))?;
-        if self.current() {
-            for command in commands {
-                crate::desktop::queue(Request::Do(command));
-            }
-        }
-        self.wake(Wake::Poke(self.id))
+        self.link("budget", query)
+    }
+
+    /// Plays, pauses or moves along the scene the page opened on, as a
+    /// `tuile://scene?…` link does a desktop's: `query` is the link's query
+    /// — `playing=off`, `at=12.5`, `playing=on&at=0` — read by the same
+    /// parser. A key or a value the link would refuse is an error naming
+    /// it, and nothing changes.
+    pub fn scene(&self, query: &str) -> Result<(), JsError> {
+        self.link("scene", query)
     }
 
     /// How finely the ground is chosen from now on, against the profile's own
@@ -517,6 +531,22 @@ impl WebViewer {
             super::system::disconnect();
         }
         self.wake(Wake::Destroy(self.id))
+    }
+
+    /// Does what the link `tuile://<what>?<query>` asks.
+    fn link(&self, what: &str, query: &str) -> Result<(), JsError> {
+        let url = format!(
+            "{}://{what}?{}",
+            crate::steer::scheme(),
+            query.trim_start_matches('?')
+        );
+        let commands = crate::steer::parse_url(&url).map_err(|e| JsError::new(&e))?;
+        if self.current() {
+            for command in commands {
+                crate::desktop::queue(Request::Do(command));
+            }
+        }
+        self.wake(Wake::Poke(self.id))
     }
 
     /// Whether this is the viewer of the moment.

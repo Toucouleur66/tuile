@@ -183,16 +183,32 @@ impl ScenePlay {
         size_px: [f64; 2],
         layers: &mut OverlayLayers,
     ) {
-        let _ = (
-            shown_s,
-            camera,
-            size_px,
-            layers,
-            typeset,
-            taken::<()>,
-            self.marks_made_for,
-            MadeFor::of,
-        );
+        if self.scene.trails.is_empty() && self.scene.texts.is_empty() {
+            return;
+        }
+        let made_for = MadeFor::of(shown_s, camera, size_px);
+        if self.marks_made_for == Some(made_for) {
+            return;
+        }
+        self.marks_made_for = Some(made_for);
+        let picture = tuile_scene::picture(camera, size_px);
+        let mut marks = self.scene.marks(shown_s, &picture, &typeset);
+        for trail in &self.scene.trails {
+            let layer = format!("{MARKS}{}", trail.name);
+            let meshes = taken(&mut marks.routes, &trail.name);
+            // A mesh with a fault is never made: `set_grounded` has nothing
+            // to refuse.
+            if meshes.is_none_or(|meshes| layers.set_grounded(&layer, meshes).is_err()) {
+                layers.clear(&layer);
+            }
+        }
+        for text in &self.scene.texts {
+            let layer = format!("{MARKS}{}", text.name);
+            match taken(&mut marks.names, &text.name) {
+                Some(mesh) => layers.set(&layer, vec![mesh]),
+                None => layers.clear(&layer),
+            }
+        }
     }
 
     /// Plays, pauses or moves the scene along as `ask` says, at `wall`.
