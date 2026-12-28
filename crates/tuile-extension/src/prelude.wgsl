@@ -51,7 +51,7 @@ fn tuile_height(p: vec3f) -> f32 {
 
 // Evenly spread over 0..1, of the pixel, the frame and a salt.
 fn tuile_hash(coord: vec2u, salt: u32) -> f32 {
-    var h = coord.x * 1597334677u ^ coord.y * 3812015801u ^ tuile_frame.frame * 2912667907u ^ salt * 2798796415u;
+    var h = (coord.x * 1597334677u) ^ (coord.y * 3812015801u) ^ (tuile_frame.frame * 2912667907u) ^ (salt * 2798796415u);
     h = (h ^ (h >> 16u)) * 2246822519u;
     h = (h ^ (h >> 13u)) * 3266489917u;
     h = h ^ (h >> 16u);
