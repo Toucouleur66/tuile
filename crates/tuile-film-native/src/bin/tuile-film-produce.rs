@@ -594,6 +594,7 @@ async fn run(args: Args) -> Result<Ended, Error> {
         },
         substitute: None,
         sources: None,
+        detail: Vec::new(),
     };
     let rendering = match cameras {
         Cameras::Tape { poses, clock } => {

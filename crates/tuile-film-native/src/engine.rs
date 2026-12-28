@@ -994,6 +994,7 @@ mod tests {
             night: Default::default(),
             substitute: None,
             sources: None,
+            detail: Vec::new(),
         }
     }
 

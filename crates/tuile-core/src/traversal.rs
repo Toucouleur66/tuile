@@ -592,7 +592,7 @@ fn off_center_rh(left: f64, right: f64, bottom: f64, top: f64, near: f64, far: f
 
 /// Selection configuration. Names and defaults follow the reference
 /// implementations so behaviour is comparable.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     /// Refine a tile when its SSE exceeds this (pixels). Default 16.
     pub maximum_screen_space_error: f64,
@@ -724,6 +724,99 @@ pub struct Config {
     /// tile of the polar row of every level, and they all refine to the
     /// deepest one - about 1e8 tiles, and 20 GB.
     pub max_visits: u32,
+    /// Areas refined past what the screen-space error asks: see
+    /// [`DetailArea`]. None by default.
+    pub detail_areas: Vec<DetailArea>,
+}
+
+/// Written out rather than derived so that a configuration without detail
+/// areas prints exactly what it printed before they existed: a bake names
+/// its scene after this text ([`Config`] in the bake's settings), and an
+/// empty list must not rename every scene already baked.
+impl core::fmt::Debug for Config {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("Config");
+        d.field(
+            "maximum_screen_space_error",
+            &self.maximum_screen_space_error,
+        )
+        .field("forbid_holes", &self.forbid_holes)
+        .field("uniform_detail", &self.uniform_detail)
+        .field("uniform_detail_radius", &self.uniform_detail_radius)
+        .field("refine_hysteresis", &self.refine_hysteresis)
+        .field("cull", &self.cull)
+        .field("horizon_culling", &self.horizon_culling)
+        .field("loading_descendant_limit", &self.loading_descendant_limit)
+        .field("preload_ancestors", &self.preload_ancestors)
+        .field("preload_siblings", &self.preload_siblings)
+        .field("max_visits", &self.max_visits);
+        if !self.detail_areas.is_empty() {
+            d.field("detail_areas", &self.detail_areas);
+        }
+        d.finish()
+    }
+}
+
+/// Ground refined to a stated geometric error whatever its distance.
+///
+/// A tile's geometric error is its source's promise for the ground it
+/// stands for, and a terrain's is made for smooth ground: about a quarter
+/// of its sample spacing. Walls, domes and masts break that promise. Seen
+/// from a few kilometres, the screen-space error picks tiles whose vertices
+/// stand metres apart, and a building the source holds sharp melts into a
+/// mound. A scene or a host that knows where such ground is says so here:
+/// within the area, a visible tile whose geometric error exceeds
+/// [`Self::error_m`] is refined, at any distance, as far as the tree goes.
+///
+/// **Bounded.** An area adds at most [`Self::max_tiles`] tiles to a pass
+/// (counted as the children a refinement adds beyond the tile it
+/// replaces); past that, its refinements are declined and
+/// [`TraversalOutput::detail_declined`] counts them. The descent is
+/// depth-first and deterministic, so a capped area is capped the same way
+/// on every run. Only visible tiles are refined: culling comes first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetailArea {
+    /// The area's centre, ECEF metres.
+    pub centre: DVec3,
+    /// Its radius in metres: a tile whose volume comes within it is in the
+    /// area.
+    pub radius_m: f64,
+    /// The geometric error, in metres, every tile of the area is refined
+    /// to at least. Zero: the finest the tree holds.
+    pub error_m: f64,
+    /// The most tiles the area may add to one pass.
+    pub max_tiles: u32,
+}
+
+impl DetailArea {
+    /// The area around a place given in degrees and metres above the
+    /// ellipsoid.
+    pub fn around(
+        lon_deg: f64,
+        lat_deg: f64,
+        height_m: f64,
+        radius_m: f64,
+        error_m: f64,
+        max_tiles: u32,
+    ) -> Self {
+        let centre = crate::geo::geodetic_to_ecef(crate::geo::Geodetic {
+            lon: lon_deg.to_radians(),
+            lat: lat_deg.to_radians(),
+            height: height_m,
+        });
+        Self {
+            centre,
+            radius_m,
+            error_m,
+            max_tiles,
+        }
+    }
+
+    /// Whether the area holds a tile of this volume and error that the
+    /// screen-space error left coarser than it wants.
+    fn wants(&self, volume: &crate::math::BoundingVolume, geometric_error: f64) -> bool {
+        geometric_error > self.error_m && volume.distance_to_point(self.centre) <= self.radius_m
+    }
 }
 
 impl Config {
@@ -781,6 +874,7 @@ impl Default for Config {
             preload_ancestors: true,
             preload_siblings: false,
             max_visits: DEFAULT_MAX_VISITS,
+            detail_areas: Vec::new(),
         }
     }
 }
@@ -929,6 +1023,14 @@ pub struct TraversalOutput {
     /// output is partial, and must not replace a complete one. Not in
     /// [`TraversalStats`], which crosses the wire.
     pub truncated: bool,
+    /// The tiles each [`Config::detail_areas`] added to this pass, in
+    /// order: what their [`DetailArea::max_tiles`] is counted against.
+    /// Not in [`TraversalStats`], which crosses the wire.
+    pub detail_added: Vec<u32>,
+    /// Refinements a [`DetailArea`] wanted and declined, its
+    /// [`DetailArea::max_tiles`] reached. Above zero: the area is wider, or
+    /// its error finer, than its bound allows.
+    pub detail_declined: u32,
 }
 
 impl TraversalOutput {
@@ -942,6 +1044,8 @@ impl TraversalOutput {
         self.unsettled.clear();
         self.stats = TraversalStats::default();
         self.truncated = false;
+        self.detail_added.clear();
+        self.detail_declined = 0;
     }
 }
 
@@ -2045,6 +2149,37 @@ fn deepest_content_along(
 }
 
 /// Recursive visit over the abstract [`TileTree`].
+/// Whether a [`DetailArea`] refines a tile the screen-space error chose at
+/// its own level: the first area that wants it and still has room for the
+/// `children` it brings in place of one. Counted against that area.
+fn detail_refines(
+    config: &Config,
+    props: &crate::source::TileProperties,
+    children: usize,
+    out: &mut TraversalOutput,
+) -> bool {
+    let added = children.saturating_sub(1) as u32;
+    let mut declined = false;
+    for (k, area) in config.detail_areas.iter().enumerate() {
+        if !area.wants(&props.bounding_volume, props.geometric_error) {
+            continue;
+        }
+        if out.detail_added.len() < config.detail_areas.len() {
+            out.detail_added.resize(config.detail_areas.len(), 0);
+        }
+        if out.detail_added[k].saturating_add(added) > area.max_tiles {
+            declined = true;
+            continue;
+        }
+        out.detail_added[k] += added;
+        return true;
+    }
+    if declined {
+        out.detail_declined += 1;
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn visit(
     tree: &dyn TileTree,
@@ -2252,6 +2387,9 @@ fn visit(
     // tell, the tile is a leaf: drawn, or asked for, at its level, until its
     // parent's heights land and make its volume exact.
     let refines = has_children && (least > threshold || !has_content);
+    // Or when a detail area wants it finer than its stated error says,
+    // within the area's bound.
+    let refines = refines || (has_children && detail_refines(config, &props, children.len(), out));
     if has_children && sse > threshold && !refines {
         crate::det!("tile", id = id.0, depth = depth, act = "guessed");
     }
@@ -4153,6 +4291,138 @@ pub(crate) mod tests {
 
     fn ids(sel: &[(TileId, f64)]) -> Vec<TileId> {
         sel.iter().map(|(t, _)| *t).collect()
+    }
+
+    /// A detail area refines the ground it holds to its stated error at any
+    /// distance, and nothing else; past its bound it declines, and says so.
+    /// Seen on a film of a summit station: from three kilometres the
+    /// screen-space error chose tiles of metres between vertices over walls
+    /// the source held sharp.
+    #[test]
+    fn a_detail_area_refines_its_ground_whatever_the_distance_within_its_bound() {
+        // Far away, refined twice: a tile of error 20, four of error 10,
+        // each over two leaves.
+        let deep = |x: f64| {
+            Node::sphere(x, 0.0, 0.0, 30.0, 20.0)
+                .refine(Refine::Replace)
+                .with(
+                    (0..4)
+                        .map(|_| {
+                            Node::sphere(x, 0.0, 0.0, 10.0, 10.0).with(vec![
+                                Node::sphere(x, 0.0, 0.0, 5.0, 0.0),
+                                Node::sphere(x, 0.0, 0.0, 5.0, 0.0),
+                            ])
+                        })
+                        .collect(),
+                )
+        };
+        let ts = TestTree::new(
+            Node::sphere(2000.0, 0.0, 0.0, 5000.0, 200.0)
+                .refine(Refine::Replace)
+                .empty()
+                .with(vec![deep(0.0), deep(4000.0)]),
+        );
+        let leaves = |branch: usize| -> Vec<TileId> {
+            let b = ts.tile(ts.root()).children[branch];
+            ts.tile(b)
+                .children
+                .iter()
+                .flat_map(|c| ts.tile(*c).children.clone())
+                .collect()
+        };
+        let middles = |branch: usize| {
+            ts.tile(ts.tile(ts.root()).children[branch])
+                .children
+                .clone()
+        };
+        let view = ViewState::perspective(
+            dvec3(0.0, 0.0, 300.0),
+            dvec3(0.8, 0.0, -0.6),
+            dvec3(0.0, 0.0, 1.0),
+            dvec2(1000.0, 1000.0),
+            100f64.to_radians(),
+        );
+        let (residency, last) = (ResidentSet::default(), HashSet::new());
+        let pass = |config: &Config| run_with(&ts, &residency, &[view], config, &last);
+        let wants = |out: &TraversalOutput| -> HashSet<TileId> {
+            out.requests.iter().map(|r| r.tile).collect()
+        };
+        let area = |error_m: f64, max_tiles: u32| DetailArea {
+            centre: dvec3(4000.0, 0.0, 0.0),
+            radius_m: 50.0,
+            error_m,
+            max_tiles,
+        };
+
+        let plain = pass(&Config::default());
+        assert!(
+            middles(1).iter().all(|t| !wants(&plain).contains(t)),
+            "far ground holds at its coarse level without an area"
+        );
+
+        let finest = pass(&Config {
+            detail_areas: vec![area(0.0, 1000)],
+            ..Config::default()
+        });
+        assert!(
+            leaves(1).iter().all(|t| wants(&finest).contains(t)),
+            "an area of error 0 refines its ground to the finest the tree holds"
+        );
+        let near: Vec<TileId> = middles(0).into_iter().chain(leaves(0)).collect();
+        assert_eq!(
+            near.iter()
+                .map(|t| wants(&finest).contains(t))
+                .collect::<Vec<_>>(),
+            near.iter()
+                .map(|t| wants(&plain).contains(t))
+                .collect::<Vec<_>>(),
+            "ground outside the area is priced as before"
+        );
+        assert_eq!(finest.detail_added, vec![3 + 4]);
+        assert_eq!(finest.detail_declined, 0);
+
+        let finer = pass(&Config {
+            detail_areas: vec![area(10.0, 1000)],
+            ..Config::default()
+        });
+        assert!(
+            middles(1).iter().all(|t| wants(&finer).contains(t))
+                && leaves(1).iter().all(|t| !wants(&finer).contains(t)),
+            "an area of error 10 stops at the tiles of error 10"
+        );
+
+        let bounded = pass(&Config {
+            detail_areas: vec![area(0.0, 3)],
+            ..Config::default()
+        });
+        assert!(
+            middles(1).iter().all(|t| wants(&bounded).contains(t))
+                && leaves(1).iter().all(|t| !wants(&bounded).contains(t)),
+            "past its bound an area refines no further"
+        );
+        assert_eq!(bounded.detail_added, vec![3]);
+        assert_eq!(bounded.detail_declined, 4);
+    }
+
+    /// A configuration without detail areas prints what it printed before
+    /// they existed: a bake names its scene after this text.
+    #[test]
+    fn a_configuration_without_detail_areas_prints_as_before() {
+        let printed = format!("{:?}", Config::default());
+        assert_eq!(
+            printed,
+            "Config { maximum_screen_space_error: 16.0, forbid_holes: true, \
+             uniform_detail: false, uniform_detail_radius: 8.0, refine_hysteresis: 0.15, \
+             cull: true, horizon_culling: true, loading_descendant_limit: 20, \
+             preload_ancestors: true, preload_siblings: false, max_visits: 250000 }"
+        );
+        let with = Config {
+            detail_areas: vec![DetailArea::around(
+                0.1418, 42.9366, 2935.0, 250.0, 0.0, 4096,
+            )],
+            ..Config::default()
+        };
+        assert!(format!("{with:?}").contains("detail_areas: [DetailArea {"));
     }
 
     /// The uniform-detail decree: with the flag on, a branch thousands of
