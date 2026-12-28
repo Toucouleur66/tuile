@@ -219,6 +219,41 @@ pub fn call(pass: &PassDecl, coord: &str, ray: &str, distance: &str) -> String {
 mod tests {
     use super::*;
 
+    /// `line` with every parenthesised group, innermost first, made one
+    /// operand.
+    fn flattened(line: &str) -> String {
+        let mut line = line.to_string();
+        while let Some(close) = line.find(')') {
+            let Some(open) = line[..close].rfind('(') else {
+                break;
+            };
+            line.replace_range(open..=close, "x");
+        }
+        line
+    }
+
+    /// WGSL has no precedence between a bitwise operator and any other
+    /// binary one: `a * b ^ c` is refused by a browser's compiler, and naga
+    /// says nothing of it (the profile check passes it). One such line in
+    /// the prelude makes every pass's module invalid on the web, and with it
+    /// the whole frame.
+    #[test]
+    fn the_prelude_never_mixes_a_bitwise_operator_unparenthesised() {
+        for (n, line) in include_str!("prelude.wgsl").lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            let flat = flattened(code).replace("&&", " ").replace("||", " ");
+            let bitwise = flat.contains('^') || flat.contains('&') || flat.contains('|');
+            let other = [" * ", " + ", " - ", " / ", " % ", "<<", ">>"]
+                .iter()
+                .any(|op| flat.contains(op));
+            assert!(
+                !(bitwise && other),
+                "prelude.wgsl line {}: a bitwise operator mixed without parentheses: {line}",
+                n + 1
+            );
+        }
+    }
+
     /// `Level` against the ellipsoid it is cut from: a point stated by its
     /// latitude and height is found at that height, from the sea bed to a
     /// satellite and from pole to equator.
