@@ -21,10 +21,12 @@ pub mod assemble;
 pub mod composite;
 pub mod compress;
 pub mod concat;
+pub mod drain;
 pub mod executor;
 pub mod job;
 pub mod jobs;
 pub mod launch;
+pub mod memory;
 pub mod produce;
 pub mod progress;
 
