@@ -265,9 +265,21 @@ impl Budget {
         Some((units, base))
     }
 
-    /// The decoded bytes a start of `r`, of `class` on a tile at `level`,
-    /// brings: once it landed, the size it landed at (`known`); before, a
-    /// drape's from its side ([`Self::drape_units`]) at the decoded bytes
+    /// What a start of `class` wanted as `w` brings to the GPU and to the
+    /// decoded tier, before it lands: a mesh whose need declares its cost
+    /// ([`declared`]), that cost in both; anything else, its class's size
+    /// ahead ([`Self::ahead_size`]).
+    pub(super) fn start_size(&self, class: Class, w: &Want) -> (Bytes, Bytes) {
+        match declared(w) {
+            Some(b) => (b, b),
+            None => self.ahead_size(class),
+        }
+    }
+
+    /// The decoded bytes a start of `r`, of `class` wanted as `w` (on a
+    /// tile at `w.level`), brings: once it landed, the size it landed at
+    /// (`known`); before, a mesh's as its need declares it ([`declared`]),
+    /// a drape's from its side ([`Self::drape_units`]) at the decoded bytes
     /// per texel the class's copies landed at, and before any landed at
     /// the RGBA8 its side holds; anything else, whose size only its
     /// landing tells, at the largest of its class landed lately
@@ -277,13 +289,16 @@ impl Budget {
         &self,
         r: ResourceId,
         class: Class,
-        level: u32,
+        w: &Want,
         known: Option<Bytes>,
     ) -> Bytes {
         if let Some(b) = known {
             return b;
         }
-        match self.drape_units(r, level) {
+        if let Some(b) = declared(w) {
+            return b;
+        }
+        match self.drape_units(r, w.level) {
             Some((units, base)) => self.envelope.estimate_scaled(class, units, base, base),
             None => self
                 .envelope
@@ -524,4 +539,12 @@ impl Budget {
         }
         report
     }
+}
+
+/// What a mesh wanted as `w` will cost once landed, as its need declares it
+/// ([`Need::mesh_bytes`](crate::Need::mesh_bytes)): a source that makes its
+/// tiles from a grid of heights knows their vertices before they land, and
+/// a denser grid costs more. `None` where nothing declares it.
+pub(super) fn declared(w: &Want) -> Option<Bytes> {
+    (w.mesh_bytes != Bytes::ZERO).then_some(w.mesh_bytes)
 }

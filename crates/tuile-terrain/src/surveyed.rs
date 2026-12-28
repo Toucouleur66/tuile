@@ -110,7 +110,7 @@ impl TerrainSource for Surveyed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heightfield::{HeightfieldSource, Heights, Outside};
+    use crate::heightfield::{HeightfieldSource, Heights, Outside, TileSteps};
     use crate::tiling::{GeoRect, GeographicTilingScheme};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -178,7 +178,7 @@ mod tests {
                 hole_west_of,
             },
             max_level: max,
-            vertices_per_side: 5,
+            tile_steps: TileSteps::uniform(4),
             outside: Outside::NoSuchTile,
             normal_reach_m: 0.0,
         }

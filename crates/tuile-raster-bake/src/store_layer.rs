@@ -22,7 +22,8 @@
 //! name = "survey"
 //! role = "terrain"
 //! # source, licence, attribution, min_level, max_level, inputs, vertical, grid
-//! vertices_per_side = 39      # see VERTICES_PER_SIDE
+//! vertices_per_side = 39      # see VERTICES_PER_SIDE; or by level:
+//! # tile_steps = { steps = 152, sample_spacing_m = 0.5 }   (TileSteps)
 //! normals_over_m = 12.0       # see NORMALS_OVER_M
 //!
 //! [layer.surface]             # roofs and rock over the bare ground, high up
@@ -74,7 +75,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use object_store::ObjectStore;
 use tuile_terrain::{
-    HeightfieldSource, Heights, Inset, LayerJson, Outside, TileCoord, DEFAULT_INSET_BLEND_M,
+    HeightfieldSource, Heights, Inset, LayerJson, Outside, TileCoord, TileSteps,
+    DEFAULT_INSET_BLEND_M,
 };
 use tuile_tile_server::{catalog, document, Grid, LayerDef, StoreConfig, TileStore};
 
@@ -347,7 +349,7 @@ impl Job {
     ) -> Result<(Missing, Vec<Departure>), String> {
         let relief = Relief::open(&self.layer, &self.bounds, &self.base, &self.options)?;
         let source = HeightfieldSource {
-            vertices_per_side: vertices_per_side(&self.layer),
+            tile_steps: tile_steps(&self.layer),
             normal_reach_m: normals_over_m(&self.layer),
             outside: Outside::NoSuchTile,
             ..HeightfieldSource::new(Arc::clone(&relief.heights), self.layer.max_level)
@@ -480,6 +482,16 @@ fn vertices_per_side(layer: &LayerDescription) -> usize {
     layer.vertices_per_side.unwrap_or(VERTICES_PER_SIDE)
 }
 
+/// The steps along a tile's side, by level: the description's
+/// `tile_steps`, or its `vertices_per_side` at every level
+/// ([`VERTICES_PER_SIDE`] unless said).
+fn tile_steps(layer: &LayerDescription) -> TileSteps {
+    layer.tile_steps.clone().unwrap_or_else(|| {
+        let steps = u32::try_from(vertices_per_side(layer).saturating_sub(1)).unwrap_or(u32::MAX);
+        TileSteps::uniform(steps)
+    })
+}
+
 fn normals_over_m(layer: &LayerDescription) -> f64 {
     layer.normals_over_m.unwrap_or(NORMALS_OVER_M)
 }
@@ -487,10 +499,12 @@ fn normals_over_m(layer: &LayerDescription) -> f64 {
 /// Refuses numbers no tile can be made with.
 fn check_detail(layer: &LayerDescription) -> Result<(), String> {
     let refused = |why: String| Err(format!("layer {}: {why}", layer.name));
-    // A quantized mesh numbers its vertices in 16 bits up to 256 a side.
+    // As many as a declaration by level may give (`TileSteps`): past 256 a
+    // side a quantized mesh numbers its vertices in 32 bits.
     let vertices = vertices_per_side(layer);
-    if !(2..=256).contains(&vertices) {
-        return refused(format!("vertices_per_side is 2 to 256, not {vertices}"));
+    let most = tuile_terrain::heightfield::MAX_TILE_STEPS as usize + 1;
+    if !(2..=most).contains(&vertices) {
+        return refused(format!("vertices_per_side is 2 to {most}, not {vertices}"));
     }
     let normals = normals_over_m(layer);
     if !(normals.is_finite() && normals >= 0.0) {
@@ -533,7 +547,7 @@ pub fn identity(
             "blend_m": f.blend_m.unwrap_or(DEFAULT_INSET_BLEND_M),
         })
     });
-    Ok(serde_json::json!({
+    let mut identity = serde_json::json!({
         "tiles_version": TILES_VERSION,
         "name": layer.name,
         "source": layer.source,
@@ -550,8 +564,13 @@ pub fn identity(
         "max_supersample": options.max_supersample,
         "vertices_per_side": vertices_per_side(layer),
         "normals_over_m": normals_over_m(layer),
-    })
-    .to_string())
+    });
+    // Stated by level, the steps are in the name; unstated, the name is the
+    // one the layer had before they could be.
+    if let (Some(steps), Some(map)) = (&layer.tile_steps, identity.as_object_mut()) {
+        map.insert("tile_steps".into(), serde_json::json!(steps));
+    }
+    Ok(identity.to_string())
 }
 
 async fn put(store: &TileStore, name: &str, at: TileCoord, packed: Bytes) -> Result<(), String> {

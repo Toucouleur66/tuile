@@ -1004,6 +1004,54 @@ mod tests {
         assert_eq!(refusal_of(&bare).field.as_deref(), Some("asset_suffix"));
     }
 
+    /// A terrain made from height grids declares the steps along its tiles'
+    /// sides, by level and with its sample spacing; unstated, it declares
+    /// none and its reader's default applies. A quantized-mesh terrain's
+    /// tiles have their own vertices: it declares none.
+    #[test]
+    fn a_terrain_made_from_grids_declares_its_tiles_steps() {
+        const RELIEF: &str = "kind = \"terrain\"\nreader = \"tile-template\"\n\
+             template = \"https://t.example.org/{z}/{x}/{y}.png\"\ncrs = 3857\n\
+             elevation_encoding = \"terrarium\"\nvertical_datum = \"ellipsoid\"\n";
+        assert_eq!(one_source(RELIEF).tile_steps, None);
+        let every = one_source(&format!("{RELIEF}tile_steps = 128\n"));
+        let steps = every.tile_steps.expect("declared");
+        assert_eq!((steps.at(0), steps.at(20)), (128, 128));
+        let by_level = one_source(&format!(
+            "{RELIEF}tile_steps = {{ steps = 152, levels = [{{ from = 17, to = 18, steps = 200 }}], \
+             sample_spacing_m = 0.5 }}\n"
+        ));
+        let steps = by_level.tile_steps.expect("declared");
+        assert_eq!(steps.at(12), 152);
+        assert_eq!(steps.at(17), 200);
+        assert_eq!(steps.at(18), 152, "a level-18 tile holds 152 samples");
+        assert_eq!(steps.at(19), 76);
+        assert_eq!(steps.sample_spacing_m(), Some(0.5));
+        // A survey is made from grids too: its coverage's samples.
+        let survey = one_source(&format!(
+            "{COVERAGE}service_version = \"2.0.1\"\nelevation_encoding = \"geotiff\"\n\
+             tile_steps = {{ steps = 152, sample_spacing_m = 1.0 }}\n"
+        ));
+        assert_eq!(survey.tile_steps.expect("declared").at(12), 152);
+        for bad in [
+            format!("{RELIEF}tile_steps = 0\n"),
+            format!("{RELIEF}tile_steps = 1000\n"),
+            format!("{RELIEF}tile_steps = {{ sample_spacing_m = -2.0 }}\n"),
+            format!("{RELIEF}tile_steps = {{ levels = [{{ from = 9, to = 3, steps = 8 }}] }}\n"),
+            format!("{RELIEF}tile_steps = \"dense\"\n"),
+            format!("{QUANTIZED}vertical_datum = \"ellipsoid\"\ntile_steps = 128\n"),
+            "kind = \"imagery\"\nreader = \"tile-template\"\n\
+             template = \"https://t.example.org/{z}/{x}/{y}.png\"\ncrs = 3857\ntile_steps = 64\n"
+                .to_owned(),
+        ] {
+            assert_eq!(
+                refusal_of(&bad).field.as_deref(),
+                Some("tile_steps"),
+                "{bad}"
+            );
+        }
+    }
+
     /// A document of another schema version is refused whole; a second
     /// entry under an id keeps the first.
     #[test]

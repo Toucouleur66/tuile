@@ -191,6 +191,7 @@ crs = 3857
 tile_size = 512
 zoom = [0, 12]
 elevation_encoding = "terrarium"
+tile_steps = { steps = 128, sample_spacing_m = 30.0 }
 vertical_datum = "ellipsoid"
 licence = "CC-BY-4.0"
 attribution = "© Example relief"

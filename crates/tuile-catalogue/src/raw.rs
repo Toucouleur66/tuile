@@ -122,6 +122,7 @@ pub(crate) struct RawSource {
     pub elevation_no_data: Option<f32>,
     #[serde(default)]
     pub elevation_scale: Option<f32>,
+    pub tile_steps: Option<serde_json::Value>,
 
     // Coverage.
     #[serde(default)]

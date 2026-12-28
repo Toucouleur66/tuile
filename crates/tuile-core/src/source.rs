@@ -291,6 +291,18 @@ pub trait TileLoader: Send + Sync {
         None
     }
 
+    /// The vertices along a side of `id`'s mesh, when its source makes it
+    /// as a grid of heights and declares how many
+    /// ([`crate::tile_steps`]): the graphics budget counts the tile at that
+    /// grid's cost before it lands ([`crate::tile_steps::grid_mesh_cost`]),
+    /// and at the mesh's own once it has. **Synchronous, and never any
+    /// I/O**, as [`Self::drapes`]. `None` where the loader cannot say — a
+    /// server's quantized mesh, a glb — and the budget counts the tile as
+    /// its class's tiles landed.
+    fn vertices_per_side(&self, _id: TileId) -> Option<u32> {
+        None
+    }
+
     /// Composes `id`'s drape of `layer` at the budget's imagery `level`: the
     /// drape is a resource of its own, loaded beside the tile's mesh, at the
     /// level the budget asks for (D-A2).
@@ -1046,6 +1058,13 @@ impl TileLoader for CompositeLoader {
 
     fn drapes(&self, id: TileId) -> Option<DrapeReach> {
         self.shared.read().loader(id.tag())?.drapes(id.payload())
+    }
+
+    fn vertices_per_side(&self, id: TileId) -> Option<u32> {
+        self.shared
+            .read()
+            .loader(id.tag())?
+            .vertices_per_side(id.payload())
     }
 
     async fn load_drape(

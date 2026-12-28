@@ -161,6 +161,10 @@ impl TerrainSource for Held<dyn TerrainSource> {
     fn stored(&self, out: &mut tuile_core::budget::ByLevel) -> bool {
         self.0.stored(out)
     }
+
+    fn vertices_per_side(&self, coord: tuile_terrain::TileCoord) -> Option<usize> {
+        self.0.vertices_per_side(coord)
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]

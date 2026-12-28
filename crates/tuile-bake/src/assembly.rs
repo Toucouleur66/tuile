@@ -214,6 +214,13 @@ impl<T: TerrainSource, C: TerrainSource> TerrainSource for Cached<T, C> {
             Cached::Through(s) => s.fetch_tile(coord).await,
         }
     }
+
+    fn vertices_per_side(&self, coord: TileCoord) -> Option<usize> {
+        match self {
+            Cached::Direct(s) => s.vertices_per_side(coord),
+            Cached::Through(s) => s.vertices_per_side(coord),
+        }
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]

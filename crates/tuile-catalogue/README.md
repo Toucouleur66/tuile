@@ -68,6 +68,26 @@ The whole schema, field by field, is [`entry`]'s documentation, and
 `example-catalogue.toml` beside this file is a catalogue of example
 entries that loads.
 
+### A terrain's grid
+
+A terrain whose tiles are made from grids of heights (one read from
+elevation image tiles) lays a regular grid of vertices on each tile and
+says how many steps its sides take, by level, in `tile_steps`:
+
+```toml
+tile_steps = 128                                    # every level
+tile_steps = { steps = 152, sample_spacing_m = 0.5 }
+tile_steps = { steps = 76, levels = [{ from = 15, to = 18, steps = 128 }] }
+```
+
+Unstated, 76 steps (77 vertices) a side. With `sample_spacing_m`, a level
+whose tile is `W` metres from south to north takes `min(steps, ⌊W /
+spacing⌋)`: no vertex finer than a sample. A denser grid is drawn finer
+and costs more: the graphics budget counts each tile at its grid's cost
+before it lands. A quantized-mesh terrain (`quantized-mesh`, the asset
+service's, a connector's) is served with its own vertices and never
+resampled: it declares no `tile_steps`, and an entry that does is refused.
+
 ### Fields a server adds
 
 `revision` (an entry's own revision label), `retired_at` (an instant

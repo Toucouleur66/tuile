@@ -334,6 +334,10 @@ pub(super) struct Want {
     pub q: Quantised,
     pub class: Class,
     pub level: u32,
+    /// A mesh's: what it will cost once landed, as its need declares it
+    /// ([`Need::mesh_bytes`](crate::Need::mesh_bytes)); zero where nothing
+    /// declares it, and for every other resource.
+    pub mesh_bytes: Bytes,
 }
 
 /// A placeholder, for the sorted maps that keep wants.
@@ -344,6 +348,7 @@ impl Default for Want {
             q: Quantised::default(),
             class: Class::Drape,
             level: 0,
+            mesh_bytes: Bytes::ZERO,
         }
     }
 }
@@ -1876,6 +1881,7 @@ mod tests {
                 q: Quantised::default(),
                 class,
                 level: 1,
+                mesh_bytes: Bytes::ZERO,
             };
             let members = [
                 (mesh, floor(Class::TerrainMesh)),

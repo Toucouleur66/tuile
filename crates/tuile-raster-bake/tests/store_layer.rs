@@ -231,6 +231,38 @@ async fn a_baked_layer_is_read_from_the_store_and_holds_the_survey_s_heights() {
     assert_eq!(layer.attribution.as_deref(), Some("(c) the test"));
 }
 
+/// A layer's tiles are the grid its description declares, level by level:
+/// unstated, `store_layer::VERTICES_PER_SIDE` a side; by level range, as many as the
+/// range says.
+#[tokio::test]
+async fn a_layer_s_tiles_are_the_grid_its_description_declares() {
+    let work = tempfile::tempdir().expect("dir");
+    write_dem(&work.path().join("dem.tif"), 0.0);
+    let bucket = bucket().await;
+    let text = format!(
+        "{}tile_steps = {{ steps = 20, levels = [{{ from = 14, to = 14, steps = 48 }}] }}\n",
+        description(14)
+    );
+    let made = bake(&text, work.path(), &bucket).await.expect("bakes");
+    let terrain = reader(&bucket, &made.name).await;
+    let mut seen = 0;
+    for level in made.layer.minzoom..=14 {
+        let r = made.layer.available[level as usize][0];
+        let at = TileCoord::new(level, r.start_x, r.start_y);
+        let mesh = decode(&terrain.fetch_tile(at).await.expect("held").value).expect("a mesh");
+        let n = if level == 14 { 49 } else { 21 };
+        assert_eq!(mesh.vertex_count(), n * n, "level {level}");
+        seen += 1;
+    }
+    assert!(seen >= 2, "levels {}..=14", made.layer.minzoom);
+    let both = format!(
+        "{}vertices_per_side = 39\ntile_steps = 38\n",
+        description(14)
+    );
+    let refused = bake(&both, work.path(), &bucket).await.expect_err("both");
+    assert!(refused.contains("tile_steps"), "{refused}");
+}
+
 #[tokio::test]
 async fn baking_again_does_nothing_and_another_survey_is_another_layer() {
     let work = tempfile::tempdir().expect("dir");
@@ -556,6 +588,8 @@ async fn another_choice_is_another_layer() {
     let choices = [
         String::new(),
         "vertices_per_side = 33".into(),
+        "tile_steps = 32".into(),
+        "tile_steps = { steps = 38, sample_spacing_m = 50.0 }".into(),
         "normals_over_m = 30.0".into(),
         surface(1500.0, 1600.0),
         surface(1510.0, 1600.0),

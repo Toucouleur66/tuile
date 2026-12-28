@@ -21,6 +21,7 @@ use crate::types::{
 };
 use crate::{Budget, THRASH_WINDOW};
 
+use super::report::declared;
 use super::{
     backoff, is_preload, of_a_pose, predicted, release, Eff, EnvUse, Job, StartRun, Tried, Want,
 };
@@ -408,7 +409,8 @@ impl Budget {
                 // preload does: counted once it is in flight.
                 Job::Load if w.urgency >= Urgency::Ancestor => {}
                 Job::Load => {
-                    pending[c] = pending[c].plus(self.envelope.estimate(c, ref_bytes));
+                    let at = declared(w).unwrap_or_else(|| self.envelope.estimate(c, ref_bytes));
+                    pending[c] = pending[c].plus(at);
                     if key.tier != Tier::Stored {
                         waiting[c] = waiting[c].saturating_add(1);
                     }
@@ -432,7 +434,10 @@ impl Budget {
             let (r, c) = (a.id(s), a.class(s));
             match wants.get(&r) {
                 Some(w) if is_preload(w.urgency, r) => preloads[c] = preloads[c].saturating_add(1),
-                Some(_) => pending[c] = pending[c].plus(self.envelope.estimate(c, ref_bytes)),
+                Some(w) => {
+                    let at = declared(w).unwrap_or_else(|| self.envelope.estimate(c, ref_bytes));
+                    pending[c] = pending[c].plus(at);
+                }
                 None => {}
             }
         }
@@ -894,7 +899,7 @@ impl Budget {
             return Tried::Lane;
         }
         // What the GPU and the decoded tier will hold of it.
-        let size = self.ahead_size(class);
+        let size = self.start_size(class, w);
         // A network load wanted at all — a preload too — first takes the
         // slot of a load out of every need that would land after it: worth
         // less than any want.
@@ -918,7 +923,7 @@ impl Budget {
             size.1
         } else {
             let known = self.arena.find(*r).and_then(|s| self.arena.landed(s));
-            self.start_decoded(*r, class, w.level, known)
+            self.start_decoded(*r, class, w, known)
         };
         if !preload && !eff.batch && !self.present_has_decoded_room(eff, w, copy, wants, run, d, st)
         {

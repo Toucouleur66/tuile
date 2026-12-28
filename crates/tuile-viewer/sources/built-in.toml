@@ -15,7 +15,7 @@
 # An id once shipped is never renamed: a scene may name it.
 
 schema_version = 1
-version = "built-in-16"
+version = "built-in-17"
 
 # ---------------------------------------------------------------- open ---
 
@@ -200,6 +200,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:5720"
 vertical_grid = { url = "https://cdn.proj.org/fr_ign_RAF20.tif", columns = 421, rows = 381, bbox = [-5.5, 42.0, 8.5, 51.5] }
 zoom = [12, 18]
+tile_steps = { steps = 152, sample_spacing_m = 0.5 }
 bbox = [-5.2, 41.3, 9.6, 51.1]
 licence = "etalab-2.0"
 attribution = "© IGN LiDAR HD"
@@ -222,6 +223,7 @@ elevation_no_data = -99999.0
 vertical_datum = "EPSG:5720"
 vertical_grid = { url = "https://cdn.proj.org/fr_ign_RAF20.tif", columns = 421, rows = 381, bbox = [-5.5, 42.0, 8.5, 51.5] }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [-5.2, 41.3, 9.6, 51.1]
 licence = "etalab-2.0"
 attribution = "© IGN RGE ALTI"
@@ -244,6 +246,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:5703"
 vertical_grid = { url = "https://cdn.proj.org/us_noaa_g2018u0.tif", columns = 4201, rows = 2041, bbox = [-130.0, 24.0, -60.0, 58.0] }
 zoom = [12, 17]
+tile_steps = { sample_spacing_m = 10.31 }
 bbox = [-125.0, 24.4, -66.9, 49.4]
 licence = "LicenseRef-us-public-domain"
 attribution = "USGS 3D Elevation Program"
@@ -265,6 +268,7 @@ elevation_no_data = 3.4028234663852886e38
 vertical_datum = "EPSG:5709"
 vertical_grid = { url = "https://cdn.proj.org/nl_nsgi_nlgeo2018.tif", columns = 301, rows = 481, bbox = [2.0, 50.0, 8.0, 56.0] }
 zoom = [12, 18]
+tile_steps = { steps = 152, sample_spacing_m = 0.5 }
 bbox = [3.3, 50.7, 7.3, 53.6]
 licence = "CC0-1.0"
 attribution = "AHN"
@@ -287,6 +291,7 @@ elevation_no_data = 0.0
 vertical_datum = "EPSG:5701"
 vertical_grid = { url = "https://cdn.proj.org/uk_os_OSGM15_GB.tif", columns = 818, rows = 1266, bbox = [-9.392255, 49.767649, 3.548765, 61.131388], no_data = -32768.0 }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [-5.8, 49.9, 1.8, 55.9]
 licence = "OGL-UK-3.0"
 attribution = "© Environment Agency"
@@ -308,6 +313,7 @@ elevation_no_data = 0.0
 vertical_datum = "EPSG:5782"
 vertical_grid = { url = "https://cdn.proj.org/es_ign_egm08-rednap.tif", columns = 841, rows = 541, bbox = [-9.5, 35.0, 4.499994, 43.999996] }
 zoom = [12, 16]
+tile_steps = { sample_spacing_m = 5.0 }
 bbox = [-9.4, 35.9, 4.4, 43.8]
 licence = "CC-BY-4.0"
 attribution = "© Instituto Geográfico Nacional"
@@ -329,6 +335,7 @@ elevation_no_data = 0.0
 vertical_datum = "EPSG:5941"
 vertical_grid = { url = "https://cdn.proj.org/no_kv_HREF2018B_NN2000_EUREF89.tif", columns = 701, rows = 711, bbox = [4.0, 57.8, 32.0, 72.0] }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [4.5, 57.9, 31.2, 71.2]
 licence = "CC-BY-4.0"
 attribution = "© Kartverket"
@@ -350,6 +357,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [5.85, 50.3, 9.47, 52.54]
 licence = "DL-DE-ZERO-2.0"
 attribution = "© Geobasis NRW"
@@ -371,6 +379,7 @@ elevation_no_data = 0.0
 vertical_datum = "EPSG:9650"
 vertical_grid = { url = "https://cdn.proj.org/pl_gugik_geoid2011-PL-KRON86-NH.tif", columns = 1016, rows = 589, bbox = [14.05, 49.0, 24.2, 54.88], no_data = -32768.0 }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [14.1, 49.0, 24.2, 54.9]
 licence = "LicenseRef-pl-gugik-open"
 attribution = "© GUGiK"
@@ -391,6 +400,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:5728"
 vertical_grid = { url = "https://cdn.proj.org/ch_swisstopo_chgeo2004_ETRS89_LN02.tif", columns = 559, rows = 253, bbox = [5.85, 45.75, 10.5, 47.85] }
 zoom = [14, 16]
+tile_steps = { steps = 152, sample_spacing_m = 2.0 }
 bbox = [5.95, 45.8, 10.5, 47.8]
 licence = "LicenseRef-swisstopo-ogd"
 attribution = "© swisstopo"
@@ -411,6 +421,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:5728"
 vertical_grid = { url = "https://cdn.proj.org/ch_swisstopo_chgeo2004_ETRS89_LN02.tif", columns = 559, rows = 253, bbox = [5.85, 45.75, 10.5, 47.85] }
 zoom = [17, 18]
+tile_steps = { steps = 152, sample_spacing_m = 0.5 }
 bbox = [5.95, 45.8, 10.5, 47.8]
 licence = "LicenseRef-swisstopo-ogd"
 attribution = "© swisstopo"
@@ -432,6 +443,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [11.2, 51.3, 14.8, 53.6]
 licence = "DL-DE-BY-2.0"
 attribution = "© GeoBasis-DE/LGB"
@@ -453,6 +465,7 @@ elevation_no_data = 0.0
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [10.5, 53.1, 14.5, 54.7]
 licence = "CC-BY-4.0"
 attribution = "© GeoBasis-DE/M-V"
@@ -474,6 +487,7 @@ elevation_no_data = 0.0
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [6.6, 51.3, 11.6, 53.9]
 licence = "CC-BY-4.0"
 attribution = "© LGLN"
@@ -497,6 +511,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [7.7, 49.35, 10.3, 51.7]
 licence = "LicenseRef-dl-de-zero-2.0"
 attribution = "© HVBG"
@@ -521,6 +536,7 @@ elevation_no_data = 0.0
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [7.5, 47.5, 10.5, 49.8]
 licence = "LicenseRef-dl-de-by-2.0"
 attribution = "© LGL, www.lgl-bw.de"
@@ -545,6 +561,7 @@ elevation_scale = 0.01
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [6.35, 49.1, 7.42, 49.65]
 licence = "LicenseRef-lvgl-saarland"
 attribution = "© LVGL Saarland"
@@ -568,6 +585,7 @@ elevation_no_data = 0.0
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [12, 17]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [10.55, 50.93, 13.2, 53.05]
 licence = "LicenseRef-dl-de-by-2.0"
 attribution = "© GeoBasis-DE / LVermGeo ST"
@@ -588,6 +606,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [14, 18]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [8.95, 47.25, 13.85, 50.6]
 licence = "CC-BY-4.0"
 attribution = "© Bayerische Vermessungsverwaltung"
@@ -609,6 +628,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [14, 18]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [6.1, 48.95, 8.55, 50.95]
 licence = "LicenseRef-dl-de-by-2.0"
 attribution = "© GeoBasis-DE / LVermGeoRP"
@@ -629,6 +649,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [14, 18]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [11.85, 50.15, 15.05, 51.7]
 licence = "LicenseRef-dl-de-by-2.0"
 attribution = "© GeoSN, dl-de/by-2-0"
@@ -649,6 +670,7 @@ elevation_encoding = "geotiff"
 vertical_datum = "EPSG:7837"
 vertical_grid = { url = "https://cdn.proj.org/de_bkg_gcg2016.tif", columns = 950, rows = 1052, bbox = [3.25625, 47.220833, 15.11875, 55.979167], no_data = -32768.0 }
 zoom = [15, 18]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [7.85, 53.35, 11.35, 55.1]
 licence = "CC-BY-4.0"
 attribution = "© GeoBasis-DE/LVermGeo SH, CC BY 4.0"
@@ -669,6 +691,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:9274"
 vertical_grid = { url = "https://cdn.proj.org/at_bev_GEOID_GRS80_Oesterreich.tif", columns = 187, rows = 111, bbox = [9.5, 46.325, 17.25, 49.075], no_data = -32768.0 }
 zoom = [12, 18]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [9.5, 46.37, 17.17, 49.03]
 licence = "CC-BY-4.0"
 attribution = "© BEV"
@@ -689,6 +712,7 @@ elevation_no_data = -9999.0
 vertical_datum = "EPSG:9274"
 vertical_grid = { url = "https://cdn.proj.org/at_bev_GEOID_GRS80_Oesterreich.tif", columns = 187, rows = 111, bbox = [9.5, 46.325, 17.25, 49.075], no_data = -32768.0 }
 zoom = [12, 18]
+tile_steps = { steps = 152, sample_spacing_m = 1.0 }
 bbox = [9.5, 46.37, 17.17, 49.03]
 licence = "CC-BY-4.0"
 attribution = "© BEV"

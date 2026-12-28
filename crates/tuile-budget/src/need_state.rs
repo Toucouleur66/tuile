@@ -26,7 +26,7 @@ use super::need::{DeltaOp, ImageryNeed, LayerReach, Membership, Need, NeedDelta,
 use super::priority::Quantised;
 use super::sorted::{Cursor, SortedMap};
 use super::stats::{KeptMap, Upkeep};
-use super::types::{sat_u32, Class, TileId};
+use super::types::{sat_u32, Bytes, Class, TileId};
 use super::TileInfo;
 
 /// What a step reads of a wanted tile's need: its best entry's.
@@ -236,6 +236,11 @@ pub(crate) struct TileNeed {
     rejected: u16,
     /// Its entries in the blockers' list.
     blockers: u16,
+    /// What the best entry's mesh will cost once landed, as declared
+    /// ([`Need::mesh_bytes`]), in bytes saturating at 4 GiB (the densest
+    /// grid is about 7 MB); zero where nothing declares it. Here and not
+    /// in [`Wanted`], whose alignment would cost the record eight bytes.
+    mesh_bytes: u32,
 }
 
 impl Default for TileNeed {
@@ -247,7 +252,16 @@ impl Default for TileNeed {
             listed: 0,
             rejected: 0,
             blockers: 0,
+            mesh_bytes: 0,
         }
+    }
+}
+
+impl TileNeed {
+    /// What the best entry's mesh will cost once landed, as declared;
+    /// [`Bytes::ZERO`] where nothing declares it.
+    pub fn mesh_bytes(&self) -> Bytes {
+        Bytes(u64::from(self.mesh_bytes))
     }
 }
 
@@ -303,6 +317,7 @@ impl<'n> Resolve<'n> {
         let ((m, n, q), (_, last)) = (self.best?, self.last?);
         rec.membership = m;
         rec.need.assign(n);
+        rec.mesh_bytes = u32::try_from(n.mesh_bytes.map_or(0, |b| b.0)).unwrap_or(u32::MAX);
         rec.q = q;
         let n = |x: u32| u16::try_from(x).unwrap_or(u16::MAX);
         rec.listed = n(self.listed);
