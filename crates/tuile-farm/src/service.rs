@@ -150,7 +150,7 @@ impl RenderService {
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|kind| kind.starts_with(NDJSON));
             if response.status().is_success() && lines {
-                return Ok(Answer::Lines(response));
+                return Ok::<_, String>(Answer::Lines(response));
             }
             let status = response.status().as_u16();
             Ok(Answer::Whole(
