@@ -512,6 +512,8 @@ impl App {
         }
         let targets = tuile_wgpu::FrameTargets::for_surface(&gpu, format, size)
             .with_scene(&gpu, gpu.scene_format());
+        let picture_passes = super::extensions::on_device(&gpu, &targets, &self.extensions);
+        let targets = targets.with_distance(&gpu, picture_passes.reads_distance());
         // Built and uploaded once for the whole session.
         let shell = tuile_wgpu::prepare(&gpu, &crate::backdrop::shell_content(), DVec3::ZERO);
 
@@ -529,6 +531,7 @@ impl App {
             scale,
             safe,
             readback: tuile_wgpu::Readback::default(),
+            picture_passes,
             shell,
         };
         configure_surface(&mut active);

@@ -433,6 +433,14 @@ pub trait ViewerHost: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// The host's passes over the picture (`tuile_extension`), drawn in
+    /// this order over the scene. A pass may read the distance to what the
+    /// frame drew, except under WebGL2, which refuses it by name. None by
+    /// default.
+    fn extensions(&self) -> Vec<tuile_extension::Used> {
+        Vec::new()
+    }
+
     /// Finds the host's credentials and answers with its sources.
     ///
     /// Called once, on the session's async runtime, before the window exists.

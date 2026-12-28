@@ -11758,6 +11758,7 @@ dependencies = [
  "tuile-catalogue",
  "tuile-cesium-ion",
  "tuile-core",
+ "tuile-extension",
  "tuile-metrics",
  "tuile-native-fetchers",
  "tuile-overlay",

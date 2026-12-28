@@ -20,6 +20,7 @@ mod demand;
 #[cfg(feature = "offscreen")]
 #[cfg_attr(not(feature = "control"), allow(dead_code))]
 mod driven;
+mod extensions;
 mod eyes;
 mod flight;
 mod frame;
@@ -168,6 +169,9 @@ pub struct ViewerConfig {
     /// the next session; not by a headless run, which must leave the
     /// person's choice alone.
     pub(crate) keeps_choices: bool,
+    /// The application host's passes over the picture
+    /// ([`crate::ViewerHost::extensions`]); a frame host's follow them.
+    pub(crate) extensions: Vec<tuile_extension::Used>,
 }
 
 /// Where the on-screen controls live: the part of the frame not under a
@@ -253,6 +257,8 @@ struct Active {
     safe: (f64, f64, f64, f64),
     /// Where a traced frame is copied before being read back.
     readback: tuile_wgpu::Readback,
+    /// The hosts' passes over the picture, on this device.
+    picture_passes: extensions::OnDevice,
     /// A whole-planet shell, five hundred metres below the ellipsoid, drawn
     /// before the tiles.
     ///
@@ -430,6 +436,9 @@ pub struct App {
     frame_reserved: u64,
     /// See [`ViewerConfig::keeps_choices`].
     keeps_choices: bool,
+    /// The hosts' passes over the picture, held to the contract: drawn on
+    /// every device the session gets (`setup`).
+    extensions: tuile_extension::Registry,
     /// A phone's settings page, as it read when the viewer last left it.
     page: settings_page::Page,
     /// See [`ViewerConfig::imagery_encode_level`].
@@ -616,6 +625,10 @@ impl App {
             wall,
             config.controller.camera.position,
         );
+        let extensions = extensions::registered(
+            std::mem::take(&mut config.extensions),
+            config.frame_host.as_deref(),
+        );
         let mut app = Self {
             imagery: imagery::Imagery::new(config.layers, config.layer),
             locator,
@@ -767,6 +780,7 @@ impl App {
             imagery_compression: config.imagery_compression,
             frame_reserved: 0,
             keeps_choices: config.keeps_choices,
+            extensions,
             page: settings_page::Page::read(),
             imagery_encode_level: config.imagery_encode_level,
             imagery_plan: None,
