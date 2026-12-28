@@ -55,6 +55,8 @@ const chromium = installed
     args,
     executablePath: await chromium.executablePath(),
     headless: true,
+    // The browser's own stderr, for a page whose GPU is in question.
+    dumpio: process.env.TUILE_BROWSER_LOG === "1",
   });
   const page = await browser.newPage();
   page.on("console", (message) => console.log(`console: ${message.text()}`));

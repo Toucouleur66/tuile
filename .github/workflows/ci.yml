@@ -383,6 +383,37 @@ jobs:
         run: >-
           .github/headless/run.sh "$RUNNER_TEMP/headless"
           -p tuile-film-web --test encode
+      # WebGPU in the headless browser, drawn in software: what a render
+      # worker of the page draws on. Flag sets tried in turn, each named in
+      # the log, until the one that gives a device is known: the step then
+      # keeps that one alone. The browser's own log (TUILE_BROWSER_LOG) and
+      # the files the npm build unpacks say why one gives none.
+      - name: the headless browser gives a WebGPU device
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          TUILE_BROWSER_LOG: "1"
+        run: |
+          common="--enable-unsafe-webgpu --enable-unsafe-swiftshader --ignore-gpu-blocklist --enable-logging=stderr --v=0"
+          sets=(
+            "$common --enable-features=Vulkan --use-vulkan=swiftshader --use-angle=swiftshader --use-webgpu-adapter=swiftshader"
+            "$common --use-webgpu-adapter=opengles --use-angle=swiftshader"
+            "$common --enable-features=Vulkan --use-vulkan=swiftshader --use-angle=vulkan --use-webgpu-adapter=swiftshader --disable-vulkan-surface"
+          )
+          for flags in "${sets[@]}"; do
+            echo "::group::flags: $flags"
+            if CHROMIUM_FLAGS="$flags" .github/headless/run.sh "$RUNNER_TEMP/headless" -p tuile-film-web --test webgpu; then
+              echo "::endgroup::"
+              echo "a device with: $flags"
+              exit 0
+            fi
+            echo "::endgroup::"
+          done
+          echo "::group::what the npm build unpacked"
+          ls -la /tmp | grep -iE "chrom|swift|\.so|vk|icd" || true
+          find /tmp -maxdepth 3 \( -name "*.so*" -o -name "*.json" \) 2>/dev/null | grep -iE "vk|vulkan|swift|egl|gles|icd" || true
+          ldconfig -p | grep -i vulkan || echo "no system Vulkan loader"
+          echo "::endgroup::"
+          exit 1
       - run: packages/tuile-viewer/build.sh --dev
       - working-directory: examples/web-viewer-vite
         run: |
