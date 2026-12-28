@@ -15,6 +15,7 @@ pub mod mesh;
 pub mod relief;
 pub mod rgb;
 pub mod source;
+pub mod survey;
 pub mod tiling;
 pub mod tree;
 mod upsample;
@@ -35,6 +36,7 @@ pub use mesh::{
 pub use relief::heights_at;
 pub use rgb::{RgbEncoding, RgbTerrainSource};
 pub use source::{CachedTerrain, TerrainSource, TerrainSourceError};
+pub use survey::{SurveyTerrainSource, FLOAT_GRID_FORMAT};
 pub use tiling::{level_geometric_error, GeoRect, GeographicTilingScheme, TileCoord};
 pub use tree::TerrainTree;
 pub use upsample::upsample;
