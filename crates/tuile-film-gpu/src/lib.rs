@@ -3257,9 +3257,13 @@ impl FilmGpu {
                     view: &self.targets.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
-                        // Kept only for overlays to be tested against, and
-                        // for the ground projected shadows fall on.
-                        store: if overlaid || !projected.is_empty() {
+                        // Kept only for overlays to be tested against, for
+                        // the ground projected shadows fall on, and for the
+                        // distance a host's passes read.
+                        store: if overlaid
+                            || !projected.is_empty()
+                            || !self.picture_passes.is_empty()
+                        {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
