@@ -7,7 +7,7 @@
 //! result laid over what is there, `scene × (1 − a) + rgb`, its uniform the
 //! values its instance wrote this frame. A pass not ready for its first
 //! frame is not drawn, and is said to be waiting; one that reads the
-//! distance, which the viewer cannot give yet, is refused by name.
+//! distance is handed it from the frame's depth, after the frame's pass.
 //!
 //! A machine without a usable adapter skips, with a printed reason. Set
 //! `TUILE_REQUIRE_GPU=1` to turn that skip into a failure.
@@ -243,12 +243,193 @@ fn a_pass_not_ready_for_its_first_frame_is_not_drawn_and_says_so() {
     assert!(near(pixel, [0.0, 1.0, 0.0]), "{pixel:?}");
 }
 
+/// Hides what stands between 900 and 1 100 m from the eye: black over it,
+/// nothing elsewhere.
+struct Band(Manifest);
+
+struct BandNow;
+
+impl Instance for BandNow {
+    fn frame(&mut self, _: &FrameContext<'_>, _: &mut FrameOut<'_>) -> Readiness {
+        Readiness::Ready
+    }
+}
+
+impl Extension for Band {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+
+    fn instance(&self, _: &mut Setup<'_>) -> Result<Box<dyn Instance>, Refusal> {
+        Ok(Box::new(BandNow))
+    }
+}
+
+fn band() -> Registry {
+    let manifest = Manifest {
+        id: "example.band".into(),
+        version: Version(1, 0, 0),
+        prefix: "band".into(),
+        params: Vec::new().into(),
+        geometry: false,
+        pass: Some(PassDecl {
+            wgsl: "fn band_over(coord: vec2u, ray: vec3f, distance: f32) -> vec4f {\n    if (distance > 900.0 && distance < 1100.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }\n    return vec4f(0.0);\n}\n".into(),
+            function: "band_over".into(),
+            distance: true,
+            uniform: Vec::new().into(),
+            textures: Vec::new().into(),
+        }),
+        scales: false,
+    };
+    let used = Used {
+        extension: Arc::new(Band(manifest)),
+        with: Params::default(),
+    };
+    let span = Span {
+        first: Clock::default(),
+        last: None,
+    };
+    Registry::of(vec![used], &span).expect("registered")
+}
+
+/// **A pass that reads the distance is handed the metres from the eye to
+/// what the frame drew**, read from the frame's depth after its pass: a
+/// grey wall 1 000 m ahead of the eye, under a pass that hides what stands
+/// 900 to 1 100 m away, is hidden where it is that far — ahead — and not
+/// at the picture's corners, which see it 1 260 m away.
 #[test]
-fn a_pass_that_reads_the_distance_is_refused_by_name() {
+fn a_pass_that_reads_the_distance_reads_the_frames_depth() {
     let Some(gpu) = gpu() else { return };
-    let refused = PicturePasses::new(&gpu, FORMAT, &registry(tint(true, true)))
-        .err()
-        .expect("the viewer has no distance to give");
-    assert!(refused.0.contains("example.tint"), "{refused}");
-    assert!(refused.0.contains("distance"), "{refused}");
+    let side = 32u32;
+    let mut passes = PicturePasses::new(&gpu, FORMAT, &band()).expect("a pass the viewer draws");
+    assert!(passes.reads_distance());
+    // The eye at the origin looking down -z, a square picture 1 radian high.
+    let projection = glam::camera::rh::proj::directx::perspective(1.0, 1.0, 1.0, 100_000.0);
+    passes.set_view(&gpu, projection.to_cols_array());
+    let camera = View {
+        eye: DVec3::ZERO,
+        axes: DMat3::IDENTITY,
+        sides: [-0.5f64.tan(), 0.5f64.tan(), -0.5f64.tan(), 0.5f64.tan()],
+        viewport: [side, side],
+    };
+    let frame = PassFrame {
+        clock: Clock::default(),
+        camera: &camera,
+        eyes: None,
+        light: Light::default(),
+        lit: Lit::default(),
+        quality: 1.0,
+        rows: None,
+    };
+    assert!(passes.frame(&gpu, &frame).expect("a frame").is_empty());
+    // The wall, 1 000 m ahead: one triangle over the whole picture, grey,
+    // writing its depth.
+    let corner = |x: f32, y: f32| {
+        let c = projection * glam::Vec4::new(x, y, -1000.0, 1.0);
+        format!("vec4f({:?}, {:?}, {:?}, {:?})", c.x, c.y, c.z, c.w)
+    };
+    let source = format!(
+        "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {{
+    var at = array<vec4f, 3>({}, {}, {});
+    return at[i];
+}}
+@fragment fn fs() -> @location(0) vec4f {{ return vec4f(0.5, 0.5, 0.5, 1.0); }}
+",
+        corner(-2000.0, -2000.0),
+        corner(6000.0, -2000.0),
+        corner(-2000.0, 6000.0)
+    );
+    let module = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wall"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+    let wall = gpu
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("wall"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(FORMAT.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+    let targets =
+        tuile_wgpu::FrameTargets::new(&gpu, FORMAT, (side, side)).with_distance(&gpu, true);
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("picture"),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let mut readback = tuile_wgpu::Readback::default();
+    tuile_wgpu::draw_to_texture(
+        tuile_wgpu::FrameOnTexture {
+            gpu: &gpu,
+            texture: &texture,
+            targets: &targets,
+            clear: wgpu::Color::GREEN,
+            capture: Some(&mut readback),
+        },
+        |pass| {
+            pass.set_pipeline(&wall);
+            pass.draw(0..3, 0..1);
+            passes.render(pass);
+        },
+        tuile_wgpu::NOTHING_OVER,
+        Some(
+            |encoder: &mut wgpu::CommandEncoder, after: &tuile_wgpu::FramePass<'_>| {
+                assert!(after.depth.is_some(), "the targets keep the depth");
+                passes.render_after(&gpu, encoder, after);
+            },
+        ),
+    );
+    let rgba = readback.take(&gpu, (side, side)).expect("read back");
+    let px = |x: u32, y: u32| {
+        let at = ((y * side + x) * 4) as usize;
+        [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+    };
+    let middle = px(side / 2, side / 2);
+    assert!(
+        near(middle, [0.0, 0.0, 0.0]),
+        "the wall 1 000 m ahead: {middle:?}"
+    );
+    for (x, y) in [(0, 0), (side - 1, 0), (0, side - 1), (side - 1, side - 1)] {
+        let corner = px(x, y);
+        assert!(
+            near(corner, [0.5, 0.5, 0.5]),
+            "the wall 1 260 m away at ({x}, {y}): {corner:?}"
+        );
+    }
 }

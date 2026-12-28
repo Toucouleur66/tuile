@@ -81,6 +81,9 @@ pub struct FramePass<'a> {
     pub resolve: &'a wgpu::TextureView,
     /// The frame in device pixels.
     pub size: (u32, u32),
+    /// The frame's depth, read as a multisampled depth texture, where the
+    /// targets keep it ([`FrameTargets::with_distance`]).
+    pub depth: Option<&'a wgpu::TextureView>,
 }
 
 /// What follows a frame when nothing does: the `after` of [`draw_to_surface`]
@@ -282,6 +285,7 @@ fn encode_frame(
     // Our own frame is a host like any other: the pass a host's frame gets is
     // this one. It lends its depth's stencil, so the pass is drawn straight
     // into it, and it asks for a fresh frame.
+    let (depth, depth_kept) = targets.frame_depth();
     HostPass::new(gpu, TargetLayout::own(format)).encode_kept(
         gpu,
         &mut encoder,
@@ -291,15 +295,16 @@ fn encode_frame(
             // limb disappears.
             colour,
             resolve: Some(scene_resolve),
-            depth: &targets.depth,
+            depth,
             size,
             clear: Some(clear),
         },
-        // Nothing reads the depth after the frame: a pass after it brings
-        // its own ([`FramePass`]).
+        // Nothing reads the depth after the frame but a host's pass that
+        // reads the distance, where the targets keep it; any other pass
+        // after it brings its own ([`FramePass`]).
         Kept {
             samples: after.is_some(),
-            depth: false,
+            depth: depth_kept,
         },
         |pass| {
             paint(pass);
@@ -317,6 +322,7 @@ fn encode_frame(
                 colour,
                 resolve: scene_resolve,
                 size,
+                depth: targets.distance(),
             },
         );
     }
