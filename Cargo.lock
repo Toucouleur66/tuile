@@ -11173,6 +11173,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuile-film-web"
+version = "0.21.0"
+dependencies = [
+ "async-trait",
+ "js-sys",
+ "tuile-film",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+]
+
+[[package]]
 name = "tuile-forecast-bench"
 version = "0.21.0"
 dependencies = [

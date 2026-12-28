@@ -317,6 +317,7 @@ jobs:
           -p tuile-pack
           -p tuile-bevy
           -p tuile-durable
+          -p tuile-film-web
       # The bake's core, without the binary and the shell a machine has.
       - run: cargo check --target wasm32-unknown-unknown --lib -p tuile-bake
       # The viewer's web shell, its transport and its renderer, as the
@@ -369,6 +370,12 @@ jobs:
         run: >-
           .github/headless/run.sh "$RUNNER_TEMP/headless"
           -p tuile-durable --test browser
+      - name: a film's artifacts are kept in the private file system
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: >-
+          .github/headless/run.sh "$RUNNER_TEMP/headless"
+          -p tuile-film-web --test browser
       - run: packages/tuile-viewer/build.sh --dev
       - working-directory: examples/web-viewer-vite
         run: |
