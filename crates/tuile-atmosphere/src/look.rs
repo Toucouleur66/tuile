@@ -83,6 +83,13 @@ pub struct SkyLook {
     /// it yet, and its look never states it (`tuile_film_gpu`'s
     /// `sky_look`).
     pub photo_shade: Option<PhotoShade>,
+    /// The ground height, metres over the ellipsoid, the viewer's exposure
+    /// meter reads over, where a host states it: the meter meets that
+    /// ground instead of the ground under the eye. `None`, the default, the
+    /// ground under the eye as it is known. The light is worked out where
+    /// it always was; only what the meter meets moves. A film's meter reads
+    /// its own (`tuile_film_gpu`'s `sky_look` never states it).
+    pub metered_over: Option<f64>,
 }
 
 /// How a photograph draped as imagery is shaded under the physical
@@ -171,6 +178,7 @@ impl Default for SkyLook {
             march_steps: DEFAULT_MARCH_STEPS,
             towns: TownLook::default(),
             photo_shade: None,
+            metered_over: None,
         }
     }
 }
@@ -197,6 +205,7 @@ impl SkyLook {
             local_tone: air.local_tone,
             march_steps: air.march_steps,
             photo_shade: t.photo_shade.or(self.photo_shade),
+            metered_over: t.metered_over.or(self.metered_over),
             ..self
         }
     }

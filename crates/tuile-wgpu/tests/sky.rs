@@ -1272,3 +1272,36 @@ fn a_day_and_night_change_nothing_under_the_air() {
         "without the air the statement changes nothing: {airless:?}"
     );
 }
+
+/// **The ground the viewer's exposure meter reads over is a value a host
+/// states** (`SkyLook::metered_over`), the meter's law unchanged. Stated as
+/// the ground the view already has, nothing moves; stated as a summit under
+/// an eye that sees far over low ground, the meter meets other ground and
+/// the frame is exposed otherwise.
+#[test]
+fn the_ground_the_meter_reads_over_is_a_value_a_host_states() {
+    let Some(gpu) = gpu() else { return };
+    let eye = eye_at(PIC_LON, PIC_LAT, 2_877.0, 270.0, -4.0);
+    // The view knows the ground under the eye at sea level.
+    let frame = view_of(&eye, eye.at).at(utc(2026, 6, 21, 12, 0), 0.0);
+    let metered = |over: Option<f64>| {
+        let mut renderer = TileRenderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+        renderer.set_air(
+            tuile_atmosphere::AtmosphereParams::default(),
+            tuile_atmosphere::SkyLook {
+                metered_over: over,
+                ..tuile_atmosphere::SkyLook::default()
+            },
+        );
+        renderer.set_sky(&gpu, Some(&frame));
+        renderer.read_sky_light(&gpu).expect("on").ev100
+    };
+    let under = metered(None);
+    assert_eq!(metered(Some(0.0)), under, "the view's own ground, stated");
+    let summit = metered(Some(2_800.0));
+    eprintln!("metered over the view's ground {under:.3} EV, over 2 800 m {summit:.3} EV");
+    assert!(
+        (summit - under).abs() > 0.01,
+        "metered over 2 800 m the frame is exposed as over the sea: {summit} against {under}"
+    );
+}

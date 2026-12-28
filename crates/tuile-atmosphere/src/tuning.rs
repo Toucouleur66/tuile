@@ -371,6 +371,10 @@ pub struct LookTuning {
     /// How a photograph draped as imagery is shaded, when a host states it:
     /// no variable of the environment does.
     pub photo_shade: Option<crate::look::PhotoShade>,
+    /// The ground height the viewer's exposure meter reads over
+    /// ([`crate::SkyLook::metered_over`]), when a host states it: no
+    /// variable of the environment does.
+    pub metered_over: Option<f64>,
 }
 
 /// Every setting of the air, as one host reads it.
@@ -528,6 +532,7 @@ impl AirTuning {
             sun_light: three(&LOOK_SUN_LIGHT)?.map(rgb32),
             sky_light: three(&LOOK_SKY_LIGHT)?.map(rgb32),
             photo_shade: None,
+            metered_over: None,
         };
         Ok(Self {
             params: p,
@@ -684,6 +689,7 @@ mod tests {
                 sun_light: Some([2.0; 3]),
                 sky_light: Some([0.5, 0.6, 0.7]),
                 photo_shade: None,
+                metered_over: None,
             }
         );
         // The turbidity, in its own units.

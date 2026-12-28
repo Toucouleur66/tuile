@@ -64,5 +64,7 @@ pub fn sky_look(look: &tuile_film::Look) -> tuile_atmosphere::SkyLook {
         // its look has nothing to state it with. The viewer draws it only
         // where a host's look states it.
         photo_shade: None,
+        // Not a film's either: its meter reads the frame's own ground.
+        metered_over: None,
     }
 }
