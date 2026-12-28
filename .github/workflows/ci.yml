@@ -316,6 +316,7 @@ jobs:
           -p tuile-film
           -p tuile-pack
           -p tuile-bevy
+          -p tuile-durable
       # The bake's core, without the binary and the shell a machine has.
       - run: cargo check --target wasm32-unknown-unknown --lib -p tuile-bake
       # The viewer's web shell, its transport and its renderer, as the

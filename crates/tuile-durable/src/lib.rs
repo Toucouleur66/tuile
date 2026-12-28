@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright lapoule.dev
 
-//! A film's [`Steps`] driven by a durable workflow engine on the machine
-//! itself: every step that ends is written to a history in SQLite, and a
-//! production asked again under the same name after its process ended picks
-//! up where the history stops — what ended is not done again, what was under
-//! way is done again (the steps are idempotent).
+//! A film's [`Steps`] driven by a durable workflow engine where the film is
+//! made: every step that ends is written to a history — a SQLite file on a
+//! machine ([`produce`]), the provider a page gives in a browser
+//! ([`produce_in`]) — and a production asked again under the same name after
+//! its process or its page ended picks up where the history stops — what
+//! ended is not done again, what was under way is done again (the steps are
+//! idempotent).
 //!
 //! The workflow is the film's: what every chunk needs, once; then each chunk
 //! on its own — its pack baked, then its parts rendered from it, a chunk's
@@ -14,18 +16,23 @@
 //! recoveries; then the join. At most the stated bakes and renders run at
 //! once, whatever the number of chunks.
 //!
-//! The engine runs in the process; no server, no network.
+//! The engine runs in the process or the page; no server, no network.
 
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+#[cfg(not(target_arch = "wasm32"))]
 use duroxide::providers::sqlite::SqliteProvider;
+use duroxide::providers::Provider;
 use duroxide::runtime::registry::ActivityRegistry;
 use duroxide::runtime::{self, OrchestrationStatus, RuntimeOptions};
-use duroxide::{ActivityContext, Client, OrchestrationContext, OrchestrationRegistry};
+use duroxide::{
+    ActivityContext, Client, MaybeSend, MaybeSync, OrchestrationContext, OrchestrationRegistry,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -37,8 +44,11 @@ use tuile_film::parts::{Lane, Stretch};
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 pub mod apple;
+// A machine's executor dispatches the units; a page has none.
+#[cfg(not(target_arch = "wasm32"))]
 mod dispatcher;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use dispatcher::produce_dispatched;
 
 const FILM: &str = "tuile-film";
@@ -49,10 +59,14 @@ const RENDER: &str = "tuile-render";
 const JOIN: &str = "tuile-join";
 
 /// A film whose steps end in a join: what [`produce`] drives.
-#[async_trait]
-pub trait Film: Steps + Send + Sync + 'static {
+///
+/// `Send` and `Sync` on a machine; in a page, where steps hold the page's
+/// handles, neither.
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+pub trait Film: Steps + MaybeSend + MaybeSync + 'static {
     /// What the join makes.
-    type Made: Serialize + DeserializeOwned + Send;
+    type Made: Serialize + DeserializeOwned + MaybeSend;
 
     /// The parts, made, joined into the film.
     async fn join(&self) -> Result<Self::Made, Unjoined>;
@@ -89,6 +103,7 @@ pub struct Many {
 }
 
 /// Where the engine keeps its history, and how often it looks.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct Engine<'a> {
     /// The SQLite file of the history; made when it is not there.
@@ -209,10 +224,24 @@ struct ChunkEnd {
     stopped: Option<String>,
 }
 
+/// The production's name, and how often the engine looks: what
+/// [`produce_in`] is given beside its history.
+#[derive(Debug, Clone)]
+pub struct Session<'a> {
+    /// The production's name: asked again under it, it resumes.
+    pub instance: &'a str,
+    /// How long the engine waits on its queues before it looks again.
+    pub poll: Duration,
+    /// How long a step's claim holds once its process or page is gone,
+    /// before the step is run again by another; renewed while the step runs.
+    pub claim: Duration,
+}
+
 /// Produces the film `film` steps make, durably: its chunks `lanes`, all of
 /// them `frames`, the bounds `many`; the history and the production's name
 /// in `engine`. Asked again under the same name, it resumes from the
 /// history and is given its plan from there, not from `lanes`.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn produce<F>(
     film: Arc<F>,
     lanes: Vec<Lane>,
@@ -226,15 +255,38 @@ where
     F::Stop: fmt::Display,
 {
     let history = open(engine.history).await?;
+    let session = Session {
+        instance: engine.instance,
+        poll: engine.poll,
+        claim: engine.claim,
+    };
+    produce_in(history, film, lanes, frames, many, &session).await
+}
+
+/// [`produce`], its history kept by `history`: in a page, the provider the
+/// page gives (its storage is the page's), on a machine any other.
+pub async fn produce_in<F>(
+    history: Arc<dyn Provider>,
+    film: Arc<F>,
+    lanes: Vec<Lane>,
+    frames: Stretch,
+    many: Many,
+    session: &Session<'_>,
+) -> Result<F::Made, Error>
+where
+    F: Film,
+    F::Pack: Serialize + DeserializeOwned + MaybeSend + MaybeSync,
+    F::Stop: fmt::Display,
+{
     let options = RuntimeOptions {
-        dispatcher_min_poll_interval: engine.poll,
+        dispatcher_min_poll_interval: session.poll,
         orchestration_concurrency: lanes
             .len()
             .clamp(1, many.renders.max(1) + many.bakes.max(1)),
         // A step waiting for its turn holds a worker: one per bake and per
         // render at once, and one for what every chunk needs or the join.
         worker_concurrency: many.bakes.max(1) + many.renders.max(1) + 1,
-        worker_lock_timeout: engine.claim,
+        worker_lock_timeout: session.claim,
         ..RuntimeOptions::default()
     };
     let rt = runtime::Runtime::start_with_options(
@@ -245,12 +297,13 @@ where
     )
     .await;
     let client = Client::new(history);
-    let ended = run(&client, engine.instance, lanes, frames, many).await;
+    let ended = run(&client, session.instance, lanes, frames, many).await;
     rt.shutdown(None).await;
     ended
 }
 
-async fn open(path: &Path) -> Result<Arc<SqliteProvider>, Error> {
+#[cfg(not(target_arch = "wasm32"))]
+async fn open(path: &Path) -> Result<Arc<dyn Provider>, Error> {
     if !path.exists() {
         std::fs::File::create(path)
             .map_err(|e| Error::History(format!("{}: {e}", path.display())))?;
@@ -258,7 +311,7 @@ async fn open(path: &Path) -> Result<Arc<SqliteProvider>, Error> {
     let url = format!("sqlite:{}", path.display());
     SqliteProvider::new(&url, None)
         .await
-        .map(Arc::new)
+        .map(|provider| Arc::new(provider) as Arc<dyn Provider>)
         .map_err(|e| Error::History(e.to_string()))
 }
 
@@ -351,7 +404,7 @@ fn film_end(end: FilmEnd) -> String {
 fn activities<F>(film: Arc<F>, many: Many) -> ActivityRegistry
 where
     F: Film,
-    F::Pack: Serialize + DeserializeOwned + Send + Sync,
+    F::Pack: Serialize + DeserializeOwned + MaybeSend + MaybeSync,
     F::Stop: fmt::Display,
 {
     let bakes = Arc::new(Semaphore::new(many.bakes.max(1)));
