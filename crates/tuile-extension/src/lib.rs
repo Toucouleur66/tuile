@@ -7,6 +7,8 @@ pub mod canonical;
 #[cfg(feature = "check")]
 pub mod check;
 mod frame;
+#[cfg(feature = "wgpu")]
+pub mod gpu;
 mod manifest;
 mod needs;
 mod offered;

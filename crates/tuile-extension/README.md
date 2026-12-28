@@ -35,6 +35,10 @@ no wall clock.
   renderer;
 - `check` (feature `check`): the shader profile, for a host's own tests. The
   renderers hold every pass to it when they are given one.
+- `gpu` (feature `wgpu`): the renderers' side, never a host's — what the
+  viewer (`tuile_wgpu::PicturePasses`) and the film
+  (`tuile_film_gpu::FilmGpu::set_picture_passes`) both build of a registry's
+  passes: their group, their WGSL, their values each frame.
 
 ## The pass
 

@@ -13,6 +13,7 @@ mod in_place;
 mod ops;
 mod overlay;
 mod paint_sheets;
+mod picture_passes;
 mod points;
 mod prepare;
 mod pump;
@@ -45,6 +46,7 @@ pub use ground_paint::{GroundPaint, PaintRefusal, Sheet, PAINT_SHEETS};
 pub use host::{view_proj_from_world, DepthDirection, HostFrame, HostPass, TargetLayout};
 pub use ops::UploadOps;
 pub use overlay::{OverlayMask, OverlayRenderer, OverlayVertex};
+pub use picture_passes::PicturePasses;
 pub use points::{points_wgsl, PointSize, PointVertex, PointsFrame, PreparedPoints};
 pub use prepare::{
     prepare, prepare_drape, sea_lacking_of, sea_neighbours, Footprint, Levels, PreparedDrape,
@@ -74,4 +76,5 @@ pub use targets::FrameTargets;
 pub use tone::{is_scene_format, scene_features, scene_format, TonePath};
 pub use tuile_core::raster::Pictures;
 pub use tuile_core::sun_map::{needed_side, shadow_reach, side_within, SunView};
+pub use tuile_extension::gpu::{PassFrame, Waiting};
 pub use world_overlay::{Picture, WorldOverlayError, WorldOverlayRenderer, WorldOverlayView};
