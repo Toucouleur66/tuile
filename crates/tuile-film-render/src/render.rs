@@ -643,8 +643,9 @@ pub enum Device {
     /// The adapter the environment says, or the default one, asked for a
     /// device of all its limits and its timestamps: a machine's.
     FromEnv,
-    /// A device the host opened: a page's, or a worker's.
-    Given(Gpu),
+    /// A device the host opened: a page's, or a worker's. Boxed: a device
+    /// and its limits are large, and the other variant is nothing.
+    Given(Box<Gpu>),
 }
 
 /// A device to draw on, and what its adapter says of itself.
@@ -761,7 +762,7 @@ pub async fn render_on(
         }
         Device::Given(gpu) => {
             settings.fits(&gpu.limits)?;
-            gpu
+            *gpu
         }
     };
     let card = crate::Card::of(&info, &limits, settings.supersample);

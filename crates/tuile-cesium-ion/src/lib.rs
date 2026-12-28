@@ -577,7 +577,11 @@ impl IonHttp for ReqwestHttp {
 
 /// `max-age` of a `Cache-Control` value, unless the value forbids keeping
 /// the response at all.
-#[cfg_attr(not(feature = "reqwest"), allow(dead_code))]
+// Read by the `reqwest` fetcher alone, which a wasm32 build has not.
+#[cfg_attr(
+    any(not(feature = "reqwest"), target_arch = "wasm32"),
+    allow(dead_code)
+)]
 fn max_age(cache_control: &str) -> Option<std::time::Duration> {
     let directives: Vec<&str> = cache_control.split(',').map(str::trim).collect();
     if directives
