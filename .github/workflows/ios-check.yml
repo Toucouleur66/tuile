@@ -50,7 +50,7 @@ jobs:
             case "$1" in
               # The build scripts ask the compiler what it is by what it
               # preprocesses: it says it is clang, as Apple's is.
-              -E) echo clang; exit 0 ;;
+              -E) echo '#pragma message "clang"'; exit 0 ;;
               -o) out="$2"; shift ;;
               -o*) out="${1#-o}" ;;
             esac
