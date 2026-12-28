@@ -383,30 +383,6 @@ jobs:
         run: >-
           .github/headless/run.sh "$RUNNER_TEMP/headless"
           -p tuile-film-web --test encode
-      # WebGPU in the headless browser, drawn in software (SwiftShader's
-      # Vulkan): what a render worker of the page draws on. Flag sets tried
-      # in turn, each named in the log, until the one that gives a device is
-      # known: the step then keeps that one alone.
-      - name: the headless browser gives a WebGPU device
-        env:
-          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
-        run: |
-          common="--enable-unsafe-webgpu --enable-unsafe-swiftshader --ignore-gpu-blocklist"
-          sets=(
-            "$common --enable-features=Vulkan --use-vulkan=swiftshader --use-angle=vulkan --use-webgpu-adapter=swiftshader --disable-vulkan-surface"
-            "$common --enable-features=Vulkan --use-vulkan=swiftshader --use-angle=swiftshader --use-webgpu-adapter=swiftshader --disable-vulkan-fallback-to-gl-for-testing"
-            "$common --enable-features=Vulkan,WebGPUService --use-vulkan=swiftshader --use-gl=angle --use-angle=swiftshader-webgl --in-process-gpu"
-          )
-          for flags in "${sets[@]}"; do
-            echo "::group::flags: $flags"
-            if CHROMIUM_FLAGS="$flags" .github/headless/run.sh "$RUNNER_TEMP/headless" -p tuile-film-web --test webgpu; then
-              echo "::endgroup::"
-              echo "a device with: $flags"
-              exit 0
-            fi
-            echo "::endgroup::"
-          done
-          exit 1
       - run: packages/tuile-viewer/build.sh --dev
       - working-directory: examples/web-viewer-vite
         run: |

@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+#
+# A page's film where it draws: WebGPU in a headless browser, in software.
+#
+# On a GitHub-hosted runner, not on tuile-linux: the CI image has no browser,
+# and the headless Chromium npm gives it (ci.yml's `wasm` job) is the headless
+# shell, which has no WebGPU on Linux. The hosted runner has Chrome, whose own
+# headless mode draws WebGPU on SwiftShader's Vulkan, which Chrome carries.
+#
+# Run on every pull request that touches what a page's film is made of.
+name: Browser GPU
+
+on:
+  pull_request:
+    paths:
+      - "crates/tuile-film-web/**"
+      - "crates/tuile-film-render/**"
+      - "crates/tuile-film/**"
+      - "crates/tuile-mp4/**"
+      - ".github/headless/**"
+      - ".github/workflows/browser-gpu.yml"
+      - "Cargo.lock"
+  push:
+    branches: [main]
+    paths:
+      - "crates/tuile-film-web/**"
+      - "crates/tuile-film-render/**"
+      - "crates/tuile-film/**"
+      - "crates/tuile-mp4/**"
+      - ".github/headless/**"
+      - ".github/workflows/browser-gpu.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: browser-gpu-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  webgpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: wasm-bindgen at the locked version
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: the browser's driver
+        run: |
+          dir="$RUNNER_TEMP/headless"
+          mkdir -p "$dir"
+          cp .github/headless/drive-browser.cjs "$dir/"
+          cd "$dir"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund puppeteer-core@23
+          echo "CHROME_PATH=$(command -v google-chrome || command -v google-chrome-stable)" >> "$GITHUB_ENV"
+      # Flag sets tried in turn, each named in the log, until the one that
+      # gives a device is known: the step then keeps that one alone.
+      - name: the headless browser gives a WebGPU device
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: |
+          "$CHROME_PATH" --version
+          common="--no-sandbox --enable-unsafe-webgpu --enable-unsafe-swiftshader --ignore-gpu-blocklist"
+          sets=(
+            "$common --enable-features=Vulkan --use-vulkan=swiftshader --use-angle=vulkan --use-webgpu-adapter=swiftshader"
+            "$common --enable-features=Vulkan --use-vulkan=swiftshader --use-angle=swiftshader --use-webgpu-adapter=swiftshader --disable-vulkan-fallback-to-gl-for-testing"
+            "$common --use-webgpu-adapter=swiftshader"
+          )
+          for flags in "${sets[@]}"; do
+            echo "::group::flags: $flags"
+            if CHROMIUM_FLAGS="$flags" .github/headless/run.sh "$RUNNER_TEMP/headless" -p tuile-film-web --test webgpu; then
+              echo "::endgroup::"
+              echo "a device with: $flags"
+              exit 0
+            fi
+            echo "::endgroup::"
+          done
+          exit 1

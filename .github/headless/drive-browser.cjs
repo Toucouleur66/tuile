@@ -4,8 +4,15 @@
 // Opens the page wasm-bindgen-test-runner serves (NO_HEADLESS=1) in headless
 // Chromium and waits for its verdict: for a runner with no browser installed
 // and no WebDriver to match, Chromium and its driver both come from npm.
-const chromium = require("@sparticuz/chromium");
+//
+// CHROME_PATH names a browser the runner has instead: a GitHub-hosted
+// runner's Chrome, whose headless mode has WebGPU, which the npm build's
+// headless shell has not. It is launched with the page's flags alone.
 const puppeteer = require("puppeteer-core");
+const installed = process.env.CHROME_PATH;
+const chromium = installed
+  ? { args: [], executablePath: async () => installed }
+  : require("@sparticuz/chromium");
 
 (async () => {
   // The page's own flags beside Chromium's, space-separated: a GPU drawn in
