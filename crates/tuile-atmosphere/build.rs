@@ -47,7 +47,7 @@ const MEDIUM: [(&str, Kind); 13] = [
 ];
 
 /// Every other value.
-const OTHERS: [(&str, Kind); 34] = [
+const OTHERS: [(&str, Kind); 35] = [
     ("medium.channel_wavelengths_um", Kind::F64x3),
     ("sun.angular_radius_rad", Kind::F64),
     ("sun.limb_darkening.a", Kind::F64),
