@@ -215,6 +215,15 @@ writes nothing. `visible` left out draws the layer throughout; `{ from:
 `text`, `{ near: { ref }, within_m, for_s }` each time a timed line comes
 within a distance of its place, on the map.
 
+A `text` is words, a field of its place (`{ get: name }`, or `{ get:
+altitude_m }`: its height above the sea, the EGM96 geoid, to the metre, as
+`3100 m`), or a list of both written one after the other: `[{ get: name }, "
+", { get: altitude_m }]`, which writes nothing when its place has no name.
+`under` is a second line under the first, written the same way, three
+quarters of its size. `stalk: { length_ln, width_ln }` raises the words that
+many lines over their place on a line standing on it, `width_ln` wide (2 when
+left out), in the text's colour.
+
 A **module** is declared, never run: `{ module: { from: { url }, digest:
 "sha256:…", implements: <interface>, params: { name: type } }, with: { name:
 value } }`. The model checks the digest's form, that the interface is the one

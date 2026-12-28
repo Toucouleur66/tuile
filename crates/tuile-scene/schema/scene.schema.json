@@ -733,6 +733,11 @@
           "const": "name",
           "description": "The place's name.",
           "type": "string"
+        },
+        {
+          "const": "altitude_m",
+          "description": "The place's height above the sea (the EGM96 geoid), to the metre,\nwith its unit: `3100 m`.",
+          "type": "string"
         }
       ]
     },
@@ -1233,6 +1238,14 @@
           "format": "double",
           "type": "number"
         },
+        "stalk": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Stalk"
+            }
+          ],
+          "description": "A text: a line from its place up to its words."
+        },
         "text": {
           "anyOf": [
             {
@@ -1240,6 +1253,14 @@
             }
           ],
           "description": "A text: what it writes. A place with no name to `get` is written\nnothing."
+        },
+        "under": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TextOf"
+            }
+          ],
+          "description": "A text: a second line under the first, as `text` writes it, at\nthree quarters of its size."
         },
         "use": {
           "description": "An extension layer: the name of its extension in `define`.",
@@ -1645,6 +1666,23 @@
       ],
       "type": "string"
     },
+    "Part": {
+      "anyOf": [
+        {
+          "description": "These words.",
+          "type": "string"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Get"
+            }
+          ],
+          "description": "A field of the place."
+        }
+      ],
+      "description": "One part of a `text` written in parts."
+    },
     "PhotoShade": {
       "additionalProperties": false,
       "description": "How a photograph draped over the ground is shaded: its own picture under\na reference light, darkened where the light there is less, in place of\nbeing lit a second time as a reflectance. `{}` shades it by the values\ngiven here, which are the engine's (`tuile_atmosphere::PhotoShade`),\nchosen by eye and not calibrated. A layer whose `pictures` are a\nreflectance is lit all the same.",
@@ -1935,6 +1973,26 @@
       },
       "type": "object"
     },
+    "Stalk": {
+      "additionalProperties": false,
+      "description": "`stalk`: a line from a name's place up to its words, drawn in the\npicture, in the text's colour.",
+      "properties": {
+        "length_ln": {
+          "description": "How tall, in lines (thousandths of the picture's height), more\nthan 0: the words stand that far above the place.",
+          "format": "double",
+          "type": "number"
+        },
+        "width_ln": {
+          "description": "How wide, in lines, more than 0; 2 when left out.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "length_ln"
+      ],
+      "type": "object"
+    },
     "Stop": {
       "description": "A stop: `[where, when]`.",
       "items": [
@@ -1992,7 +2050,14 @@
               "$ref": "#/definitions/Get"
             }
           ],
-          "description": "`{ get: name }`: the name of the place, when it has one."
+          "description": "`{ get: name }` or `{ get: altitude_m }`: a field of the place,\nwhen it has one."
+        },
+        {
+          "description": "Words and fields, written one after the other on one line:\n`[{ get: name }, \" \", { get: altitude_m }]`. Nothing is written\nwhen a field is missing.",
+          "items": {
+            "$ref": "#/definitions/Part"
+          },
+          "type": "array"
         }
       ],
       "description": "`text`: what a `text` layer writes."

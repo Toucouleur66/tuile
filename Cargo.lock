@@ -11582,6 +11582,7 @@ dependencies = [
  "tuile-camera",
  "tuile-core",
  "tuile-extension",
+ "tuile-geoid",
  "tuile-overlay",
  "yaml-rust2",
 ]

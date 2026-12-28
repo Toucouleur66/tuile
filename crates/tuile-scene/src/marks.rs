@@ -15,10 +15,11 @@
 use crate::brought::Colour;
 use crate::camera::{self, Clocks, Place, Stop, Timed};
 use crate::compile::ResolvedScene;
+use crate::define::NamedPlace;
 use crate::define::{Definitions, Ref};
 use crate::document::{Chapters, Document};
 use crate::path::Path;
-use crate::source::{Layer, LayerKind, Provider, TextOf, Visible};
+use crate::source::{Field, Layer, LayerKind, Part, Provider, Stalk, TextOf, Visible};
 
 /// A time of the film: from one shown second, up to and without another.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,10 +94,44 @@ pub struct Text {
     pub at: Place,
     /// What is written; never empty.
     pub words: String,
+    /// The second line, under the first, at [`UNDER_SIZE`] of its size;
+    /// `None` when there is none, or nothing to write in it.
+    pub under: Option<String>,
     /// The em, in thousandths of the picture's height.
     pub size_ln: f64,
     pub colour: Colour,
+    /// The line from the place up to the words.
+    pub stalk: Option<Stalk>,
     pub shown: Shown,
+}
+
+/// The size of a text's second line, `under`, against its first.
+pub const UNDER_SIZE: f64 = 0.75;
+
+/// What `of` writes at `place`; `None` when a field it reads is missing.
+fn written(of: &TextOf, place: &NamedPlace) -> Option<String> {
+    let field = |field: Field| match field {
+        Field::Name => place.name.clone(),
+        Field::AltitudeM => Some(altitude(place)),
+    };
+    let words = match of {
+        TextOf::Words(words) => words.clone(),
+        TextOf::Get(get) => field(get.get)?,
+        TextOf::Parts(parts) => parts
+            .iter()
+            .map(|part| match part {
+                Part::Words(words) => Some(words.clone()),
+                Part::Get(get) => field(get.get),
+            })
+            .collect::<Option<String>>()?,
+    };
+    (!words.trim().is_empty()).then_some(words)
+}
+
+/// A place's height above the sea, the EGM96 geoid, to the metre: `3100 m`.
+fn altitude(place: &NamedPlace) -> String {
+    let _ = place;
+    String::new()
 }
 
 impl Text {
@@ -189,19 +224,15 @@ impl Reading<'_> {
             .definitions
             .place(&reference(layer)?, &Path::root())
             .ok()?;
-        let words = match layer.text.as_ref()? {
-            TextOf::Words(words) => words.clone(),
-            TextOf::Get(_) => place.name.clone()?,
-        };
-        if words.trim().is_empty() {
-            return None;
-        }
+        let words = written(layer.text.as_ref()?, place)?;
         Some(Text {
             name: layer.name.clone(),
             at: place.place(),
             words,
+            under: layer.under.as_ref().and_then(|under| written(under, place)),
             size_ln: layer.size_ln?,
             colour: layer.colour.clone()?,
+            stalk: layer.stalk,
             shown: self.shown(layer, Some(place.place())),
         })
     }

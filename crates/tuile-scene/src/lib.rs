@@ -50,8 +50,8 @@ pub use signal::{
 };
 pub use sky::{Sky, Switch};
 pub use source::{
-    AssetService, Ground, Layer, LayerKind, Pictures, Provider, Scheme, Tiles, TilesetGround,
-    Visible,
+    AssetService, Field, Ground, Layer, LayerKind, Part, Pictures, Provider, Scheme, Stalk, TextOf,
+    Tiles, TilesetGround, Visible,
 };
 pub use view::{Exact, NotGiven, View};
 pub use write::Digest;

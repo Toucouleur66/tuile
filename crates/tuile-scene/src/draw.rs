@@ -8,14 +8,15 @@
 
 use tuile_camera::{GlobeCamera, DEFAULT_GLOBE_FOVY};
 use tuile_overlay::ground::GroundedMesh;
-use tuile_overlay::name::{facing, Letters};
+use tuile_overlay::name::{facing, on_stalk, Letters, Stalk};
 use tuile_overlay::route::{ribbons, Foot, Stroke};
 use tuile_overlay::{OverlayMesh, Picture};
 
 use crate::brought::Colour;
 use crate::camera::{ecef, level, place, Place};
 use crate::compile::ResolvedScene;
-use crate::marks::{Text, Trail};
+use crate::marks::{Text, Trail, UNDER_SIZE};
+use crate::source::STALK_WIDTH_LN;
 use crate::view::View;
 
 /// The host's font: a line of text at an em of so many pixels.
@@ -81,8 +82,24 @@ impl ResolvedScene {
                 return None;
             }
             let em = pixels(text.size_ln, picture) as f32;
-            let letters = typeset(&text.words, em);
-            let mesh = facing(at, &letters, paint(&text.colour), picture)?;
+            let mut letters = typeset(&text.words, em);
+            if let Some(under) = &text.under {
+                letters = letters.over(&typeset(under, em * UNDER_SIZE as f32));
+            }
+            let colour = paint(&text.colour);
+            let mesh = match text.stalk {
+                None => facing(at, &letters, colour, picture)?,
+                Some(stalk) => on_stalk(
+                    at,
+                    &letters,
+                    colour,
+                    picture,
+                    Stalk {
+                        length_px: pixels(stalk.length_ln, picture),
+                        width_px: pixels(stalk.width_ln.unwrap_or(STALK_WIDTH_LN), picture),
+                    },
+                )?,
+            };
             Some((text.name.clone(), mesh))
         };
         Marks {

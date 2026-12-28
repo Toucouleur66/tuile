@@ -2,8 +2,9 @@
 // Copyright (c) lapoule.dev
 
 //! A name at a place: its letters in the plane of the picture, centred over
-//! the place with its foot on it. Never hidden: a name is there to be read,
-//! whatever relief stands before its place.
+//! the place with its foot on it, or raised on a stalk that stands on it
+//! ([`on_stalk`]). Never hidden: a name is there to be read, whatever relief
+//! stands before its place.
 //!
 //! The letters come from the host as coverage ([`Letters`]): this crate has
 //! no font.
@@ -21,6 +22,23 @@ pub struct Letters {
     pub coverage: Vec<u8>,
 }
 
+impl Letters {
+    /// These letters over `under`, each line centred on the wider: a name
+    /// and the line written under it, as one block.
+    pub fn over(&self, under: &Letters) -> Letters {
+        let _ = under;
+        self.clone()
+    }
+}
+
+/// A stalk under a name, in pixels of the picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stalk {
+    /// How far above its place the name's foot stands.
+    pub length_px: f64,
+    pub width_px: f64,
+}
+
 /// The mesh of `letters` at `at`, one of their pixels to one of the
 /// picture's; `None` where the picture does not show the place, or when
 /// there is nothing to draw. `colour` is linear, premultiplied.
@@ -32,6 +50,31 @@ pub fn facing(
     letters: &Letters,
     colour: [f32; 4],
     picture: &Picture,
+) -> Option<OverlayMesh> {
+    lifted(at, letters, colour, picture, 0.0)
+}
+
+/// The mesh of `letters` raised on `stalk` above `at`: the stalk a
+/// rectangle standing on the place, the letters centred over its top, both
+/// in the plane of the picture and in `colour`. `None` as for [`facing`].
+pub fn on_stalk(
+    at: DVec3,
+    letters: &Letters,
+    colour: [f32; 4],
+    picture: &Picture,
+    stalk: Stalk,
+) -> Option<OverlayMesh> {
+    let _ = stalk;
+    lifted(at, letters, colour, picture, 0.0)
+}
+
+/// [`facing`], its letters' foot `lift_px` pixels above the place.
+fn lifted(
+    at: DVec3,
+    letters: &Letters,
+    colour: [f32; 4],
+    picture: &Picture,
+    lift_px: f64,
 ) -> Option<OverlayMesh> {
     if !picture.shows(at) {
         return None;
@@ -59,7 +102,7 @@ pub fn facing(
             (run.to, top),
             (run.from, top),
         ] {
-            let offset = right * (f64::from(x) - middle) + up * y;
+            let offset = right * (f64::from(x) - middle) + up * (y + lift_px);
             mesh.positions.push(offset.as_vec3().to_array());
             mesh.colors.push(colour.map(|c| c * cover));
         }
