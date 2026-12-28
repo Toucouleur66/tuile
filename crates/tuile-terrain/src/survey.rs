@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! A survey's relief read from a map service's grid of heights, served as the
+//! engine's terrain.
+//!
+//! The finest public reliefs — a national LiDAR survey's terrain model at a
+//! metre or less a sample — are published by map services that draw heights
+//! as well as pictures: asked for a box at a size, a `GetMap` answers the
+//! heights at the pixels' centres, as 32-bit floats
+//! (`image/x-bil;bits=32`, little-endian, row 0 the northernmost). No tile
+//! pyramid has to exist: the box is the terrain tile's own.
+//!
+//! [`SurveyTerrainSource`] asks, for each geographic tile, for the box whose
+//! pixel centres are the tile's vertices and the ring of neighbour vertices
+//! around them, at the tile's vertex spacing, and builds the tile from those
+//! samples through [`HeightfieldSource`]:
+//!
+//! - **Neighbours agree.** A vertex's place is a function of its level and
+//!   its index in that level's global grid ([`HeightfieldSource`]); two tiles
+//!   ask the service for the same places on their common edge, and are
+//!   answered the same heights. No crack opens between two tiles of the
+//!   survey.
+//! - **A hole is never guessed.** A sample the service answers with its
+//!   no-data value is a hole ([`Grid::with_no_data`]); a tile with a hole at
+//!   one of its vertices is not served by the survey (`no such tile`). The
+//!   relief under it — the world's, a coarser survey's — answers there, and
+//!   the ground is never black.
+//! - **The survey's own reach.** Tiles outside the footprint the survey says
+//!   it may cover, shallower than its first level or deeper than its last,
+//!   are not its.
+//!
+//! Heights are read as the service draws them. Their vertical reference is
+//! the catalogue entry's to state and its host's to apply before they are
+//! placed: this module never moves them.
+//!
+//! The terrain tiles made here go through the session's terrain pipeline like
+//! any quantized-mesh tile, and the graphics budget counts their GPU memory
+//! in the terrain class; the grids are read, made into tiles and dropped.
+
+use std::sync::Arc;
+
+use bytes::Bytes;
+use tuile_core::fetch::{Fetched, TileFetcher};
+use tuile_core::wms::GetMap;
+use url::Url;
+
+use crate::heightfield::{Grid, HeightfieldSource, Outside, DEFAULT_VERTICES_PER_SIDE};
+use crate::layer::LayerJson;
+use crate::source::{TerrainSource, TerrainSourceError};
+use crate::tiling::{GeoRect, GeographicTilingScheme, TileCoord};
+
+/// The format a survey's heights are asked in: 32-bit floats,
+/// little-endian, row 0 the northernmost.
+pub const FLOAT_GRID_FORMAT: &str = "image/x-bil;bits=32";
+
+/// A survey's relief, asked of a map service tile by tile: see the module.
+pub struct SurveyTerrainSource {
+    fetcher: Arc<dyn TileFetcher>,
+    request: GetMap,
+    no_data: f32,
+    footprint: GeoRect,
+    levels: (u32, u32),
+    /// Vertices along a terrain tile's side.
+    pub vertices_per_side: usize,
+}
+
+impl SurveyTerrainSource {
+    /// The survey `request` draws (on the geographic grid, in
+    /// [`FLOAT_GRID_FORMAT`]), where it may hold heights (`footprint`,
+    /// radians), from the first to the last of `levels`, a sample equal to
+    /// `no_data` a hole.
+    ///
+    /// Refused, in words, on the web-mercator grid or in another format: the
+    /// boxes asked for are the geographic tiles' own, and the heights are
+    /// read as floats.
+    pub fn new(
+        fetcher: Arc<dyn TileFetcher>,
+        request: GetMap,
+        no_data: f32,
+        footprint: GeoRect,
+        levels: (u32, u32),
+    ) -> Result<Self, String> {
+        if !request.geographic {
+            return Err("a survey's heights are asked on the geographic grid".into());
+        }
+        if request.format != FLOAT_GRID_FORMAT {
+            return Err(format!(
+                "a survey's heights are asked as {FLOAT_GRID_FORMAT}, not {}",
+                request.format
+            ));
+        }
+        if levels.0 > levels.1 {
+            return Err(format!("levels {} to {} are none", levels.0, levels.1));
+        }
+        Ok(Self {
+            fetcher,
+            request,
+            no_data,
+            footprint,
+            levels,
+            vertices_per_side: DEFAULT_VERTICES_PER_SIDE,
+        })
+    }
+
+    /// The first and the last level it serves.
+    pub fn levels(&self) -> (u32, u32) {
+        self.levels
+    }
+
+    /// Where it may hold heights, radians.
+    pub fn footprint(&self) -> GeoRect {
+        self.footprint
+    }
+
+    /// The `layer.json` its tiles are served under: the footprint's tiles,
+    /// first to last level, with oct-encoded normals as every relief's.
+    pub fn layer(&self) -> LayerJson {
+        let mut layer = self.heightfield(self.flat_grid()).layer();
+        for (level, ranges) in layer.available.iter_mut().enumerate() {
+            if (level as u32) < self.levels.0 {
+                ranges.clear();
+            }
+        }
+        layer
+    }
+
+    /// Degrees between two vertices of a terrain tile at `level`.
+    fn vertex_spacing(&self, level: u32) -> f64 {
+        let steps = (self.vertices_per_side.max(2) - 1) as f64;
+        360.0 / (GeographicTilingScheme::default().tiles_x(level) as f64 * steps)
+    }
+
+    /// Whether tile `coord` is the survey's to serve.
+    fn serves(&self, coord: TileCoord) -> bool {
+        let rect = GeographicTilingScheme::default().tile_rect(coord);
+        let f = &self.footprint;
+        (self.levels.0..=self.levels.1).contains(&coord.level)
+            && rect.west < f.east
+            && rect.east > f.west
+            && rect.south < f.north
+            && rect.north > f.south
+    }
+
+    /// The samples tile `coord` is made of, its ring included: their places
+    /// (degrees, the grid's footprint) and the box whose pixel centres they
+    /// are.
+    fn samples_box(&self, coord: TileCoord) -> (GeoRect, (f64, f64, f64, f64), u32) {
+        let rect = GeographicTilingScheme::default().tile_rect(coord);
+        let s = self.vertex_spacing(coord.level);
+        let (west, south) = (rect.west.to_degrees() - s, rect.south.to_degrees() - s);
+        let (east, north) = (rect.east.to_degrees() + s, rect.north.to_degrees() + s);
+        let places = GeoRect {
+            west: west.to_radians(),
+            south: south.to_radians(),
+            east: east.to_radians(),
+            north: north.to_radians(),
+        };
+        let half = s / 2.0;
+        let size = (self.vertices_per_side + 2) as u32;
+        (
+            places,
+            (west - half, south - half, east + half, north + half),
+            size,
+        )
+    }
+
+    /// The grid of heights the service answers for tile `coord`.
+    async fn grid(&self, coord: TileCoord) -> Result<Grid, TerrainSourceError> {
+        let (places, asked, size) = self.samples_box(coord);
+        let text = self
+            .request
+            .box_url(asked, size, size)
+            .ok_or_else(|| TerrainSourceError::failed("a survey on the web-mercator grid"))?;
+        let url = Url::parse(&text)
+            .map_err(|e| TerrainSourceError::failed(format!("a survey's request: {e}")))?;
+        let bytes = self.fetcher.fetch(&url).await.map_err(|e| {
+            TerrainSourceError::failed(format!(
+                "survey heights for {}/{}/{}: {e}",
+                coord.level, coord.x, coord.y
+            ))
+        })?;
+        let heights = floats(&bytes, size as usize * size as usize).ok_or_else(|| {
+            TerrainSourceError::failed(format!(
+                "survey heights for {}/{}/{}: {} bytes, not {size}×{size} floats",
+                coord.level,
+                coord.x,
+                coord.y,
+                bytes.len()
+            ))
+        })?;
+        let grid = Grid::new(size as usize, size as usize, heights, places)
+            .map_err(|e| TerrainSourceError::failed(e.to_string()))?;
+        Ok(grid.with_no_data(self.no_data))
+    }
+
+    /// A grid of no heights over the footprint: what the `layer.json` is
+    /// made from.
+    fn flat_grid(&self) -> Grid {
+        Grid::new(2, 2, vec![0.0; 4], self.footprint).unwrap_or_else(|_| {
+            Grid::new(
+                2,
+                2,
+                vec![0.0; 4],
+                GeographicTilingScheme::default().tile_rect(TileCoord {
+                    level: 0,
+                    x: 0,
+                    y: 0,
+                }),
+            )
+            .unwrap_or_else(|e| unreachable!("a level-0 tile is a footprint: {e}"))
+        })
+    }
+
+    fn heightfield(&self, grid: Grid) -> HeightfieldSource<Grid> {
+        HeightfieldSource {
+            heights: grid,
+            max_level: self.levels.1,
+            vertices_per_side: self.vertices_per_side,
+            outside: Outside::NoSuchTile,
+            normal_reach_m: 0.0,
+        }
+    }
+}
+
+/// `count` little-endian 32-bit floats, or `None` if the bytes are not
+/// exactly that many: an error page is never read as heights.
+fn floats(bytes: &Bytes, count: usize) -> Option<Vec<f32>> {
+    (bytes.len() == count * 4).then(|| {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect()
+    })
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl TerrainSource for SurveyTerrainSource {
+    async fn fetch_tile(&self, coord: TileCoord) -> Result<Fetched<Vec<u8>>, TerrainSourceError> {
+        if !self.serves(coord) {
+            return Err(TerrainSourceError::no_such_tile(format!(
+                "{}/{}/{} is not the survey's",
+                coord.level, coord.x, coord.y
+            )));
+        }
+        let grid = self.grid(coord).await?;
+        match self.heightfield(grid).relief(coord, None) {
+            Some(tile) => Ok(Fetched::undated(tile.bytes)),
+            None => Err(TerrainSourceError::no_such_tile(format!(
+                "{}/{}/{}: the survey has a hole there",
+                coord.level, coord.x, coord.y
+            ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tuile_core::fetch::FetchError;
+    use tuile_core::wms::WmsVersion;
+
+    /// A relief as a function of the place, degrees → metres.
+    fn relief(lon: f64, lat: f64) -> f64 {
+        150.0 + 40.0 * (lon * 50.0).sin() * (lat * 30.0).cos()
+    }
+
+    /// A map service drawing [`relief`] as floats, a hole west of
+    /// `hole_west_of`; every URL asked is kept.
+    struct Service {
+        hole_west_of: f64,
+        asked: Mutex<Vec<Url>>,
+    }
+
+    #[async_trait::async_trait]
+    impl TileFetcher for Service {
+        async fn fetch(&self, url: &Url) -> Result<Bytes, FetchError> {
+            self.asked.lock().unwrap().push(url.clone());
+            let q = |key: &str| {
+                url.query_pairs()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap()
+            };
+            let b: Vec<f64> = q("BBOX").split(',').map(|v| v.parse().unwrap()).collect();
+            // 1.3.0 on EPSG:4326: south, west, north, east.
+            let (south, west, north, east) = (b[0], b[1], b[2], b[3]);
+            let (w, h): (usize, usize) =
+                (q("WIDTH").parse().unwrap(), q("HEIGHT").parse().unwrap());
+            let mut out = Vec::with_capacity(w * h * 4);
+            for row in 0..h {
+                let lat = north - (row as f64 + 0.5) * (north - south) / h as f64;
+                for col in 0..w {
+                    let lon = west + (col as f64 + 0.5) * (east - west) / w as f64;
+                    let v = if lon < self.hole_west_of {
+                        -9999.0
+                    } else {
+                        relief(lon, lat) as f32
+                    };
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Ok(Bytes::from(out))
+        }
+    }
+
+    fn request() -> GetMap {
+        GetMap {
+            service: Url::parse("https://survey.example.org/wms").unwrap(),
+            version: WmsVersion::V1_3_0,
+            layers: "terrain".into(),
+            styles: String::new(),
+            format: FLOAT_GRID_FORMAT.into(),
+            transparent: false,
+            geographic: true,
+            tile_size: 256,
+            time: None,
+        }
+    }
+
+    fn degrees(west: f64, south: f64, east: f64, north: f64) -> GeoRect {
+        GeoRect {
+            west: west.to_radians(),
+            south: south.to_radians(),
+            east: east.to_radians(),
+            north: north.to_radians(),
+        }
+    }
+
+    fn source(hole_west_of: f64) -> (SurveyTerrainSource, Arc<Service>) {
+        let service = Arc::new(Service {
+            hole_west_of,
+            asked: Mutex::new(Vec::new()),
+        });
+        let mut source = SurveyTerrainSource::new(
+            service.clone(),
+            request(),
+            -9999.0,
+            degrees(1.0, 43.0, 2.0, 44.0),
+            (10, 18),
+        )
+        .unwrap();
+        source.vertices_per_side = 9;
+        (source, service)
+    }
+
+    /// The tile of `level` over (`lon`, `lat`), degrees.
+    fn tile_at(level: u32, lon: f64, lat: f64) -> TileCoord {
+        let scheme = GeographicTilingScheme::default();
+        let n = scheme.tiles_x(level) as f64;
+        TileCoord {
+            level,
+            x: ((lon + 180.0) / 360.0 * n) as u64,
+            y: ((lat + 90.0) / 180.0 * (n / 2.0)) as u64,
+        }
+    }
+
+    fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+        futures_executor::block_on(f)
+    }
+
+    /// **A tile's vertices are the service's samples.** The box asked has
+    /// one pixel per vertex and its ring, centred on them, and the decoded
+    /// tile's corners carry the relief's heights there.
+    #[test]
+    fn a_tiles_vertices_are_the_services_samples() {
+        let (source, service) = source(-180.0);
+        let coord = tile_at(14, 1.44, 43.6);
+        let bytes = block(source.fetch_tile(coord)).expect("a tile").value;
+        let asked = service.asked.lock().unwrap()[0].clone();
+        let width = asked.query_pairs().find(|(k, _)| k == "WIDTH").unwrap().1;
+        assert_eq!(width, "11", "nine vertices and their ring");
+        let mesh = crate::decode(&bytes).expect("a quantized mesh");
+        let rect = GeographicTilingScheme::default().tile_rect(coord);
+        let (lo, hi) = (
+            f64::from(mesh.header.min_height),
+            f64::from(mesh.header.max_height),
+        );
+        assert_eq!(mesh.u.len(), 81, "nine by nine vertices");
+        for i in 0..mesh.u.len() {
+            let lon = rect.west.to_degrees() + mesh.u[i] * rect.width().to_degrees();
+            let lat = rect.south.to_degrees() + mesh.v[i] * rect.height().to_degrees();
+            let h = lo + mesh.height[i] * (hi - lo);
+            let want = relief(lon, lat);
+            // The quantization's step over the tile's range, and the float
+            // the service answers in.
+            assert!(
+                (h - want).abs() < (hi - lo) / 32_767.0 + 1e-3,
+                "{h} vs {want}"
+            );
+        }
+    }
+
+    /// **Neighbours agree.** Two tiles side by side ask for the same places
+    /// on their common edge.
+    #[test]
+    fn two_neighbours_ask_the_same_places_on_their_edge() {
+        let (source, _) = source(-180.0);
+        let a = tile_at(14, 1.44, 43.6);
+        let b = TileCoord { x: a.x + 1, ..a };
+        let (pa, _, _) = source.samples_box(a);
+        let (pb, _, _) = source.samples_box(b);
+        let s = source.vertex_spacing(14).to_radians();
+        // a's last vertex column (its east edge) is b's first: one ring
+        // sample in from each grid's side.
+        assert!((pa.east - s - (pb.west + s)).abs() < 1e-12);
+    }
+
+    /// **A hole is never guessed**, and what is not the survey's is not
+    /// served: the relief under it answers there.
+    #[test]
+    fn holes_and_elsewhere_are_no_such_tile() {
+        let (holed, _) = source(1.5);
+        let in_hole = tile_at(14, 1.44, 43.6);
+        let refused = block(holed.fetch_tile(in_hole)).expect_err("a hole");
+        assert!(refused.is_absence(), "{refused}");
+        let (whole, service) = source(-180.0);
+        for outside in [
+            tile_at(14, 5.0, 43.6),
+            tile_at(9, 1.44, 43.6),
+            tile_at(19, 1.44, 43.6),
+        ] {
+            let refused = block(whole.fetch_tile(outside)).expect_err("not the survey's");
+            assert!(refused.is_absence(), "{outside:?}: {refused}");
+        }
+        assert!(service.asked.lock().unwrap().is_empty(), "nothing asked");
+        assert!(whole.layer().available[9].is_empty());
+        assert!(!whole.layer().available[10].is_empty());
+    }
+
+    /// An answer that is not the grid asked for — an error page — is a
+    /// failure, never heights; a request on the wrong grid or format is
+    /// refused at once.
+    #[test]
+    fn what_is_not_a_grid_of_floats_is_refused() {
+        assert_eq!(floats(&Bytes::from_static(b"<ServiceException/>"), 4), None);
+        let mut mercator = request();
+        mercator.geographic = false;
+        let footprint = degrees(1.0, 43.0, 2.0, 44.0);
+        let fetcher: Arc<dyn TileFetcher> = Arc::new(Service {
+            hole_west_of: 0.0,
+            asked: Mutex::new(Vec::new()),
+        });
+        assert!(
+            SurveyTerrainSource::new(fetcher.clone(), mercator, -9999.0, footprint, (10, 18))
+                .is_err()
+        );
+        let mut png = request();
+        png.format = "image/png".into();
+        assert!(SurveyTerrainSource::new(fetcher, png, -9999.0, footprint, (10, 18)).is_err());
+    }
+}

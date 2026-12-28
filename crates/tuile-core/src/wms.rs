@@ -116,6 +116,32 @@ impl GetMap {
         }
         TileTemplate::parse(&text).with_axis_order(axes)
     }
+
+    /// The request for any box on the geographic grid, degrees, drawn
+    /// `width × height` pixels: what a reader of a grid of values asks
+    /// for, its pixel centres where it wants its samples. `None` on the
+    /// web-mercator grid, whose boxes are metres.
+    pub fn box_url(
+        &self,
+        (west, south, east, north): (f64, f64, f64, f64),
+        width: u32,
+        height: u32,
+    ) -> Option<String> {
+        if !self.geographic {
+            return None;
+        }
+        let bbox = match self.version {
+            WmsVersion::V1_3_0 => format!("{south},{west},{north},{east}"),
+            WmsVersion::V1_1_1 => format!("{west},{south},{east},{north}"),
+        };
+        Some(
+            self.template()
+                .as_str()
+                .replace("{width}", &width.to_string())
+                .replace("{height}", &height.to_string())
+                .replace("{bbox}", &bbox),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -135,6 +161,35 @@ mod tests {
             tile_size: 256,
             time: None,
         }
+    }
+
+    /// A box on the geographic grid is asked in the version's axis order,
+    /// at the size given; the web-mercator grid has no box in degrees.
+    #[test]
+    fn a_box_is_asked_in_the_versions_axis_order() {
+        let pairs = |url: String| -> Vec<(String, String)> {
+            Url::parse(&url)
+                .unwrap()
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        };
+        let get = |pairs: &[(String, String)], key: &str| {
+            pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+        };
+        let new = request(WmsVersion::V1_3_0, true);
+        let asked = pairs(new.box_url((1.5, 43.5, 1.6, 43.6), 79, 79).unwrap());
+        assert_eq!(get(&asked, "BBOX").as_deref(), Some("43.5,1.5,43.6,1.6"));
+        assert_eq!(get(&asked, "WIDTH").as_deref(), Some("79"));
+        assert_eq!(get(&asked, "HEIGHT").as_deref(), Some("79"));
+        assert_eq!(get(&asked, "CRS").as_deref(), Some("EPSG:4326"));
+        let old = request(WmsVersion::V1_1_1, true);
+        let asked = pairs(old.box_url((1.5, 43.5, 1.6, 43.6), 3, 2).unwrap());
+        assert_eq!(get(&asked, "BBOX").as_deref(), Some("1.5,43.5,1.6,43.6"));
+        assert_eq!(get(&asked, "HEIGHT").as_deref(), Some("2"));
+        assert!(request(WmsVersion::V1_3_0, false)
+            .box_url((0.0, 0.0, 1.0, 1.0), 2, 2)
+            .is_none());
     }
 
     fn query(get: &GetMap, c: ImageryCoord) -> Vec<(String, String)> {
