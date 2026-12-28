@@ -112,6 +112,11 @@ pub struct GlobeConfig {
     /// namespace. `None`, the default, has no night layer.
     pub night: Option<NightSource>,
     pub session: SessionConfig,
+    /// How many times its ancestor's stated error a terrain tile not decoded
+    /// yet is allowed above and below its ancestor's range
+    /// ([`tuile_planetary::GlobeOptions::terrain_errors_allowed`]): the
+    /// tree's default unless a host states otherwise.
+    pub terrain_errors_allowed: f64,
 }
 
 /// Where a globe's substitute imagery comes from.
@@ -191,6 +196,7 @@ impl GlobeConfig {
             substitute: None,
             night: None,
             session: SessionConfig::default(),
+            terrain_errors_allowed: tuile_terrain::tree::ERRORS_ALLOWED,
         }
     }
 
@@ -303,6 +309,7 @@ impl GlobeConfig {
             held_drape: self.held_drape.clone(),
             composed_at: self.session.bake_max_size,
             finish: self.session.finish,
+            terrain_errors_allowed: self.terrain_errors_allowed,
         }
     }
 }
@@ -666,6 +673,22 @@ pub fn duration_or(seconds: f64, fallback: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The terrain's allowance a host states on its globe reaches the
+    /// options the bake builds its globe with, bare and draped; unstated,
+    /// it is the tree's.
+    #[test]
+    fn the_terrain_allowance_reaches_the_bakes_globe() {
+        let mut config = GlobeConfig::new("token");
+        assert_eq!(
+            config.making().bare().terrain_errors_allowed,
+            tuile_terrain::tree::ERRORS_ALLOWED
+        );
+        config.terrain_errors_allowed = 2.0;
+        let making = config.making();
+        assert_eq!(making.bare().terrain_errors_allowed, 2.0);
+        assert_eq!(making.draped(None, None).terrain_errors_allowed, 2.0);
+    }
 
     /// Sources that say what was asked of them, and have nothing.
     struct Asked(std::sync::Mutex<Vec<String>>);

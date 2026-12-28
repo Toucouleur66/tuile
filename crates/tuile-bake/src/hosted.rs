@@ -85,6 +85,9 @@ pub struct Film {
     pub max_level: Option<u32>,
     /// The largest side a tile's mosaic is composed at.
     pub bake_max_size: u32,
+    /// The terrain's allowance above its ancestors' ranges
+    /// ([`tuile_planetary::GlobeOptions::terrain_errors_allowed`]).
+    pub terrain_errors_allowed: f64,
     /// What is kept, in bytes, of what frames leave behind them.
     pub release_beyond: Option<u64>,
     pub cancel: Cancel,
@@ -170,6 +173,7 @@ async fn opened(
         held_drape: Some(held),
         composed_at: film.bake_max_size,
         finish: Finish::Identity,
+        terrain_errors_allowed: film.terrain_errors_allowed,
     };
     let cache = || -> Cache { over.cache.clone() };
     let (layer, terrain) = terrain_of(&*over.sources, over.terrain, cache()).await?;

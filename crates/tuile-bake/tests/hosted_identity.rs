@@ -176,6 +176,7 @@ fn film(cancel: Cancel) -> Film {
         tuning: Tuning::default(),
         max_level: None,
         bake_max_size: BAKE_MAX,
+        terrain_errors_allowed: tuile_terrain::tree::ERRORS_ALLOWED,
         release_beyond: Some(48 << 20),
         cancel,
     }
