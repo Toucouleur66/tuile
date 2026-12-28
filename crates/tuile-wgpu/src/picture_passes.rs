@@ -333,7 +333,7 @@ fn tuile_viewer_distance(coord: vec2u) -> f32 {
     return min(length(at.xyz / at.w), TUILE_FAR);
 }
 ";
-        "TUILE_FAR"
+        "tuile_viewer_distance(coord)"
     } else {
         "TUILE_FAR"
     };
