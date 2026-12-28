@@ -9,10 +9,40 @@ const puppeteer = require("puppeteer-core");
 
 (async () => {
   // The page's own flags beside Chromium's, space-separated: a GPU drawn in
-  // software, for a page that asks WebGPU for an adapter.
+  // software, for a page that asks WebGPU for an adapter. A flag given here
+  // replaces Chromium's of the same name — Chromium reads one value of a
+  // switch, the last — except the feature lists, which are joined.
   const extra = (process.env.CHROMIUM_FLAGS || "").split(" ").filter((f) => f);
-  const dropped = new Set(extra.length ? ["--disable-gpu"] : []);
-  const args = chromium.args.filter((a) => !dropped.has(a)).concat(extra);
+  const name = (flag) => flag.split("=")[0];
+  const lists = new Set(["--enable-features", "--disable-features"]);
+  const joined = new Map();
+  const given = new Map();
+  for (const flag of extra) {
+    if (lists.has(name(flag))) {
+      joined.set(name(flag), [...(joined.get(name(flag)) || []), flag.slice(name(flag).length + 1)]);
+    } else {
+      given.set(name(flag), flag);
+    }
+  }
+  if (extra.length) {
+    // A GPU is asked for: none of Chromium's flags that turn it off.
+    given.set("--disable-gpu", null);
+    given.set("--single-process", null);
+  }
+  const args = [];
+  for (const flag of chromium.args) {
+    if (lists.has(name(flag))) {
+      joined.set(name(flag), [flag.slice(name(flag).length + 1), ...(joined.get(name(flag)) || [])]);
+    } else if (!given.has(name(flag))) {
+      args.push(flag);
+    }
+  }
+  for (const flag of given.values()) {
+    if (flag) args.push(flag);
+  }
+  for (const [list, values] of joined) {
+    args.push(`${list}=${values.join(",").split(",").filter((v) => v).join(",")}`);
+  }
   console.log(`flags: ${args.join(" ")}`);
   const browser = await puppeteer.launch({
     args,
@@ -29,8 +59,17 @@ const puppeteer = require("puppeteer-core");
   await page.waitForFunction(verdict, { timeout: 120000 }).catch(() => {});
   const text = await page.evaluate(() => document.body.textContent);
   console.log(text);
+  const ok = /test result: ok/.test(text);
+  if (!ok && extra.length) {
+    // What the browser says of its GPU, for a page that found none.
+    const gpu = await browser.newPage();
+    await gpu.goto("chrome://gpu").catch(() => {});
+    await new Promise((done) => setTimeout(done, 3000));
+    const said = await gpu.evaluate(() => document.body.innerText).catch((e) => `${e}`);
+    console.log(`chrome://gpu:\n${said}`);
+  }
   await browser.close();
-  process.exit(/test result: ok/.test(text) ? 0 : 1);
+  process.exit(ok ? 0 : 1);
 })().catch((error) => {
   console.error(error);
   process.exit(1);
