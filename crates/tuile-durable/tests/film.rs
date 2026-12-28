@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tuile_durable::{produce, Engine, Error, Film, Many};
+use tuile_durable::{produce, Engine, Error, Film, Many, Unjoined};
 use tuile_film::make::{Ended, Failed, Steps, Try};
 use tuile_film::parts::{lanes, Lane, Stretch};
 
@@ -42,6 +42,10 @@ struct Fake {
     render: fn(Try) -> Result<(), Failed>,
     /// A part whose render never ends: its process dies under it.
     hangs: Option<u32>,
+    /// Parts the join does not find, at each of its first tries.
+    gone: Vec<Stretch>,
+    lost: u32,
+    joins: AtomicUsize,
 }
 
 impl Fake {
@@ -52,6 +56,9 @@ impl Fake {
             renders: Gauge::default(),
             render: |_| Ok(()),
             hangs: None,
+            gone: Vec::new(),
+            lost: 0,
+            joins: AtomicUsize::new(0),
         }
     }
     fn say(&self, what: String) {
@@ -103,8 +110,12 @@ impl Steps for Fake {
 impl Film for Fake {
     type Made = usize;
 
-    async fn join(&self) -> Result<usize, String> {
+    async fn join(&self) -> Result<usize, Unjoined> {
         self.say("join".into());
+        let nth = self.joins.fetch_add(1, Ordering::SeqCst) as u32;
+        if nth < self.lost && !self.gone.is_empty() {
+            return Err(Unjoined::Missing(self.gone.clone()));
+        }
         Ok(self
             .said()
             .iter()
@@ -304,4 +315,56 @@ fn a_production_resumed_after_its_process_died_does_only_what_is_left() {
         .expect("film");
     assert_eq!(made, 1, "{:?}", second.said());
     assert_eq!(second.said(), ["render 1-30/21-30 try 1", "join"]);
+}
+
+/// Parts the join finds gone — a cache purged under the film — are made
+/// again, their pack baked, then the film joined again; never more often
+/// than the recoveries.
+#[tokio::test(flavor = "multi_thread")]
+async fn parts_the_join_finds_gone_are_made_again_then_joined() {
+    let dir = tempfile::tempdir().unwrap();
+    let (frames, lanes) = film((1, 60), 30, 10);
+    let gone = vec![Stretch {
+        first: 11,
+        last: 20,
+    }];
+    let fake = Arc::new(Fake {
+        gone: gone.clone(),
+        lost: 1,
+        ..Fake::new()
+    });
+    produce(
+        fake.clone(),
+        lanes.clone(),
+        frames,
+        many(1, 2, 1, 1),
+        &engine(&dir.path().join("a.db"), "film-5"),
+    )
+    .await
+    .expect("film");
+    let said = fake.said();
+    let count = |what: &str| said.iter().filter(|s| s.as_str() == what).count();
+    assert_eq!(count("render 1-30/11-20 try 1"), 2, "{said:?}");
+    assert_eq!(count("render 1-30/1-10 try 1"), 1, "{said:?}");
+    assert_eq!(count("bake 1-30"), 2, "{said:?}");
+    assert_eq!(count("bake 31-60"), 1, "{said:?}");
+    assert_eq!(count("join"), 2, "{said:?}");
+    assert_eq!(said.last().map(String::as_str), Some("join"));
+
+    // Gone at every join: past the recoveries, the parts are named.
+    let fake = Arc::new(Fake {
+        gone: gone.clone(),
+        lost: u32::MAX,
+        ..Fake::new()
+    });
+    let ended = produce(
+        fake.clone(),
+        lanes,
+        frames,
+        many(1, 2, 1, 1),
+        &engine(&dir.path().join("b.db"), "film-6"),
+    )
+    .await;
+    assert_eq!(ended, Err(Error::Missing(gone)));
+    assert_eq!(fake.said().iter().filter(|s| *s == "join").count(), 2);
 }

@@ -50,7 +50,24 @@ pub trait Film: Steps + Send + Sync + 'static {
     type Made: Serialize + DeserializeOwned + Send;
 
     /// The parts, made, joined into the film.
-    async fn join(&self) -> Result<Self::Made, String>;
+    async fn join(&self) -> Result<Self::Made, Unjoined>;
+}
+
+/// Why the join made no film.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unjoined {
+    /// Parts it did not find, gone since they were made: they are made
+    /// again — their packs baked if gone too — and the film joined again,
+    /// up to [`Many::recoveries`].
+    Missing(Vec<Stretch>),
+    /// Anything else.
+    Failed(String),
+}
+
+impl From<String> for Unjoined {
+    fn from(why: String) -> Self {
+        Unjoined::Failed(why)
+    }
 }
 
 /// How many of each step at once, and how often one is tried.
@@ -371,7 +388,10 @@ where
         .register(JOIN, move |_: ActivityContext, _: String| {
             let film = join.clone();
             async move {
-                let made = film.join().await?;
+                let made = film
+                    .join()
+                    .await
+                    .map_err(|unjoined| serde_json::to_string(&unjoined).unwrap_or_default())?;
                 serde_json::to_string(&made).map_err(|e| e.to_string())
             }
         })
@@ -409,13 +429,37 @@ async fn film_workflow(ctx: OrchestrationContext, input: String) -> Result<Strin
             }
         }));
     }
-    let chunks = plan
-        .chunks
+    chunks_made(&ctx, &plan.chunks).await?;
+    // Parts the join finds gone are made again, then the film joined again.
+    let mut remade = 0;
+    loop {
+        let said = match ctx.schedule_activity(JOIN, String::new()).await {
+            Ok(made) => return Ok(made),
+            Err(said) => said,
+        };
+        match serde_json::from_str::<Unjoined>(strip(&said)) {
+            Ok(Unjoined::Missing(gone)) if remade < plan.many.recoveries && !gone.is_empty() => {
+                remade += 1;
+                chunks_made(&ctx, &of_parts(&plan.chunks, &gone)).await?;
+            }
+            Ok(Unjoined::Missing(gone)) => return Err(film_end(FilmEnd::Missing(gone))),
+            Ok(Unjoined::Failed(why)) => {
+                return Err(film_end(FilmEnd::Failed(format!("the join: {why}"))))
+            }
+            Err(_) => return Err(film_end(FilmEnd::Failed(format!("the join: {said}")))),
+        }
+    }
+}
+
+/// Every chunk of `chunks` made, each on its own; a chunk told to stop, or
+/// parts given up, end the film.
+async fn chunks_made(ctx: &OrchestrationContext, chunks: &[Chunk]) -> Result<(), String> {
+    let made = chunks
         .iter()
         .map(|chunk| ctx.schedule_sub_orchestration(CHUNK, encode(chunk)))
         .collect();
     let mut missing = Vec::new();
-    for ended in ctx.join(chunks).await {
+    for ended in ctx.join(made).await {
         let end: ChunkEnd = decode(&ended?)?;
         if let Some(why) = end.stopped {
             return Err(film_end(FilmEnd::Stopped(why)));
@@ -426,9 +470,27 @@ async fn film_workflow(ctx: OrchestrationContext, input: String) -> Result<Strin
         missing.sort();
         return Err(film_end(FilmEnd::Missing(missing)));
     }
-    ctx.schedule_activity(JOIN, String::new())
-        .await
-        .map_err(|why| film_end(FilmEnd::Failed(format!("the join: {why}"))))
+    Ok(())
+}
+
+/// The chunks of `chunks` that hold parts of `parts`, with those parts only.
+fn of_parts(chunks: &[Chunk], parts: &[Stretch]) -> Vec<Chunk> {
+    chunks
+        .iter()
+        .filter_map(|chunk| {
+            let parts: Vec<Stretch> = chunk
+                .parts
+                .iter()
+                .filter(|part| parts.contains(part))
+                .copied()
+                .collect();
+            (!parts.is_empty()).then_some(Chunk {
+                pack: chunk.pack,
+                parts,
+                many: chunk.many,
+            })
+        })
+        .collect()
 }
 
 /// A chunk: its pack, then its parts from it; the parts that find the pack

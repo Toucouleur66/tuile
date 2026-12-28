@@ -9,14 +9,17 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tuile_farm::produce::{Dispatcher, Film as Made, ProduceError};
 
-use crate::{produce, Engine, Error, Film, Many};
+use crate::{produce, Engine, Error, Film, Many, Unjoined};
 
 #[async_trait]
 impl Film for Dispatcher {
     type Made = Made;
 
-    async fn join(&self) -> Result<Made, String> {
-        Dispatcher::join(self).await.map_err(|e| e.to_string())
+    async fn join(&self) -> Result<Made, Unjoined> {
+        Dispatcher::join(self).await.map_err(|e| match e {
+            ProduceError::Missing { missing, .. } => Unjoined::Missing(missing),
+            e => Unjoined::Failed(e.to_string()),
+        })
     }
 }
 
