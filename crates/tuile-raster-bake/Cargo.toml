@@ -19,11 +19,11 @@ store = ["dep:tuile-tile-server", "dep:object_store", "dep:tokio"]
 
 # A tool, never linked by a renderer: it reads GeoTIFFs and writes archives.
 [dependencies]
-tuile-raster = { version = "0.20.0", path = "../tuile-raster" }
+tuile-raster = { version = "0.21.0", path = "../tuile-raster" }
 # The vertical datums' vocabulary a description states, and the conversion
 # of the heights baked to ellipsoidal ones.
-tuile-geoid = { version = "0.20.0", path = "../tuile-geoid" }
-tuile-terrain = { version = "0.20.0", path = "../tuile-terrain" }
+tuile-geoid = { version = "0.21.0", path = "../tuile-geoid" }
+tuile-terrain = { version = "0.21.0", path = "../tuile-terrain" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "1.1"
@@ -37,7 +37,7 @@ pmtiles = { version = "0.24", default-features = false, features = ["iter-async"
 # Encoding what the bake writes: JPEG tiles.
 image = { workspace = true }
 # The store's layers, its writer, its documents (`store`).
-tuile-tile-server = { version = "0.20.0", path = "../tuile-tile-server", optional = true }
+tuile-tile-server = { version = "0.21.0", path = "../tuile-tile-server", optional = true }
 object_store = { version = "0.14.2", default-features = false, optional = true }
 # Tiles made on threads, handed to the store's writer.
 tokio = { workspace = true, features = ["sync", "rt"], optional = true }
@@ -49,12 +49,12 @@ libm = { workspace = true }
 # names no feature.
 tuile-raster-bake = { path = ".", features = ["store"] }
 # The rasters the tests write.
-tuile-raster = { version = "0.20.0", path = "../tuile-raster", features = ["test-support"] }
-tuile-core = { version = "0.20.0", path = "../tuile-core" }
+tuile-raster = { version = "0.21.0", path = "../tuile-raster", features = ["test-support"] }
+tuile-core = { version = "0.21.0", path = "../tuile-core" }
 tempfile = { workspace = true }
 async-trait = { workspace = true }
 # Only to hold this crate's two small copies of its conventions (the grid's
 # archive coordinate, the writer) to the originals: see
 # `tests/pin_tile_server.rs`. Nothing that ships links it.
-tuile-tile-server = { version = "0.20.0", path = "../tuile-tile-server" }
+tuile-tile-server = { version = "0.21.0", path = "../tuile-tile-server" }
 tokio = { workspace = true }

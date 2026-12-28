@@ -29,17 +29,17 @@ thiserror = { workspace = true }
 # its tuning refuses values outside of (`tuning`), its RFC 3339 reader
 # (`clock`) and the parameters a compiled scene is mapped to (`engine`).
 # Wasm-clean, no renderer: its GPU side is behind a feature not enabled here.
-tuile-atmosphere = { version = "0.20.0", path = "../tuile-atmosphere" }
+tuile-atmosphere = { version = "0.21.0", path = "../tuile-atmosphere" }
 # The WGS 84 conversions a camera is evaluated with (`geo`: a place to the
 # Earth-centred frame and back, the local level), and the f64 vectors they
 # work in. Both are already below `tuile-atmosphere`: wasm-clean, no runtime.
-tuile-core = { version = "0.20.0", path = "../tuile-core" }
+tuile-core = { version = "0.21.0", path = "../tuile-core" }
 # The smooth curve never under another (`path::envelope`) the clearance is
 # held by. Arithmetic over `tuile-core`, wasm-clean.
-tuile-camera = { version = "0.20.0", path = "../tuile-camera" }
+tuile-camera = { version = "0.21.0", path = "../tuile-camera" }
 # The shapes of a route and a name on a picture (`draw`): data and
 # arithmetic, wasm-clean.
-tuile-overlay = { version = "0.20.0", path = "../tuile-overlay" }
+tuile-overlay = { version = "0.21.0", path = "../tuile-overlay" }
 glam = { workspace = true }
 # The sines, arctangents and powers of a scene's evaluation: the same bits on
 # every target, where the platforms' own differ in the last place.
@@ -47,7 +47,7 @@ libm = { workspace = true }
 # The value types an extension's parameters share with the document's, and the
 # canonical form and digest both are named by. Data and arithmetic: no
 # renderer, wasm-clean.
-tuile-extension = { version = "0.20.0", path = "../tuile-extension" }
+tuile-extension = { version = "0.21.0", path = "../tuile-extension" }
 # The YAML 1.2 event parser the strict profile is read through (`read`).
 # Pure Rust, no unsafe in its parser, builds for wasm32. Pre-1.0: see the
 # crate's README, "Dependencies".

@@ -17,7 +17,7 @@ workspace = true
 # Data and arithmetic: no renderer, no engine core, no I/O. A host's extension
 # is written against this alone, and runs in every renderer.
 [dependencies]
-tuile-overlay = { version = "0.20.0", path = "../tuile-overlay" }
+tuile-overlay = { version = "0.21.0", path = "../tuile-overlay" }
 glam = { workspace = true }
 # The frame's inputs are plain bytes a renderer uploads.
 bytemuck = { workspace = true }

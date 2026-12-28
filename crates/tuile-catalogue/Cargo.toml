@@ -30,9 +30,9 @@ thiserror = { workspace = true }
 toml = "1.1"
 # A terrain given above a geoid or a national datum: the vertical model
 # its entry designates, its grid fetched through the host's fetcher.
-tuile-geoid = { version = "0.20.0", path = "../tuile-geoid" }
+tuile-geoid = { version = "0.21.0", path = "../tuile-geoid" }
 # The tile template, the grid, the fetch trait and the address key.
-tuile-core = { version = "0.20.0", path = "../tuile-core" }
+tuile-core = { version = "0.21.0", path = "../tuile-core" }
 url = { workspace = true }
 
 [dev-dependencies]

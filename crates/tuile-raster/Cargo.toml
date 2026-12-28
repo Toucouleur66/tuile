@@ -19,7 +19,7 @@ test-support = ["dep:flate2", "dep:weezl", "dep:image"]
 [dependencies]
 # The vertical datums' vocabulary a file's statement is reported in, and the
 # trait a grid of offsets is read through.
-tuile-geoid = { version = "0.20.0", path = "../tuile-geoid" }
+tuile-geoid = { version = "0.21.0", path = "../tuile-geoid" }
 # The GeoTIFF reader: only the decoders the inputs use (deflate, LZW,
 # JPEG-in-TIFF), no JPEG 2000, no zstd, no fax. MIT, image-rs.
 tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw", "jpeg"] }

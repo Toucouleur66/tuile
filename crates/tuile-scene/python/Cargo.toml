@@ -25,7 +25,7 @@ test = false
 doctest = false
 
 [dependencies]
-tuile-scene = { version = "0.20.0", path = ".." }
+tuile-scene = { version = "0.21.0", path = ".." }
 # One wheel per platform for every CPython from 3.10 on (the stable ABI). No
 # `auto-initialize`, no `extension-module` here.
 pyo3 = { version = "0.30.1", default-features = false, features = ["macros", "abi3-py310"] }

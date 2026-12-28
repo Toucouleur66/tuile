@@ -22,12 +22,12 @@ reqwest = { workspace = true }
 tokio = { workspace = true, features = ["fs", "time"] }
 tracing = { workspace = true }
 url = { workspace = true }
-tuile-core = { version = "0.20.0", path = "../tuile-core" }
+tuile-core = { version = "0.21.0", path = "../tuile-core" }
 # The runtime the disk cache runs on, apart from the host's.
-tuile-storage-foyer = { version = "0.20.0", path = "../tuile-storage-foyer" }
-tuile-cesium-ion = { version = "0.20.0", path = "../tuile-cesium-ion" }
+tuile-storage-foyer = { version = "0.21.0", path = "../tuile-storage-foyer" }
+tuile-cesium-ion = { version = "0.21.0", path = "../tuile-cesium-ion" }
 # A credential renewed in memory, for a template layer's issuer (`template`).
-tuile-planetary = { version = "0.20.0", path = "../tuile-planetary" }
+tuile-planetary = { version = "0.21.0", path = "../tuile-planetary" }
 # A template layer's keys, as a configuration file says them (`template`).
 toml = "1.1"
 thiserror = { workspace = true }
