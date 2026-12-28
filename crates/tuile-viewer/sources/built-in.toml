@@ -122,6 +122,30 @@ attribution = "Kartendarstellung: © BKG (2026) dl-de/by-2-0"
 permissions = { may_store = "unknown", may_derive = "yes", may_mix_with_others = "yes", may_use_commercially = "yes", may_prefetch = "unknown" }
 docs = "https://sgx.geodatenzentrum.de/wmts_topplus_open/1.0.0/WMTSCapabilities.xml"
 
+# Wallonia publishes its 2021-2022 terrain model (half a metre) by map
+# services only: every format of their pictures is a colour ramp, and its
+# heights are answered one point at a time. Its shaded relief is drawn as a
+# map; the heights are not read.
+[[source]]
+id = "be.wallonie.mnt-hillshade"
+name = "Wallonia shaded relief"
+description = "The shaded relief of Wallonia's 2021-2022 LiDAR terrain model, half a metre between samples, drawn by the Walloon Public Service's map service; transparent outside Wallonia."
+kind = "map"
+depicts = "shaded-relief"
+reader = "wms"
+url = "https://geoservices.wallonie.be/arcgis/services/RELIEF/WALLONIE_MNT_2021_2022_HILLSHADE/MapServer/WMSServer"
+service_version = "1.3.0"
+layers = "0"
+format = "image/png"
+transparent = true
+crs = 3857
+zoom = [8, 20]
+bbox = [2.8, 49.45, 6.45, 50.85]
+licence = "LicenseRef-spw-free-reuse"
+attribution = "© SPW"
+permissions = { may_store = "unknown", may_derive = "unknown", may_mix_with_others = "yes", may_use_commercially = "unknown", may_prefetch = "unknown" }
+docs = "https://geoportail.wallonie.be"
+
 [[source]]
 id = "no.kartverket.topo"
 name = "Kartverket topographic map"
