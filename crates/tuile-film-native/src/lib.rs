@@ -3,12 +3,13 @@
 
 #![doc = include_str!("../README.md")]
 
-pub mod ahead;
+// The render itself, shared with every host that makes a film: here under
+// the paths it always had.
+pub use tuile_film_render::{ahead, card, credits, observe, render, seams, source, tileset};
+
 pub mod av1;
-pub mod card;
 pub mod composite;
 pub mod compress;
-pub mod credits;
 pub mod decode;
 pub mod discs;
 pub mod encode;
@@ -18,18 +19,13 @@ pub mod live;
 pub mod meter;
 #[cfg(all(target_os = "linux", feature = "nvenc"))]
 pub mod nvenc;
-pub mod observe;
 pub mod produce_command;
 pub mod progress;
 pub mod reference;
-pub mod render;
 pub mod scene;
-pub mod seams;
 pub mod serve;
 pub mod setup;
 pub mod sink;
-pub mod source;
-pub mod tileset;
 pub mod timelapse;
 #[cfg(all(target_os = "macos", feature = "videotoolbox"))]
 pub mod videotoolbox;
@@ -54,4 +50,4 @@ pub mod spatial;
 pub use spatial::SpatialFilm;
 
 /// What goes wrong here is told to a person, not matched on.
-pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub use tuile_film_render::Error;

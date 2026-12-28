@@ -58,6 +58,8 @@ tuile-tape = { version = "0.21.0", path = "../tuile-tape" }
 tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
 tuile-film = { version = "0.21.0", path = "../tuile-film" }
 tuile-film-gpu = { version = "0.21.0", path = "../tuile-film-gpu" }
+# The render itself, shared with every host that makes a film.
+tuile-film-render = { version = "0.21.0", path = "../tuile-film-render" }
 tuile-mp4 = { version = "0.21.0", path = "../tuile-mp4" }
 tuile-radiometry = { version = "0.21.0", path = "../tuile-radiometry" }
 tuile-repository = { version = "0.21.0", path = "../tuile-repository" }

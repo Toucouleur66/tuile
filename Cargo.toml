@@ -21,6 +21,7 @@ members = [
     "crates/tuile-film-gpu",
     "crates/tuile-film-native",
     "crates/tuile-film-durable",
+    "crates/tuile-film-render",
     "crates/tuile-film-web",
     "crates/tuile-forecast-bench",
     "crates/tuile-mp4",
