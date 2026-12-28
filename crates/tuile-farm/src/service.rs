@@ -135,11 +135,14 @@ impl RenderService {
         failed: impl FnOnce(String) -> Failed,
     ) -> Result<T, Failed> {
         let url = format!("{}{path}", self.url);
+        let body = serde_json::to_vec(order)
+            .map_err(|e| Failed::for_good(format!("the order for {}: {e}", self.name)))?;
         let answer = saturation::ask_until_served(self.backoff, &self.name, || async {
             let request = self
                 .authorized(listen::in_lines(self.client.post(&url)))
                 .await?
-                .json(order);
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.clone());
             let response = request.send().await.map_err(|e| e.to_string())?;
             let lines = response
                 .headers()
