@@ -297,10 +297,10 @@ fn band() -> Registry {
 fn wall_in_picture(
     gpu: &GpuContext,
     registry: &Registry,
-    frame: (u32, u32),
+    size: (u32, u32),
     rect: [u32; 4],
 ) -> Vec<u8> {
-    let (width, height) = frame;
+    let (width, height) = size;
     let [px, py, pw, ph] = rect;
     let mut passes = PicturePasses::new(gpu, FORMAT, registry).expect("a pass the viewer draws");
     assert!(passes.reads_distance());
@@ -382,7 +382,7 @@ fn wall_in_picture(
             multiview_mask: None,
             cache: None,
         });
-    let targets = tuile_wgpu::FrameTargets::new(gpu, FORMAT, frame).with_distance(gpu, true);
+    let targets = tuile_wgpu::FrameTargets::new(gpu, FORMAT, size).with_distance(gpu, true);
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("picture"),
         size: wgpu::Extent3d {
@@ -422,7 +422,7 @@ fn wall_in_picture(
             },
         ),
     );
-    readback.take(gpu, frame).expect("read back")
+    readback.take(gpu, size).expect("read back")
 }
 
 /// **A pass that reads the distance is handed the metres from the eye to
