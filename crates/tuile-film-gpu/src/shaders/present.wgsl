@@ -47,29 +47,54 @@ fn on_picture(s: vec3f) -> vec2f {
     return (vec2f(ndc.x, -ndc.y) * 0.5 + 0.5) * vec2f(frame.size.xy);
 }
 
-// Whether ground stands before the direction `s` in this picture: its
-// pixel drew a tile. Off the picture, nothing is known to.
-fn hidden(s: vec3f) -> bool {
+// The share of the disc along the unit `s`, of angular radius `rho` as it
+// is drawn, that no tile hides in this picture: its image sampled on a
+// grid of seven by seven, those samples off the picture taken as seen
+// (nothing is known to stand before them). A disc coming out from behind a
+// ridge brings its glare out with it, as much of it as has come out: one
+// sample at its centre switched the whole glare on in one frame.
+fn unhidden(s: vec3f, rho: f32) -> f32 {
     let at = on_picture(s);
+    if (at.x == -1.0 && at.y == -1.0) { return 0.0; }
     let size = vec2f(frame.size.xy);
-    if (any(at < vec2f(0.0)) || any(at >= size)) { return false; }
-    return textureLoad(vis, vec2u(at), 0).x != 0u;
+    let radius = max(rho / sample_angle(), 0.5);
+    var seen = 0.0;
+    var all = 0.0;
+    for (var j = -3; j <= 3; j++) {
+        for (var i = -3; i <= 3; i++) {
+            let o = vec2f(f32(i), f32(j)) / 3.0;
+            if (dot(o, o) > 1.0) { continue; }
+            all += 1.0;
+            let p = at + o * radius;
+            if (any(p < vec2f(0.0)) || any(p >= size)) {
+                seen += 1.0;
+            } else if (textureLoad(vis, vec2u(p), 0).x == 0u) {
+                seen += 1.0;
+            }
+        }
+    }
+    return seen / max(all, 1.0);
 }
 
-// The share of a disc along the unit `s`, of angular radius `rho` as it is
-// drawn (its true one times the look's scale), that the picture holds: the lens spreads the light of the image it forms, and
-// a source outside its field forms none. Across each edge of the picture a
-// ramp as wide as the disc's image, so that a source leaving the frame
-// takes its glare with it continuously; nothing for a source behind the
+// How much of a disc's glare the picture holds, for the disc along the
+// unit `s` of angular radius `rho` as it is drawn: all of it once the disc
+// is wholly inside; none from a disc a quarter of the picture's height
+// outside an edge or more; eased between. A lens spreads the light of a
+// source just beyond its field over the picture too, and a sun coming in
+// from beside the frame brings its glare in over that reach, not over its
+// own width: ramped across the disc alone (a few frames of a pan), the
+// whole glare came on in one frame; over a tenth of the height, in six
+// frames of a pan of a third of a degree a frame, still a flash. Nothing for a source behind the
 // camera.
 fn framed(s: vec3f, rho: f32) -> f32 {
     let at = on_picture(s);
     if (at.x == -1.0 && at.y == -1.0) { return 0.0; }
     let size = vec2f(frame.size.xy);
     let radius = max(rho / sample_angle(), 0.5);
-    let inside = clamp((at + radius) / (2.0 * radius), vec2f(0.0), vec2f(1.0))
-        * clamp((size - at + radius) / (2.0 * radius), vec2f(0.0), vec2f(1.0));
-    return inside.x * inside.y;
+    let reach = max(0.25 * size.y, radius);
+    let near = smoothstep(vec2f(-reach), vec2f(radius), at);
+    let far = smoothstep(vec2f(-reach), vec2f(radius), size - at);
+    return near.x * near.y * far.x * far.y;
 }
 
 // The camera's glare about the sun's disc and the Moon's along `d`, in
@@ -85,17 +110,20 @@ fn glare(d: vec3f) -> vec3f {
     // About each disc where it is seen, as bright as the air along that
     // line of sight leaves it: lifted by the air's refraction.
     let s = seen_at(atmosphere.sun.xyz);
-    let sun_framed = framed(s, atmosphere.sun_disc.x * max(atmosphere.discs.x, 0.0));
-    if (sun_framed > 0.0 && !hidden(s)) {
-        light += glare_of(n, s, sunlight(h, dot(atmosphere.up.xyz, s)), right, up) * sun_framed;
+    let sun_rho = atmosphere.sun_disc.x * max(atmosphere.discs.x, 0.0);
+    let sun_framed = framed(s, sun_rho);
+    if (sun_framed > 0.0) {
+        light += glare_of(n, s, sunlight(h, dot(atmosphere.up.xyz, s)), right, up)
+            * sun_framed * unhidden(s, sun_rho);
     }
     let m = seen_at(atmosphere.moon.xyz);
-    let moon_framed = framed(m, atmosphere.moon_disc.w * max(atmosphere.discs.y, 0.0));
-    if (atmosphere.moon.w > 0.0 && moon_framed > 0.0 && !hidden(m)) {
+    let moon_rho = atmosphere.moon_disc.w * max(atmosphere.discs.y, 0.0);
+    let moon_framed = framed(m, moon_rho);
+    if (atmosphere.moon.w > 0.0 && moon_framed > 0.0) {
         // The lens spreads the Moon's light as it spreads the sun's: one
         // point-spread function for every source.
         light += glare_of(n, m, body_light(h, dot(atmosphere.up.xyz, m), atmosphere.moon_disc.w)
-            * moonlight(), right, up) * moon_framed;
+            * moonlight(), right, up) * moon_framed * unhidden(m, moon_rho);
     }
     return light * atmosphere.illuminance.xyz;
 }
