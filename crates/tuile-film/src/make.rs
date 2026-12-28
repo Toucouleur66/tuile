@@ -481,7 +481,7 @@ impl<P: Clone, T> Schedule<P, T> {
                     Ok(Ok(pack)) => {
                         self.packs[lane] = Some(pack);
                         for (frames, recovered) in parts {
-                            self.to_render(lane, frames, renewing, recovered, &mut ended);
+                            self.queue_render(lane, frames, renewing, recovered, &mut ended);
                         }
                     }
                     Ok(Err(failed)) => {
@@ -530,7 +530,7 @@ impl<P: Clone, T> Schedule<P, T> {
 
     /// A part whose pack is there: rendered when its turn comes, unless the
     /// film's shared inputs failed.
-    fn to_render<S>(
+    fn queue_render<S>(
         &mut self,
         lane: usize,
         frames: Stretch,
