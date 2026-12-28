@@ -2607,8 +2607,7 @@ where
     let tree: Box<dyn TileTree> = Box::new(
         TerrainTree::with_availability(layer, Arc::clone(&availability))
             .with_max_level(deepest_useful)
-            .with_heights(Arc::clone(&heights))
-            .with_errors_allowed(opts.terrain_errors_allowed),
+            .with_heights(Arc::clone(&heights)),
     );
     let (cache, meshes) = (opts.imagery_cache(), opts.mesh_cache());
     let substitute = opts.substitute.clone().map(|s| SideLane::of(s.0, &opts));
