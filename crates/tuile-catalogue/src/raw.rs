@@ -67,6 +67,19 @@ pub(crate) struct RawSource {
     // A map service's.
     #[serde(default)]
     pub layers: Option<String>,
+    // A coverage service's.
+    #[serde(default)]
+    pub coverage: Option<String>,
+    #[serde(default)]
+    pub axis_labels: Option<[String; 2]>,
+    #[serde(default)]
+    pub scale_axis_labels: Option<[String; 2]>,
+    // A STAC collection's.
+    #[serde(default)]
+    pub asset_suffix: Option<String>,
+    // A survey's files named by their square.
+    #[serde(default)]
+    pub square_size: Option<f64>,
     // A footprints source's.
     #[serde(default)]
     pub axis_order: Option<String>,
@@ -105,6 +118,10 @@ pub(crate) struct RawSource {
     pub vertical_grid: Option<RawVerticalGrid>,
     #[serde(default)]
     pub elevation_encoding: Option<String>,
+    #[serde(default)]
+    pub elevation_no_data: Option<f32>,
+    #[serde(default)]
+    pub elevation_scale: Option<f32>,
 
     // Coverage.
     #[serde(default)]

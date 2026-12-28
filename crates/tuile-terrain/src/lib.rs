@@ -3,6 +3,7 @@
 
 #![doc = include_str!("../README.md")]
 
+pub mod archive;
 pub mod availability;
 pub mod decode;
 pub mod ellipsoid;
@@ -12,10 +13,13 @@ pub mod http;
 pub mod inset;
 pub mod layer;
 pub mod mesh;
+pub mod projected;
+pub mod ranged;
 pub mod relief;
 pub mod rgb;
 pub mod source;
 pub mod survey;
+pub mod surveyed;
 pub mod tiling;
 pub mod tree;
 mod upsample;
@@ -37,6 +41,7 @@ pub use relief::heights_at;
 pub use rgb::{RgbEncoding, RgbTerrainSource};
 pub use source::{CachedTerrain, TerrainSource, TerrainSourceError};
 pub use survey::{SurveyTerrainSource, FLOAT_GRID_FORMAT};
+pub use surveyed::{Survey, Surveyed};
 pub use tiling::{level_geometric_error, GeoRect, GeographicTilingScheme, TileCoord};
 pub use tree::TerrainTree;
 pub use upsample::upsample;

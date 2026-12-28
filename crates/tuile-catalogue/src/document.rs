@@ -779,6 +779,231 @@ mod tests {
         }
     }
 
+    const SURVEY: &str = "kind = \"terrain\"\nreader = \"wms\"\nurl = \"https://m.example.org/wms\"\n\
+         service_version = \"1.3.0\"\nlayers = \"dtm\"\nformat = \"image/x-bil;bits=32\"\ncrs = 4326\n\
+         vertical_datum = \"EPSG:5773\"\n";
+
+    /// **A survey is read from a map service as floats**: its heights
+    /// drawn as 32-bit floats on the geographic grid, a no-data value its
+    /// holes. Anything else said of it is refused at its field.
+    #[test]
+    fn a_survey_is_read_from_a_map_service_as_floats() {
+        let survey = one_source(&format!(
+            "{SURVEY}elevation_encoding = \"float32\"\nelevation_no_data = -9999.0\n"
+        ));
+        assert_eq!(
+            survey.elevation_encoding,
+            Some(crate::entry::ElevationEncoding::Float32)
+        );
+        assert_eq!(survey.elevation_no_data, Some(-9999.0));
+        let cases: [(String, &str); 6] = [
+            (SURVEY.to_owned(), "elevation_encoding"),
+            (format!("{SURVEY}elevation_encoding = \"terrarium\"\n"), "elevation_encoding"),
+            (
+                format!("{}elevation_encoding = \"float32\"\n", SURVEY.replace("crs = 4326", "crs = 3857")),
+                "elevation_encoding",
+            ),
+            (
+                format!("{}elevation_encoding = \"float32\"\n", SURVEY.replace("x-bil;bits=32", "png")),
+                "elevation_encoding",
+            ),
+            (
+                "kind = \"terrain\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\n\
+                 crs = 3857\nvertical_datum = \"ellipsoid\"\nelevation_encoding = \"float32\"\n"
+                    .to_owned(),
+                "elevation_encoding",
+            ),
+            (
+                "kind = \"terrain\"\nreader = \"tile-template\"\ntemplate = \"https://t.example.org/{z}/{x}/{y}\"\n\
+                 crs = 3857\nvertical_datum = \"ellipsoid\"\nelevation_encoding = \"terrarium\"\nelevation_no_data = 0.0\n"
+                    .to_owned(),
+                "elevation_no_data",
+            ),
+        ];
+        for (extra, field) in cases {
+            assert_eq!(refusal_of(&extra).field.as_deref(), Some(field), "{extra}");
+        }
+    }
+
+    const COVERAGE: &str =
+        "kind = \"terrain\"\nreader = \"wcs\"\nurl = \"https://c.example.org/wcs\"\n\
+         coverage = \"dtm\"\nformat = \"image/tiff\"\nvertical_datum = \"EPSG:5773\"\n";
+
+    /// **A survey is read from a coverage service**, in either version,
+    /// 2.0.1's axis labels its own or EPSG:4326's; anything else said of
+    /// it is refused at its field.
+    #[test]
+    fn a_survey_is_read_from_a_coverage_service() {
+        let survey = one_source(&format!(
+            "{COVERAGE}service_version = \"2.0.1\"\nscale_axis_labels = [\"j\", \"i\"]\n\
+             elevation_encoding = \"geotiff\"\nelevation_no_data = -9999.0\n"
+        ));
+        let crate::entry::Reader::Wcs(get) = &survey.reader else {
+            panic!("{:?}", survey.reader)
+        };
+        assert_eq!(get.coverage, "dtm");
+        assert_eq!(get.axes.latitude, "Lat");
+        assert_eq!(get.scale_axes.longitude, "i");
+        assert_eq!(
+            survey.elevation_encoding,
+            Some(crate::entry::ElevationEncoding::GeoTiff)
+        );
+        let cases: [(String, &str); 5] = [
+            (format!("{COVERAGE}service_version = \"2.0.1\"\n"), "elevation_encoding"),
+            (
+                format!("{COVERAGE}service_version = \"1.1.1\"\nelevation_encoding = \"geotiff\"\n"),
+                "service_version",
+            ),
+            (
+                format!(
+                    "{COVERAGE}service_version = \"1.0.0\"\naxis_labels = [\"y\", \"x\"]\n\
+                     elevation_encoding = \"geotiff\"\n"
+                ),
+                "axis_labels",
+            ),
+            (
+                format!("{}service_version = \"2.0.1\"\nelevation_encoding = \"geotiff\"\n", COVERAGE.replace("coverage = \"dtm\"\n", "")),
+                "coverage",
+            ),
+            (
+                format!("{COVERAGE}service_version = \"2.0.1\"\nelevation_encoding = \"geotiff\"\nlayers = \"a\"\n"),
+                "layers",
+            ),
+        ];
+        for (extra, field) in cases {
+            assert_eq!(refusal_of(&extra).field.as_deref(), Some(field), "{extra}");
+        }
+    }
+
+    /// **A coverage cut only on its projected grid is read there**, its
+    /// axes by the labels given; one on a grid not read here is listed with
+    /// what it needs.
+    #[test]
+    fn a_survey_is_read_from_a_coverage_on_a_projected_grid() {
+        let projected = |crs: u32| {
+            format!(
+                "{COVERAGE}service_version = \"2.0.1\"\naxis_labels = [\"N\", \"E\"]\ncrs = {crs}\n\
+                 elevation_encoding = \"geotiff\"\n"
+            )
+        };
+        let grid = |source: &crate::entry::Source| -> Vec<crate::entry::Need> {
+            source
+                .needs()
+                .into_iter()
+                .filter(|n| matches!(n, crate::entry::Need::ProjectedGrid(_)))
+                .collect()
+        };
+        let hessian = one_source(&projected(25832));
+        let crate::entry::Reader::Wcs(get) = &hessian.reader else {
+            panic!("{:?}", hessian.reader)
+        };
+        assert_eq!(get.crs, Some(25832));
+        assert_eq!(
+            (get.axes.latitude.as_str(), get.axes.longitude.as_str()),
+            ("N", "E")
+        );
+        assert!(grid(&hessian).is_empty());
+        let austrian = one_source(&projected(31287));
+        assert_eq!(grid(&austrian), [crate::entry::Need::ProjectedGrid(31287)]);
+        let centimetres = one_source(&format!("{}elevation_scale = 0.01\n", projected(25832)));
+        assert_eq!(centimetres.elevation_scale, Some(0.01));
+        for scale in ["0.0", "-1.0"] {
+            let loaded = read(&format!(
+                "schema_version = 1\n[[source]]\nid = \"example.one\"\nname = \"One\"\n\
+                 licence = \"CC0-1.0\"\nattribution = \"x\"\n{}elevation_scale = {scale}\n",
+                projected(25832)
+            ));
+            assert!(
+                format!("{:?}", loaded.refusals).contains("elevation_scale"),
+                "{:?}",
+                loaded.refusals
+            );
+        }
+        let geographic = one_source(&projected(4326));
+        let crate::entry::Reader::Wcs(get) = &geographic.reader else {
+            panic!("{:?}", geographic.reader)
+        };
+        assert_eq!(get.crs, None);
+    }
+
+    /// **A survey is read from its files named by their square**, with
+    /// `{year}` from the index it lists them in; a template without its
+    /// square, or naming a year without an index, is refused at its field.
+    #[test]
+    fn a_survey_is_read_from_files_named_by_their_square() {
+        let grid = |template: &str, extra: &str| {
+            format!(
+                "kind = \"terrain\"\nreader = \"file-grid\"\ntemplate = \"{template}\"\ncrs = 25832\n\
+                 square_size = 1000.0\nelevation_encoding = \"geotiff\"\nelevation_no_data = -9999.0\n\
+                 vertical_datum = \"ellipsoid\"\n{extra}"
+            )
+        };
+        let plain = one_source(&grid("https://f.example/dgm1/{e}_{n}.tif", ""));
+        let crate::entry::Reader::FileGrid {
+            crs,
+            square_m,
+            index,
+            ..
+        } = &plain.reader
+        else {
+            panic!("{:?}", plain.reader)
+        };
+        assert_eq!((*crs, *square_m, index.is_none()), (25832, 1000.0, true));
+        assert!(plain.needs().is_empty(), "{:?}", plain.needs());
+        let yearly = one_source(&grid(
+            "https://f.example/tif/dgm1_{e}_{n}_{year}.tif",
+            "url = \"https://f.example/tif/\"\n",
+        ));
+        assert!(matches!(
+            &yearly.reader,
+            crate::entry::Reader::FileGrid { index: Some(_), .. }
+        ));
+        let cases = [
+            (grid("https://f.example/dgm1/{e}.tif", ""), "template"),
+            (grid("https://f.example/{e}_{n}_{year}.tif", ""), "url"),
+            (
+                grid(
+                    "https://f.example/{e}_{n}.tif",
+                    "url = \"https://f.example/\"\n",
+                ),
+                "url",
+            ),
+            (
+                grid("https://f.example/{e}_{n}.tif", "").replace("square_size = 1000.0\n", ""),
+                "square_size",
+            ),
+        ];
+        for (text, field) in cases {
+            assert_eq!(refusal_of(&text).field.as_deref(), Some(field), "{text}");
+        }
+    }
+
+    /// **A survey is read from a STAC collection's files** on a projected
+    /// grid; one on a grid not read here is listed with what it needs.
+    #[test]
+    fn a_survey_is_read_from_a_stac_collections_files() {
+        let stac = |crs: u32| {
+            format!(
+                "kind = \"terrain\"\nreader = \"stac\"\nurl = \"https://s.example.org/collections/dtm/items\"\n\
+                 asset_suffix = \"_2_2056_5728.tif\"\ncrs = {crs}\nelevation_encoding = \"geotiff\"\n\
+                 elevation_no_data = -9999.0\nvertical_datum = \"ellipsoid\"\n"
+            )
+        };
+        let swiss = one_source(&stac(2056));
+        let crate::entry::Reader::Stac {
+            asset_suffix, crs, ..
+        } = &swiss.reader
+        else {
+            panic!("{:?}", swiss.reader)
+        };
+        assert_eq!((asset_suffix.as_str(), *crs), ("_2_2056_5728.tif", 2056));
+        assert!(swiss.needs().is_empty(), "{:?}", swiss.needs());
+        let austrian = one_source(&stac(31287));
+        assert_eq!(austrian.needs(), [crate::entry::Need::ProjectedGrid(31287)]);
+        let bare = stac(2056).replace("asset_suffix = \"_2_2056_5728.tif\"\n", "");
+        assert_eq!(refusal_of(&bare).field.as_deref(), Some("asset_suffix"));
+    }
+
     /// A document of another schema version is refused whole; a second
     /// entry under an id keeps the first.
     #[test]
