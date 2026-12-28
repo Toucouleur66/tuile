@@ -32,7 +32,7 @@
 //! | `url`, `asset_suffix`, `crs` | a STAC collection's (`stac`, a terrain's heights as files on a projected grid): its `items` endpoint, how the key of the GeoTIFF read ends, the grid's EPSG code (2056, 3035 and 25828 to 25838 read); with `elevation_encoding = "geotiff"` |
 //! | `elevation_no_data` | a `float32` terrain's: the value it draws where it has no height, a hole the relief under it fills |
 //! | `elevation_scale` | a survey's (`float32`, `geotiff`): the metres one unit of its samples is, `0.01` for a survey answering centimetres (1 unless said); its no-data value is the sample's own |
-//! | `tile_steps` | a terrain made from height grids (one read from image tiles): the steps along a tile's side, a number for every level or `{ steps, levels = [{ from, to, steps }], sample_spacing_m }` — by level range, and no vertex finer than the survey's sample spacing ([`tuile_core::tile_steps`]); 76 where unstated. A quantized-mesh terrain's tiles have their own vertices and are never resampled: refused there |
+//! | `tile_steps` | a terrain made from height grids (read from image tiles, or a survey's map service, coverage service or files): the steps along a tile's side, a number for every level or `{ steps, levels = [{ from, to, steps }], sample_spacing_m }` — by level range, and no vertex finer than the survey's sample spacing ([`tuile_core::tile_steps`]); 76 where unstated. A quantized-mesh terrain's tiles have their own vertices and are never resampled: refused there |
 //! | `vertical_datum` | a terrain's: `ellipsoid` (WGS 84 ellipsoidal heights) or `EPSG:<code>` of a vertical reference; required, never guessed |
 //! | `vertical_grid` | a terrain above `EPSG:<code>` other than EGM96's 5773: where its datum's grid of offsets is and how it is laid out — `url`, `columns`, `rows`, `bbox` (the first and last samples' edges, degrees), `no_data`; little-endian `f32`, row 0 to the north ([`tuile_geoid::OffsetGridSource`]); fetched by the host at run time ([`Source::vertical_model`]) |
 //! | `zoom`, `bbox` | the levels served, `[min, max]`; the area covered, `[west, south, east, north]` in degrees (west past east crosses the antimeridian) |
@@ -1600,7 +1600,16 @@ fn read_encoding(
 /// terrain — read from its `layer.json`, the asset service's, a
 /// connector's — has its own vertices.
 fn made_from_grids(kind: Kind, reader: &Reader) -> bool {
-    kind == Kind::Terrain && matches!(reader, Reader::TileTemplate(_) | Reader::TileJson { .. })
+    kind == Kind::Terrain
+        && matches!(
+            reader,
+            Reader::TileTemplate(_)
+                | Reader::TileJson { .. }
+                | Reader::Wms(_)
+                | Reader::Wcs(_)
+                | Reader::Stac { .. }
+                | Reader::FileGrid { .. }
+        )
 }
 
 /// A terrain's `tile_steps`: only a terrain made from height grids

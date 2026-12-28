@@ -300,7 +300,13 @@ fn survey_of(
         footprint,
         source.coverage.zoom.unwrap_or(SURVEY_LEVELS),
     )
-    .map(|survey| survey.scaled(source.elevation_scale.unwrap_or(1.0)))
+    .map(|survey| {
+        // The steps along its tiles' sides, as the entry declares them:
+        // the reader's default where it says nothing.
+        let mut survey = survey.scaled(source.elevation_scale.unwrap_or(1.0));
+        survey.tile_steps = source.tile_steps.clone().unwrap_or_default();
+        survey
+    })
     .map_err(|e| format!("{}: {e}", source.id))
 }
 
