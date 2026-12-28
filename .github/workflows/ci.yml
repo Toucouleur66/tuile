@@ -349,6 +349,26 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: cargo test --target wasm32-unknown-unknown -p tuile-bake --test hosted_identity
+      # The film's engine in a browser, its history in the page's IndexedDB:
+      # a film made to its end, and one resumed from the database. The image
+      # has no browser, nor GTK or GBM for one, and the runner reaches the npm
+      # registry but no browser download site: a self-contained headless
+      # Chromium from npm, driven by puppeteer, opens the page the test runner
+      # serves.
+      - name: headless Chromium, in the job
+        run: |
+          dir="$RUNNER_TEMP/headless"
+          mkdir -p "$dir"
+          cp .github/headless/drive-browser.cjs "$dir/"
+          cd "$dir"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund @sparticuz/chromium@131 puppeteer-core@23
+      - name: the film's engine runs in a browser, its history in IndexedDB
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: >-
+          .github/headless/run.sh "$RUNNER_TEMP/headless"
+          -p tuile-durable --test browser
       - run: packages/tuile-viewer/build.sh --dev
       - working-directory: examples/web-viewer-vite
         run: |

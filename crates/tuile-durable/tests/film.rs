@@ -4,12 +4,16 @@
 //! A film made by the durable engine from fake steps: bounds, order,
 //! retries, recoveries, and a production resumed after its process died.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tuile_durable::{produce, Engine, Error, Film, Many, Unjoined};
+use tuile_durable::{
+    produce, produce_in, Engine, Error, Film, Many, MemoryHistory, Session, Unjoined,
+};
 use tuile_film::make::{Ended, Failed, Steps, Try};
 use tuile_film::parts::{lanes, Lane, Stretch};
 
@@ -367,4 +371,31 @@ async fn parts_the_join_finds_gone_are_made_again_then_joined() {
     .await;
     assert_eq!(ended, Err(Error::Missing(gone)));
     assert_eq!(fake.said().iter().filter(|s| *s == "join").count(), 2);
+}
+
+/// The same film on a history held in memory, given as a provider: the
+/// workflow does not depend on where its history is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_film_is_made_on_a_history_held_in_memory() {
+    let (frames, lanes) = film((1, 60), 30, 10);
+    let fake = Arc::new(Fake::new());
+    let session = Session {
+        instance: "film-7",
+        poll: Duration::from_millis(10),
+        claim: Duration::from_secs(2),
+    };
+    let made = produce_in(
+        Arc::new(MemoryHistory::new()),
+        fake.clone(),
+        lanes,
+        frames,
+        many(2, 2, 1, 0),
+        &session,
+    )
+    .await
+    .expect("film");
+    assert_eq!(made, 6);
+    let said = fake.said();
+    assert_eq!(said.first().map(String::as_str), Some("shared"));
+    assert_eq!(said.last().map(String::as_str), Some("join"));
 }
