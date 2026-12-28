@@ -633,7 +633,41 @@ mod tests {
         assert!(!said.contains("key=K"), "{said}");
     }
 
-    /// An endpoint with no session, or no expiry, is refused in words.
+    /// An endpoint that states no expiry — what ion answers today — still
+    /// draws: its session is held until the service refuses a tile, which
+    /// renews it once and asks again.
+    #[test]
+    fn a_session_without_an_expiry_draws_until_refused() {
+        let unstated = |session: &str| endpoint(session, 0).replace(r#""expiry":"0","#, "");
+        let http = Arc::new(MockHttp::default());
+        http.push(ENDPOINT, 200, &unstated("S1"));
+        http.push(ENDPOINT, 200, &unstated("S2"));
+        http.push(&tile("S1"), 200, "one");
+        http.push(&tile("S1"), 200, "one");
+        http.push(&tile("S1"), 403, "");
+        http.push(&tile("S2"), 200, "two");
+        let (provider, clock) = block(open(&http));
+        assert_eq!(
+            block(provider.fetch_tile_bytes(HERE)).expect("S1").value,
+            "one"
+        );
+        clock.0.store(u64::from(u32::MAX), Ordering::SeqCst);
+        assert_eq!(
+            block(provider.fetch_tile_bytes(HERE)).expect("S1").value,
+            "one"
+        );
+        assert!(
+            http.fresh().is_empty(),
+            "no stated lifetime: no renewal due"
+        );
+        assert_eq!(
+            block(provider.fetch_tile_bytes(HERE)).expect("S2").value,
+            "two"
+        );
+        assert_eq!(provider.session().token, "S2");
+    }
+
+    /// An endpoint with no session is refused in words.
     #[test]
     fn an_endpoint_without_a_session_is_refused() {
         let bare = ImageryEndpoint {
