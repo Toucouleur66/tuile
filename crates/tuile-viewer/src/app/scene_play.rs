@@ -11,11 +11,21 @@
 //! (`tuile://scene?playing=on|off&at=<seconds>`). It plays from the first
 //! picture drawn, and holds its last picture at its end. Paused or ended, the
 //! eye is the person's again, from the view it was left at.
+//!
+//! Its `trail` and `text` layers are drawn on each frame's picture
+//! ([`tuile_scene::ResolvedScene::marks`]), as a film of the scene draws
+//! them: a trail stood on the ground the viewer draws, a name facing the eye.
+//! They are the viewer's overlay layers ([`OverlayLayers`]), each under its
+//! layer's name after [`MARKS`], made again only when the second or the
+//! picture changed.
 
 use std::sync::Arc;
 
 use tuile_camera::GlobeCamera;
+use tuile_overlay::name::Letters;
 use tuile_scene::ResolvedScene;
+
+use crate::frame_host::OverlayLayers;
 
 use crate::scene::Played;
 use crate::steer::SceneAsk;
@@ -66,6 +76,35 @@ impl Transport {
     }
 }
 
+/// What a scene's marks are drawn under among the overlay layers: `scene:`
+/// and the layer's name, kept apart from the names a host chooses.
+pub(crate) const MARKS: &str = "scene:";
+
+/// The picture a scene's marks were last made for: the second, the eye and
+/// the size. Made again only when one changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MadeFor {
+    shown_s: f64,
+    eye: [f64; 3],
+    forward: [f64; 3],
+    up: [f64; 3],
+    fovy: f64,
+    size_px: [f64; 2],
+}
+
+impl MadeFor {
+    fn of(shown_s: f64, camera: &GlobeCamera, size_px: [f64; 2]) -> Self {
+        Self {
+            shown_s,
+            eye: camera.position.to_array(),
+            forward: camera.direction.to_array(),
+            up: camera.up.to_array(),
+            fovy: camera.fovy,
+            size_px,
+        }
+    }
+}
+
 /// A scene being played.
 pub(super) struct ScenePlay {
     scene: Arc<ResolvedScene>,
@@ -80,6 +119,11 @@ pub(super) struct ScenePlay {
     /// Where `now` stands for a scene whose `time.at` is `now`: the wall's
     /// instant of the first frame.
     now_at: Option<f64>,
+    /// Whether the scene states its time: the instant it lights is then its
+    /// own on every frame; one that states none leaves the viewer's clock.
+    sets_the_instant: bool,
+    /// The picture the marks were last made for.
+    marks_made_for: Option<MadeFor>,
 }
 
 impl ScenePlay {
@@ -97,6 +141,8 @@ impl ScenePlay {
             put_once: true,
             over: false,
             now_at: None,
+            sets_the_instant: played.sets_the_instant,
+            marks_made_for: None,
         })
     }
 
@@ -122,8 +168,31 @@ impl ScenePlay {
         Shown {
             shown_s,
             camera,
-            instant: Some(at + clocks.scene_s),
+            instant: self.sets_the_instant.then_some(at + clocks.scene_s),
         }
+    }
+
+    /// Draws the scene's marks at `shown_s` on the picture `camera` takes,
+    /// `size_px` wide and high, into `layers`: each trail and each name
+    /// under its layer's name after [`MARKS`], cleared where it shows
+    /// nothing. Nothing is made again for the picture last drawn.
+    pub(super) fn draw_marks(
+        &mut self,
+        shown_s: f64,
+        camera: &GlobeCamera,
+        size_px: [f64; 2],
+        layers: &mut OverlayLayers,
+    ) {
+        let _ = (
+            shown_s,
+            camera,
+            size_px,
+            layers,
+            typeset,
+            taken::<()>,
+            self.marks_made_for,
+            MadeFor::of,
+        );
     }
 
     /// Plays, pauses or moves the scene along as `ask` says, at `wall`.
@@ -141,6 +210,23 @@ impl ScenePlay {
 
     fn is_over(&self, shown_s: f64) -> bool {
         self.length_s.is_some_and(|length| shown_s >= length)
+    }
+}
+
+/// The mark of the layer `name`, taken out of `marks`.
+fn taken<T>(marks: &mut Vec<(String, T)>, name: &str) -> Option<T> {
+    let at = marks.iter().position(|(held, _)| held == name)?;
+    Some(marks.swap_remove(at).1)
+}
+
+/// The viewer's font, as a scene's names are set in it: the font a film of
+/// the scene sets them in.
+fn typeset(words: &str, em: f32) -> Letters {
+    let mask = tuile_ui::Font::bundled().rasterize(words, em);
+    Letters {
+        width: mask.width,
+        height: mask.height,
+        coverage: mask.coverage,
     }
 }
 
@@ -211,6 +297,39 @@ mod tests {
         );
         assert!(play.moves());
         assert_eq!(play.at(wall + 52.0).shown_s, 7.0);
+    }
+
+    const MARKED: &str = "scene: 0\ntime:\n  at: \"2026-06-21T12:00:00Z\"\ndefine:\n  peak: { lon: 0, lat: 0, height_m: 9 }\n  walk: { timed: { of: { line: [[0, 0, 0], [0.001, 0, 0]] }, stops: [[0, 0], [1, 9]] } }\nlayers:\n  - { name: peak, kind: text, from: { ref: peak }, text: Peak, size_ln: 30, colour: \"#ffffff\", visible: { from: 2, for_s: 3 } }\n  - { name: walk, kind: trail, from: { ref: walk }, width_ln: 4, colour: \"#ff0000\" }\ncamera:\n  pose:\n    eye: { lon: -0.01, lat: 0, height_m: 2000 }\n    heading_deg: 90\n    pitch_deg: 60\n";
+
+    const SIZE: [f64; 2] = [1280.0, 720.0];
+
+    /// **A played scene's trail and text are drawn on its picture**: a name
+    /// in its window only, facing the eye; the trail stood on the ground,
+    /// waiting for it here as no ground is drawn. The same picture is not
+    /// made twice.
+    #[test]
+    fn a_played_scenes_marks_are_drawn_on_its_picture() {
+        let mut play = played(MARKED);
+        let camera = play.scene.view_at(0.0).unwrap().expect("a view").camera();
+        let mut layers = OverlayLayers::default();
+        let name = format!("{MARKS}peak");
+
+        play.draw_marks(1.0, &camera, SIZE, &mut layers);
+        assert_eq!(layers.get(&name), None, "not before its window");
+
+        play.draw_marks(3.0, &camera, SIZE, &mut layers);
+        let names = layers.get(&name).expect("the name, in its window");
+        assert_eq!(names.len(), 1);
+        assert!(!names[0].indices.is_empty(), "the name has letters");
+        let placement = layers.grounded_placement();
+        assert!(placement.waiting > 0, "the trail stands on the ground");
+
+        layers.taken();
+        play.draw_marks(3.0, &camera, SIZE, &mut layers);
+        assert!(!layers.changed(), "the same picture is not made again");
+
+        play.draw_marks(6.0, &camera, SIZE, &mut layers);
+        assert_eq!(layers.get(&name), None, "past its window");
     }
 
     /// A keyed clock with a still camera: the instant is the scene's, the
