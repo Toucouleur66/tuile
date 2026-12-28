@@ -1308,6 +1308,58 @@ pub(crate) mod tests {
         );
     }
 
+    /// **A frame is polled on the caller's own thread**, and a host's thread
+    /// may have no more than the 2 MiB a spawned one gets: a host that
+    /// grounds a track from such a thread aborted in a debug build ("has
+    /// overflowed its stack") once a frame's future had grown.
+    #[test]
+    fn a_frame_resolves_on_a_thread_with_a_two_mib_stack() {
+        let tiles = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let config = SessionConfig {
+                    finish: Finish::Identity,
+                    release_beyond: Some(0),
+                    ..SessionConfig::default()
+                };
+                let mut session =
+                    Session::new(Box::new(TwoTiles), Arc::new(CountingLoader(loads)), config)
+                        .expect("session");
+                session.frame(vec![a_view()]).expect("frame").tiles.len()
+            })
+            .expect("thread")
+            .join()
+            .expect("the frame");
+        assert!(tiles > 0);
+    }
+
+    /// The most a frame's future may hold. It lives on the caller's stack
+    /// while it is polled, and a debug build moves it through several frames
+    /// of that stack on the way there. A future's size does not depend on
+    /// the build's profile, so this holds what an optimised test run cannot
+    /// see as an overflow.
+    const FRAME_FUTURE_BYTES: usize = 16 * 1024;
+
+    #[test]
+    fn a_frame_s_future_is_small_enough_for_a_caller_s_stack() {
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut session = Session::new(
+            Box::new(TwoTiles),
+            Arc::new(CountingLoader(loads)),
+            SessionConfig::default(),
+        )
+        .expect("session");
+        let Source::Live(live) = &mut session.0 else {
+            panic!("a live session")
+        };
+        let bytes = std::mem::size_of_val(&live.engine.frame(vec![a_view()]));
+        assert!(
+            bytes <= FRAME_FUTURE_BYTES,
+            "a frame's future holds {bytes} bytes, over {FRAME_FUTURE_BYTES}"
+        );
+    }
+
     /// What a frame does is on the progress while it resolves, and the lane is
     /// free again once it has: a supervisor that asks mid-frame gets the
     /// counters of the selection, and one that asks after gets no stale phase.
