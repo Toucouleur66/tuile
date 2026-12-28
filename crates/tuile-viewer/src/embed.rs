@@ -236,7 +236,7 @@ pub struct ImageryChoice {
     /// default, for a layer no catalogue entry repeats.
     pub same_as: Option<String>,
     /// Who publishes the map, as a person reads it — `IGN`, `Microsoft
-    /// Bing` — what a menu orders its layers by first ([`menu_order`]).
+    /// Bing` — what a menu orders its layers by first.
     /// `None`, the default, reads it from the attribution.
     pub provider: Option<String>,
 }
