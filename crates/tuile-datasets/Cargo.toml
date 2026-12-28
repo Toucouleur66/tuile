@@ -24,7 +24,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 toml = "1.1"
 # The entry types and their validation: the one schema, never a second.
-tuile-catalogue = { version = "0.20.0", path = "../tuile-catalogue" }
+tuile-catalogue = { version = "0.21.0", path = "../tuile-catalogue" }
 
 [dev-dependencies]
 futures-executor = { workspace = true }
