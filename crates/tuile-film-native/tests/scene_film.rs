@@ -134,6 +134,7 @@ fn bake() -> TapeBake {
         night: Default::default(),
         substitute: None,
         sources: Some(SourcesHandle(Arc::new(MadeUp))),
+        addressed: Default::default(),
         detail: Vec::new(),
     }
 }
@@ -144,7 +145,7 @@ async fn film_of(text: &str, dir: &Path) -> (SceneFilm, TapeBake) {
     std::fs::write(&file, text).unwrap();
     let mut bake = bake();
     let film = scene::read(&file, FPS).unwrap();
-    let film = scene::set_out(film, &mut bake).await.unwrap();
+    let film = scene::set_out(film, &mut bake, None).await.unwrap();
     (film, bake)
 }
 

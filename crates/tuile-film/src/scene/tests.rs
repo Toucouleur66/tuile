@@ -136,8 +136,8 @@ fn what_a_film_cannot_show_is_refused_by_name() {
             "/look/photo_shade",
         ),
         (
-            format!(r##"{then},"ground":{{"from":{{"url":"https://t.example/layer.json"}}}}"##),
-            "/ground/from",
+            format!(r##"{then},"layers":[{{"name":"a","kind":"imagery","from":{{"tiles":{{"template":"https://t.example/{{z}}/{{x}}/{{y}}.png","levels":[3,12]}}}}}}]"##),
+            "/layers/0/from/tiles/levels/0",
         ),
         (
             format!(r##"{then},"ground":{{"from":{asset},"attribution":"x"}}"##),
@@ -162,7 +162,54 @@ fn what_a_film_cannot_show_is_refused_by_name() {
     ))
     .expect("a film");
     let sources = film.sources();
-    assert_eq!(sources.terrain.as_ref().map(|a| a.asset), Some(7));
+    assert_eq!(
+        sources
+            .terrain
+            .as_ref()
+            .and_then(SceneSource::asset)
+            .map(|a| a.asset),
+        Some(7)
+    );
     assert_eq!(sources.imagery, None);
     assert_eq!(sources.tileset.as_ref().map(|t| t.detail), Some(2.0));
+}
+
+/// **A film reads every source the model names**: a relief by its
+/// `layer.json` or a catalogue entry, an imagery by a template of tiles or a
+/// catalogue entry — each handed to the host as the scene says it.
+#[test]
+fn a_film_reads_its_sources_by_address_and_by_catalogue() {
+    let then = r##""camera":{"then":[{"pose":{"eye":{"lon":0,"lat":0,"height_m":900},"heading_deg":0,"pitch_deg":5},"until":4}]}"##;
+    let film = read(&format!(
+        r##"{{"scene":0,{then},"ground":{{"from":{{"url":"https://t.example/relief/layer.json"}}}},"layers":[{{"name":"a","kind":"imagery","from":{{"tiles":{{"template":"https://t.example/{{z}}/{{x}}/{{y}}.webp","scheme":"geographic","levels":[0,17]}}}}}}]}}"##
+    ))
+    .expect("a film");
+    let sources = film.sources();
+    assert_eq!(
+        sources.terrain,
+        Some(SceneSource::Url(
+            "https://t.example/relief/layer.json".to_owned()
+        ))
+    );
+    assert_eq!(
+        sources.imagery,
+        Some(SceneSource::Tiles {
+            template: "https://t.example/{z}/{x}/{y}.webp".to_owned(),
+            geographic: true,
+            max_level: Some(17),
+        })
+    );
+    let film = read(&format!(
+        r##"{{"scene":0,{then},"ground":{{"from":{{"catalogue":"example.relief"}}}},"layers":[{{"name":"a","kind":"imagery","from":{{"catalogue":"example.aerial"}}}}]}}"##
+    ))
+    .expect("a film");
+    let sources = film.sources();
+    assert_eq!(
+        sources.terrain,
+        Some(SceneSource::Catalogue("example.relief".to_owned()))
+    );
+    assert_eq!(
+        sources.imagery,
+        Some(SceneSource::Catalogue("example.aerial".to_owned()))
+    );
 }

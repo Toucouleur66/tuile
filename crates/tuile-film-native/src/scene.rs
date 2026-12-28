@@ -6,12 +6,21 @@
 //! ([`set_out`]) — its sources, its camera held over the relief those
 //! sources have, a camera a frame. What the frames show is
 //! [`tuile_film::scene`]'s.
+//!
+//! A scene names its relief and its imagery by an asset of the service, by
+//! address (a `layer.json`, a template of tiles), or by an entry of the
+//! host's catalogue. The bake is asked for each as the viewer asks for it:
+//! an asset by its number, an address by a number of its own
+//! ([`tuile_bake::addressed`]), a catalogue entry by what its reader names.
 
 use std::path::Path;
 
+use tuile_bake::addressed::TemplateLayer;
 use tuile_bake::open::Ground;
 use tuile_bake::tape::TapeBake;
-use tuile_film::{BakedView, SceneFilm};
+use tuile_catalogue::entry::Reader;
+use tuile_catalogue::{Catalogue, Kind, Source};
+use tuile_film::{BakedView, SceneFilm, SceneSource};
 use tuile_scene::Notation;
 
 use crate::engine::asset_of;
@@ -32,19 +41,49 @@ pub fn read(path: &Path, fps: f64) -> Result<SceneFilm, Error> {
     SceneFilm::of(&document, fps).map_err(|e| format!("{named}: {e}").into())
 }
 
+/// The catalogue document at `path`; an entry it refuses is said, and the
+/// rest is read.
+pub fn catalogue(path: &Path) -> Result<Catalogue, Error> {
+    let named = path.display();
+    let bytes = std::fs::read(path).map_err(|e| format!("{named}: {e}"))?;
+    let loaded = Catalogue::read(&bytes).map_err(|e| format!("{named}: {e}"))?;
+    for refusal in &loaded.refusals {
+        tracing::warn!("{named}: an entry refused: {refusal}");
+    }
+    Ok(loaded.catalogue)
+}
+
 /// Sets `bake` to bake `film`: the relief and the imagery the scene names,
-/// where the bake does not name others; then the scene's camera, held over
-/// that relief ([`TapeBake::relief`]), a frame a pose. Returns the film
-/// over its ground.
-pub async fn set_out(film: SceneFilm, bake: &mut TapeBake) -> Result<SceneFilm, Error> {
+/// where the bake does not name others — a catalogue entry read from
+/// `catalogue`; then the scene's camera, held over that relief
+/// ([`TapeBake::relief`]), a frame a pose. Returns the film over its
+/// ground.
+pub async fn set_out(
+    film: SceneFilm,
+    bake: &mut TapeBake,
+    catalogue: Option<&Catalogue>,
+) -> Result<SceneFilm, Error> {
     let sources = film.sources();
     let stated = [&sources.terrain, &sources.imagery];
     if bake.ground != Ground::Ion && stated.iter().any(|source| source.is_some()) {
         return Err("the scene names its ground's sources, and the film is asked another".into());
     }
-    let [terrain, imagery] = stated.map(|source| source.as_ref().map(asset_of).transpose());
-    bake.terrain = bake.terrain.or(terrain?);
-    bake.imagery = bake.imagery.or(imagery?);
+    if bake.terrain.is_none() {
+        if let Some(source) = &sources.terrain {
+            match relief(source, catalogue)? {
+                Named::Asset(asset) => bake.terrain = Some(asset),
+                Named::Address(url) => bake.addressed.terrain = Some(url),
+            }
+        }
+    }
+    if bake.imagery.is_none() {
+        if let Some(source) = &sources.imagery {
+            match imagery(source, catalogue)? {
+                Named::Asset(asset) => bake.imagery = Some(asset),
+                Named::Address(layer) => bake.addressed.imagery = Some(layer),
+            }
+        }
+    }
     let film = match film.ground_wanted() {
         Some(wanted) => {
             let heights = bake.relief(wanted.level, &wanted.places).await?;
@@ -57,11 +96,279 @@ pub async fn set_out(film: SceneFilm, bake: &mut TapeBake) -> Result<SceneFilm, 
     Ok(film)
 }
 
+/// How the bake asks for a source: an asset of the service by its number,
+/// or an address ([`tuile_bake::addressed::Addressed`]).
+#[derive(Debug, Clone, PartialEq)]
+enum Named<A> {
+    Asset(i64),
+    Address(A),
+}
+
+/// The relief `source` names, `catalogue` reading its entry.
+fn relief(source: &SceneSource, catalogue: Option<&Catalogue>) -> Result<Named<url::Url>, Error> {
+    match source {
+        SceneSource::Asset(asset) => Ok(Named::Asset(asset_of(asset)?)),
+        SceneSource::Url(text) => Ok(Named::Address(address(text)?)),
+        SceneSource::Catalogue(id) => {
+            let entry = entry(catalogue, id)?;
+            if entry.kind != Kind::Terrain {
+                return Err(format!("the catalogue's {id:?} is no relief").into());
+            }
+            entry
+                .ellipsoidal_heights()
+                .map_err(|why| format!("{id}: {why}"))?;
+            match &entry.reader {
+                Reader::QuantizedMesh { url } => Ok(Named::Address(url.clone())),
+                Reader::AssetService { asset } => Ok(Named::Asset(*asset)),
+                _ => Err(format!(
+                    "the catalogue's {id:?}: a relief a film reads from a `layer.json` or an asset"
+                )
+                .into()),
+            }
+        }
+        SceneSource::Tiles { .. } => Err("a relief from a template of tiles".into()),
+    }
+}
+
+/// The imagery `source` names, `catalogue` reading its entry.
+fn imagery(
+    source: &SceneSource,
+    catalogue: Option<&Catalogue>,
+) -> Result<Named<TemplateLayer>, Error> {
+    match source {
+        SceneSource::Asset(asset) => Ok(Named::Asset(asset_of(asset)?)),
+        SceneSource::Tiles {
+            template,
+            geographic,
+            max_level,
+        } => {
+            address(template)?;
+            Ok(Named::Address(template_layer(
+                template,
+                *geographic,
+                *max_level,
+            )))
+        }
+        SceneSource::Catalogue(id) => {
+            let entry = entry(catalogue, id)?;
+            if !matches!(entry.kind, Kind::Imagery | Kind::Map) {
+                return Err(format!("the catalogue's {id:?} is no imagery").into());
+            }
+            if entry.fallback.is_some() || entry.coverage.bbox.is_some() {
+                return Err(format!(
+                    "the catalogue's {id:?} covers part of the world: a film draws one imagery, over all of it"
+                )
+                .into());
+            }
+            let latest = entry
+                .date
+                .as_ref()
+                .map_or(0, |d| d.vintages.len().saturating_sub(1));
+            match entry.reader_for(latest) {
+                Reader::AssetService { asset } => Ok(Named::Asset(asset)),
+                Reader::TileTemplate(reader) => {
+                    let text = reader.template.as_str();
+                    let plain = tuile_core::template::TileTemplate::parse(text) == reader.template;
+                    let (first, max_level) = match entry.coverage.zoom {
+                        Some((first, last)) => (first, Some(last)),
+                        None => (0, None),
+                    };
+                    let geographic = match reader.grid {
+                        tuile_catalogue::entry::Grid::WebMercator => false,
+                        tuile_catalogue::entry::Grid::Geographic => true,
+                        tuile_catalogue::entry::Grid::Projected(_) => {
+                            return Err(format!(
+                            "the catalogue's {id:?}: a projected grid, which a film does not read"
+                        )
+                            .into())
+                        }
+                    };
+                    if !plain || first != 0 || reader.tile_size != 256 {
+                        return Err(format!(
+                            "the catalogue's {id:?}: a template a film reads is plain, from level 0, of 256-pixel tiles"
+                        )
+                        .into());
+                    }
+                    address(text)?;
+                    Ok(Named::Address(template_layer(text, geographic, max_level)))
+                }
+                _ => Err(format!(
+                    "the catalogue's {id:?}: an imagery a film reads from a template or an asset"
+                )
+                .into()),
+            }
+        }
+        SceneSource::Url(_) => Err("an imagery from the address of a description".into()),
+    }
+}
+
+/// The catalogue's entry `id`: one a film can read with no credential.
+fn entry<'a>(catalogue: Option<&'a Catalogue>, id: &str) -> Result<&'a Source, Error> {
+    let catalogue = catalogue.ok_or_else(|| {
+        format!("the scene names the catalogue's {id:?}, and the film is given no catalogue")
+    })?;
+    let entry = catalogue
+        .get(id)
+        .ok_or_else(|| format!("the catalogue has no {id:?}"))?;
+    if entry.credential.is_some() {
+        return Err(format!(
+            "the catalogue's {id:?} is read with a credential: a film reads its sources with none"
+        )
+        .into());
+    }
+    Ok(entry)
+}
+
+/// `text`, an `http` or `https` address.
+fn address(text: &str) -> Result<url::Url, Error> {
+    let url = url::Url::parse(text).map_err(|e| format!("{text}: not an address: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!("{text}: not an http or https address").into());
+    }
+    Ok(url)
+}
+
+/// An imagery template a scene names, fetched with no credential.
+fn template_layer(template: &str, geographic: bool, max_level: Option<u32>) -> TemplateLayer {
+    TemplateLayer {
+        key: "scene".to_owned(),
+        asset: 0,
+        template: template.to_owned(),
+        geographic,
+        max_level,
+        token_header: None,
+        issuer: None,
+    }
+}
+
 fn posed(view: &BakedView) -> tuile_tape::Frame {
     tuile_tape::Frame {
         position: view.position,
         direction: view.direction,
         up: view.up,
         fovy: view.fovy_rad,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CATALOGUE: &str = r#"
+schema_version = 1
+
+[[source]]
+id = "example.aerial"
+name = "Aerial"
+kind = "imagery"
+reader = "tile-template"
+template = "https://a.example.org/{z}/{x}/{y}.jpg"
+crs = 3857
+licence = "CC-BY-4.0"
+attribution = "(c) Aerial"
+
+[[source]]
+id = "example.keyed"
+name = "Keyed aerial"
+kind = "imagery"
+reader = "tile-template"
+template = "https://k.example.org/{z}/{x}/{y}.jpg"
+crs = 3857
+licence = "proprietary"
+attribution = "(c) Keyed aerial"
+credential = { name = "EXAMPLE_KEY", header = "X-Key" }
+
+[[source]]
+id = "example.relief"
+name = "Relief"
+kind = "terrain"
+reader = "quantized-mesh"
+url = "https://t.example.org/layer.json"
+vertical_datum = "ellipsoid"
+licence = "CC-BY-4.0"
+attribution = "(c) Relief"
+"#;
+
+    fn catalogue() -> Catalogue {
+        let loaded = Catalogue::read(CATALOGUE.as_bytes()).expect("a document");
+        assert!(loaded.refusals.is_empty(), "{:?}", loaded.refusals);
+        loaded.catalogue
+    }
+
+    fn id(id: &str) -> SceneSource {
+        SceneSource::Catalogue(id.to_owned())
+    }
+
+    /// **A scene's sources are asked for as the viewer asks for them**: an
+    /// address by itself, a catalogue entry by what its reader names, an
+    /// asset by its number.
+    #[test]
+    fn a_scenes_sources_are_named_to_the_bake() {
+        let catalogue = catalogue();
+        let relief_at = "https://t.example/relief/layer.json";
+        assert_eq!(
+            relief(&SceneSource::Url(relief_at.to_owned()), None).unwrap(),
+            Named::Address(url::Url::parse(relief_at).unwrap())
+        );
+        assert_eq!(
+            relief(&id("example.relief"), Some(&catalogue)).unwrap(),
+            Named::Address(url::Url::parse("https://t.example.org/layer.json").unwrap())
+        );
+        let tiles = SceneSource::Tiles {
+            template: "https://t.example/{z}/{x}/{y}.webp".to_owned(),
+            geographic: true,
+            max_level: Some(17),
+        };
+        let Named::Address(layer) = imagery(&tiles, None).unwrap() else {
+            panic!("an address");
+        };
+        assert_eq!(layer.template, "https://t.example/{z}/{x}/{y}.webp");
+        assert!(layer.geographic);
+        assert_eq!(layer.max_level, Some(17));
+        let Named::Address(layer) = imagery(&id("example.aerial"), Some(&catalogue)).unwrap()
+        else {
+            panic!("an address");
+        };
+        assert_eq!(layer.template, "https://a.example.org/{z}/{x}/{y}.jpg");
+        assert!(!layer.geographic);
+        let asset = SceneSource::Asset(tuile_scene::AssetService {
+            service: "ion".to_owned(),
+            asset: 3954,
+        });
+        assert_eq!(imagery(&asset, None).unwrap(), Named::Asset(3954));
+    }
+
+    /// What a film cannot read is refused by name: an entry with no
+    /// catalogue, one it lacks, one read with a credential, one of the
+    /// wrong kind, and an address that is none.
+    #[test]
+    fn a_source_a_film_cannot_read_is_refused() {
+        let catalogue = catalogue();
+        for (refused, says) in [
+            (relief(&id("example.relief"), None), "no catalogue"),
+            (
+                relief(&id("example.none"), Some(&catalogue)),
+                "no \"example.none\"",
+            ),
+            (relief(&id("example.aerial"), Some(&catalogue)), "no relief"),
+            (
+                imagery(&id("example.keyed"), Some(&catalogue)).map(|_| Named::Asset(0)),
+                "credential",
+            ),
+            (
+                imagery(&id("example.relief"), Some(&catalogue)).map(|_| Named::Asset(0)),
+                "no imagery",
+            ),
+            (
+                relief(
+                    &SceneSource::Url("ftp://t.example/layer.json".to_owned()),
+                    None,
+                ),
+                "http",
+            ),
+        ] {
+            let why = refused.expect_err(says).to_string();
+            assert!(why.contains(says), "{why}");
+        }
     }
 }

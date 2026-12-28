@@ -81,6 +81,8 @@ pub enum GroundFrom {
     Url(url::Url),
     /// An asset of the host's asset service.
     Asset(Asset),
+    /// An entry of the catalogue, by its id: the relief its reader names.
+    Catalogue { id: String, path: String },
 }
 
 /// The imagery layer.
@@ -353,17 +355,14 @@ fn ground(document: &Document) -> Result<Option<GroundFrom>, Refusal> {
             service,
             format!("{from}/asset-service"),
         )))),
-        Provider::Catalogue(_) => refuse(
-            format!("{from}/catalogue"),
-            "a relief from the catalogue: this viewer has its host's relief, or one by `url` or `asset-service`",
-        ),
+        Provider::Catalogue(id) => Ok(Some(GroundFrom::Catalogue {
+            id: id.clone(),
+            path: format!("{from}/catalogue"),
+        })),
         // The document refuses a relief from a template.
         // The document refuses a relief from a definition.
         Provider::Ref(_) => refuse("/ground/from/ref", "a relief from a definition"),
-        Provider::Tiles(_) => refuse(
-            format!("{from}/tiles"),
-            "a relief from a template of tiles",
-        ),
+        Provider::Tiles(_) => refuse(format!("{from}/tiles"), "a relief from a template of tiles"),
     }
 }
 
@@ -768,10 +767,6 @@ mod tests {
                 "/layers/0",
             ),
             (
-                "ground:\n  from: { catalogue: example.terrain }\n",
-                "/ground/from/catalogue",
-            ),
-            (
                 "ground:\n  from: { url: \"https://t.example/layer.json\" }\n  attribution: x\n",
                 "/ground/attribution",
             ),
@@ -820,7 +815,7 @@ mod tests {
             ),
             (
                 include_str!("../../tuile-scene/tests/examples/catalogue.yaml"),
-                Some("/ground/from/catalogue"),
+                Some("/layers/1"),
             ),
             (
                 include_str!("../../tuile-scene/tests/examples/tilesets.yaml"),

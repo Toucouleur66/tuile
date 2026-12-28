@@ -36,7 +36,7 @@ use tuile_scene::clearance::GroundNotGiven;
 use tuile_scene::host::{self, refuse, Refusal};
 use tuile_scene::{
     AssetService, Document, GroundUnknown, GroundWanted, Layer, LayerKind, Marks, Provider,
-    ResolvedScene,
+    ResolvedScene, Scheme,
 };
 use tuile_ui::Font;
 
@@ -68,9 +68,45 @@ impl std::fmt::Debug for SceneFilm {
 /// to the film's host.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SceneSources {
-    pub terrain: Option<AssetService>,
-    pub imagery: Option<AssetService>,
+    /// The relief: an asset, a `layer.json` by its address, or a catalogue
+    /// entry.
+    pub terrain: Option<SceneSource>,
+    /// The imagery: an asset, a template of tiles, or a catalogue entry.
+    pub imagery: Option<SceneSource>,
     pub tileset: Option<SceneTileset>,
+}
+
+/// Where a film's relief or imagery comes from, as its scene names it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SceneSource {
+    /// An asset of the host's asset service.
+    Asset(AssetService),
+    /// A quantized-mesh terrain, by the address of its `layer.json`: a
+    /// relief's only.
+    Url(String),
+    /// Tiles by a URL template naming `{z}`, `{x}` and `{y}`, from level 0:
+    /// an imagery's only.
+    Tiles {
+        template: String,
+        /// On the geographic grid (two tiles at level 0) rather than
+        /// web-mercator.
+        geographic: bool,
+        /// The deepest level it serves, when said.
+        max_level: Option<u32>,
+    },
+    /// An entry of the host's catalogue, by its id: resolved by the host
+    /// the film is made by.
+    Catalogue(String),
+}
+
+impl SceneSource {
+    /// The asset, when it is one.
+    pub fn asset(&self) -> Option<&AssetService> {
+        match self {
+            Self::Asset(asset) => Some(asset),
+            _ => None,
+        }
+    }
 }
 
 /// The tileset a scene draws over its globe.
@@ -281,7 +317,7 @@ impl SceneSources {
                 .as_ref()
                 .map(|ground| {
                     spoken_for(&ground.credential, &ground.attribution, "/ground")?;
-                    asset(&ground.from, "/ground", "a relief")
+                    relief(&ground.from, "/ground")
                 })
                 .transpose()?,
             ..Self::default()
@@ -299,7 +335,7 @@ impl SceneSources {
                 if self.imagery.is_some() {
                     return refuse(at, "a second imagery layer: a film draws one");
                 }
-                self.imagery = Some(asset(&layer.from, at, "an imagery layer")?);
+                self.imagery = Some(imagery(&layer.from, at)?);
             }
             LayerKind::Tileset if layer.drawn() => {
                 spoken_for(&layer.credential, &layer.attribution, at)?;
@@ -342,6 +378,54 @@ fn spoken_for(
         );
     }
     Ok(())
+}
+
+/// A relief's source: an asset, a `layer.json` by its address, or a
+/// catalogue entry.
+fn relief(from: &Provider, at: &str) -> Result<SceneSource, Refusal> {
+    let from_at = format!("{at}/from");
+    match from {
+        Provider::AssetService(asset) => Ok(SceneSource::Asset(asset.clone())),
+        Provider::Url(url) => Ok(SceneSource::Url(url.clone())),
+        Provider::Catalogue(id) => Ok(SceneSource::Catalogue(id.clone())),
+        // The document refuses a relief from a template or a definition.
+        Provider::Tiles(_) | Provider::Ref(_) => refuse(
+            from_at,
+            "a relief from an asset, a `layer.json` by its address, or a catalogue entry",
+        ),
+    }
+}
+
+/// An imagery's source: an asset, a template of tiles from level 0, or a
+/// catalogue entry.
+fn imagery(from: &Provider, at: &str) -> Result<SceneSource, Refusal> {
+    let from_at = format!("{at}/from");
+    match from {
+        Provider::AssetService(asset) => Ok(SceneSource::Asset(asset.clone())),
+        Provider::Tiles(tiles) => {
+            let (first, max_level) = match tiles.levels {
+                Some([first, last]) => (first, Some(last)),
+                None => (0, None),
+            };
+            if first != 0 {
+                return refuse(
+                    format!("{from_at}/tiles/levels/0"),
+                    "a template whose first level is not 0: a film asks a template from level 0",
+                );
+            }
+            Ok(SceneSource::Tiles {
+                template: tiles.template.clone(),
+                geographic: tiles.scheme == Some(Scheme::Geographic),
+                max_level,
+            })
+        }
+        Provider::Catalogue(id) => Ok(SceneSource::Catalogue(id.clone())),
+        // The document refuses imagery from an address or a definition.
+        Provider::Url(_) | Provider::Ref(_) => refuse(
+            from_at,
+            "an imagery from an asset, a template of tiles, or a catalogue entry",
+        ),
+    }
 }
 
 fn asset(from: &Provider, at: &str, what: &str) -> Result<AssetService, Refusal> {

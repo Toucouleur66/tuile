@@ -199,6 +199,12 @@ struct Args {
     /// object of the run store, as the tape is.
     #[arg(long)]
     substitute: Option<String>,
+    /// The catalogue a scene's `catalogue` sources are entries of: a
+    /// catalogue document (JSON or TOML), its entries read with no
+    /// credential. A file here, or `store:<key>`, an object of the run
+    /// store, as the tape is.
+    #[arg(long)]
+    catalogue: Option<String>,
     /// How towns are drawn under --night-lights, each unset flag the look's
     /// default (`tuile_atmosphere::towns`, `DEFAULT_TOWN_*`). The display
     /// level the brightest town is raised to where the frame's least light
@@ -438,6 +444,9 @@ fn executor_for(args: &Args, dispatch: &Dispatch) -> Result<Arc<dyn Executor>, E
                 .filter(|f| !f.starts_with("store:"))
             {
                 return Err(elsewhere("the substitute", file).into());
+            }
+            if let Some(file) = args.catalogue.as_ref().filter(|f| !f.starts_with("store:")) {
+                return Err(elsewhere("the catalogue", file).into());
             }
             Ok(Arc::new(CloudRun::from_env(
                 job,
@@ -692,6 +701,7 @@ async fn run(args: Args) -> Result<Ended, Error> {
         },
         substitute: None,
         sources: None,
+        addressed: Default::default(),
         detail: Vec::new(),
     };
     let rendering = match cameras {
@@ -700,7 +710,16 @@ async fn run(args: Args) -> Result<Ended, Error> {
             spec(&args, clock).rendering()?
         }
         Cameras::Scene(film) => {
-            let film = tuile_film_native::scene::set_out(*film, &mut bake).await?;
+            let catalogue = match &args.catalogue {
+                Some(file) => {
+                    let here =
+                        here_or_fetched(store.as_ref(), file, scratch.path(), "catalogue").await?;
+                    Some(tuile_film_native::scene::catalogue(&here)?)
+                }
+                None => None,
+            };
+            let film =
+                tuile_film_native::scene::set_out(*film, &mut bake, catalogue.as_ref()).await?;
             spec(&args, None).rendering_of(&film)?
         }
     };

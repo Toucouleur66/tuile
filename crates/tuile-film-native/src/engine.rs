@@ -1007,6 +1007,7 @@ mod tests {
             night: Default::default(),
             substitute: None,
             sources: None,
+            addressed: Default::default(),
             detail: Vec::new(),
         }
     }
