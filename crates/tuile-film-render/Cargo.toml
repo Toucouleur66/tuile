@@ -51,6 +51,14 @@ tuile-tile-server = { version = "0.21.0", path = "../tuile-tile-server" }
 tuile-ui = { version = "0.21.0", path = "../tuile-ui" }
 wgpu = { workspace = true }
 
+# What the hosts' tests read a render's sources from: a tile store on a
+# disk, a bucket of runs on one (`source::on_disk`).
+object_store = { version = "0.14.2", default-features = false, features = ["fs"], optional = true }
+bytes = { workspace = true, optional = true }
+
+[features]
+test-support = ["dep:object_store", "dep:bytes"]
+
 [dev-dependencies]
 bytes = { workspace = true }
 object_store = { version = "0.14.2", default-features = false, features = ["fs"] }

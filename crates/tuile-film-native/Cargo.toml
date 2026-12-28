@@ -94,6 +94,8 @@ nvidia-video-codec-sdk = { git = "https://github.com/lapoule-dev/nvidia-video-co
 cudarc = { version = "0.16.4", optional = true, features = ["cuda-version-from-build-system"] }
 
 [dev-dependencies]
+# The render's sources on a disk, for the engine's tests.
+tuile-film-render = { version = "0.21.0", path = "../tuile-film-render", features = ["test-support"] }
 # A host's pass over the picture, written against the contract alone.
 tuile-extension = { version = "0.21.0", path = "../tuile-extension" }
 # A tile store written on disk, as the tile store's server writes one.

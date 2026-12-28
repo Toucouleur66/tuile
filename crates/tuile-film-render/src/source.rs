@@ -527,9 +527,10 @@ impl Sources {
 }
 
 /// A tile store on a disk, written as a bake writes it, and what a reader
-/// of it answers: for the tests of what reads it.
-#[cfg(test)]
-pub(crate) mod on_disk {
+/// of it answers: for the tests of what reads it, here and in the hosts'
+/// (`test-support`).
+#[cfg(any(test, feature = "test-support"))]
+pub mod on_disk {
     use std::path::Path;
     use std::sync::Arc;
 
@@ -540,7 +541,7 @@ pub(crate) mod on_disk {
 
     /// An imagery layer of zones at level 4, in a store on `dir` whose
     /// manifests are replaced on condition, as a bucket's are.
-    pub(crate) async fn imagery_store(dir: &Path) -> TileStore {
+    pub async fn imagery_store(dir: &Path) -> TileStore {
         let disk: Arc<dyn object_store::ObjectStore> =
             Arc::new(tuile_bake::local_store::LocalStore::new(dir).expect("disk"));
         let layer = LayerDef {
@@ -568,7 +569,7 @@ pub(crate) mod on_disk {
     }
 
     /// `said` put at `at` and published.
-    pub(crate) async fn publish(store: &TileStore, at: (u8, u32, u32), said: &'static str) {
+    pub async fn publish(store: &TileStore, at: (u8, u32, u32), said: &'static str) {
         store
             .put("imagery", at.0, at.1, at.2, bytes::Bytes::from(said))
             .await
@@ -577,7 +578,7 @@ pub(crate) mod on_disk {
     }
 
     /// The store on `dir` as a render's objects.
-    pub(crate) fn objects(dir: &Path) -> Arc<dyn tuile_repository::Objects> {
+    pub fn objects(dir: &Path) -> Arc<dyn tuile_repository::Objects> {
         Arc::new(
             tuile_farm::ObjectRunStore::local(dir, tuile_farm::Tuning::default()).expect("store"),
         )
@@ -585,7 +586,7 @@ pub(crate) mod on_disk {
 
     /// What `sources` answer for `at`, its zone's manifest read first as a
     /// render reads it.
-    pub(crate) async fn read(sources: &Sources, at: (u8, u32, u32)) -> String {
+    pub async fn read(sources: &Sources, at: (u8, u32, u32)) -> String {
         let tiles = &sources.store.tiles;
         tiles.open_zones("imagery", [at]).await.expect("zones");
         match tiles.tile("imagery", at.0, at.1, at.2).await {
