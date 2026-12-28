@@ -636,6 +636,7 @@ fn session(
         tileset_filter,
         steep_faces,
         keeps_choices: true,
+        extensions: embedder.extensions(),
     };
 
     // Everything the engine counts, scrapeable, so the log can stop being a

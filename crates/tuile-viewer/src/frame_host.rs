@@ -712,6 +712,13 @@ pub trait FrameHost: 'static {
     fn window_event(&mut self, _event: &HostEvent, _frame: &HostFrame<'_>) -> Consumed {
         Consumed::No
     }
+
+    /// The host's passes over the picture (`tuile_extension`), after those
+    /// of the application's own host ([`crate::ViewerHost::extensions`]):
+    /// asked once, when the session starts. None by default.
+    fn extensions(&self) -> Vec<tuile_extension::Used> {
+        Vec::new()
+    }
 }
 
 /// An input, as the host sees it: what happened, not how the shell received

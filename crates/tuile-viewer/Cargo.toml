@@ -40,6 +40,9 @@ tuile-tape = { version = "0.21.0", path = "../tuile-tape" }
 tuile-terrain = { version = "0.21.0", path = "../tuile-terrain" }
 tuile-ui = { version = "0.21.0", path = "../tuile-ui" }
 tuile-wgpu = { version = "0.21.0", path = "../tuile-wgpu" }
+# A host's passes over the picture (`ViewerHost::extensions`,
+# `FrameHost::extensions`). Wasm-clean.
+tuile-extension = { version = "0.21.0", path = "../tuile-extension" }
 # Sources named by address (`open`): a terrain's layer.json, an imagery template.
 url = { workspace = true }
 # The tiles a renewing credential fetches (`renew`), as the transports hand them.

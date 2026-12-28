@@ -251,6 +251,8 @@ fn start_viewer_with(
         tileset_filter,
         steep_faces,
         keeps_choices: true,
+        // A page's passes come through its frame host.
+        extensions: Vec::new(),
     };
     let app = App::new(config, launch);
     let id = CURRENT.with(|c| c.get()) + 1;

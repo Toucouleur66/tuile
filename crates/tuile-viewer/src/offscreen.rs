@@ -603,6 +603,7 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         tileset_filter: Default::default(),
         steep_faces: Default::default(),
         keeps_choices: false,
+        extensions: start.host.extensions(),
     };
     let mut app = App::new(config, launch);
     app.speak_through(said);
