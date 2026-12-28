@@ -110,7 +110,7 @@ impl VerticalModel {
                         }
                     })?;
                     Surface::Grid {
-                        grid: OffsetGrid::from_le_bytes(source, &bytes)?,
+                        grid: OffsetGrid::from_bytes(source, &bytes)?,
                         world: WorldGeoid::new(),
                     }
                 }
@@ -252,6 +252,41 @@ mod tests {
             assert!((got - plane(lon, lat)).abs() < 1e-4, "{lon}, {lat}: {got}");
         }
         assert!((model.ellipsoidal(3.3, 45.7, 1000.0) - 1000.0 - plane(3.3, 45.7)).abs() < 1e-4);
+    }
+
+    /// The same grid published as a GeoTIFF of 32-bit floats.
+    fn tiff(columns: u32, rows: u32) -> Bytes {
+        let values: Vec<f32> = bytes(None)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        let mut out = std::io::Cursor::new(Vec::new());
+        tiff::encoder::TiffEncoder::new(&mut out)
+            .expect("an encoder")
+            .write_image::<tiff::encoder::colortype::Gray32Float>(
+                columns,
+                rows,
+                &values[..(columns * rows) as usize],
+            )
+            .expect("a TIFF");
+        Bytes::from(out.into_inner())
+    }
+
+    /// **A grid published as a GeoTIFF is read as the raw one is**; one
+    /// of another size than described is refused, never laid out askew.
+    #[test]
+    fn a_grid_published_as_a_geotiff_is_read() {
+        let server = serving(tiff(5, 4));
+        let model = block_on(VerticalModel::new(&reference(), &server)).expect("model");
+        for (lon, lat) in [(2.0, 44.0), (6.0, 47.0), (3.3, 45.7)] {
+            let got = model.offset(lon, lat);
+            assert!((got - plane(lon, lat)).abs() < 1e-4, "{lon}, {lat}: {got}");
+        }
+        let askew = serving(tiff(4, 5));
+        let refused = block_on(VerticalModel::new(&reference(), &askew)).expect_err("askew");
+        assert!(refused.to_string().contains("4 × 5"), "{refused}");
     }
 
     /// Outside the footprint, and beside a sample with no value, the world

@@ -26,6 +26,10 @@ bytes = { workspace = true }
 # model's coefficients (Zlib for the code; the EGM96 model is NGA's).
 egm96 = { workspace = true }
 thiserror = { workspace = true }
+# A datum's grid published as a GeoTIFF of 32-bit floats (the national
+# grids on the public grid CDNs are): only the deflate and LZW decoders.
+# MIT, image-rs; pure Rust, builds for wasm32.
+tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw"] }
 url = { workspace = true }
 
 [dev-dependencies]

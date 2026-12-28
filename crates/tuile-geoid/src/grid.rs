@@ -85,6 +85,51 @@ pub struct OffsetGrid {
 }
 
 impl OffsetGrid {
+    /// The grid `source` describes, from its bytes as published: a GeoTIFF
+    /// of 32-bit floats, one image of `columns × rows` samples — the
+    /// grids of the public grid CDNs, deflated with the floating-point
+    /// predictor — or raw little-endian floats ([`Self::from_le_bytes`]).
+    /// The description's footprint is what places the samples: a GeoTIFF's
+    /// own georeferencing is not read, and its size must be the one
+    /// described.
+    pub fn from_bytes(source: &OffsetGridSource, bytes: &[u8]) -> Result<Self, GeoidError> {
+        if !is_tiff(bytes) {
+            return Self::from_le_bytes(source, bytes);
+        }
+        source.check()?;
+        let fault = |why: String| GeoidError::Layout {
+            url: source.url.to_string(),
+            why,
+        };
+        let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(bytes))
+            .map_err(|e| fault(format!("not a GeoTIFF read here: {e}")))?;
+        let (width, height) = decoder
+            .dimensions()
+            .map_err(|e| fault(format!("not a GeoTIFF read here: {e}")))?;
+        if (width as usize, height as usize) != (source.columns, source.rows) {
+            return Err(fault(format!(
+                "its GeoTIFF is {width} × {height} samples, {} × {} were described",
+                source.columns, source.rows
+            )));
+        }
+        let values = match decoder
+            .read_image()
+            .map_err(|e| fault(format!("its GeoTIFF: {e}")))?
+        {
+            tiff::decoder::DecodingResult::F32(values) => values,
+            _ => return Err(fault("its GeoTIFF does not hold 32-bit floats".to_owned())),
+        };
+        if values.len() != source.columns * source.rows {
+            return Err(fault(format!(
+                "its GeoTIFF holds {} values, one band of {} × {} was described",
+                values.len(),
+                source.columns,
+                source.rows
+            )));
+        }
+        Ok(Self::laid_out(source, values))
+    }
+
     /// The grid `source` describes, from its bytes.
     pub fn from_le_bytes(source: &OffsetGridSource, bytes: &[u8]) -> Result<Self, GeoidError> {
         source.check()?;
@@ -108,12 +153,16 @@ impl OffsetGrid {
             .iter()
             .map(|b| f32::from_le_bytes(*b))
             .collect();
-        Ok(Self {
+        Ok(Self::laid_out(source, values))
+    }
+
+    fn laid_out(source: &OffsetGridSource, values: Vec<f32>) -> Self {
+        Self {
             step_lon: (source.east - source.west) / (source.columns - 1) as f64,
             step_lat: (source.north - source.south) / (source.rows - 1) as f64,
             source: source.clone(),
             values,
-        })
+        }
     }
 
     pub fn source(&self) -> &OffsetGridSource {
@@ -151,4 +200,13 @@ impl OffsetGrid {
         let absent = v.is_nan() || self.source.no_data == Some(v);
         (!absent).then_some(f64::from(v))
     }
+}
+
+/// Whether `bytes` open as a TIFF does: `II*\0` or `MM\0*` (BigTIFF's
+/// `+` as well).
+fn is_tiff(bytes: &[u8]) -> bool {
+    matches!(
+        bytes.get(..4),
+        Some(b"II*\0" | b"MM\0*" | b"II+\0" | b"MM\0+")
+    )
 }
