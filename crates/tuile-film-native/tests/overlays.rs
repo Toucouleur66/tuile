@@ -529,3 +529,120 @@ async fn the_picture_is_read_back_only_for_what_reads_it() {
         assert!(seen.iter().eq(sunk), "{stereo:?}: the observer's picture");
     }
 }
+
+/// Hides what stands nearer than a kilometre along the line of sight: the
+/// ground, 600 m under the eye. Each frame it is asked for, kept.
+struct Near {
+    manifest: tuile_extension::Manifest,
+    asked: Arc<std::sync::Mutex<Vec<u32>>>,
+}
+
+struct NearNow(Arc<std::sync::Mutex<Vec<u32>>>);
+
+impl tuile_extension::Instance for NearNow {
+    fn frame(
+        &mut self,
+        context: &tuile_extension::FrameContext<'_>,
+        _: &mut tuile_extension::FrameOut<'_>,
+    ) -> tuile_extension::Readiness {
+        self.0.lock().expect("lock").push(context.clock.frame);
+        tuile_extension::Readiness::Ready
+    }
+}
+
+impl tuile_extension::Extension for Near {
+    fn manifest(&self) -> &tuile_extension::Manifest {
+        &self.manifest
+    }
+
+    fn instance(
+        &self,
+        _: &mut tuile_extension::Setup<'_>,
+    ) -> Result<Box<dyn tuile_extension::Instance>, tuile_extension::Refusal> {
+        Ok(Box::new(NearNow(Arc::clone(&self.asked))))
+    }
+}
+
+/// A host that hands the film its pass over the picture.
+struct Passing(Arc<std::sync::Mutex<Vec<u32>>>);
+
+impl Overlays for Passing {
+    fn frame(&mut self, _: u32, _: &OverlayCamera, _: &mut Vec<OverlayMesh>) {}
+
+    fn picture_passes(&mut self) -> Option<tuile_extension::Registry> {
+        let manifest = tuile_extension::Manifest {
+            id: "example.near".into(),
+            version: tuile_extension::Version(1, 0, 0),
+            prefix: "near".into(),
+            params: Vec::new().into(),
+            geometry: false,
+            pass: Some(tuile_extension::PassDecl {
+                wgsl: "fn near_over(coord: vec2u, ray: vec3f, distance: f32) -> vec4f {\n    if (distance < 1000.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }\n    return vec4f(0.0);\n}\n".into(),
+                function: "near_over".into(),
+                distance: true,
+                uniform: Vec::new().into(),
+                textures: Vec::new().into(),
+            }),
+            scales: false,
+        };
+        let used = tuile_extension::Used {
+            extension: Arc::new(Near {
+                manifest,
+                asked: Arc::clone(&self.0),
+            }),
+            with: tuile_extension::Params::default(),
+        };
+        let span = tuile_extension::Span {
+            first: tuile_extension::Clock::default(),
+            last: None,
+        };
+        Some(tuile_extension::Registry::of(vec![used], &span).expect("registered"))
+    }
+}
+
+/// **A host hands the film its passes over the picture through the
+/// render**: each frame is drawn with them, the frame's number told to them,
+/// and a host that hands none renders as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosts_pass_over_the_picture_runs_over_every_frame() {
+    if !has_adapter() {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("dir");
+    let (sources, film) = test_film(dir.path()).await;
+    let order = Order {
+        supersample: 1,
+        tone: Tone::Off,
+        ..Order::default()
+    };
+    let mut plain = Kept::default();
+    render(&sources, &film, &order, &mut (), &mut plain, &mut ())
+        .await
+        .expect("render");
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut passed = Kept::default();
+    render(
+        &sources,
+        &film,
+        &order,
+        &mut Passing(Arc::clone(&asked)),
+        &mut passed,
+        &mut (),
+    )
+    .await
+    .expect("render");
+    assert_eq!(
+        *asked.lock().expect("lock"),
+        (1..=FRAMES).collect::<Vec<_>>()
+    );
+    for (f, (plain, passed)) in plain.0.iter().zip(&passed.0).enumerate() {
+        assert!(mean(plain) > 10.0, "frame {}: the ground is drawn", f + 1);
+        assert!(
+            mean(passed) < 1.0,
+            "frame {}: the pass hides the ground 600 m away ({})",
+            f + 1,
+            mean(passed)
+        );
+    }
+}

@@ -709,6 +709,9 @@ pub async fn render(
         })
         .await?;
     let mut gpu = FilmGpu::new(device, queue, settings);
+    // The host's passes over the picture, before any frame: one it cannot
+    // run fails the render here, naming it.
+    let _ = overlays.picture_passes();
     // Towns lit at night, under a physical atmosphere: the layer of the
     // tile store the film's packs name, its tiles read as any of the
     // store's, put together whole.
@@ -1546,6 +1549,8 @@ pub async fn render(
             // The sea the frame shows where the ground is water, the host's
             // statement: its anchor the shot's, its time the frame's.
             gpu.set_sea(overlays.sea(diff.frame));
+            // What the host's passes are told of time.
+            gpu.set_clock(overlays.pass_clock(diff.frame));
             // The tileset's tiles for this frame, settled and entered before
             // anything of it is drawn; the near plane brought down to them.
             let covered = match covering.as_mut() {

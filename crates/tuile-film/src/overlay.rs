@@ -108,6 +108,26 @@ pub trait Overlays {
         let _ = frame;
         None
     }
+
+    /// The host's passes over the picture ([`tuile_extension`]), asked once
+    /// before the first frame is drawn: each a pass of its own extensions,
+    /// run by the film over every frame after its supersamples are averaged
+    /// and before its exposure, the distance to what the frame drew handed
+    /// to it. A use the film cannot run fails the render, naming it, before
+    /// any frame. `None`, the default: none.
+    fn picture_passes(&mut self) -> Option<tuile_extension::Registry> {
+        None
+    }
+
+    /// What the passes are told of time at `frame`, asked once a frame
+    /// before it is drawn. The default: the frame's number, and nothing of
+    /// the scene's instant.
+    fn pass_clock(&mut self, frame: u32) -> tuile_extension::Clock {
+        tuile_extension::Clock {
+            frame,
+            ..tuile_extension::Clock::default()
+        }
+    }
 }
 
 /// No overlays.
