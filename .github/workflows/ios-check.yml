@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+#
+# The film's durable engine checked for the iPhone (aarch64-apple-ios), from
+# Linux: every line of Rust, the engine's and its dependencies', type-checked
+# for that target.
+#
+# What it does not cover: the C some dependencies build (SQLite, ring's
+# primitives) needs Apple's SDK, which Linux has not. A stand-in compiler
+# writes an empty object for each C file, so that the Rust around it is
+# checked; nothing is linked. The C itself is built by Apple's toolchain in
+# the app's own build.
+name: ios-check
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ios-check.yml
+      - Cargo.lock
+      - crates/tuile-durable/**
+      - crates/tuile-farm/**
+      - crates/tuile-film/**
+  push:
+    branches: [main]
+jobs:
+  ios:
+    runs-on: tuile-linux
+    env:
+      LANG: C.UTF-8
+    steps:
+      - uses: actions/checkout@v4
+      # The image's toolchain cannot add a target: one of the job's own.
+      - name: a toolchain with the iPhone target
+        run: |
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup" CARGO_HOME="$RUNNER_TEMP/cargo"
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable --target aarch64-apple-ios
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      - name: a stand-in C compiler for the target
+        run: |
+          cc_stub="$RUNNER_TEMP/ios-cc"
+          cat > "$cc_stub" <<'EOF'
+          #!/bin/sh
+          # Writes an empty object where one is asked for; says nothing else.
+          out=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -o) out="$2"; shift ;;
+            esac
+            shift
+          done
+          [ -n "$out" ] && : > "$out"
+          exit 0
+          EOF
+          chmod +x "$cc_stub"
+          echo "CC_aarch64_apple_ios=$cc_stub" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_apple_ios=$cc_stub" >> "$GITHUB_ENV"
+          echo "AR_aarch64_apple_ios=ar" >> "$GITHUB_ENV"
+      - name: the durable engine, for the iPhone
+        run: cargo check --target aarch64-apple-ios -p tuile-durable -p tuile-film
