@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! How many workers a page's film runs on, and how that number falls when a
+//! worker's GPU gives out.
+//!
+//! A page has cores and a GPU it shares with everything else the machine
+//! draws. Each render worker opens a device of its own and holds its
+//! pictures and what it reads ahead on it, so the page runs as many render
+//! workers as both allow: one core is left to the page, and the GPU's
+//! budget — stated by the host, or the page's own guess — is divided by
+//! what one render needs. Bakes need no GPU: they run on the cores the
+//! renders leave.
+//!
+//! The budget is a guess where nobody states it: a browser says nothing of
+//! its GPU's memory. When a worker's device runs out of memory, or is lost,
+//! the crew believes the GPU rather than the guess: it drops that worker,
+//! and the budget falls to what the workers still alive hold, so that no
+//! worker is started again in its place. A film goes on with one render
+//! worker whatever is lost; a step a lost worker held is run again by the
+//! film's engine, whose claim on it expires.
+//!
+//! Pure arithmetic: built and tested on every target.
+
+/// What the page has to run its film on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Machine {
+    /// The cores the browser says it has (`navigator.hardwareConcurrency`).
+    pub cores: usize,
+    /// The GPU's memory the film may take, in bytes.
+    pub gpu_budget: u64,
+}
+
+impl Machine {
+    /// The GPU budget a page guesses when its host states none: half the
+    /// memory the browser says the machine has (`navigator.deviceMemory`,
+    /// in gigabytes, which browsers round down and cap at 8), and 2 GB
+    /// where it says nothing.
+    pub fn guessed_budget(device_memory_gb: Option<f64>) -> u64 {
+        let gb = device_memory_gb
+            .filter(|gb| gb.is_finite() && *gb > 0.0)
+            .unwrap_or(4.0);
+        (gb * f64::from(1u32 << 30) / 2.0) as u64
+    }
+}
+
+/// What one render worker holds on its GPU, in bytes: an estimate, which a
+/// host may state instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderNeed {
+    pub width: u32,
+    pub height: u32,
+    pub supersample: u32,
+    /// What the render reads ahead, at most (`ReadAhead::bytes`).
+    pub ahead: u64,
+}
+
+/// Bytes per drawn sample: colour, depth, and the targets the passes write
+/// between them, four bytes each.
+const BYTES_PER_SAMPLE: u64 = 4 * 4;
+
+impl RenderNeed {
+    pub fn bytes(&self) -> u64 {
+        let samples = u64::from(self.width)
+            * u64::from(self.height)
+            * u64::from(self.supersample.max(1)).pow(2);
+        samples * BYTES_PER_SAMPLE + self.ahead
+    }
+}
+
+/// How many render workers, and how many bakes beside them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plan {
+    pub renders: usize,
+    pub bakes: usize,
+}
+
+/// `min(cores − 1, GPU budget / need)` render workers, at least one; the
+/// bakes on the cores they leave, at least one.
+pub fn plan(machine: Machine, need: u64) -> Plan {
+    let cores = machine.cores.saturating_sub(1).max(1);
+    let fits = usize::try_from(machine.gpu_budget / need.max(1)).unwrap_or(usize::MAX);
+    let renders = cores.min(fits).max(1);
+    Plan {
+        renders,
+        bakes: cores.saturating_sub(renders).max(1),
+    }
+}
+
+/// Why a worker's GPU gave out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// An allocation was refused (`GPUOutOfMemoryError`).
+    OutOfMemory,
+    /// The device was taken away (`GPUDevice.lost`).
+    DeviceLost,
+}
+
+/// The render workers a film runs on, as they are lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crew {
+    machine: Machine,
+    need: u64,
+    renders: usize,
+    losses: Vec<Lost>,
+}
+
+impl Crew {
+    pub fn new(machine: Machine, need: u64) -> Self {
+        Self {
+            machine,
+            need,
+            renders: plan(machine, need).renders,
+            losses: Vec::new(),
+        }
+    }
+
+    /// The render workers to keep alive.
+    pub fn renders(&self) -> usize {
+        self.renders
+    }
+
+    /// The bakes to run beside them.
+    pub fn bakes(&self) -> usize {
+        self.machine
+            .cores
+            .saturating_sub(1)
+            .max(1)
+            .saturating_sub(self.renders)
+            .max(1)
+    }
+
+    /// The GPU's memory the crew now believes it may take.
+    pub fn gpu_budget(&self) -> u64 {
+        self.machine.gpu_budget
+    }
+
+    /// What was lost, in order.
+    pub fn losses(&self) -> &[Lost] {
+        &self.losses
+    }
+
+    /// A render worker's GPU gave out: the worker is dropped, never started
+    /// again, and the budget falls to what those still alive hold. The last
+    /// one is kept: a film is made on one worker, more slowly.
+    pub fn lost(&mut self, why: Lost) -> usize {
+        self.losses.push(why);
+        self.renders = self.renders.saturating_sub(1).max(1);
+        self.machine.gpu_budget = self
+            .machine
+            .gpu_budget
+            .min(self.need.saturating_mul(self.renders as u64));
+        self.renders
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GB: u64 = 1 << 30;
+
+    #[test]
+    fn the_renders_are_the_fewer_of_the_cores_and_the_budget() {
+        let need = GB;
+        let plan_of = |cores, gpu_budget| plan(Machine { cores, gpu_budget }, need);
+        // Cores bound: eight cores, one left to the page.
+        assert_eq!(plan_of(8, 100 * GB).renders, 7);
+        // The budget bounds: three needs in it.
+        assert_eq!(plan_of(8, 3 * GB + GB / 2).renders, 3);
+        assert_eq!(plan_of(8, 3 * GB + GB / 2).bakes, 4);
+        // At least one of each, whatever the machine.
+        assert_eq!(
+            plan_of(1, 0),
+            Plan {
+                renders: 1,
+                bakes: 1
+            }
+        );
+        assert_eq!(
+            plan_of(2, 100 * GB),
+            Plan {
+                renders: 1,
+                bakes: 1
+            }
+        );
+        assert_eq!(
+            plan(
+                Machine {
+                    cores: 4,
+                    gpu_budget: GB
+                },
+                0
+            )
+            .renders,
+            3
+        );
+    }
+
+    #[test]
+    fn a_need_counts_every_sample_and_what_is_read_ahead() {
+        let need = RenderNeed {
+            width: 1920,
+            height: 1080,
+            supersample: 2,
+            ahead: 512 << 20,
+        };
+        assert_eq!(need.bytes(), 1920 * 1080 * 4 * 16 + (512 << 20));
+        let none = RenderNeed {
+            supersample: 0,
+            ..need
+        };
+        assert_eq!(none.bytes(), 1920 * 1080 * 16 + (512 << 20), "one at least");
+    }
+
+    #[test]
+    fn the_guess_is_half_the_memory_said() {
+        assert_eq!(Machine::guessed_budget(Some(8.0)), 4 * GB);
+        assert_eq!(Machine::guessed_budget(None), 2 * GB);
+        assert_eq!(Machine::guessed_budget(Some(0.0)), 2 * GB);
+        assert_eq!(Machine::guessed_budget(Some(f64::NAN)), 2 * GB);
+    }
+
+    #[test]
+    fn a_lost_worker_is_not_started_again() {
+        let mut crew = Crew::new(
+            Machine {
+                cores: 8,
+                gpu_budget: 6 * GB,
+            },
+            GB,
+        );
+        assert_eq!(crew.renders(), 6);
+        assert_eq!(crew.bakes(), 1);
+        assert_eq!(crew.lost(Lost::OutOfMemory), 5);
+        // The budget is what five hold: a plan made again from it starts no
+        // sixth.
+        assert_eq!(crew.gpu_budget(), 5 * GB);
+        assert_eq!(
+            plan(
+                Machine {
+                    cores: 8,
+                    gpu_budget: crew.gpu_budget()
+                },
+                GB
+            )
+            .renders,
+            5
+        );
+        assert_eq!(crew.bakes(), 2, "a core given back to the bakes");
+        assert_eq!(crew.lost(Lost::DeviceLost), 4);
+        assert_eq!(crew.losses(), [Lost::OutOfMemory, Lost::DeviceLost]);
+    }
+
+    #[test]
+    fn the_last_worker_is_kept() {
+        let mut crew = Crew::new(
+            Machine {
+                cores: 2,
+                gpu_budget: GB,
+            },
+            GB,
+        );
+        assert_eq!(crew.renders(), 1);
+        assert_eq!(crew.lost(Lost::OutOfMemory), 1);
+        assert_eq!(crew.lost(Lost::DeviceLost), 1);
+        assert_eq!(crew.gpu_budget(), GB);
+    }
+}

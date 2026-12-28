@@ -12,8 +12,13 @@
 //! Its parts are encoded by the browser's WebCodecs into the MP4 a farm's
 //! part is (`webcodecs::Encoder`, wasm32 only).
 //!
-//! Everything here exists only in a browser: built for a machine, the crate
-//! is empty.
+//! How many workers it runs on, and how that falls when a worker's GPU
+//! gives out, is `crew`: arithmetic, built and tested on every target.
+//!
+//! Everything else here exists only in a browser: built for a machine, the
+//! crate is that arithmetic alone.
+
+pub mod crew;
 
 #[cfg(target_arch = "wasm32")]
 pub mod chunks;
