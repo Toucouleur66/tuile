@@ -1,0 +1,34 @@
+[package]
+name = "tuile-durable"
+description = "A film's steps driven by a durable workflow engine on the machine itself: resumable after the process ends, history in SQLite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# A git dependency until the fork's changes are released upstream.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The engine: durable orchestrations replayed from their history, a SQLite
+# provider for that history. Pinned by commit: its replay rules are what the
+# workflow below is written against. A small fork of 0.2.1 (its FORK.md lists
+# each change, all meant upstream): sqlx without TLS, which the local file
+# never needs and which pulls OpenSSL on Linux and breaks the iOS build.
+duroxide = { git = "https://github.com/lapoule-dev/duroxide", rev = "549d8fff99bac5b8dfa39af07c29421ea5724d84", features = ["sqlite"] }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time"] }
+tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
+tuile-film = { version = "0.21.0", path = "../tuile-film" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
