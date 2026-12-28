@@ -1262,7 +1262,7 @@ impl App {
         // reached, and that is a second pass or nothing. Nothing when no
         // overlay asked for it — and then the frame's samples are discarded
         // once resolved rather than written out for a pass that never comes.
-        let has_after = world.borrow().needs_own_depth();
+        let has_after = world.borrow().needs_own_depth() || picture_passes.reads_distance();
         let after = |encoder: &mut wgpu::CommandEncoder, frame: &tuile_wgpu::FramePass<'_>| {
             // The hosts' passes that read the distance, under the overlays.
             picture_passes.render_after(pass_gpu, encoder, frame);
