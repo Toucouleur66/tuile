@@ -616,7 +616,7 @@ impl<H: Heights> HeightfieldSource<H> {
     /// The heights of tile `coord`'s vertices and of a ring of one more
     /// vertex around them, the neighbours its edge normals are taken from.
     pub(crate) fn samples(&self, coord: TileCoord) -> Samples {
-        let n = DEFAULT_VERTICES_PER_SIDE.max(2);
+        let n = self.tile_steps.vertices_per_side(coord.level).max(2);
         let steps = (n - 1) as u64;
         let scheme = GeographicTilingScheme::default();
         // The level's global vertex grid: a vertex's place is its index in

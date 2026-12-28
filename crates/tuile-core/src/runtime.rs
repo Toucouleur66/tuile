@@ -1681,6 +1681,13 @@ impl State {
         if let Some(p) = tree.parent(tile) {
             need = need.with_parent(p);
         }
+        // A mesh its source makes from a grid of heights it declares is
+        // counted at that grid's cost before it lands: a denser grid, more
+        // bytes.
+        if let Some(side) = host.loader.vertices_per_side(tile) {
+            let cost = crate::tile_steps::grid_mesh_cost(u64::from(side));
+            need = need.with_mesh_bytes(cost.gpu);
+        }
         let center = props.bounding_volume.center();
         let mut distance = f64::INFINITY;
         let mut sse = 0.0f64;

@@ -546,6 +546,5 @@ impl Budget {
 /// tiles from a grid of heights knows their vertices before they land, and
 /// a denser grid costs more. `None` where nothing declares it.
 pub(super) fn declared(w: &Want) -> Option<Bytes> {
-    let _ = w.mesh_bytes;
-    None
+    (w.mesh_bytes != Bytes::ZERO).then_some(w.mesh_bytes)
 }
