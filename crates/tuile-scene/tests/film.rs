@@ -634,7 +634,7 @@ fn a_name_is_shown_as_the_walk_passes() {
         let camera::Track::Timed(series) = walk_of(&s) else {
             panic!("a series")
         };
-        let place = series.timed.place_at(s.scene_s(first), None);
+        let place = series.timed.place_at(&s.clocks(first));
         let on_the_map = |lon, lat| {
             camera::ecef(Place {
                 lon,

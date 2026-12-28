@@ -245,9 +245,22 @@ pub struct TimedArgs {
     /// increase; two stops at one place are a dwell, the subject standing
     /// there while the world's clock goes on. Between two stops the
     /// subject moves at a constant speed along the line; before the first
-    /// and after the last it stands at their place.
+    /// and after the last it stands at their place. On the scene's clock;
+    /// `along` and `along_m` say it on the shown one instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(min = 1))]
     pub stops: Vec<Stop>,
+    /// Where along the line the subject is at each authored second, as a
+    /// share of its length from 0 (its start) to 1 (its end): a constant,
+    /// or `{ keys: [[shown_s, share, ease], …] }` on the shown clock, each
+    /// key's ease carrying the subject to the next. The share never goes
+    /// back; a key that repeats the one before holds the subject there
+    /// while the world's clock (`time.pace`) goes on. In place of `stops`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub along: Option<Expr<f64>>,
+    /// `along` in metres from the line's start, within its length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub along_m: Option<Expr<f64>>,
 }
 
 pub(crate) const TIMED_LATER: &[(&str, &str)] = &[
@@ -561,13 +574,86 @@ impl Timed {
     }
 }
 
+/// A progress on the shown clock: within `[0, max]` and never going back,
+/// key after key. Every ease keeps a value between its two keys, so the
+/// whole curve never goes back.
+fn check_along(along: &Expr<f64>, path: &Path, max: f64, bound: &'static str) -> Result<()> {
+    along.within(path, 0.0, max, bound)?;
+    let Expr::Keys(keys) = along else {
+        return Ok(());
+    };
+    for (i, pair) in keys.keys().windows(2).enumerate() {
+        let (previous, value) = (*pair[0].value(), *pair[1].value());
+        if value < previous {
+            return refuse(
+                &path.key("keys").index(i + 1).index(1),
+                ErrorKind::GoesBack {
+                    what: "the place along a timed line",
+                    previous,
+                    value,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The first authored second from the first picture at which `along`
+/// reaches `value`, the first picture when it is there from the start;
+/// `None` when it never does. `along` never goes back ([`check_along`]).
+pub(crate) fn first_reaching(along: &Expr<f64>, value: f64) -> Option<f64> {
+    if along.at(0.0) >= value {
+        return Some(0.0);
+    }
+    let times = along.times();
+    let after = times
+        .iter()
+        .position(|t| *t > 0.0 && along.at(*t) >= value)?;
+    let mut low = after
+        .checked_sub(1)
+        .map_or(0.0, |before| times[before])
+        .max(0.0);
+    let mut high = times[after];
+    // Halved down to a microsecond of picture.
+    while high - low > 1e-6 {
+        let mid = 0.5 * (low + high);
+        if along.at(mid) >= value {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    Some(high)
+}
+
 impl TimedArgs {
     fn check(&self, path: &Path, at_unix: Option<f64>) -> Result<()> {
         let length = self.of.length_m();
-        let stops = path.key("stops");
-        if self.stops.is_empty() {
-            return refuse(&stops, ErrorKind::EmptyKeys);
+        let stated = [
+            ("stops", !self.stops.is_empty()),
+            ("along", self.along.is_some()),
+            ("along_m", self.along_m.is_some()),
+        ];
+        let mut said = stated
+            .iter()
+            .filter(|(_, stated)| *stated)
+            .map(|(key, _)| *key);
+        match (said.next(), said.next()) {
+            (None, _) => return refuse(path, ErrorKind::Missing { field: "stops" }),
+            (Some(first), Some(second)) => {
+                return refuse(
+                    &path.key(second),
+                    ErrorKind::Conflict {
+                        other: first.to_owned(),
+                    },
+                )
+            }
+            (Some(_), None) => {}
         }
+        if let Some((along, key, max, bound)) = self.shown_along_checked(length) {
+            return check_along(along, &path.key(key), max, bound);
+        }
+        let stops = path.key("stops");
         let mut previous: Option<(f64, f64)> = None;
         for (i, Stop(along, when)) in self.stops.iter().enumerate() {
             let at = stops.index(i);
@@ -617,9 +703,40 @@ impl TimedArgs {
         Ok(())
     }
 
-    /// The metres along the line at `scene_s` seconds after `time.at`.
-    pub fn metres_at(&self, scene_s: f64, at_unix: Option<f64>) -> f64 {
+    /// `along` or `along_m`, with the key it was written under and its
+    /// bounds.
+    fn shown_along_checked(
+        &self,
+        length: f64,
+    ) -> Option<(&Expr<f64>, &'static str, f64, &'static str)> {
+        match (&self.along, &self.along_m) {
+            (Some(along), _) => Some((along, "along", 1.0, "a share of the line's length")),
+            (_, Some(along)) => Some((
+                along,
+                "along_m",
+                length,
+                "metres along the line, within its length",
+            )),
+            _ => None,
+        }
+    }
+
+    /// The progress written on the shown clock, and the metres one of its
+    /// units is: `along` in shares of the line, `along_m` in metres.
+    /// `None` for a line timed by `stops`, on the scene's clock.
+    pub fn shown_along(&self) -> Option<(&Expr<f64>, f64)> {
+        match (&self.along, &self.along_m) {
+            (Some(along), _) => Some((along, self.of.length_m())),
+            (_, Some(along)) => Some((along, 1.0)),
+            _ => None,
+        }
+    }
+
+    /// The metres along the line at an instant: on the shown clock for a
+    /// line timed by `along` or `along_m`, on the scene's for `stops`.
+    pub fn metres_at(&self, clocks: &Clocks) -> f64 {
         let length = self.of.length_m();
+        let (scene_s, at_unix) = (clocks.scene_s, clocks.at_unix);
         let stops: Vec<(f64, f64)> = self
             .stops
             .iter()
@@ -642,9 +759,9 @@ impl TimedArgs {
         }
     }
 
-    /// The place at `scene_s` seconds after `time.at`.
-    pub fn place_at(&self, scene_s: f64, at_unix: Option<f64>) -> Place {
-        self.of.place_along(self.metres_at(scene_s, at_unix))
+    /// The place at an instant ([`Self::metres_at`]).
+    pub fn place_at(&self, clocks: &Clocks) -> Place {
+        self.of.place_along(self.metres_at(clocks))
     }
 }
 
@@ -663,7 +780,7 @@ impl Track {
     pub fn place_at(&self, clocks: &Clocks) -> Place {
         match self {
             Track::Expr(e) => e.at(clocks.shown_s),
-            Track::Timed(Timed { timed }) => timed.place_at(clocks.scene_s, clocks.at_unix),
+            Track::Timed(Timed { timed }) => timed.place_at(clocks),
             Track::Ref(_) => NOWHERE,
         }
     }
@@ -785,7 +902,7 @@ impl CourseArgs {
         let Track::Timed(Timed { timed }) = &self.of else {
             return 0.0;
         };
-        let metres = timed.metres_at(clocks.scene_s, clocks.at_unix);
+        let metres = timed.metres_at(clocks);
         timed
             .of
             .line()

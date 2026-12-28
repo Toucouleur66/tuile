@@ -545,7 +545,12 @@ fn a_timed_line_keeps_its_stops() {
     let line = &timed.timed.of;
     let length = line.length_m();
     let at = s.at_unix();
-    let metres = |scene_s: f64| timed.timed.metres_at(scene_s, at);
+    let on_the_scene = |scene_s: f64| Clocks {
+        shown_s: 0.0,
+        scene_s,
+        at_unix: at,
+    };
+    let metres = |scene_s: f64| timed.timed.metres_at(&on_the_scene(scene_s));
     assert_eq!(metres(0.0), 0.0);
     assert!((metres(3600.0) - 0.45 * length).abs() < 1e-9);
     // The dwell, 07:30 to 07:52:30: still.
@@ -561,9 +566,9 @@ fn a_timed_line_keeps_its_stops() {
     assert!((metres(16200.0) - length).abs() < 1e-9);
     assert!((metres(99999.0) - length).abs() < 1e-9);
     // The places at the ends are the line's first and last points.
-    let start = timed.timed.place_at(0.0, at);
+    let start = timed.timed.place_at(&on_the_scene(0.0));
     assert!((start.lon - 6.208).abs() < 1e-9 && (start.height_m - 494.0).abs() < 1e-6);
-    let end = timed.timed.place_at(20000.0, at);
+    let end = timed.timed.place_at(&on_the_scene(20000.0));
     assert!((end.lon - 6.265).abs() < 1e-9 && (end.height_m - 1685.0).abs() < 1e-6);
 }
 

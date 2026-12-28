@@ -1392,9 +1392,23 @@ export type TimedArgs = {
    * increase; two stops at one place are a dwell, the subject standing
    * there while the world's clock goes on. Between two stops the
    * subject moves at a constant speed along the line; before the first
-   * and after the last it stands at their place.
+   * and after the last it stands at their place. On the scene's clock;
+   * `along` and `along_m` say it on the shown one instead.
    */
-  stops: Stop[];
+  stops?: Stop[];
+  /**
+   * Where along the line the subject is at each authored second, as a
+   * share of its length from 0 (its start) to 1 (its end): a constant,
+   * or `{ keys: [[shown_s, share, ease], …] }` on the shown clock, each
+   * key's ease carrying the subject to the next. The share never goes
+   * back; a key that repeats the one before holds the subject there
+   * while the world's clock (`time.pace`) goes on. In place of `stops`.
+   */
+  along?: ExprNumber;
+  /**
+   * `along` in metres from the line's start, within its length.
+   */
+  along_m?: ExprNumber;
 };
 
 /**
