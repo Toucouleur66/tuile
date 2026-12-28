@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright lapoule.dev
 
-//! A service's work, heard as it goes: the asker's side of [`progress`].
+//! A service's work, heard as it goes: the asker's side of
+//! [`crate::progress`].
 //!
 //! A step that asks a render service for a segment or a film's final stage
 //! asks to be answered in lines, and tells whoever waits on it — the engine
