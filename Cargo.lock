@@ -11177,8 +11177,10 @@ name = "tuile-film-web"
 version = "0.21.0"
 dependencies = [
  "async-trait",
+ "futures-channel",
  "js-sys",
  "tuile-film",
+ "tuile-mp4",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",

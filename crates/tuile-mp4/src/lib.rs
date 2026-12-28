@@ -4,6 +4,7 @@
 #![doc = include_str!("../README.md")]
 
 mod av1;
+pub use av1::config_of as av1_config;
 pub mod film;
 pub mod spatial;
 

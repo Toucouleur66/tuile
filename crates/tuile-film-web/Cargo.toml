@@ -18,10 +18,13 @@ workspace = true
 [dependencies]
 async-trait = { workspace = true }
 tuile-film = { version = "0.21.0", path = "../tuile-film" }
+# A part encoded in the page written as a farm's is.
+tuile-mp4 = { version = "0.21.0", path = "../tuile-mp4" }
 
 # The browser is the only target this crate has: gated rather than optional,
 # so a `--workspace` build on a machine skips it.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-channel = { workspace = true }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

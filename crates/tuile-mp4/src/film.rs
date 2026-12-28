@@ -533,47 +533,98 @@ impl Piece {
 /// sample named; an empty piece is refused too. With `consume`, a film's
 /// file is removed once the last piece read from it is copied.
 pub fn join_pieces(pieces: &[Piece], out: &Path, consume: bool) -> Result<u64, Mp4Error> {
-    let mut tracks = Vec::with_capacity(pieces.len());
+    let mut sources = Vec::with_capacity(pieces.len());
     for piece in pieces {
-        let path = &piece.path;
-        let mut file = File::open(path).map_err(io)?;
-        let track = read_track(&mut file)?
-            .ok_or_else(|| Mp4Error::Atom(format!("{}: no video track", path.display())))?;
-        let range = piece.samples.clone().unwrap_or(0..track.samples.len());
-        if range.end > track.samples.len() || (piece.samples.is_some() && range.is_empty()) {
+        let file = File::open(&piece.path).map_err(io)?;
+        sources.push(Source {
+            from: file,
+            samples: piece.samples.clone(),
+            named: piece.path.display().to_string(),
+        });
+    }
+    let open = || Ok(BufWriter::new(File::create(out).map_err(io)?));
+    let (mut writer, frames) = joined(sources, open, |i| {
+        let read_again = pieces[i + 1..].iter().any(|p| p.path == pieces[i].path);
+        if consume && !read_again {
+            std::fs::remove_file(&pieces[i].path).map_err(io)?;
+        }
+        Ok(())
+    })?;
+    writer.flush().map_err(io)?;
+    Ok(frames)
+}
+
+/// Films held in memory one after the other into one, as [`join`] joins
+/// films in files: for a host with no file system, a page. Returns the
+/// film and its frames.
+pub fn join_bytes(segments: &[&[u8]]) -> Result<(Vec<u8>, u64), Mp4Error> {
+    let sources = segments
+        .iter()
+        .enumerate()
+        .map(|(i, bytes)| Source {
+            from: std::io::Cursor::new(*bytes),
+            samples: None,
+            named: format!("segment {i}"),
+        })
+        .collect();
+    joined(sources, || Ok(Vec::new()), |_| Ok(()))
+}
+
+/// A run of one film's samples, read from `from`: all of them, or
+/// `samples`. `named` says which in an error.
+struct Source<R> {
+    from: R,
+    samples: Option<std::ops::Range<usize>>,
+    named: String,
+}
+
+/// The join itself, whatever the films are read from and the film written
+/// to: `open` gives the film's writer once every source is found to join,
+/// and `copied(i)` is told once source `i`'s samples are written.
+fn joined<R: Read + Seek, W: Write>(
+    sources: Vec<Source<R>>,
+    open: impl FnOnce() -> Result<W, Mp4Error>,
+    mut copied: impl FnMut(usize) -> Result<(), Mp4Error>,
+) -> Result<(W, u64), Mp4Error> {
+    let mut tracks = Vec::with_capacity(sources.len());
+    for source in sources {
+        let Source {
+            mut from,
+            samples,
+            named,
+        } = source;
+        let track = read_track(&mut from)?
+            .ok_or_else(|| Mp4Error::Atom(format!("{named}: no video track")))?;
+        let range = samples.clone().unwrap_or(0..track.samples.len());
+        if range.end > track.samples.len() || (samples.is_some() && range.is_empty()) {
             return Err(Mp4Error::Atom(format!(
-                "{}: samples {range:?} of {}",
-                path.display(),
+                "{named}: samples {range:?} of {}",
                 track.samples.len()
             )));
         }
-        if piece.samples.is_some() && !track.samples[range.start].key {
+        if samples.is_some() && !track.samples[range.start].key {
             return Err(Mp4Error::Atom(format!(
-                "{}: sample {} is not a key frame, and a piece cut there would not decode",
-                path.display(),
+                "{named}: sample {} is not a key frame, and a piece cut there would not decode",
                 range.start
             )));
         }
-        tracks.push((file, track, range));
+        tracks.push((from, track, range, named));
     }
-    let Some((_, first, _)) = tracks.first() else {
+    let Some((_, first, _, _)) = tracks.first() else {
         return Err(Mp4Error::Atom("nothing to join".into()));
     };
     let (entry, timescale) = (dressed(first.entry.clone()), first.timescale);
-    for ((_, t, _), piece) in tracks.iter().zip(pieces) {
+    for (_, t, _, named) in &tracks {
         if !same_stream(&t.entry, &entry) {
             return Err(Mp4Error::Mismatch("stream description"));
         }
         if t.timescale != timescale {
-            return Err(Mp4Error::Atom(format!(
-                "{}: another timescale",
-                piece.path.display()
-            )));
+            return Err(Mp4Error::Atom(format!("{named}: another timescale")));
         }
     }
     // Each segment shown from its own start: brought to one start, the
     // latest, so that no offset is negative.
-    let start = tracks.iter().map(|(_, t, _)| t.start).max().unwrap_or(0);
+    let start = tracks.iter().map(|(_, t, _, _)| t.start).max().unwrap_or(0);
     let mut table = Table {
         entry,
         timescale,
@@ -584,7 +635,7 @@ pub fn join_pieces(pieces: &[Piece], out: &Path, consume: bool) -> Result<u64, M
         start,
     };
     let mut bytes = 0u64;
-    for (_, track, range) in &tracks {
+    for (_, track, range, _) in &tracks {
         for s in &track.samples[range.clone()] {
             table.sizes.push(s.size);
             if s.key {
@@ -595,25 +646,21 @@ pub fn join_pieces(pieces: &[Piece], out: &Path, consume: bool) -> Result<u64, M
             bytes += u64::from(s.size);
         }
     }
-    let mut writer = BufWriter::new(File::create(out).map_err(io)?);
-    writer.write_all(&table.head(bytes)?).map_err(io)?;
+    let head = table.head(bytes)?;
+    let mut writer = open()?;
+    writer.write_all(&head).map_err(io)?;
     let mut buffer = Vec::new();
-    for (i, ((file, track, range), piece)) in tracks.into_iter().zip(pieces).enumerate() {
-        let mut file = file;
+    for (i, (mut from, track, range, _)) in tracks.into_iter().enumerate() {
         for s in &track.samples[range] {
             buffer.resize(s.size as usize, 0);
-            file.seek(SeekFrom::Start(s.offset)).map_err(io)?;
-            file.read_exact(&mut buffer).map_err(io)?;
+            from.seek(SeekFrom::Start(s.offset)).map_err(io)?;
+            from.read_exact(&mut buffer).map_err(io)?;
             writer.write_all(&buffer).map_err(io)?;
         }
-        drop(file);
-        let read_again = pieces[i + 1..].iter().any(|p| p.path == piece.path);
-        if consume && !read_again {
-            std::fs::remove_file(&piece.path).map_err(io)?;
-        }
+        drop(from);
+        copied(i)?;
     }
-    writer.flush().map_err(io)?;
-    Ok(table.sizes.len() as u64)
+    Ok((writer, table.sizes.len() as u64))
 }
 
 /// The film in `bytes` laid out again for a viewer: faststart, its colour
@@ -1153,6 +1200,26 @@ mod tests {
             join(&[a, other], &out),
             Err(Mp4Error::Mismatch(_))
         ));
+    }
+
+    /// Films held in memory join into the very film their files join
+    /// into, byte for byte; nothing to join is refused.
+    #[test]
+    fn films_in_memory_join_as_their_files_do() {
+        let dir = tempfile::tempdir().expect("dir");
+        let a = written(
+            dir.path(),
+            "a.mp4",
+            &[(0xa0, true, 0), (0xa1, false, 2), (0xa2, false, 1)],
+        );
+        let b = written(dir.path(), "b.mp4", &[(0xb0, true, 0), (0xb1, false, 1)]);
+        let out = dir.path().join("film.mp4");
+        assert_eq!(join(&[a.clone(), b.clone()], &out).expect("joined"), 5);
+        let (a, b) = (std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+        let (film, frames) = join_bytes(&[&a, &b]).expect("joined in memory");
+        assert_eq!(frames, 5);
+        assert_eq!(film, std::fs::read(&out).unwrap());
+        assert!(join_bytes(&[]).is_err());
     }
 
     /// A film written index-last, laid out again: the index first, the
