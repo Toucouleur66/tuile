@@ -182,25 +182,54 @@ pub(crate) fn layers(catalogue: &Catalogue, provided: &Provided<'_>) -> Vec<Imag
 
 /// The Imagery menu's layers: the host's, then the catalogue's
 /// ([`layers`]), **one entry per map**. A host layer that is a catalogue
-/// entry's map by another route ([`ImageryChoice::same_as`]) stands for
-/// it: the entry is not listed again, and what the entry says the map
-/// shows is said of the host's layer where the host says nothing.
+/// entry's map by another route stands for it: the entry is not listed
+/// again, and what the entry says of the map — what it shows, who
+/// publishes it — is said of the host's layer where the host says nothing.
+///
+/// A host layer is an entry's map when it says so
+/// ([`ImageryChoice::same_as`]), or when its asset is the one the entry
+/// reads at the asset service or through a connector: the host's sources
+/// answer the account's assets by their numbers (a layer of its own has a
+/// negative one).
 pub(crate) fn listed(
     host: Vec<ImageryChoice>,
     catalogue: &Catalogue,
     provided: &Provided<'_>,
 ) -> Vec<ImageryChoice> {
-    let entry = |id: &str| catalogue.sources().iter().find(|s| s.id == id);
+    let raster = |s: &&Source| s.kind.is_raster();
+    let entry = |id: &str| {
+        catalogue
+            .sources()
+            .iter()
+            .filter(raster)
+            .find(|s| s.id == id)
+    };
+    let of_asset = |asset: i64| {
+        (asset > 0)
+            .then(|| {
+                catalogue
+                    .sources()
+                    .iter()
+                    .filter(raster)
+                    .find(|s| s.asset() == Some(asset))
+            })
+            .flatten()
+    };
     let mut listed: Vec<ImageryChoice> = host
         .into_iter()
         .map(|mut layer| {
-            if layer.depicts.is_none() {
-                layer.depicts = layer
-                    .same_as
-                    .as_deref()
-                    .and_then(entry)
-                    .and_then(|s| s.depicts)
-                    .map(|d| d.words().to_owned());
+            let same = match layer.same_as.as_deref() {
+                Some(id) => entry(id),
+                None => of_asset(layer.asset),
+            };
+            if let Some(same) = same {
+                layer.same_as = Some(same.id.clone());
+                if layer.depicts.is_none() {
+                    layer.depicts = same.depicts.map(|d| d.words().to_owned());
+                }
+                if layer.provider.is_none() {
+                    layer.provider = same.provider.clone();
+                }
             }
             layer
         })

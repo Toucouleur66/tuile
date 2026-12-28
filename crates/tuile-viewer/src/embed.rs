@@ -278,7 +278,19 @@ impl ImageryChoice {
 /// by what the map shows, then by name, each alphabetically and in any case.
 /// One order for every menu — desktop, handheld, web, terminal.
 pub(crate) fn menu_order(layers: &[ImageryChoice]) -> Vec<usize> {
-    (0..layers.len()).collect()
+    let mut order: Vec<usize> = (0..layers.len()).collect();
+    // What it shows: a layer that says nothing comes after those that do,
+    // under its provider.
+    let key = |l: &ImageryChoice| {
+        (
+            l.listed_provider().to_lowercase(),
+            l.depicts.is_none(),
+            l.depicts.as_deref().unwrap_or_default().to_lowercase(),
+            l.name.to_lowercase(),
+        )
+    };
+    order.sort_by_cached_key(|&i| key(&layers[i]));
+    order
 }
 
 /// A layer's substitute, as the host names it: an asset of its sources,

@@ -39,12 +39,21 @@ impl Configured {
 }
 
 /// The layers a file names, each stored where the host's layer of the same
-/// asset is — so a layer the host already had starts as warm as before.
+/// asset is — so a layer the host already had starts as warm as before —
+/// and standing for the same map: the catalogue entry the host's layer is
+/// ([`ImageryChoice::same_as`]), what it shows and who publishes it, where
+/// the file says nothing of them.
 pub(crate) fn layers(host: &[ImageryChoice], named: &[ImageryChoice]) -> Vec<ImageryChoice> {
     named
         .iter()
         .map(|layer| match host.iter().find(|h| h.asset == layer.asset) {
-            Some(same) => layer.clone().cached_as(&same.cache),
+            Some(same) => {
+                let mut layer = layer.clone().cached_as(&same.cache);
+                layer.same_as = layer.same_as.or_else(|| same.same_as.clone());
+                layer.depicts = layer.depicts.or_else(|| same.depicts.clone());
+                layer.provider = layer.provider.or_else(|| same.provider.clone());
+                layer
+            }
             None => layer.clone(),
         })
         .collect()
