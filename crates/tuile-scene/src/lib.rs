@@ -15,6 +15,7 @@ pub mod draw;
 pub mod engine;
 pub mod error;
 pub mod expr;
+pub mod extension;
 pub mod host;
 pub mod look;
 pub mod marks;
@@ -38,6 +39,7 @@ pub use document::{At, Authoring, Document, Moment, Pace, Time, When, LANGUAGE_V
 pub use draw::{picture, Marks, Typeset};
 pub use error::{ErrorKind, Notation, SceneError};
 pub use expr::{Degrees, Ease, Expr, Key};
+pub use extension::{Argument, ExtensionDefinition, ExtensionId, ExtensionLayer};
 pub use look::Look;
 pub use marks::{Text, Trail, Window};
 pub use path::Path;

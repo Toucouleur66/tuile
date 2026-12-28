@@ -260,6 +260,19 @@ pub enum ErrorKind {
     /// A chapter `time.chapters` does not hold.
     #[error("`time.chapters` holds no `{name}`; it holds: {}", .known.join(", "))]
     UnknownChapter { name: String, known: Vec<String> },
+    /// An extension's identifier that is not `owner.name`.
+    #[error("`{text}` is not an extension's identifier: `owner.name`, each a lowercase letter then lowercase letters, digits and `_`")]
+    BadExtensionId { text: String },
+    /// A version that is not a major, or a major and a minor.
+    #[error("`{text}` is not a version: write `1`, or `1.2` for the least minor")]
+    BadVersion { text: String },
+    /// An argument with keys for a parameter that is one value throughout.
+    #[error("the parameter `{name}` is one value for the whole scene: it takes no keys")]
+    ConstantParameter { name: String },
+    /// What a host has refused of an extension the scene uses: one it has
+    /// not, another version, arguments its declaration does not take.
+    #[error("{why}")]
+    ExtensionRefused { why: String },
 }
 
 impl ErrorKind {
@@ -310,6 +323,10 @@ impl ErrorKind {
             Self::UnknownReference { .. } => "unknown-reference",
             Self::WrongReference { .. } => "wrong-reference",
             Self::UnknownChapter { .. } => "unknown-chapter",
+            Self::BadExtensionId { .. } => "bad-extension-id",
+            Self::BadVersion { .. } => "bad-version",
+            Self::ConstantParameter { .. } => "constant-parameter",
+            Self::ExtensionRefused { .. } => "extension-refused",
             Self::Unreadable { .. } => "unreadable",
         }
     }

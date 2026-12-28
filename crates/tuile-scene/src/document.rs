@@ -459,7 +459,7 @@ pub struct Document {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ground: Option<Ground>,
     /// Everything drawn, in order: this version reads `imagery`, `tileset`,
-    /// `trail` and `text` layers.
+    /// `trail`, `text` and `extension` layers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers: Option<Vec<Layer>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -674,6 +674,40 @@ impl Document {
     /// The document in the YAML profile.
     pub fn to_yaml(&self) -> String {
         write::yaml(&self.to_value())
+    }
+
+    /// What a host must have to play the scene: `extension/owner.name@1`
+    /// for each extension `define` declares, in the order of their names.
+    /// Derived, never written: an author cannot forget one.
+    pub fn needs(&self) -> Vec<String> {
+        let mut needs: Vec<String> = self
+            .define
+            .iter()
+            .flatten()
+            .filter_map(|(_, definition)| match definition {
+                crate::define::Definition::Extension(declared) => Some(declared.extension.need()),
+                _ => None,
+            })
+            .collect();
+        needs.sort();
+        needs.dedup();
+        needs
+    }
+
+    /// Whether the scene plays with the extensions `offered`: valid
+    /// ([`Self::validate`]), and every extension layer's extension there at
+    /// a version the scene takes, its arguments of their parameters' types,
+    /// keys only where a parameter changes over time, and each value — at
+    /// the first picture and at every key — within its range.
+    pub fn validate_with(
+        &self,
+        offered: &tuile_extension::Offered,
+    ) -> std::result::Result<(), SceneError> {
+        self.validate()?;
+        self.compile()
+            .extensions
+            .iter()
+            .try_for_each(|layer| layer.check_with(offered))
     }
 
     /// The document compiled: every default filled ([`crate::compile()`]).

@@ -40,7 +40,7 @@
 //! A scene that writes no `ground` stands on the host's own relief, and one
 //! with no imagery layer shows the host's own pictures.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::de::VariantAccess;
@@ -52,6 +52,7 @@ use crate::decode::{self, refuse, Result, Shape, Shaped};
 use crate::define::{Definitions, Ref};
 use crate::document::{Chapters, Moment};
 use crate::error::ErrorKind;
+use crate::extension::Argument;
 use crate::path::Path;
 
 /// Query parameters that carry a credential in an address. An address that
@@ -418,6 +419,9 @@ pub enum LayerKind {
     Trail,
     /// A text at a place of `define`: its name.
     Text,
+    /// A use of a host's extension, declared in `define` and named by
+    /// `use`, with its arguments in `with` ([`crate::extension`]).
+    Extension,
 }
 
 impl LayerKind {
@@ -427,6 +431,7 @@ impl LayerKind {
             LayerKind::Tileset => "tileset",
             LayerKind::Trail => "trail",
             LayerKind::Text => "text",
+            LayerKind::Extension => "extension",
         }
     }
 }
@@ -614,7 +619,9 @@ pub struct Layer {
     /// The layer's name, unique in the scene: `[A-Za-z0-9._-]`.
     pub name: String,
     pub kind: LayerKind,
-    pub from: Provider,
+    /// Where its content comes from; every kind but `extension` has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Provider>,
     /// The name of the credential the host resolves for this source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
@@ -655,6 +662,13 @@ pub struct Layer {
     /// A trail or a text: its colour.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub colour: Option<Colour>,
+    /// An extension layer: the name of its extension in `define`.
+    #[serde(rename = "use", skip_serializing_if = "Option::is_none")]
+    pub use_: Option<String>,
+    /// An extension layer: its arguments, by the name of the parameter the
+    /// host's extension declares.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with: Option<BTreeMap<String, Argument>>,
 }
 
 pub(crate) const LAYER_LATER: &[(&str, &str)] = &[
@@ -702,14 +716,34 @@ impl Layer {
         if let Some(credential) = &self.credential {
             check_credential(credential, &path.key("credential"))?;
         }
+        if let Some(name) = &self.use_ {
+            definitions.extension(name, &path.key("use"))?;
+        }
+        for (name, argument) in self.with.iter().flatten() {
+            argument.check(&path.key("with").key(name))?;
+        }
         Ok(())
     }
 
     fn check_from(&self, path: &Path, definitions: &Definitions) -> Result<()> {
+        let from = match (&self.from, self.kind) {
+            (None, LayerKind::Extension) => return Ok(()),
+            (Some(_), LayerKind::Extension) => {
+                return refuse(
+                    path,
+                    ErrorKind::NotInThisVersion {
+                        what: "an extension layer's source of rows, `from`,".to_owned(),
+                    },
+                )
+            }
+            (None, _) => return Ok(()),
+            (Some(from), _) => from,
+        };
         let read = match self.kind {
-            LayerKind::Imagery => return self.from.check(path, Gives::Raster),
-            LayerKind::Tileset => return self.from.check(path, Gives::Tileset),
-            LayerKind::Trail | LayerKind::Text => match &self.from {
+            LayerKind::Imagery => return from.check(path, Gives::Raster),
+            LayerKind::Tileset => return from.check(path, Gives::Tileset),
+            LayerKind::Extension => return Ok(()),
+            LayerKind::Trail | LayerKind::Text => match from {
                 Provider::Ref(name) => Ref { name: name.clone() },
                 _ => {
                     return refuse(
@@ -754,6 +788,12 @@ impl Layer {
                 },
             ),
             (Some(Visible::Always(_)), _) => Ok(()),
+            (Some(_), LayerKind::Extension) => refuse(
+                path,
+                ErrorKind::NotInThisVersion {
+                    what: "an extension layer shown for a time of the film".to_owned(),
+                },
+            ),
             (Some(_), LayerKind::Tileset) => refuse(
                 path,
                 ErrorKind::NotInThisVersion {
@@ -788,9 +828,14 @@ impl Layer {
     /// The keys a layer's kind does not take, and those it cannot do
     /// without.
     fn check_keys(&self, path: &Path) -> Result<()> {
-        use LayerKind::{Imagery, Text, Tileset, Trail};
+        use LayerKind::{Extension, Imagery, Text, Tileset, Trail};
         let sourced: &[LayerKind] = &[Imagery, Tileset];
-        let written: [(&'static str, bool, &[LayerKind]); 9] = [
+        let written: [(&'static str, bool, &[LayerKind]); 12] = [
+            (
+                "from",
+                self.from.is_some(),
+                &[Imagery, Tileset, Trail, Text],
+            ),
             ("credential", self.credential.is_some(), sourced),
             ("attribution", self.attribution.is_some(), sourced),
             ("pictures", self.pictures.is_some(), &[Imagery]),
@@ -800,6 +845,8 @@ impl Layer {
             ("text", self.text.is_some(), &[Text]),
             ("size_ln", self.size_ln.is_some(), &[Text]),
             ("colour", self.colour.is_some(), &[Trail, Text]),
+            ("use", self.use_.is_some(), &[Extension]),
+            ("with", self.with.is_some(), &[Extension]),
         ];
         for (key, stated, kinds) in written {
             if stated && !kinds.contains(&self.kind) {
@@ -813,9 +860,10 @@ impl Layer {
             }
         }
         let required: &[&'static str] = match self.kind {
-            Imagery | Tileset => &[],
-            Trail => &["width_ln", "colour"],
-            Text => &["text", "size_ln", "colour"],
+            Imagery | Tileset => &["from"],
+            Trail => &["from", "width_ln", "colour"],
+            Text => &["from", "text", "size_ln", "colour"],
+            Extension => &["use"],
         };
         for (key, stated, _) in written {
             if !stated && required.contains(&key) {

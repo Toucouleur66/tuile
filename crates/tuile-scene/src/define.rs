@@ -34,6 +34,7 @@ use serde_json::Value;
 use crate::camera::{Line, LineSource, Place, Timed, Track};
 use crate::decode::{self, refuse, Result, Shape, Shaped};
 use crate::error::ErrorKind;
+use crate::extension::ExtensionDefinition;
 use crate::path::Path;
 
 /// `{ ref: name }`: what `define` holds under that name.
@@ -82,6 +83,9 @@ pub enum Definition {
     Line(Line),
     /// `{ timed: … }`: a line given times.
     Timed(Timed),
+    /// `{ extension: { id, version } }`: a host's extension, used by
+    /// layers of kind `extension` ([`crate::extension`]).
+    Extension(ExtensionDefinition),
     /// A place, with a name or none.
     Place(NamedPlace),
 }
@@ -96,7 +100,11 @@ const DEFINITION_LATER: &[&str] = &["source", "inline", "module", "keys", "ref"]
 /// refused by its name; anything else is read as the kind its keys say.
 pub(crate) fn check_definition(value: &Value, path: &Path) -> Result<()> {
     let Value::Object(entries) = value else {
-        return decode::wrong(path, "a definition: a line, a timed line or a place", value);
+        return decode::wrong(
+            path,
+            "a definition: a line, a timed line, a place or an extension",
+            value,
+        );
     };
     let later =
         |key: &str| DEFINITION_LATER.contains(&key) || crate::expr::LATER_OPERATORS.contains(&key);
@@ -118,6 +126,7 @@ impl<'de> Shaped<'de> for Definition {
         match shape {
             Shape::MapWithKey => node.newtype_variant().map(Definition::Line),
             Shape::MapWithOther => node.newtype_variant().map(Definition::Timed),
+            Shape::MapWithThird => node.newtype_variant().map(Definition::Extension),
             _ => node.newtype_variant().map(Definition::Place),
         }
     }
@@ -136,6 +145,7 @@ impl Definition {
             Definition::Line(_) => "a line",
             Definition::Timed(_) => "a timed line",
             Definition::Place(_) => "a place",
+            Definition::Extension(_) => "an extension",
         }
     }
 }
@@ -158,6 +168,10 @@ impl Definitions {
                     let timed = written.timed(timed, &at)?;
                     timed.check(&at, at_unix)?;
                     Definition::Timed(timed)
+                }
+                Definition::Extension(declared) => {
+                    declared.extension.check(&at.key("extension"))?;
+                    Definition::Extension(declared.clone())
                 }
                 other => other.clone(),
             };
@@ -216,6 +230,28 @@ impl Definitions {
         match self.find(reference, path)? {
             Definition::Timed(timed) => Ok(timed),
             other => Self::wrong(reference, path, "a timed line", other),
+        }
+    }
+
+    /// The extension `name` declares, for a layer's `use` at `path`.
+    pub(crate) fn extension(&self, name: &str, path: &Path) -> Result<&ExtensionDefinition> {
+        match self.0.get(name) {
+            Some(Definition::Extension(declared)) => Ok(declared),
+            Some(other) => refuse(
+                path,
+                ErrorKind::WrongReference {
+                    name: name.to_owned(),
+                    expected: "an extension",
+                    found: other.kind(),
+                },
+            ),
+            None => refuse(
+                path,
+                ErrorKind::UnknownReference {
+                    name: name.to_owned(),
+                    known: self.0.keys().cloned().collect(),
+                },
+            ),
         }
     }
 
