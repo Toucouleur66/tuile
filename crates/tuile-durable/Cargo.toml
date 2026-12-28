@@ -30,5 +30,10 @@ tokio = { workspace = true, features = ["sync", "time"] }
 tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
 tuile-film = { version = "0.21.0", path = "../tuile-film" }
 
+# The app's container and its file protection, by the system's services.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6.4"
+objc2-foundation = "0.3.2"
+
 [dev-dependencies]
 tempfile = { workspace = true }
