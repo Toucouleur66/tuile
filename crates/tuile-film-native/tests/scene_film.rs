@@ -134,6 +134,7 @@ fn bake() -> TapeBake {
         night: Default::default(),
         substitute: None,
         sources: Some(SourcesHandle(Arc::new(MadeUp))),
+        detail: Vec::new(),
     }
 }
 

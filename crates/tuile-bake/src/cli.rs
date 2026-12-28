@@ -1107,6 +1107,7 @@ fn bake_tape(token: String, args: &Args, tiles: Option<&tiles::Tiles>) -> Result
         night: Default::default(),
         substitute: None,
         sources: None,
+        detail: Vec::new(),
     };
     let bake = match &args.substitute {
         Some(path) => bake.with_substitute_file(path)?,

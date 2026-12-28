@@ -57,6 +57,11 @@ pub struct TapeBake {
     /// A pack is named by those numbers, which are the host's to keep apart
     /// from any other source's. `None`: `ground`'s.
     pub sources: Option<crate::SourcesHandle>,
+    /// Ground refined to a stated error whatever its distance
+    /// ([`tuile_core::traversal::DetailArea`]): a building the terrain's
+    /// errors take for smooth ground. Empty: the scene and its packs are the
+    /// ones they always were.
+    pub detail: Vec<tuile_core::traversal::DetailArea>,
 }
 
 impl TapeBake {
@@ -158,6 +163,7 @@ impl TapeBake {
         if let Some(sse) = self.sse {
             config.session.traversal.maximum_screen_space_error = sse;
         }
+        config.session.traversal.detail_areas = self.detail.clone();
         if let Some(id) = self.terrain {
             config.terrain_asset_id = id;
         }
@@ -497,7 +503,24 @@ mod tests {
             night: Default::default(),
             substitute: None,
             sources: None,
+            detail: Vec::new(),
         }
+    }
+
+    /// **A detail area is part of what a pack is the bake of**: a scene
+    /// with one is another, and one without names what it always named.
+    #[test]
+    fn a_detail_area_names_another_scene() {
+        let detailed = TapeBake {
+            detail: vec![tuile_core::traversal::DetailArea::around(
+                0.1418, 42.9366, 2935.0, 250.0, 0.0, 4096,
+            )],
+            ..bake()
+        };
+        assert_ne!(detailed.scene(), bake().scene());
+        let traversal = detailed.config().session.traversal;
+        assert_eq!(traversal.detail_areas, detailed.detail);
+        assert!(bake().config().session.traversal.detail_areas.is_empty());
     }
 
     #[test]

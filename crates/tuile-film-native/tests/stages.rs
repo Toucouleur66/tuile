@@ -107,6 +107,7 @@ async fn a_time_lapse_is_baked_rendered_and_joined_lit_by_its_instants() {
         night: Default::default(),
         substitute: None,
         sources: None,
+        detail: Vec::new(),
     };
     // The tile store on a disk: the bake writes it, the render reads it.
     // This file's one test, so the environment is its own.
