@@ -25,8 +25,10 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::Instant;
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{mpsc, Mutex};
+use web_time::Instant;
 
 use futures_util::StreamExt;
 use tuile_core::content::DecodedTexture;
@@ -84,11 +86,13 @@ type Job = Box<dyn FnOnce() + Send>;
 
 /// The threads that make what is read ahead, taking it in the order it was
 /// asked for.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Workers {
     queue: Option<mpsc::Sender<Job>>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Workers {
     pub(crate) fn new(asked: u32) -> Result<Self, Error> {
         let count = match asked {
@@ -132,12 +136,29 @@ impl Workers {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Workers {
     fn drop(&mut self) {
         self.queue = None;
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
+    }
+}
+
+/// In a page, no thread of its own: a job is made when it is handed over.
+/// A render runs in a worker of its own there, and the page runs several.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct Workers;
+
+#[cfg(target_arch = "wasm32")]
+impl Workers {
+    pub(crate) fn new(_asked: u32) -> Result<Self, Error> {
+        Ok(Self)
+    }
+
+    fn run(&self, job: Job) {
+        job();
     }
 }
 

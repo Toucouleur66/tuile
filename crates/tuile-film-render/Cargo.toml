@@ -22,10 +22,11 @@ glam = { workspace = true }
 image = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
 # A segment's steps as spans, for whatever subscriber the host installs.
 tracing = { workspace = true }
 url = { workspace = true }
+# A render's clock, the same on a machine and in a page.
+web-time = { workspace = true }
 # The sun of a frame's instant, when a clock is given (`Order::clock`).
 tuile-atmosphere = { version = "0.21.0", path = "../tuile-atmosphere", features = ["wgpu"] }
 # The night's lights, planned as the bake plans them.
@@ -35,7 +36,6 @@ tuile-bake = { version = "0.21.0", path = "../tuile-bake" }
 tuile-cesium-ion = { version = "0.21.0", path = "../tuile-cesium-ion", features = ["reqwest"] }
 # `http`: a tileset given by its URL, fetched with no cache (`tileset`).
 tuile-core = { version = "0.21.0", path = "../tuile-core", features = ["http"] }
-tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
 tuile-film = { version = "0.21.0", path = "../tuile-film" }
 tuile-film-gpu = { version = "0.21.0", path = "../tuile-film-gpu" }
 tuile-mp4 = { version = "0.21.0", path = "../tuile-mp4" }
@@ -43,23 +43,34 @@ tuile-pack = { version = "0.21.0", path = "../tuile-pack" }
 tuile-planetary = { version = "0.21.0", path = "../tuile-planetary" }
 tuile-radiometry = { version = "0.21.0", path = "../tuile-radiometry" }
 tuile-repository = { version = "0.21.0", path = "../tuile-repository" }
-# Where the store's small objects are kept between two renders.
-tuile-storage-foyer = { version = "0.21.0", path = "../tuile-storage-foyer" }
 tuile-tape = { version = "0.21.0", path = "../tuile-tape" }
-tuile-tile-server = { version = "0.21.0", path = "../tuile-tile-server" }
 # The credits' line, in the viewer's font (`credits`).
 tuile-ui = { version = "0.21.0", path = "../tuile-ui" }
 wgpu = { workspace = true }
 
+# A machine's: its runtime's channels, and the disk the store's small
+# objects are kept on between two renders.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true }
+tuile-storage-foyer = { version = "0.21.0", path = "../tuile-storage-foyer" }
 # What the hosts' tests read a render's sources from: a tile store on a
 # disk, a bucket of runs on one (`source::on_disk`).
-object_store = { version = "0.14.2", default-features = false, features = ["fs"], optional = true }
 bytes = { workspace = true, optional = true }
+object_store = { version = "0.14.2", default-features = false, features = ["fs"], optional = true }
+tuile-farm = { version = "0.21.0", path = "../tuile-farm", optional = true }
+tuile-tile-server = { version = "0.21.0", path = "../tuile-tile-server", optional = true }
+
+# A page's: the channels alone, no runtime.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio = { version = "1", default-features = false, features = ["sync"] }
 
 [features]
-test-support = ["dep:object_store", "dep:bytes"]
+test-support = ["dep:bytes", "dep:object_store", "dep:tuile-farm", "dep:tuile-tile-server"]
 
-[dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 bytes = { workspace = true }
 object_store = { version = "0.14.2", default-features = false, features = ["fs"] }
 tempfile = { workspace = true }
+# The tile store on a disk, as a bake writes it, and a bucket of runs on one.
+tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
+tuile-tile-server = { version = "0.21.0", path = "../tuile-tile-server" }
