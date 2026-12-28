@@ -6,6 +6,9 @@
 //! (`opfs::Opfs`, built for wasm32 only), under the keys a farm uses
 //! ([`tuile_film::artifacts::Keys`]).
 //!
+//! The same files are read as a bucket (`objects`: `Opfs` as
+//! `tuile_repository::Objects`), which is how a render reads its packs.
+//!
 //! The chunks a render reads are kept there too (`chunks::OpfsChunks`), as
 //! a machine keeps them on its disk.
 //!
@@ -22,6 +25,8 @@ pub mod crew;
 
 #[cfg(target_arch = "wasm32")]
 pub mod chunks;
+#[cfg(target_arch = "wasm32")]
+pub mod objects;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
 #[cfg(target_arch = "wasm32")]
