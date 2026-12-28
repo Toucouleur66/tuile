@@ -288,6 +288,18 @@ fn the_night_ground_is_dark_and_never_black_under_any_shown_floor() {
             "shown floor {name}: night side from space darkest {darkest:.1}, mean {mean:.1}; \
              moonless night near the ground darkest {night:.1} (8-bit luma)"
         );
+        let figures = format!(
+            "shown floor {name}: space darkest {darkest:.1} mean {mean:.1}; night darkest {night:.1}\n"
+        );
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-renders");
+        let mut text =
+            std::fs::read_to_string(dir.join("terminator-floor.txt")).unwrap_or_default();
+        if floor == FLOORS[0].0 {
+            text.clear();
+        }
+        text += &figures;
+        std::fs::write(dir.join("terminator-floor.txt"), text).expect("figures written");
         space.push((floor, darkest, mean));
         // Not black: at the default and above, the night side and the
         // moonless ground keep a level a display shows.
