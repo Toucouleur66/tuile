@@ -292,25 +292,30 @@ fn band() -> Registry {
     Registry::of(vec![used], &span).expect("registered")
 }
 
-/// **A pass that reads the distance is handed the metres from the eye to
-/// what the frame drew**, read from the frame's depth after its pass: a
-/// grey wall 1 000 m ahead of the eye, under a pass that hides what stands
-/// 900 to 1 100 m away, is hidden where it is that far — ahead — and not
-/// at the picture's corners, which see it 1 260 m away.
-#[test]
-fn a_pass_that_reads_the_distance_reads_the_frames_depth() {
-    let Some(gpu) = gpu() else { return };
-    let side = 32u32;
-    let mut passes = PicturePasses::new(&gpu, FORMAT, &band()).expect("a pass the viewer draws");
+/// The frame of `frame` pixels after a wall 1 000 m ahead, drawn in the
+/// picture `rect` of it, under `registry`'s pass, read back as RGBA.
+fn wall_in_picture(
+    gpu: &GpuContext,
+    registry: &Registry,
+    frame: (u32, u32),
+    rect: [u32; 4],
+) -> Vec<u8> {
+    let (width, height) = frame;
+    let [px, py, pw, ph] = rect;
+    let mut passes = PicturePasses::new(gpu, FORMAT, registry).expect("a pass the viewer draws");
     assert!(passes.reads_distance());
-    // The eye at the origin looking down -z, a square picture 1 radian high.
-    let projection = glam::camera::rh::proj::directx::perspective(1.0, 1.0, 1.0, 100_000.0);
-    passes.set_view(&gpu, projection.to_cols_array());
+    passes.set_picture(gpu, (px, py), (pw, ph));
+    // The eye at the origin looking down -z, a picture 1 radian high.
+    let aspect = f64::from(pw) / f64::from(ph);
+    let projection =
+        glam::camera::rh::proj::directx::perspective(1.0, aspect as f32, 1.0, 100_000.0);
+    passes.set_view(gpu, projection.to_cols_array());
+    let wide = 0.5f64.tan() * aspect;
     let camera = View {
         eye: DVec3::ZERO,
         axes: DMat3::IDENTITY,
-        sides: [-0.5f64.tan(), 0.5f64.tan(), -0.5f64.tan(), 0.5f64.tan()],
-        viewport: [side, side],
+        sides: [-wide, wide, -0.5f64.tan(), 0.5f64.tan()],
+        viewport: [pw, ph],
     };
     let frame = PassFrame {
         clock: Clock::default(),
@@ -321,7 +326,7 @@ fn a_pass_that_reads_the_distance_reads_the_frames_depth() {
         quality: 1.0,
         rows: None,
     };
-    assert!(passes.frame(&gpu, &frame).expect("a frame").is_empty());
+    assert!(passes.frame(gpu, &frame).expect("a frame").is_empty());
     // The wall, 1 000 m ahead: one triangle over the whole picture, grey,
     // writing its depth.
     let corner = |x: f32, y: f32| {
@@ -377,13 +382,12 @@ fn a_pass_that_reads_the_distance_reads_the_frames_depth() {
             multiview_mask: None,
             cache: None,
         });
-    let targets =
-        tuile_wgpu::FrameTargets::new(&gpu, FORMAT, (side, side)).with_distance(&gpu, true);
+    let targets = tuile_wgpu::FrameTargets::new(gpu, FORMAT, frame).with_distance(gpu, true);
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("picture"),
         size: wgpu::Extent3d {
-            width: side,
-            height: side,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -396,13 +400,16 @@ fn a_pass_that_reads_the_distance_reads_the_frames_depth() {
     let mut readback = tuile_wgpu::Readback::default();
     tuile_wgpu::draw_to_texture(
         tuile_wgpu::FrameOnTexture {
-            gpu: &gpu,
+            gpu,
             texture: &texture,
             targets: &targets,
             clear: wgpu::Color::GREEN,
             capture: Some(&mut readback),
         },
         |pass| {
+            // The wall in the picture only, as the viewer draws the scene.
+            pass.set_viewport(px as f32, py as f32, pw as f32, ph as f32, 0.0, 1.0);
+            pass.set_scissor_rect(px, py, pw, ph);
             pass.set_pipeline(&wall);
             pass.draw(0..3, 0..1);
             passes.render(pass);
@@ -411,11 +418,23 @@ fn a_pass_that_reads_the_distance_reads_the_frames_depth() {
         Some(
             |encoder: &mut wgpu::CommandEncoder, after: &tuile_wgpu::FramePass<'_>| {
                 assert!(after.depth.is_some(), "the targets keep the depth");
-                passes.render_after(&gpu, encoder, after);
+                passes.render_after(gpu, encoder, after);
             },
         ),
     );
-    let rgba = readback.take(&gpu, (side, side)).expect("read back");
+    readback.take(gpu, frame).expect("read back")
+}
+
+/// **A pass that reads the distance is handed the metres from the eye to
+/// what the frame drew**, read from the frame's depth after its pass: a
+/// grey wall 1 000 m ahead of the eye, under a pass that hides what stands
+/// 900 to 1 100 m away, is hidden where it is that far — ahead — and not
+/// at the picture's corners, which see it 1 260 m away.
+#[test]
+fn a_pass_that_reads_the_distance_reads_the_frames_depth() {
+    let Some(gpu) = gpu() else { return };
+    let side = 32u32;
+    let rgba = wall_in_picture(&gpu, &band(), (side, side), [0, 0, side, side]);
     let px = |x: u32, y: u32| {
         let at = ((y * side + x) * 4) as usize;
         [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
@@ -430,6 +449,68 @@ fn a_pass_that_reads_the_distance_reads_the_frames_depth() {
         assert!(
             near(corner, [0.5, 0.5, 0.5]),
             "the wall 1 260 m away at ({x}, {y}): {corner:?}"
+        );
+    }
+}
+
+/// Hides what stands between 900 and 1 100 m from the eye in black, and
+/// marks what is beyond the scene (nothing drawn) in red.
+fn band_and_far() -> Registry {
+    let manifest = Manifest {
+        id: "example.band".into(),
+        version: Version(1, 0, 0),
+        prefix: "band".into(),
+        params: Vec::new().into(),
+        geometry: false,
+        pass: Some(PassDecl {
+            wgsl: "fn band_over(coord: vec2u, ray: vec3f, distance: f32) -> vec4f {\n    if (distance >= TUILE_FAR) { return vec4f(1.0, 0.0, 0.0, 1.0); }\n    if (distance > 900.0 && distance < 1100.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }\n    return vec4f(0.0);\n}\n".into(),
+            function: "band_over".into(),
+            distance: true,
+            uniform: Vec::new().into(),
+            textures: Vec::new().into(),
+        }),
+        scales: false,
+    };
+    let used = Used {
+        extension: Arc::new(Band(manifest)),
+        with: Params::default(),
+    };
+    let span = Span {
+        first: Clock::default(),
+        last: None,
+    };
+    Registry::of(vec![used], &span).expect("registered")
+}
+
+/// **A pass that reads the distance is drawn in the picture and nowhere
+/// else, and reads the depth under each of the picture's pixels.** A
+/// 32 x 16 picture with bars of 8 above and below, a wall 1 000 m ahead
+/// in it: the bars, where the depth is as cleared, keep the clear colour
+/// instead of being painted as "nothing in sight"; the picture's middle is
+/// 1 000 m away and hidden, and its top edge, 1 139 m away, is not.
+#[test]
+fn a_pass_that_reads_the_distance_stays_in_a_letterboxed_picture() {
+    let Some(gpu) = gpu() else { return };
+    let frame = (32u32, 32u32);
+    let rgba = wall_in_picture(&gpu, &band_and_far(), frame, [0, 8, 32, 16]);
+    let px = |x: u32, y: u32| {
+        let at = ((y * frame.0 + x) * 4) as usize;
+        [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+    };
+    for (x, y) in [(16, 2), (0, 7), (31, 24), (16, 29)] {
+        let bar = px(x, y);
+        assert!(near(bar, [0.0, 1.0, 0.0]), "the bar at ({x}, {y}): {bar:?}");
+    }
+    let middle = px(16, 16);
+    assert!(
+        near(middle, [0.0, 0.0, 0.0]),
+        "the wall 1 000 m ahead: {middle:?}"
+    );
+    for (x, y) in [(16, 8), (16, 23), (0, 8), (31, 23)] {
+        let edge = px(x, y);
+        assert!(
+            near(edge, [0.5, 0.5, 0.5]),
+            "the wall beyond 1 100 m at ({x}, {y}): {edge:?}"
         );
     }
 }

@@ -210,6 +210,9 @@ impl PicturePasses {
             .write_buffer(buffer, 0, bytemuck::cast_slice(&inverse));
     }
 
+    /// Where the picture sits in the frame (corner, size), in pixels.
+    pub fn set_picture(&mut self, _gpu: &GpuContext, _origin: (u32, u32), _size: (u32, u32)) {}
+
     pub fn is_empty(&self) -> bool {
         self.passes.is_empty()
     }
