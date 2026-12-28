@@ -1073,13 +1073,14 @@ mod tests {
                 "151-155 from packs/scene-a/131-155.tuilepack",
             ]
         );
-        // Two packs; six segments and their receipts, the film, the journal.
+        // Two packs and the mark of what every chunk needs; six segments
+        // and their receipts, the film, the journal.
         let keys = world.keys().await;
         assert_eq!(
             keys.iter()
                 .filter(|k| k.starts_with("packs/scene-a/"))
                 .count(),
-            2
+            3
         );
         assert_eq!(
             keys.iter()
@@ -1087,7 +1088,7 @@ mod tests {
                 .count(),
             12
         );
-        assert_eq!(keys.len(), 2 + 12 + 2, "{keys:?}");
+        assert_eq!(keys.len(), 3 + 12 + 2, "{keys:?}");
         let said =
             std::fs::read_to_string(world.at("films/scene-a/look-1/journal.log")).expect("journal");
         assert!(
@@ -1260,7 +1261,9 @@ mod tests {
         let once = Mutex::new(false);
         let host = Arc::new(Told {
             render: Box::new(move |frames, out| {
-                let met = std::mem::replace(&mut *once.lock().expect("lock"), frames.first == 11);
+                // Its first render only, whatever the others do meanwhile.
+                let met =
+                    frames.first == 11 && std::mem::replace(&mut *once.lock().expect("lock"), true);
                 match frames.first {
                     11 if !met => Err(Failed::until_baked("tile 3/4/5 was renewed")),
                     _ => segment(frames.frames(), out),
@@ -1383,7 +1386,14 @@ mod tests {
         assert_eq!(missing(&failed), [(1, 10), (11, 20), (21, 30)], "{failed}");
         assert_eq!(host.asked("bake ").len(), 2);
         assert!(host.asked("render ").is_empty());
-        assert_eq!(world.keys().await, ["films/scene-a/look-1/journal.log"]);
+        // What every chunk needs was made, and nothing of the chunk.
+        assert_eq!(
+            world.keys().await,
+            [
+                "films/scene-a/look-1/journal.log",
+                "packs/scene-a/shared.json"
+            ]
+        );
     }
 
     #[tokio::test]
