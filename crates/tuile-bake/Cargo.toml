@@ -79,6 +79,7 @@ tuile-metrics = { version = "0.20.0", path = "../tuile-metrics" }
 tuile-film = { version = "0.20.0", path = "../tuile-film" }
 tuile-pack = { version = "0.20.0", path = "../tuile-pack" }
 tuile-tape = { version = "0.20.0", path = "../tuile-tape" }
+tuile-atmosphere = { path = "../tuile-atmosphere" }
 # Source tiles kept once, on the bucket every bake and the tile server share.
 # The binary opens it (`TUILE_TILES_BUCKET`); the library only sees the
 # engine's `ContentStore`.

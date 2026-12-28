@@ -60,10 +60,54 @@ pub trait PoseSource {
     }
 }
 
+/// The depth, in metres, off-screen relief that casts is priced at: a ridge
+/// behind the eye needs its outline, not the ground under one's feet.
+const CASTERS_PRICED_AT_M: f64 = 12_000.0;
+
+/// How far from the ground seen that relief is looked for, metres: a ridge of
+/// 1 000 m under a sun 10° up shades no farther.
+const CASTERS_WITHIN_M: f64 = 6_000.0;
+
+/// The views a frame is selected by: its camera's, and beside it, with a
+/// sun, one for the relief that shades it from off the picture. Apart,
+/// because a casting view's ground asks for the coarsest picture only.
+fn views_of(
+    pose: &tuile_tape::Frame,
+    viewport: (f64, f64),
+    sun: Option<glam::DVec3>,
+) -> Vec<tuile_core::traversal::ViewStateParams> {
+    let mut views = vec![crate::session::casting_view(pose, viewport, None)];
+    if sun.is_some() {
+        let mut casts = crate::session::casting_view(pose, viewport, sun);
+        if let Some(casting) = &mut casts.casting {
+            casting.reach = casting.reach.min(CASTERS_WITHIN_M);
+            casting.priced_at = Some(CASTERS_PRICED_AT_M);
+        }
+        views.push(casts);
+    }
+    views
+}
+
+/// The sun of frame `number` by the clock a host states for its bake
+/// (`TUILE_BAKE_CLOCK`, `<start>,<seconds a frame>`): none without one.
+fn stated_sun(number: u32) -> Option<glam::DVec3> {
+    static CLOCK: std::sync::OnceLock<Option<tuile_tape::Clock>> = std::sync::OnceLock::new();
+    let clock = CLOCK.get_or_init(|| {
+        let text = std::env::var("TUILE_BAKE_CLOCK").ok()?;
+        Some(tuile_tape::Clock::parse(&text).expect("TUILE_BAKE_CLOCK: <start>,<seconds a frame>"))
+    });
+    let at = clock.as_ref()?.instant(number);
+    Some(tuile_atmosphere::Sun::at_unix_seconds(at).direction_ecef)
+}
+
 /// Poses known in advance: frame `n` is `self.0[n - 1]`.
 pub struct Poses<'a>(pub &'a [tuile_tape::Frame]);
 
 impl PoseSource for Poses<'_> {
+    fn sun(&mut self, number: u32) -> Option<glam::DVec3> {
+        stated_sun(number)
+    }
+
     fn pose(&mut self, number: u32, _session: &mut Session) -> Result<tuile_tape::Frame, String> {
         number
             .checked_sub(1)
@@ -342,9 +386,9 @@ pub fn bake_frames(
                     .iter()
                     .enumerate()
                     .step_by(2)
-                    .map(|(i, pose)| {
+                    .flat_map(|(i, pose)| {
                         let sun = source.sun(at(coming.start + i));
-                        crate::session::casting_view(pose, job.viewport, sun)
+                        views_of(pose, job.viewport, sun)
                     })
                     .collect();
                 if let Err(e) = session.ahead(coming) {
@@ -353,8 +397,8 @@ pub fn bake_frames(
                 }
             }
             let at = Instant::now();
-            let view = crate::session::casting_view(&pose, job.viewport, source.sun(number));
-            let frame = match session.frame(vec![view]) {
+            let views = views_of(&pose, job.viewport, source.sun(number));
+            let frame = match session.frame(views) {
                 Ok(frame) => frame,
                 Err(e) => {
                     failed = Some(format!("frame {number}: {e}"));

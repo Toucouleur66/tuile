@@ -10181,6 +10181,7 @@ dependencies = [
  "toml 1.1.8+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "tuile-atmosphere",
  "tuile-bing",
  "tuile-cesium-ion",
  "tuile-core",
