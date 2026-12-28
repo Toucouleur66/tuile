@@ -355,6 +355,12 @@ pub fn compile(document: &Document) -> ResolvedScene {
         texts: Vec::new(),
     };
     scene.camera = camera.map(|camera| scene.with_turns_begun(&camera));
+    scene.settle = document
+        .time
+        .as_ref()
+        .and_then(|time| time.settle_s)
+        .zip(scene.authored_length_s())
+        .map(|(for_s, length_s)| Settle::of(length_s, for_s));
     (scene.trails, scene.texts) = crate::marks::compiled(&scene, document, &definitions, &chapters);
     scene
 }

@@ -1311,7 +1311,8 @@ export type Time = {
    * Named instants of the film: shown seconds, by name. A span of the
    * camera ends at one, a layer appears at one.
    */
-  chapters?: { [key: string]: number };  /**
+  chapters?: { [key: string]: number };
+  /**
    * The shown seconds over which the film comes to rest. Every clock
    * the document states — the camera's, the subject's, the scene's and
    * so the Sun's, the layers' — slows over them at one constant rate,
