@@ -996,6 +996,7 @@ During = TypedDict(
     {
         'from': Moment,
         'for_s': float,
+        'fade_s': NotRequired[float],
     },
     closed=True,
 )
@@ -1050,6 +1051,7 @@ Layer = TypedDict(
         'attribution': NotRequired[str],
         'pictures': NotRequired[Pictures],
         'visible': NotRequired[Visible],
+        'opacity': NotRequired[ExprNumber],
         'detail': NotRequired[float],
         'ground': NotRequired[TilesetGround],
         'width_ln': NotRequired[float],

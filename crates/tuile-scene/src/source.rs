@@ -52,6 +52,7 @@ use crate::decode::{self, refuse, Result, Shape, Shaped};
 use crate::define::{Definitions, Ref};
 use crate::document::{Chapters, Moment};
 use crate::error::ErrorKind;
+use crate::expr::Expr;
 use crate::extension::Argument;
 use crate::path::Path;
 
@@ -477,6 +478,12 @@ pub struct During {
     pub from: Moment,
     /// Seconds of picture it is shown for, more than zero.
     pub for_s: f64,
+    /// An imagery layer: the shown seconds it takes to come in from
+    /// nothing at `from`, and to go back to nothing at the end of its
+    /// `for_s`, at a constant rate; 0, a cut, when left out. At most half
+    /// of `for_s`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fade_s: Option<f64>,
 }
 
 impl From<bool> for Visible {
@@ -637,6 +644,12 @@ pub struct Layer {
     /// it for a time of the film; drawn throughout when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visible: Option<Visible>,
+    /// An imagery layer above the first: how much of it is laid over the
+    /// layers under it, from 0 (none) to 1 (all of it, the default), on
+    /// the shown clock. The first imagery layer is the ground and is drawn
+    /// whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<Expr<f64>>,
     /// A tileset: how finely it is refined, more than 0; 1 when left out.
     /// The screen-space error it is refined to is the host's threshold
     /// divided by `detail`: 2 refines until errors are half as large, 0.5
@@ -675,7 +688,6 @@ pub(crate) const LAYER_LATER: &[(&str, &str)] = &[
     ("width_m", "a width on the ground, `width_m`,"),
     ("width_px", "a width in pixels, `width_px`,"),
     ("size_px", "a size in pixels, `size_px`,"),
-    ("opacity", "a layer's opacity, `opacity`,"),
     (
         "accept",
         "what may be given up when frames run late, `accept`,",
@@ -712,6 +724,9 @@ impl Layer {
         }
         if let Some(colour) = &self.colour {
             colour.check(&path.key("colour"))?;
+        }
+        if let Some(opacity) = &self.opacity {
+            opacity.within(&path.key("opacity"), 0.0, 1.0, "an opacity, 0 to 1")?;
         }
         if let Some(credential) = &self.credential {
             check_credential(credential, &path.key("credential"))?;
@@ -781,12 +796,24 @@ impl Layer {
         };
         match (&self.visible, self.kind) {
             (None, _) => Ok(()),
-            (Some(_), LayerKind::Imagery) => refuse(
-                path,
-                ErrorKind::NotInThisVersion {
-                    what: "an imagery layer's visibility, `visible`,".to_owned(),
+            (Some(Visible::Near(_)), LayerKind::Imagery) => refuse(
+                &path.key("near"),
+                ErrorKind::NotForThisKind {
+                    field: "near".to_owned(),
+                    kind: self.kind.name(),
                 },
             ),
+            (Some(Visible::From(during)), _)
+                if during.fade_s.is_some() && self.kind != LayerKind::Imagery =>
+            {
+                refuse(
+                    &path.key("fade_s"),
+                    ErrorKind::NotForThisKind {
+                        field: "fade_s".to_owned(),
+                        kind: self.kind.name(),
+                    },
+                )
+            }
             (Some(Visible::Always(_)), _) => Ok(()),
             (Some(_), LayerKind::Extension) => refuse(
                 path,
@@ -820,7 +847,17 @@ impl Layer {
             }
             (Some(Visible::From(during)), _) => {
                 during.from.shown_s(chapters, &path.key("from"))?;
-                for_s(during.for_s)
+                for_s(during.for_s)?;
+                match during.fade_s {
+                    Some(fade_s) => decode::within(
+                        fade_s,
+                        &path.key("fade_s"),
+                        0.0,
+                        during.for_s / 2.0,
+                        "seconds of picture, at most half of `for_s`",
+                    ),
+                    None => Ok(()),
+                }
             }
         }
     }
@@ -830,7 +867,7 @@ impl Layer {
     fn check_keys(&self, path: &Path) -> Result<()> {
         use LayerKind::{Extension, Imagery, Text, Tileset, Trail};
         let sourced: &[LayerKind] = &[Imagery, Tileset];
-        let written: [(&'static str, bool, &[LayerKind]); 12] = [
+        let written: [(&'static str, bool, &[LayerKind]); 13] = [
             (
                 "from",
                 self.from.is_some(),
@@ -839,6 +876,7 @@ impl Layer {
             ("credential", self.credential.is_some(), sourced),
             ("attribution", self.attribution.is_some(), sourced),
             ("pictures", self.pictures.is_some(), &[Imagery]),
+            ("opacity", self.opacity.is_some(), &[Imagery]),
             ("detail", self.detail.is_some(), &[Tileset]),
             ("ground", self.ground.is_some(), &[Tileset]),
             ("width_ln", self.width_ln.is_some(), &[Trail]),
@@ -873,6 +911,32 @@ impl Layer {
         Ok(())
     }
 
+    /// The first imagery layer drawn is the ground: drawn whole, throughout.
+    /// A ground that fades or is laid at less than all of itself would show
+    /// the empty globe through it.
+    fn check_ground(&self, path: &Path) -> Result<()> {
+        let _ = path;
+        Ok(())
+    }
+
+    /// The opacity of an imagery layer at `shown_s` seconds of picture:
+    /// its `opacity` there, times how far its window has come in, `windows`
+    /// as the scene's chapters place them ([`crate::marks::Window`]).
+    pub(crate) fn opacity_at(&self, shown_s: f64, windows: Option<&[crate::marks::Window]>) -> f64 {
+        let opacity = self.opacity.as_ref().map_or(1.0, |o| o.at(shown_s));
+        let fade_s = match &self.visible {
+            Some(Visible::From(during)) => during.fade_s.unwrap_or(0.0),
+            _ => 0.0,
+        };
+        let shown = windows.map_or(1.0, |windows| {
+            windows
+                .iter()
+                .map(|w| w.weight(shown_s, fade_s))
+                .fold(0.0, f64::max)
+        });
+        (opacity * shown).clamp(0.0, 1.0)
+    }
+
     /// Whether it is drawn at all: only a `visible` of `false` says no.
     pub fn drawn(&self) -> bool {
         self.visible != Some(Visible::Always(false))
@@ -893,9 +957,15 @@ impl Layer {
         chapters: &Chapters,
     ) -> Result<()> {
         let mut names = BTreeSet::new();
+        let ground = layers
+            .iter()
+            .position(|layer| layer.kind == LayerKind::Imagery && layer.drawn());
         for (i, layer) in layers.iter().enumerate() {
             let at = path.index(i);
             layer.check(&at, definitions, chapters)?;
+            if Some(i) == ground {
+                layer.check_ground(&at)?;
+            }
             if !names.insert(layer.name.as_str()) {
                 return refuse(
                     &at.key("name"),

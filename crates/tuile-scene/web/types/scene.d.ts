@@ -365,6 +365,13 @@ export type During = {
    * Seconds of picture it is shown for, more than zero.
    */
   for_s: number;
+  /**
+   * An imagery layer: the shown seconds it takes to come in from
+   * nothing at `from`, and to go back to nothing at the end of its
+   * `for_s`, at a constant rate; 0, a cut, when left out. At most half
+   * of `for_s`.
+   */
+  fade_s?: number;
 };
 
 /**
@@ -752,6 +759,13 @@ export type Layer = {
    * it for a time of the film; drawn throughout when left out.
    */
   visible?: Visible;
+  /**
+   * An imagery layer above the first: how much of it is laid over the
+   * layers under it, from 0 (none) to 1 (all of it, the default), on
+   * the shown clock. The first imagery layer is the ground and is drawn
+   * whole.
+   */
+  opacity?: ExprNumber;
   /**
    * A tileset: how finely it is refined, more than 0; 1 when left out.
    * The screen-space error it is refined to is the host's threshold

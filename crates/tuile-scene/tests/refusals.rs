@@ -574,10 +574,6 @@ fn layers_are_named_once_and_of_a_kind_this_version_reads() {
     assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
     let e = scene("layers:\n  - { name: a, kind: picture-frame, from: { catalogue: x } }\n");
     assert!(matches!(e.kind, ErrorKind::UnknownWord { .. }), "{e}");
-    let e =
-        scene("layers:\n  - { name: a, kind: imagery, from: { catalogue: x }, opacity: 0.5 }\n");
-    assert_eq!(e.path.pointer(), "/layers/0/opacity");
-    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
     let e = scene("layers: {}\n");
     assert!(matches!(e.kind, ErrorKind::WrongType { .. }), "{e}");
     let e = scene("layers:\n  - { name: \"a b\", kind: imagery, from: { catalogue: x } }\n");
@@ -614,11 +610,56 @@ fn a_tileset_layer_and_what_it_takes() {
     let e = imagery("detail: 2");
     assert_eq!(e.path.pointer(), "/layers/0/detail");
     assert_eq!(e.kind.code(), "not-for-this-kind");
-    let e = imagery("visible: false");
-    assert!(matches!(e.kind, ErrorKind::NotInThisVersion { .. }), "{e}");
     let e = imagery("ground: kept");
     assert_eq!(e.path.pointer(), "/layers/0/ground");
     assert_eq!(e.kind.code(), "not-for-this-kind");
+}
+
+/// **The first imagery layer is the ground, drawn whole throughout**: it
+/// takes neither an opacity nor a window, which the layers above it take;
+/// an opacity is 0 to 1, a fade at most half its window, and only an
+/// imagery layer fades.
+#[test]
+fn imagery_layers_stack_over_the_ground() {
+    const GROUND: &str = "  - { name: g, kind: imagery, from: { catalogue: g } }\n";
+    let above = |rest: &str| {
+        scene(&format!(
+            "layers:\n{GROUND}  - {{ name: a, kind: imagery, from: {{ catalogue: x }}, {rest} }}\n"
+        ))
+    };
+    let ground = |rest: &str| {
+        scene(&format!(
+            "layers:\n  - {{ name: g, kind: imagery, from: {{ catalogue: g }}, {rest} }}\n"
+        ))
+    };
+    let e = ground("opacity: 0.5");
+    assert_eq!(e.path.pointer(), "/layers/0/opacity");
+    assert_eq!(e.kind.code(), "not-for-the-ground");
+    let e = ground("visible: { from: 2, for_s: 4 }");
+    assert_eq!(e.path.pointer(), "/layers/0/visible");
+    assert_eq!(e.kind.code(), "not-for-the-ground");
+    let e = above("opacity: 1.5");
+    assert_eq!(e.path.pointer(), "/layers/1/opacity");
+    assert!(matches!(e.kind, ErrorKind::OutOfRange { .. }), "{e}");
+    let e = above("opacity: { keys: [[0, 0], [4, -1]] }");
+    assert_eq!(e.path.pointer(), "/layers/1/opacity/keys/1/1");
+    let e = above("visible: { from: 2, for_s: 4, fade_s: 3 }");
+    assert_eq!(e.path.pointer(), "/layers/1/visible/fade_s");
+    assert!(matches!(e.kind, ErrorKind::OutOfRange { .. }), "{e}");
+    let e = above("visible: { near: { ref: walk }, within_m: 10, for_s: 4 }");
+    assert_eq!(e.path.pointer(), "/layers/1/visible/near");
+    assert_eq!(e.kind.code(), "not-for-this-kind");
+    let e = scene("define:\n  peak: { lon: 0, lat: 0, height_m: 9 }\nlayers:\n  - { name: p, kind: text, from: { ref: peak }, text: P, size_ln: 9, colour: \"#ffffff\", visible: { from: 0, for_s: 4, fade_s: 1 } }\n");
+    assert_eq!(e.path.pointer(), "/layers/0/visible/fade_s");
+    assert_eq!(e.kind.code(), "not-for-this-kind");
+    let e = scene("define:\n  peak: { lon: 0, lat: 0, height_m: 9 }\nlayers:\n  - { name: p, kind: text, from: { ref: peak }, text: P, size_ln: 9, colour: \"#ffffff\", opacity: 0.5 }\n");
+    assert_eq!(e.path.pointer(), "/layers/0/opacity");
+    assert_eq!(e.kind.code(), "not-for-this-kind");
+    // A ground not drawn is no ground: the next imagery layer is.
+    let e = scene(&format!(
+        "layers:\n  - {{ name: off, kind: imagery, from: {{ catalogue: o }}, visible: false }}\n{GROUND}  - {{ name: a, kind: imagery, from: {{ catalogue: x }}, opacity: 0.5 }}\n  - {{ name: b, kind: imagery, from: {{ catalogue: y }}, opacity: 2 }}\n"
+    ));
+    assert_eq!(e.path.pointer(), "/layers/3/opacity", "{e}");
 }
 
 #[test]

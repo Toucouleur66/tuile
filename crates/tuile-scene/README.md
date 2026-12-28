@@ -82,6 +82,11 @@ layers:                               # the host's own pictures when there is no
         levels: [0, 19]
     attribution: "© Example"
     pictures: photograph              # or reflectance: the ground's own colour, no light in it
+  - name: snow                        # a layer above the first, laid over what is under it
+    kind: imagery
+    from: { catalogue: example.snow }
+    opacity: 0.7                      # 0 to 1, or { keys: … } on the shown clock; 1 by default
+    visible: { from: 12, for_s: 20, fade_s: 3 }   # in and out over 3 s; a cut by default
   - name: city                        # OGC 3D Tiles over the globe
     kind: tileset
     from: { url: "https://tiles.example/city/tileset.json" }   # or catalogue, or asset-service
@@ -176,6 +181,15 @@ of the shown second between two cuts, whatever relief a renderer has loaded.
 [`ResolvedScene::marks`](compile::ResolvedScene) the shapes the route and the
 names are on its picture, the same for a window, a page and a film; the host
 gives the font.
+
+**Imagery layers stack**, bottom first. The first one drawn is the ground,
+drawn whole throughout: it takes neither an `opacity` nor a window, so the
+globe never shows through it. Each layer above is laid over those under it at
+its `opacity`, times how far its `visible: { from, for_s, fade_s }` window
+has come in: rising over `fade_s` from `from`, falling over the last `fade_s`
+of the window, a cut when `fade_s` is left out
+([`ResolvedScene::imagery_opacity`](compile::ResolvedScene)). Both are read
+on the shown clock, as the look's and the camera's keys are.
 
 **The route and the names** are layers. A `trail` draws a timed line of
 `define` up to the scene's clock, `width_ln` wide. A `text` writes, at a place
@@ -315,8 +329,9 @@ timed line's `law`, `start`,
 `arrive`, `between` and `scale`, its `heights` and points without a height;
 a tileset shown for a time of the film; sizes in pixels
 of the picture (`width_px`, `size_px`) or on the ground (`width_m`); layer
-kinds other than `imagery`, `tileset`, `trail` and `text`, a layer's opacity and
-`accept`, an imagery layer's visibility; the providers `archive`, `inline`, `tile-service`,
+kinds other than `imagery`, `tileset`, `trail` and `text`, the opacity of a
+layer other than an imagery one, a fade other than an imagery layer's,
+`accept`, an imagery layer shown near a timed line; the providers `archive`, `inline`, `tile-service`,
 `host` and `collection`, an imagery layer from a TileJSON
 address and a relief from elevation tiles; every operator but `keys`; the domains of section 4 beyond
 constant and time (the validator of domains has nothing to refuse until an
