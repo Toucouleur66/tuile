@@ -1106,10 +1106,16 @@ impl Dispatcher {
     }
 
     /// The join, tried as any unit is; then the film its receipt names.
+    ///
+    /// Before each try, the parts are looked for: a part gone from the store
+    /// since it was made — a cache purged, a try of the join that found it
+    /// gone — is [`ProduceError::Missing`], for its maker to make again,
+    /// rather than a join tried until it gives up.
     pub async fn join(&self) -> Result<Film, ProduceError> {
         let receipt = self.keys.film_receipt();
         let mut number = 1;
         loop {
+            self.all_there(&receipt).await?;
             let asked = Try {
                 frames: self.order.frames,
                 number,
@@ -1133,6 +1139,33 @@ impl Dispatcher {
             .await?
             .ok_or_else(|| ProduceError::Film(format!("{receipt} is not there")))?;
         serde_json::from_slice(&bytes).map_err(|e| ProduceError::Film(format!("{receipt}: {e}")))
+    }
+
+    /// Every part is in the store, or the film is joined already.
+    async fn all_there(&self, receipt: &str) -> Result<(), ProduceError> {
+        let joined = !self.order.render_again
+            && self.store.exists(receipt).await?
+            && self.store.exists(&self.keys.film()).await?;
+        if joined {
+            return Ok(());
+        }
+        let lanes = plan(&self.order)?;
+        let parts: Vec<Stretch> = lanes.iter().flat_map(|l| l.parts.iter().copied()).collect();
+        let done = done(self.store.as_ref(), &self.keys, &parts).await?;
+        let missing: Vec<Stretch> = parts
+            .iter()
+            .filter(|p| !done.contains(p))
+            .copied()
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let e = ProduceError::Missing {
+            missing,
+            parts: parts.len(),
+        };
+        self.journal.say(&format!("join: {e}"));
+        Err(e)
     }
 
     /// Nothing is begun once the store holds an object named `STOP`.
@@ -1266,6 +1299,30 @@ pub async fn dispatch(
     journal: Arc<Journal>,
 ) -> Result<Film, ProduceError> {
     let steps = Dispatcher::new(order.clone(), store, packs, film, executor, journal);
+    // A part the join finds gone is made again — baked if its pack is gone
+    // too, then rendered — and the film joined again, up to the recoveries.
+    // A part given up while it was made is not: it is a hole, said as one.
+    let mut remade = 0;
+    loop {
+        made_once(order, &steps).await?;
+        match steps.join().await {
+            Err(ProduceError::Missing { missing, .. })
+                if remade < order.recoveries && !missing.is_empty() =>
+            {
+                remade += 1;
+                steps.journal.say(&format!(
+                    "join: {} parts made again ({remade} of {})",
+                    missing.len(),
+                    order.recoveries
+                ));
+            }
+            joined => return joined,
+        }
+    }
+}
+
+/// The chunks left, made; a part given up is [`ProduceError::Missing`].
+async fn made_once(order: &Order, steps: &Dispatcher) -> Result<(), ProduceError> {
     let (lanes, parts) = steps.left().await?;
     let many = Many {
         bakes: order.bakes,
@@ -1273,7 +1330,7 @@ pub async fn dispatch(
         tries: order.tries,
         recoveries: order.recoveries,
     };
-    let mut made = std::pin::pin!(make(lanes, many, &steps));
+    let mut made = std::pin::pin!(make(lanes, many, steps));
     let (mut missing, mut stopped) = (Vec::new(), None);
     while let Some(part) = made.next().await {
         match part {
@@ -1295,7 +1352,7 @@ pub async fn dispatch(
         steps.journal.say(&e.to_string());
         return Err(e);
     }
-    steps.join().await
+    Ok(())
 }
 
 /// A small object's bytes, or `None` when it is not there: found in its
@@ -2141,6 +2198,9 @@ mod tests {
         root: PathBuf,
         host: fn() -> Told,
         crash: fn(Unit, u32) -> bool,
+        /// Run before a unit, on the store's directory: what is lost
+        /// meanwhile, a cache purged under the production.
+        lose: fn(Unit, u32, &Path),
         ran: Arc<Mutex<Vec<String>>>,
     }
 
@@ -2151,6 +2211,7 @@ mod tests {
                 root: world.root.path().to_path_buf(),
                 host: Told::new,
                 crash: |_, _| false,
+                lose: |_, _, _| {},
                 ran: Arc::new(Mutex::new(Vec::new())),
             }
         }
@@ -2172,6 +2233,7 @@ mod tests {
                 ran.push(unit.to_string());
                 ran.iter().filter(|u| **u == unit.to_string()).count() as u32
             };
+            (self.lose)(unit, times, &self.root);
             if (self.crash)(unit, times) {
                 return Err(Failed::once("the process was killed"));
             }
@@ -2301,6 +2363,52 @@ mod tests {
             1
         );
         assert!(world.journal.text().contains("tiles the store lacks"));
+    }
+
+    /// A part gone from the store when the film is joined — its segment
+    /// purged while the join ran — is rendered again, from its pack baked
+    /// again if the pack is gone too, and the film joined: not a join tried
+    /// until it gives up.
+    #[tokio::test]
+    async fn a_part_the_join_finds_gone_is_made_again_then_joined() {
+        let world = World::new();
+        let order = order((1, 30));
+        let mut executor = HereExecutor::new(&order, &world);
+        executor.lose = |unit, times, root| {
+            if unit == Unit::Join && times == 1 {
+                let _ = std::fs::remove_file(root.join("films/scene-a/look-1/parts/11-20.mp4"));
+                let _ = std::fs::remove_file(root.join("packs/scene-a/1-30.tuilepack"));
+            }
+        };
+        executor.crash = |unit, times| unit == Unit::Join && times == 1;
+        let film = dispatched(&order, &world, &executor).await.expect("film");
+        assert_eq!(film.frames, 30);
+        let ran = executor.ran();
+        let count = |unit: &str| ran.iter().filter(|u| *u == unit).count();
+        assert_eq!(count("render:1-30/11-20"), 2, "{ran:?}");
+        assert_eq!(count("render:1-30/1-10"), 1, "{ran:?}");
+        assert_eq!(count("join"), 2, "{ran:?}");
+        assert_eq!(count("bake:1-30"), 2, "{ran:?}");
+        assert_eq!(ran.last().map(String::as_str), Some("join"));
+        let said = world.journal.text();
+        assert!(said.contains("1 parts made again"), "{said}");
+
+        // Never more than the recoveries: a part lost at every join.
+        let world = World::new();
+        let order = Order {
+            recoveries: 1,
+            ..order
+        };
+        let mut executor = HereExecutor::new(&order, &world);
+        executor.lose = |unit, _, root| {
+            if unit == Unit::Join {
+                let _ = std::fs::remove_file(root.join("films/scene-a/look-1/parts/11-20.mp4"));
+            }
+        };
+        executor.crash = |unit, _| unit == Unit::Join;
+        let failed = dispatched(&order, &world, &executor).await;
+        assert_eq!(missing(&failed.expect_err("lost twice")), [(11, 20)]);
+        assert_eq!(executor.ran().iter().filter(|u| *u == "join").count(), 2);
     }
 
     /// Going back: a part whose render finds its pack out of date has the
