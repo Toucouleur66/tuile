@@ -84,3 +84,7 @@ tuile-mp4 = { version = "0.21.0", path = "../tuile-mp4" }
 # token: read as TOML, by the same rule the bake applies (`template`).
 toml = "1.1"
 tuile-native-fetchers = { version = "0.21.0", path = "../tuile-native-fetchers" }
+
+[dev-dependencies]
+# Paused time: a wait of minutes asserted in no time.
+tokio = { workspace = true, features = ["test-util"] }

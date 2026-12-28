@@ -29,6 +29,7 @@ pub mod launch;
 pub mod memory;
 pub mod produce;
 pub mod progress;
+pub mod saturation;
 
 /// What went wrong, in terms a job script can act on.
 #[derive(Debug, thiserror::Error)]
