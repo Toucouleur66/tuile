@@ -342,7 +342,7 @@ fn spans_are_refused_at_their_nodes() {
             "missing",
         ),
         (
-            one(&format!("[{{ {FOLLOW_WALK}, until: 5 }}, {{ {FOLLOW_WALK}, until: 5 }}]")),
+            one(&format!("[{{ {FOLLOW_WALK}, until: 5 }}, {{ {FOLLOW_WALK}, until: 4 }}]")),
             "/camera/then/1/until",
             "keys-out-of-order",
         ),

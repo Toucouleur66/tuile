@@ -190,6 +190,9 @@ pub enum ErrorKind {
     /// is `now` or left out.
     #[error("a date here is counted from `time.at`, which must then be an instant, not `now`")]
     NeedsInstant,
+    /// A blend on the first span of `then`, which nothing comes before.
+    #[error("the first span starts the film: there is no span before it to blend from")]
+    NothingToBlendFrom,
     /// Two keys that say the same thing.
     #[error("says what `{other}` says: write one or the other")]
     Conflict { other: String },
@@ -310,6 +313,7 @@ impl ErrorKind {
             Self::GoesBack { .. } => "goes-back",
             Self::NeedsInstant => "needs-instant",
             Self::Conflict { .. } => "conflict",
+            Self::NothingToBlendFrom => "nothing-to-blend-from",
             Self::BadInstant { .. } => "bad-instant",
             Self::BadColour { .. } => "bad-colour",
             Self::BadDigest { .. } => "bad-digest",

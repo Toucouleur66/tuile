@@ -1432,9 +1432,16 @@ pub struct CameraSpan {
     pub follow: Option<Follow>,
     /// When the span ends and the next one starts: a chapter of `time`, or
     /// a shown second. Every span but the last states one; the last one's,
-    /// when stated, is the film's length.
+    /// when stated, is the film's length. A span may end where the one
+    /// before it ends: it lasts no time and is never on the picture, and
+    /// the next one takes over from the one before it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<Moment>,
+    /// Shown seconds this span takes over from the one before, from the
+    /// instant it starts: the camera's `blend_s` when left out, 0 a cut.
+    /// Never longer than the span; not for the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blend_s: Option<f64>,
 }
 
 pub(crate) const SPAN_LATER: &[(&str, &str)] = &[
@@ -1445,7 +1452,6 @@ pub(crate) const SPAN_LATER: &[(&str, &str)] = &[
     ("time", "what the scene's clock does in a span, `time`,"),
     ("in_film", "what a render does with a span, `in_film`,"),
     ("clear", "a clearance of one span, `clear`,"),
-    ("blend_s", "a blend of one span, `blend_s`,"),
     ("field_deg", "a field of view of one span, `field_deg`,"),
 ];
 
@@ -1470,7 +1476,7 @@ pub struct Camera {
     /// from the instant it starts; a cut when left out. The span before
     /// goes on moving as it was: the view leaves it at its own speed and
     /// joins the next at the next one's. Never longer than a span it leads
-    /// into.
+    /// into. A span's own `blend_s` is its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blend_s: Option<f64>,
     /// The eye's clearance over the ground, for every span.
@@ -1519,6 +1525,14 @@ pub struct Placed<'c> {
     pub start_s: f64,
     /// The one it ends at, when it is stated.
     pub end_s: Option<f64>,
+}
+
+impl Placed<'_> {
+    /// Whether it is ever on the picture: a span that ends where it starts
+    /// never is.
+    pub fn lasts(&self) -> bool {
+        true
+    }
 }
 
 const FIELD_BOUND: &str = "a field of view, more than 0 and less than 180 degrees";
@@ -1625,6 +1639,22 @@ impl Camera {
             .collect()
     }
 
+    /// The shown seconds span `i` of [`Camera::spans`] takes over from the
+    /// one before: its own `blend_s`, or the camera's; `None` for the first
+    /// span, and for a cut.
+    pub fn blend_into(&self, i: usize) -> Option<f64> {
+        if i == 0 {
+            return None;
+        }
+        self.blend_s.filter(|blend_s| *blend_s > 0.0)
+    }
+
+    /// The span before span `i` that is on the picture: a span that lasts
+    /// no time never is.
+    pub fn shown_before(&self, i: usize) -> Option<usize> {
+        i.checked_sub(1)
+    }
+
     /// The shown second the last span ends at, when it is stated: the
     /// film's length. A module's film ends at its `until`.
     pub fn length_s(&self) -> Option<f64> {
@@ -1715,7 +1745,7 @@ impl Camera {
             }
             None => check_span(&self.pose, &self.follow, path, at_unix, true)?,
         }
-        self.check_blend(&path.key("blend_s"))?;
+        self.check_blend(path)?;
         if let Some(clear) = &self.clear {
             clear.check(&path.key("clear"), self.length_s())?;
         }
@@ -1773,26 +1803,39 @@ impl Camera {
     }
 
     /// A blend joins two spans, and is over before the one it leads into.
+    /// A span that lasts no time is never led into.
     fn check_blend(&self, path: &Path) -> Result<()> {
-        let Some(blend_s) = self.blend_s else {
-            return Ok(());
-        };
-        if self.then.is_none() {
-            return refuse(path, ErrorKind::Missing { field: "then" });
+        let then = self.then.as_deref().unwrap_or_default();
+        let own = |i: usize| path.key("then").index(i).key("blend_s");
+        if self.blend_s.is_some() && self.then.is_none() {
+            return refuse(&path.key("blend_s"), ErrorKind::Missing { field: "then" });
         }
-        let shortest = self
-            .spans()
-            .iter()
-            .skip(1)
-            .filter_map(|placed| placed.end_s.map(|end| end - placed.start_s))
-            .fold(f64::MAX, f64::min);
-        decode::within(
-            blend_s,
-            path,
-            0.0,
-            shortest,
-            "a blend, no longer than a span it leads into",
-        )
+        if then.first().is_some_and(|first| first.blend_s.is_some()) {
+            return refuse(&own(0), ErrorKind::NothingToBlendFrom);
+        }
+        for (i, placed) in self.spans().iter().enumerate().skip(1) {
+            let Some(length) = placed.end_s.map(|end_s| end_s - placed.start_s) else {
+                continue;
+            };
+            if length <= 0.0 {
+                continue;
+            }
+            let (blend_s, at) = match then.get(i).and_then(|span| span.blend_s) {
+                Some(blend_s) => (blend_s, own(i)),
+                None => match self.blend_s {
+                    Some(blend_s) => (blend_s, path.key("blend_s")),
+                    None => continue,
+                },
+            };
+            decode::within(
+                blend_s,
+                &at,
+                0.0,
+                length,
+                "a blend, no longer than a span it leads into",
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -1813,7 +1856,8 @@ fn check_spans(spans: &[CameraSpan], path: &Path, at_unix: Option<f64>) -> Resul
         let at = path.index(i);
         check_span(&span.pose, &span.follow, &at, at_unix, i == 0)?;
         match span.until {
-            Some(Moment::Shown(until)) if until > previous => previous = until,
+            // A span may last no time; never less.
+            Some(Moment::Shown(until)) if until >= previous => previous = until,
             Some(Moment::Shown(until)) => {
                 return refuse(
                     &at.key("until"),

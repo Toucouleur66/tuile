@@ -180,19 +180,23 @@ impl ResolvedScene {
         let Some(camera) = &self.camera else {
             return Vec::new();
         };
-        let blended = camera.blend_s.is_some_and(|s| s > 0.0);
         let spans = camera.spans();
         let step_m = LEVEL_ZERO_M / 2f64.powi(level as i32) / POSTS_A_TILE / STEPS_A_POST;
         let mut paths = Vec::new();
         let mut from = 0;
         for (i, span) in spans.iter().enumerate() {
             // A span that hands over by a blend goes on into the next.
-            if blended && i + 1 < spans.len() {
+            if camera.blend_into(i + 1).is_some() && i + 1 < spans.len() {
                 continue;
             }
             let (Some(first), Some(end_s)) = (spans.get(from), span.end_s) else {
                 break;
             };
+            // A stretch that lasts no time has no path.
+            if end_s <= first.start_s {
+                from = i + 1;
+                continue;
+            }
             // Up to the last instant of the span: at its end the picture is
             // already the next one's.
             let eye = |shown_s: f64| self.eye_before(i, shown_s);

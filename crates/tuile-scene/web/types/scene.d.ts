@@ -155,7 +155,7 @@ export type Camera = {
    * from the instant it starts; a cut when left out. The span before
    * goes on moving as it was: the view leaves it at its own speed and
    * joins the next at the next one's. Never longer than a span it leads
-   * into.
+   * into. A span's own `blend_s` is its own.
    */
   blend_s?: number;
   /**
@@ -204,9 +204,17 @@ export type CameraSpan = {
   /**
    * When the span ends and the next one starts: a chapter of `time`, or
    * a shown second. Every span but the last states one; the last one's,
-   * when stated, is the film's length.
+   * when stated, is the film's length. A span may end where the one
+   * before it ends: it lasts no time and is never on the picture, and
+   * the next one takes over from the one before it.
    */
   until?: Moment;
+  /**
+   * Shown seconds this span takes over from the one before, from the
+   * instant it starts: the camera's `blend_s` when left out, 0 a cut.
+   * Never longer than the span; not for the first one.
+   */
+  blend_s?: number;
 };
 
 /**

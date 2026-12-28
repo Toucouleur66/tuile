@@ -148,7 +148,10 @@ subject, a heading and pitch at which it is looked at, a distance; the eye
 stands back along them). A span of `then` ends at its `until`: a chapter of
 `time.chapters`, or a shown second. The last one's is the film's length.
 `blend_s` is the shown seconds a span takes over from the one before, from the
-instant it starts, a cut when left out; `clear: { clearance_m,
+instant it starts, a cut when left out; a span's own `blend_s` is its own
+handover, 0 a cut, under any camera-wide one. A span may end where the one
+before it ends: it lasts no time, is never on the picture, and the next one
+takes over from the last one that is; `clear: { clearance_m,
 level, smooth_s }` raises the eye to its clearance over the ground, never
 lowers it, and smooths the raise when `smooth_s` says over what time.
 A follow's `smooth_s` averages the subject's places over a window of so many

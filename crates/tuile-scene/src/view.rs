@@ -177,7 +177,7 @@ impl ResolvedScene {
         let spans = camera.spans();
         let i = spans
             .iter()
-            .rposition(|placed| placed.start_s <= shown_s)
+            .rposition(|placed| placed.start_s <= shown_s && placed.lasts())
             .unwrap_or(0);
         Some(self.shot_of(&spans, i, shown_s)?.sight(field_deg))
     }
@@ -189,7 +189,7 @@ impl ResolvedScene {
         let spans = self.camera.as_ref()?.spans();
         let i = spans
             .iter()
-            .rposition(|placed| placed.start_s <= shown_s)
+            .rposition(|placed| placed.start_s <= shown_s && placed.lasts())
             .unwrap_or(0)
             .min(last);
         Some(self.shot_of(&spans, i, shown_s)?.sight(None).view.eye)
@@ -200,8 +200,11 @@ impl ResolvedScene {
     fn shot_of(&self, spans: &[Placed<'_>], i: usize, shown_s: f64) -> Option<Shot> {
         let clocks = self.clocks_authored(shown_s);
         let span = spans.get(i)?;
-        let previous = i.checked_sub(1).and_then(|before| spans.get(before));
-        let blend_s = self.camera.as_ref()?.blend_s;
+        let camera = self.camera.as_ref()?;
+        // A span that lasts no time is never on the picture: the one this
+        // span takes over from is the last one that is.
+        let previous = camera.shown_before(i).and_then(|before| spans.get(before));
+        let blend_s = camera.blend_into(i);
         Some(match (previous, blend_s) {
             (Some(before), Some(blend_s)) if shown_s < span.start_s + blend_s => {
                 let handed_over = self.clocks_authored(span.start_s);
@@ -232,7 +235,8 @@ impl ResolvedScene {
         for i in 1..count {
             // The spans before `i` are begun: their headings can be read.
             let spans = camera.spans();
-            let (Some(before), Some(span)) = (spans.get(i - 1), spans.get(i)) else {
+            let before = camera.shown_before(i).and_then(|before| spans.get(before));
+            let (Some(before), Some(span)) = (before, spans.get(i)) else {
                 break;
             };
             let start_s = span.start_s;
