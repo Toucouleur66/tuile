@@ -628,6 +628,12 @@ pub struct GlobeOptions {
     pub imagery_cache_tiles: usize,
     /// How many decoded terrain meshes the loader remembers. 512 by default.
     pub mesh_cache_tiles: usize,
+    /// How many times its ancestor's stated error a terrain tile not decoded
+    /// yet is allowed above and below its ancestor's height range
+    /// ([`TerrainTree::with_errors_allowed`]). The tree's default,
+    /// [`tuile_terrain::tree::ERRORS_ALLOWED`], unless a host states
+    /// otherwise.
+    pub terrain_errors_allowed: f64,
 }
 
 impl Default for GlobeOptions {
@@ -649,6 +655,7 @@ impl Default for GlobeOptions {
             night: None,
             imagery_cache_tiles: DEFAULT_CACHE_TILES,
             mesh_cache_tiles: DEFAULT_CACHE_TILES,
+            terrain_errors_allowed: tuile_terrain::tree::ERRORS_ALLOWED,
         }
     }
 }
@@ -2610,7 +2617,8 @@ where
     let tree: Box<dyn TileTree> = Box::new(
         TerrainTree::with_availability(layer, Arc::clone(&availability))
             .with_max_level(deepest_useful)
-            .with_heights(Arc::clone(&heights)),
+            .with_heights(Arc::clone(&heights))
+            .with_errors_allowed(opts.terrain_errors_allowed),
     );
     let (cache, meshes) = (opts.imagery_cache(), opts.mesh_cache());
     let substitute = opts.substitute.clone().map(|s| SideLane::of(s.0, &opts));
@@ -3028,6 +3036,43 @@ mod tests {
 
     /// A terrain source that is never reached: `drape` does not touch it.
     struct NoTerrain;
+
+    /// **The terrain's allowance a host states reaches the globe's tree.**
+    /// A tile not decoded yet is bounded by its parent's decoded range,
+    /// widened by the allowance: the globe a host builds with a narrower one
+    /// bounds that tile tighter, its default is the tree's. Deep enough
+    /// (a parent at level 12, an error of some 19 m) that neither range
+    /// reaches the global one, which bounds every widening.
+    #[test]
+    fn the_terrain_allowance_a_host_states_reaches_the_globes_tree() {
+        assert_eq!(
+            GlobeOptions::default().terrain_errors_allowed,
+            tuile_terrain::tree::ERRORS_ALLOWED
+        );
+        let volume = |opts: GlobeOptions| {
+            let layer = LayerJson::from_slice(Revealing::LAYER.as_bytes()).expect("layer");
+            let imagery = CountingImagery(std::sync::atomic::AtomicUsize::new(0));
+            let (tree, _, heights, _) =
+                globe_with_provenance(NoTerrain, imagery, layer, opts, offload::inline());
+            heights.record_range(TileCoord::new(12, 2048, 1024), 0.0, 100.0);
+            format!(
+                "{:?}",
+                tree.properties(TileId::from_terrain(13, 4096, 2048))
+                    .bounding_volume
+            )
+        };
+        let default = volume(GlobeOptions::default());
+        let stated = GlobeOptions {
+            terrain_errors_allowed: tuile_terrain::tree::ERRORS_ALLOWED,
+            ..GlobeOptions::default()
+        };
+        assert_eq!(volume(stated), default, "the same allowance, the same tree");
+        let narrow = GlobeOptions {
+            terrain_errors_allowed: 2.0,
+            ..GlobeOptions::default()
+        };
+        assert_ne!(volume(narrow), default, "a narrower allowance is not heard");
+    }
 
     #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
     impl tuile_terrain::TerrainSource for NoTerrain {

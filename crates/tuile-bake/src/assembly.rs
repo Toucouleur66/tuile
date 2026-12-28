@@ -45,6 +45,9 @@ pub(crate) struct Making {
     /// The largest side a tile's mosaic is composed at.
     pub composed_at: u32,
     pub finish: Finish,
+    /// The terrain's allowance above its ancestors' ranges
+    /// ([`GlobeOptions::terrain_errors_allowed`]).
+    pub terrain_errors_allowed: f64,
 }
 
 impl Making {
@@ -94,6 +97,7 @@ impl Making {
             imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
             imagery_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
             mesh_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
+            terrain_errors_allowed: self.terrain_errors_allowed,
         }
     }
 
