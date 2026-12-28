@@ -3030,7 +3030,9 @@ mod tests {
     /// **The terrain's allowance a host states reaches the globe's tree.**
     /// A tile not decoded yet is bounded by its parent's decoded range,
     /// widened by the allowance: the globe a host builds with a narrower one
-    /// bounds that tile tighter, its default is the tree's.
+    /// bounds that tile tighter, its default is the tree's. Deep enough
+    /// (a parent at level 12, an error of some 19 m) that neither range
+    /// reaches the global one, which bounds every widening.
     #[test]
     fn the_terrain_allowance_a_host_states_reaches_the_globes_tree() {
         assert_eq!(
@@ -3042,10 +3044,10 @@ mod tests {
             let imagery = CountingImagery(std::sync::atomic::AtomicUsize::new(0));
             let (tree, _, heights, _) =
                 globe_with_provenance(NoTerrain, imagery, layer, opts, offload::inline());
-            heights.record_range(TileCoord::new(2, 2, 1), 0.0, 100.0);
+            heights.record_range(TileCoord::new(12, 2048, 1024), 0.0, 100.0);
             format!(
                 "{:?}",
-                tree.properties(TileId::from_terrain(3, 4, 2))
+                tree.properties(TileId::from_terrain(13, 4096, 2048))
                     .bounding_volume
             )
         };
