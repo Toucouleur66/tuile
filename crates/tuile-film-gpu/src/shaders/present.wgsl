@@ -78,19 +78,20 @@ fn unhidden(s: vec3f, rho: f32) -> f32 {
 
 // How much of a disc's glare the picture holds, for the disc along the
 // unit `s` of angular radius `rho` as it is drawn: all of it once the disc
-// is wholly inside; none from a disc a tenth of the picture's height
+// is wholly inside; none from a disc a quarter of the picture's height
 // outside an edge or more; eased between. A lens spreads the light of a
 // source just beyond its field over the picture too, and a sun coming in
 // from beside the frame brings its glare in over that reach, not over its
 // own width: ramped across the disc alone (a few frames of a pan), the
-// whole glare came on in one frame. Nothing for a source behind the
+// whole glare came on in one frame; over a tenth of the height, in six
+// frames of a pan of a third of a degree a frame, still a flash. Nothing for a source behind the
 // camera.
 fn framed(s: vec3f, rho: f32) -> f32 {
     let at = on_picture(s);
     if (at.x == -1.0 && at.y == -1.0) { return 0.0; }
     let size = vec2f(frame.size.xy);
     let radius = max(rho / sample_angle(), 0.5);
-    let reach = max(0.1 * size.y, radius);
+    let reach = max(0.25 * size.y, radius);
     let near = smoothstep(vec2f(-reach), vec2f(radius), at);
     let far = smoothstep(vec2f(-reach), vec2f(radius), size - at);
     return near.x * near.y * far.x * far.y;
