@@ -525,14 +525,23 @@ impl Sky {
             height: frame.ground_height.clamp(0.0, at_eye.height.max(0.0)),
             ..at_eye
         };
+        // What the meter meets: the ground under the eye, or the ground a
+        // host states (`SkyLook::metered_over`), never over the eye.
+        let met = Geodetic {
+            height: self
+                .look
+                .metered_over
+                .map_or(ground.height, |h| h.clamp(0.0, at_eye.height.max(0.0))),
+            ..ground
+        };
         let (right, up) = view_axes(frame);
         let metered = metering(
             frame.eye,
             frame.forward,
             right,
             up,
-            &AtmosphereFrame::at(ground),
-            ground.height,
+            &AtmosphereFrame::at(met),
+            met.height,
         );
         let inputs = FrameLightInputs::new(
             &self.params,
