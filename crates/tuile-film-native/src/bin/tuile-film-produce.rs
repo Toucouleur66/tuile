@@ -417,10 +417,10 @@ fn portable(argv: &[String]) -> Vec<String> {
 }
 
 /// What runs the units of a production dispatched so.
-fn executor_for(args: &Args, dispatch: &Dispatch) -> Result<Box<dyn Executor>, Error> {
+fn executor_for(args: &Args, dispatch: &Dispatch) -> Result<Arc<dyn Executor>, Error> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match dispatch {
-        Dispatch::Process => Ok(Box::new(LocalProcess {
+        Dispatch::Process => Ok(Arc::new(LocalProcess {
             program: std::env::current_exe()?,
             args: portable(&argv),
             env: Vec::new(),
@@ -439,7 +439,7 @@ fn executor_for(args: &Args, dispatch: &Dispatch) -> Result<Box<dyn Executor>, E
             {
                 return Err(elsewhere("the substitute", file).into());
             }
-            Ok(Box::new(CloudRun::from_env(
+            Ok(Arc::new(CloudRun::from_env(
                 job,
                 portable(&argv),
                 Vec::new(),
@@ -745,7 +745,7 @@ async fn run(args: Args) -> Result<Ended, Error> {
         task,
         ..Order::of(frames)
     };
-    let journal = Journal::default();
+    let journal = Arc::new(Journal::default());
     if let Some(unit) = args.unit {
         let attempt = std::env::var(tuile_farm::produce::ATTEMPT).ok();
         let ran = run_unit(
@@ -781,11 +781,11 @@ async fn run(args: Args) -> Result<Ended, Error> {
             let executor = executor_for(&args, how)?;
             dispatch(
                 &order,
-                store.as_ref(),
+                store.clone(),
                 &host.packs(),
                 &host.film(),
-                executor.as_ref(),
-                &journal,
+                executor,
+                journal.clone(),
             )
             .await
         }

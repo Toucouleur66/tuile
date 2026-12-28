@@ -1039,16 +1039,102 @@ pub trait Executor: Send + Sync {
 }
 
 /// The steps of a production dispatched one unit at a time to an
-/// [`Executor`], each one's output then looked for in the store.
-struct Dispatched<'a> {
-    order: &'a Order,
-    store: &'a dyn RunStore,
-    keys: &'a Keys,
-    executor: &'a dyn Executor,
-    journal: &'a Journal,
+/// [`Executor`], each one's output then looked for in the store: what
+/// [`dispatch`] drives in this process, and what a durable engine's
+/// activities call, one step each.
+pub struct Dispatcher {
+    order: Order,
+    store: Arc<dyn RunStore>,
+    keys: Keys,
+    executor: Arc<dyn Executor>,
+    journal: Arc<Journal>,
 }
 
-impl Dispatched<'_> {
+impl Dispatcher {
+    /// The units of `order`, run by `executor`, their outputs in `store`
+    /// under the prefixes the production's [`Host`] names ([`Host::packs`],
+    /// [`Host::film`]); what is done said to `journal`.
+    pub fn new(
+        order: Order,
+        store: Arc<dyn RunStore>,
+        packs: &str,
+        film: &str,
+        executor: Arc<dyn Executor>,
+        journal: Arc<Journal>,
+    ) -> Self {
+        Self {
+            order,
+            store,
+            keys: Keys::new(packs, film),
+            executor,
+            journal,
+        }
+    }
+
+    pub fn order(&self) -> &Order {
+        &self.order
+    }
+
+    pub fn journal(&self) -> &Journal {
+        &self.journal
+    }
+
+    /// The chunks still to make: the order's, without the parts whose
+    /// receipts are there (unless it renders again), and without a chunk
+    /// whose parts all are; and every part of the film.
+    pub async fn left(&self) -> Result<(Vec<Lane>, Vec<Stretch>), ProduceError> {
+        if self.order.task.is_some() {
+            return Err(ProduceError::Order(
+                "a production dispatched unit by unit is not shared among tasks".into(),
+            ));
+        }
+        let lanes = plan(&self.order)?;
+        let parts: Vec<Stretch> = lanes.iter().flat_map(|l| l.parts.iter().copied()).collect();
+        let done = done(self.store.as_ref(), &self.keys, &parts).await?;
+        self.journal.say(&format!(
+            "frames {}: {} packs under {}, {} parts under {} ({} already done), dispatched: {} bakes and {} renders at once",
+            self.order.frames,
+            lanes.len(),
+            self.keys.packs,
+            parts.len(),
+            self.keys.film,
+            done.len(),
+            self.order.bakes.max(1),
+            self.order.renders.max(1),
+        ));
+        Ok((left(&self.order, &lanes, &done), parts))
+    }
+
+    /// The join, tried as any unit is; then the film its receipt names.
+    pub async fn join(&self) -> Result<Film, ProduceError> {
+        let receipt = self.keys.film_receipt();
+        let mut number = 1;
+        loop {
+            let asked = Try {
+                frames: self.order.frames,
+                number,
+                renewing: false,
+            };
+            match self
+                .unit(Unit::Join, asked, self.store.exists(&receipt))
+                .await
+            {
+                Ok(()) => break,
+                Err(Ended::Stopped(e)) => return Err(e),
+                Err(Ended::Failed(failed))
+                    if failed.retry != Retry::Same || number >= self.order.tries.max(1) =>
+                {
+                    return Err(ProduceError::Film(failed.why));
+                }
+                Err(Ended::Failed(_)) => number += 1,
+            }
+        }
+        let bytes = small(self.store.as_ref(), &receipt)
+            .await?
+            .ok_or_else(|| ProduceError::Film(format!("{receipt} is not there")))?;
+        serde_json::from_slice(&bytes).map_err(|e| ProduceError::Film(format!("{receipt}: {e}")))
+    }
+
     /// Nothing is begun once the store holds an object named `STOP`.
     async fn going_on(&self) -> Result<(), Ended<ProduceError>> {
         match self.store.exists(&self.keys.stop()).await.map_err(stop)? {
@@ -1104,7 +1190,9 @@ impl Dispatched<'_> {
 
     /// What the unit wrote of its failure in this attempt, if it did.
     async fn said(&self, unit: Unit, attempt: &str) -> Option<Failed> {
-        let bytes = small(self.store, &self.keys.failure(unit)).await.ok()??;
+        let bytes = small(self.store.as_ref(), &self.keys.failure(unit))
+            .await
+            .ok()??;
         let note: Failure = serde_json::from_slice(&bytes).ok()?;
         (note.attempt == attempt).then(|| Failed {
             why: note.why,
@@ -1114,7 +1202,7 @@ impl Dispatched<'_> {
 }
 
 #[async_trait]
-impl Steps for Dispatched<'_> {
+impl Steps for Dispatcher {
     /// Its frames: its key is the production's.
     type Pack = Stretch;
     /// In the store, its receipt beside it.
@@ -1156,7 +1244,7 @@ impl Steps for Dispatched<'_> {
         let part = asked.frames;
         let unit = Unit::Render { pack: *pack, part };
         let receipt = async {
-            done(self.store, self.keys, &[part])
+            done(self.store.as_ref(), &self.keys, &[part])
                 .await
                 .map(|done| done.contains(&part))
         };
@@ -1171,46 +1259,21 @@ impl Steps for Dispatched<'_> {
 /// production's [`Host`] names ([`Host::packs`], [`Host::film`]).
 pub async fn dispatch(
     order: &Order,
-    store: &dyn RunStore,
+    store: Arc<dyn RunStore>,
     packs: &str,
     film: &str,
-    executor: &dyn Executor,
-    journal: &Journal,
+    executor: Arc<dyn Executor>,
+    journal: Arc<Journal>,
 ) -> Result<Film, ProduceError> {
-    if order.task.is_some() {
-        return Err(ProduceError::Order(
-            "a production dispatched unit by unit is not shared among tasks".into(),
-        ));
-    }
-    let lanes = plan(order)?;
-    let keys = Keys::new(packs, film);
-    let parts: Vec<Stretch> = lanes.iter().flat_map(|l| l.parts.iter().copied()).collect();
-    let done = done(store, &keys, &parts).await?;
-    journal.say(&format!(
-        "frames {}: {} packs under {}, {} parts under {} ({} already done), dispatched: {} bakes and {} renders at once",
-        order.frames,
-        lanes.len(),
-        keys.packs,
-        parts.len(),
-        keys.film,
-        done.len(),
-        order.bakes.max(1),
-        order.renders.max(1),
-    ));
-    let steps = Dispatched {
-        order,
-        store,
-        keys: &keys,
-        executor,
-        journal,
-    };
+    let steps = Dispatcher::new(order.clone(), store, packs, film, executor, journal);
+    let (lanes, parts) = steps.left().await?;
     let many = Many {
         bakes: order.bakes,
         renders: order.renders,
         tries: order.tries,
         recoveries: order.recoveries,
     };
-    let mut made = std::pin::pin!(make(left(order, &lanes, &done), many, &steps));
+    let mut made = std::pin::pin!(make(lanes, many, &steps));
     let (mut missing, mut stopped) = (Vec::new(), None);
     while let Some(part) = made.next().await {
         match part {
@@ -1221,7 +1284,7 @@ pub async fn dispatch(
         }
     }
     if let Some(by) = stopped {
-        journal.say(&format!("stopped: {by} is there"));
+        steps.journal.say(&format!("stopped: {by} is there"));
         return Err(ProduceError::Stopped(by));
     }
     if !missing.is_empty() {
@@ -1229,33 +1292,10 @@ pub async fn dispatch(
             missing,
             parts: parts.len(),
         };
-        journal.say(&e.to_string());
+        steps.journal.say(&e.to_string());
         return Err(e);
     }
-    // The join, tried as any unit is; then the film its receipt names.
-    let receipt = keys.film_receipt();
-    let mut number = 1;
-    loop {
-        let asked = Try {
-            frames: order.frames,
-            number,
-            renewing: false,
-        };
-        match steps.unit(Unit::Join, asked, store.exists(&receipt)).await {
-            Ok(()) => break,
-            Err(Ended::Stopped(e)) => return Err(e),
-            Err(Ended::Failed(failed))
-                if failed.retry != Retry::Same || number >= order.tries.max(1) =>
-            {
-                return Err(ProduceError::Film(failed.why));
-            }
-            Err(Ended::Failed(_)) => number += 1,
-        }
-    }
-    let bytes = small(store, &receipt)
-        .await?
-        .ok_or_else(|| ProduceError::Film(format!("{receipt} is not there")))?;
-    serde_json::from_slice(&bytes).map_err(|e| ProduceError::Film(format!("{receipt}: {e}")))
+    steps.join().await
 }
 
 /// A small object's bytes, or `None` when it is not there: found in its
@@ -1363,7 +1403,7 @@ mod tests {
     struct World {
         root: tempfile::TempDir,
         store: ObjectRunStore,
-        journal: Journal,
+        journal: Arc<Journal>,
     }
 
     impl World {
@@ -1373,8 +1413,13 @@ mod tests {
             Self {
                 root,
                 store,
-                journal: Journal::default(),
+                journal: Arc::new(Journal::default()),
             }
+        }
+
+        /// The same directory, as a dispatched production holds it.
+        fn shared_store(&self) -> Arc<dyn RunStore> {
+            Arc::new(ObjectRunStore::local(self.root.path(), Tuning::default()).expect("store"))
         }
 
         async fn made(&self, order: &Order, host: &Arc<Told>) -> Result<Film, ProduceError> {
@@ -2090,12 +2135,13 @@ mod tests {
     /// An executor that runs each unit here, as a process would: the unit's
     /// own entry point, a host of its own, the store shared — and that can
     /// be told to fail a unit as a process that crashed would.
+    #[derive(Clone)]
     struct HereExecutor {
         order: Order,
         root: PathBuf,
         host: fn() -> Told,
         crash: fn(Unit, u32) -> bool,
-        ran: Mutex<Vec<String>>,
+        ran: Arc<Mutex<Vec<String>>>,
     }
 
     impl HereExecutor {
@@ -2105,7 +2151,7 @@ mod tests {
                 root: world.root.path().to_path_buf(),
                 host: Told::new,
                 crash: |_, _| false,
-                ran: Mutex::new(Vec::new()),
+                ran: Arc::new(Mutex::new(Vec::new())),
             }
         }
         fn ran(&self) -> Vec<String> {
@@ -2151,11 +2197,11 @@ mod tests {
     ) -> Result<Film, ProduceError> {
         dispatch(
             order,
-            &world.store,
+            world.shared_store(),
             "packs/scene-a",
             "films/scene-a/look-1",
-            executor,
-            &world.journal,
+            Arc::new(executor.clone()),
+            world.journal.clone(),
         )
         .await
     }
@@ -2362,11 +2408,11 @@ mod tests {
         };
         let film = dispatch(
             &together,
-            &world.store,
+            world.shared_store(),
             "packs/scene-a",
             "films/scene-a/look-1",
-            &executor,
-            &world.journal,
+            Arc::new(executor),
+            world.journal.clone(),
         )
         .await
         .expect("film");
