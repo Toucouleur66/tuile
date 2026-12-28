@@ -239,13 +239,21 @@ mod tests {
             .checked()
             .expect_err("12 GiB of tiles in memory");
         assert!(err.to_string().contains("tiles in memory"), "{err}");
-        // Heavier bakes: two of them are just past 12 GiB, within 13.
-        assert!(plan(vec![bakes(2, 5)], None, Some(12 * GIB))
+        // Heavier bakes: two of them and the cache need 2 × 5.25 + 1.25 =
+        // 11.75 GiB, past 11.5 GiB, within 12, and to the byte.
+        let heavy = plan(vec![bakes(2, 5)], None, None);
+        assert_eq!(heavy.needed_bytes(), 2 * (5 * GIB + 256 * MIB) + 1280 * MIB);
+        assert!(plan(vec![bakes(2, 5)], None, Some(11 * GIB + GIB / 2))
             .checked()
             .is_err());
-        assert!(plan(vec![bakes(2, 5)], None, Some(13 * GIB))
+        assert!(plan(vec![bakes(2, 5)], None, Some(12 * GIB))
             .checked()
             .is_ok());
+        let exact = heavy.needed_bytes();
+        assert!(plan(vec![bakes(2, 5)], None, Some(exact)).checked().is_ok());
+        assert!(plan(vec![bakes(2, 5)], None, Some(exact - 1))
+            .checked()
+            .is_err());
         // No limit said: nothing to check against.
         assert!(plan(vec![bakes(64, 5)], Some(12), None).checked().is_ok());
     }
