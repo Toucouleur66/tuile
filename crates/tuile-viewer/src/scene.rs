@@ -196,7 +196,7 @@ pub fn opened(document: &Document) -> Result<Opened, Refusal> {
     let scene = document.compile();
     host::sky(&scene)?;
     marks(document)?;
-    let moving = moves(&scene)? && scene.camera.is_none();
+    let moving = moves(&scene)?;
     let keyed = matches!(scene.pace, ResolvedPace::Clock(_));
     let view = if moving {
         start_of(&scene)?
