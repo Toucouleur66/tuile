@@ -842,7 +842,7 @@ async fn joined(
 /// machine, by a remote job, by a workflow's activity. Its output is in the
 /// run store when it ends well, and it makes nothing already made.
 ///
-/// Written as a command line takes it ([`Unit::from_str`]): `shared`,
+/// Written as a command line takes it (its `FromStr`): `shared`,
 /// `bake:1-450`, `bake-again:1-450`, `render:1-450/1-450`, `join`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
