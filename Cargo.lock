@@ -10481,6 +10481,7 @@ dependencies = [
  "specta",
  "thiserror 2.0.18",
  "tuile-overlay",
+ "wgpu",
 ]
 
 [[package]]
@@ -10553,6 +10554,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tuile-atmosphere",
  "tuile-core",
+ "tuile-extension",
  "tuile-film",
  "tuile-overlay",
  "tuile-sea",
@@ -11335,6 +11337,7 @@ dependencies = [
  "tracing-subscriber",
  "tuile-atmosphere",
  "tuile-core",
+ "tuile-extension",
  "tuile-overlay",
  "tuile-planetary",
  "tuile-sea",

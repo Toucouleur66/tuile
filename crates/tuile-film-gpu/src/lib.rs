@@ -7,6 +7,7 @@ mod atmosphere;
 mod cover;
 mod frame;
 mod limits;
+mod passes;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -82,6 +83,11 @@ pub enum FilmGpuError {
     Poll(String),
     #[error("the sun's map is {0} texels a side and the device draws at most {1}")]
     ShadowMapTooLarge(u32, u32),
+    /// A host's pass over the picture refused the frame
+    /// ([`FilmGpu::set_picture_passes`]): not ready for it, or its uniform
+    /// written wrong.
+    #[error("{0}")]
+    Pass(String),
 }
 
 /// The steepest slope to the sun a caster's edges are pushed back for, as
@@ -425,6 +431,13 @@ pub struct FilmGpu {
     /// the queries in flight, and what came back of them by pass.
     profiler: GpuProfiler,
     pass_times: BTreeMap<String, PassTime>,
+    /// A host's passes over the picture ([`Self::set_picture_passes`]),
+    /// their group, and what turns the depth into a distance for them.
+    picture_passes: tuile_extension::gpu::Passes,
+    picture_passes_bg: Option<wgpu::BindGroup>,
+    picture_passes_eye: wgpu::Buffer,
+    /// The scene's clock of the frame drawn ([`Self::set_clock`]).
+    clock: tuile_extension::Clock,
 }
 
 /// One kind of pass, timed by the card's own clock: its seconds over every
@@ -663,6 +676,40 @@ fn bind_tile(
             entry(5, wgpu::BindingResource::TextureView(sea.unwrap_or(white))),
         ],
     })
+}
+
+/// `present`'s module, with a host's passes (`passes::wgsl`).
+fn present_source(passes: &tuile_extension::gpu::Passes) -> String {
+    format!(
+        "{}{}\n{}{}{}{}",
+        atmosphere::declarations(1),
+        tuile_atmosphere::hillaire::WGSL,
+        tuile_atmosphere::gpu::SEEN_WGSL,
+        include_str!("shaders/air.wgsl"),
+        passes::wgsl(passes),
+        include_str!("shaders/present.wgsl")
+    )
+}
+
+impl FilmGpu {
+    /// `present` built again for `passes`, on the groups it reads already.
+    fn present_pipeline(&self, passes: &tuile_extension::gpu::Passes) -> wgpu::ComputePipeline {
+        let own = self.pipelines.present.get_bind_group_layout(0);
+        let air = self.pipelines.present.get_bind_group_layout(1);
+        let mut groups = vec![Some(&own), Some(&air)];
+        if let Some(layout) = passes.layout() {
+            groups.extend([None, Some(layout)]);
+        }
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("film present"),
+                bind_group_layouts: &groups,
+                immediate_size: 0,
+            });
+        let module = shader(&self.device, "film present", &present_source(passes));
+        compute(&self.device, &module, "present", Some(&layout))
+    }
 }
 
 fn shader(device: &wgpu::Device, name: &str, body: &str) -> wgpu::ShaderModule {
@@ -1238,18 +1285,8 @@ impl FilmGpu {
             ],
             immediate_size: 0,
         });
-        let present_module = shader(
-            &device,
-            "film present",
-            &format!(
-                "{}{}\n{}{}{}",
-                atmosphere::declarations(1),
-                tuile_atmosphere::hillaire::WGSL,
-                tuile_atmosphere::gpu::SEEN_WGSL,
-                include_str!("shaders/air.wgsl"),
-                include_str!("shaders/present.wgsl")
-            ),
-        );
+        let no_passes = tuile_extension::gpu::Passes::none(passes::GROUP, compute_only);
+        let present_module = shader(&device, "film present", &present_source(&no_passes));
         let present_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("film present"),
             bind_group_layouts: &[Some(&present_bgl), Some(&atmosphere_bgl)],
@@ -1593,6 +1630,15 @@ impl FilmGpu {
             linear_bgl,
             profiler,
             pass_times: BTreeMap::new(),
+            picture_passes: no_passes,
+            picture_passes_bg: None,
+            picture_passes_eye: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("film passes' eye"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            clock: tuile_extension::Clock::default(),
             device,
             queue,
             settings,
@@ -2880,6 +2926,9 @@ impl FilmGpu {
         // The frame's light, from the air, before anything reads the sun:
         // worked out once from the frame's own camera, so both eyes share it.
         self.light_frame(&shot.frame, selection)?;
+        // A host's passes, asked for the frame before anything is recorded:
+        // a frame one of them is not ready for fails here.
+        self.picture_passes_for(shot)?;
         // The sun's view, fitted to the frame's own camera and placed for
         // this one: the same map, ground for ground, in either eye.
         let sun = self
@@ -3379,6 +3428,9 @@ impl FilmGpu {
             pass.set_pipeline(&self.pipelines.present);
             pass.set_bind_group(0, &self.targets.present_bg, &[]);
             pass.set_bind_group(1, &self.atmosphere.bind, &[]);
+            if let Some(passes) = &self.picture_passes_bg {
+                pass.set_bind_group(passes::GROUP, passes, &[]);
+            }
             pass.dispatch_workgroups(
                 self.settings.width.div_ceil(8),
                 self.settings.height.div_ceil(8),

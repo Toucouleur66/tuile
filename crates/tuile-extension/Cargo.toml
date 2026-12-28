@@ -34,11 +34,17 @@ schemars = "1.2.3"
 specta = { version = "=2.0.0-rc.29", features = ["derive"], optional = true }
 # The shader profile's check: the parser the renderers use, at their version.
 naga = { version = "30.0.1", features = ["wgsl-in", "glsl-out"], optional = true }
+# The renderers' side of the passes (`gpu`): what the viewer and the film both
+# build of a registry. A host never turns it on.
+wgpu = { workspace = true, optional = true }
 
 [features]
 # Checks a pass against the shader profile (`check`): a host turns it on in
 # its own tests.
 check = ["dep:naga"]
+# The renderers' side (`gpu`): a renderer holds every pass to the profile when
+# it is given one, so it takes the check with it.
+wgpu = ["dep:wgpu", "check"]
 types = ["dep:specta"]
 
 [[test]]

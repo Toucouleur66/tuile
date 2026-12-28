@@ -31,6 +31,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 tuile-atmosphere = { version = "0.21.0", path = "../tuile-atmosphere", features = ["wgpu"] }
 tuile-core = { version = "0.21.0", path = "../tuile-core" }
+# A host's passes over the picture, and what the viewer builds of them.
+tuile-extension = { version = "0.21.0", path = "../tuile-extension", features = ["wgpu"] }
 tuile-sea = { version = "0.21.0", path = "../tuile-sea", features = ["wgpu"] }
 # The shapes a host hands over, their vertex packing and the light they share
 # with the film: data and WGSL text, no GPU of its own.

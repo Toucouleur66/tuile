@@ -7,6 +7,9 @@
 // look that has air, runs from the horizon's colour to the zenith's — or,
 // under a physical atmosphere, is read from the frame's sky-view table.
 //
+// A host's passes over the picture (`tuile_extension`) are composed into
+// the averaged scene before the lens's glare and the exposure.
+//
 // A host's overlays, when the frame carries any, are laid over the picture
 // between the two: after its tone — they are display-linear, and no
 // exposure or grade is theirs — and before the curve, filtered by the same
@@ -158,6 +161,8 @@ fn present(@builtin(global_invocation_id) id: vec3u) {
         }
     }
     var linear = sum / f32(k * k);
+    // A host's passes over the picture, in the scene's light: before the
+    // lens's glare and the exposure, under its overlays (`passes.rs`).
     {
         // The lens's glare, at the pixel's centre.
         let ndc = (vec2f(id.xy) + 0.5) / vec2f(size.xy) * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
