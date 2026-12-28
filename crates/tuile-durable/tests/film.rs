@@ -55,10 +55,10 @@ impl Fake {
         }
     }
     fn say(&self, what: String) {
-        self.said.lock().unwrap().push(what);
+        self.said.lock().expect("what was said").push(what);
     }
     fn said(&self) -> Vec<String> {
-        self.said.lock().unwrap().clone()
+        self.said.lock().expect("what was said").clone()
     }
 }
 
