@@ -52,6 +52,8 @@ tuile-atmosphere = { version = "0.21.0", path = "../tuile-atmosphere", features 
 # The clock of a time-lapse, as its tape's maker writes it.
 # A film given as a scene file (`scene`).
 tuile-scene = { version = "0.21.0", path = "../tuile-scene" }
+# A scene's sources named by a catalogue's entries (`scene::set_out`).
+tuile-catalogue = { version = "0.21.0", path = "../tuile-catalogue" }
 tuile-tape = { version = "0.21.0", path = "../tuile-tape" }
 tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
 tuile-film = { version = "0.21.0", path = "../tuile-film" }

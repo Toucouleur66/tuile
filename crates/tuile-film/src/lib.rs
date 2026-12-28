@@ -31,7 +31,7 @@ pub use overlay::{
     OverlayMesh, OverlayShadow, Overlays, Picture, Placement, Placer, MIN_SHADOW_TEXELS,
 };
 pub use ranges::{block_plan, coalesce, file_reads, Fetch};
-pub use scene::{SceneFilm, SceneOverlays};
+pub use scene::{SceneFilm, SceneOverlays, SceneSource, SceneSources, SceneTileset};
 pub use stereo::{
     pack_i420, pack_rgba, Convergence, Eye, EyePair, Packing, Stereo, StereoError,
     DEFAULT_DIVERGENCE, MAX_DIVERGENCE,

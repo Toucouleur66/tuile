@@ -143,6 +143,11 @@ pub(crate) fn apply(
         Some(GroundFrom::Asset(asset)) => {
             settings.terrain = Some(of_the_host(asset, service)?);
         }
+        // The catalogue's entry, by the number its layers are asked for by:
+        // its relief answered by the catalogue's sources.
+        Some(GroundFrom::Catalogue { id, .. }) => {
+            settings.terrain = Some(crate::catalogue::asset_of(id));
+        }
         None => {}
     }
     // `--imagery-template` and `--imagery` win: each names the layer.
@@ -487,6 +492,24 @@ mod tests {
         assert_eq!(
             taken.expect_err("another service").path,
             "/layers/0/from/asset-service/service"
+        );
+    }
+
+    /// **A relief from the catalogue is its entry's**: asked for by the
+    /// number the catalogue's sources answer for that entry, as its layers
+    /// are.
+    #[test]
+    fn a_relief_from_the_catalogue_is_its_entrys() {
+        let opened = crate::scene::open(
+            "scene: 0\nground:\n  from: { catalogue: example.relief }\n",
+            crate::scene::Notation::Yaml,
+        )
+        .expect("opens");
+        let (_, settings, taken) = applied(opened, &[]);
+        taken.expect("applied");
+        assert_eq!(
+            settings.terrain,
+            Some(crate::catalogue::asset_of("example.relief"))
         );
     }
 

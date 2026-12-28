@@ -29,6 +29,8 @@ mod watch;
 // Its shell on a machine: a session over tokio, files, sources over HTTP,
 // the tile store, and the environment's knobs.
 #[cfg(not(target_arch = "wasm32"))]
+pub mod addressed;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod bake;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod by_index_tests;
