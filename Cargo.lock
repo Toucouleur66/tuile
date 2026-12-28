@@ -10642,6 +10642,7 @@ dependencies = [
  "egm96",
  "futures-executor",
  "thiserror 2.0.18",
+ "tiff",
  "url",
 ]
 
