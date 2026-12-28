@@ -196,7 +196,7 @@ impl Step {
 
 /// What bakes a pack and renders a part on a machine, through files, and
 /// says where they are kept. The production is the rest of the film's own
-/// [`Bakes`] and [`Renders`]: the store, the receipts, the threads and the
+/// [`Steps`]: the store, the receipts, the threads and the
 /// time a step may take.
 /// [`Host::bake`] and [`Host::render`] are called on a thread of their own
 /// and block it for as long as they take; several are called at once when
