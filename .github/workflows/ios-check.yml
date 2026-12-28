@@ -51,6 +51,8 @@ jobs:
               # The build scripts ask the compiler what it is by what it
               # preprocesses: it says it is clang, as Apple's is.
               -E) echo '#pragma message "clang"'; exit 0 ;;
+              # Nor does it take the other family's flags.
+              -\?) exit 1 ;;
               -o) out="$2"; shift ;;
               -o*) out="${1#-o}" ;;
             esac
