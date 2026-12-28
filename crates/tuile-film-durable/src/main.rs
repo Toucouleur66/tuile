@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! `tuile-film-produce`, the same command and flags, with `--history`: a
+//! production dispatched unit by unit (`--dispatch`) is driven by the
+//! durable engine, every unit that ends written to the history, so that the
+//! command asked again after its process ended goes on from where the
+//! history stops — what ended is not run again, what was under way is.
+//!
+//! ```text
+//! tuile-film-durable walk.yaml --dispatch process --history film.db
+//! ```
+//!
+//! Without `--history` it is `tuile-film-produce`. The production is named
+//! in the history by its film's prefix: one history file holds many films.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tuile_durable::{produce_dispatched, Engine, Error};
+use tuile_farm::produce::{Dispatcher, Film, ProduceError};
+use tuile_film_native::produce_command::{main_with, Dispatched, Drive, Plain};
+
+/// How long the engine waits on its queues before it looks again.
+const POLL: Duration = Duration::from_millis(100);
+/// How long a unit's claim holds once its process is gone: renewed while it
+/// runs, so it bounds only how soon a unit of a dead process is run again.
+const CLAIM: Duration = Duration::from_secs(60);
+
+struct Durable;
+
+#[async_trait::async_trait]
+impl Drive for Durable {
+    async fn drive(&self, d: Dispatched<'_>) -> Result<Film, ProduceError> {
+        let Some(history) = d.history else {
+            return Plain.drive(d).await;
+        };
+        let instance = d.film.clone();
+        let dispatcher = Arc::new(Dispatcher::new(
+            d.order.clone(),
+            d.store,
+            &d.packs,
+            &d.film,
+            d.executor,
+            d.journal,
+        ));
+        let engine = Engine {
+            history,
+            instance: &instance,
+            poll: POLL,
+            claim: CLAIM,
+        };
+        produce_dispatched(dispatcher, &engine)
+            .await
+            .map_err(produce_error)
+    }
+}
+
+/// The engine's word, as the command tells it and picks its exit code.
+fn produce_error(e: Error) -> ProduceError {
+    match e {
+        Error::Stopped(why) => ProduceError::Stopped(why),
+        Error::Missing(missing) => ProduceError::Missing {
+            parts: missing.len(),
+            missing,
+        },
+        Error::History(why) => ProduceError::Film(format!("the history: {why}")),
+        Error::Failed(why) => ProduceError::Film(why),
+    }
+}
+
+fn main() -> ExitCode {
+    main_with(&Durable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tuile_farm::produce::Stretch;
+
+    #[test]
+    fn the_engine_s_word_keeps_its_exit_code() {
+        let part = Stretch {
+            first: 11,
+            last: 20,
+        };
+        assert!(matches!(
+            produce_error(Error::Stopped("STOP".into())),
+            ProduceError::Stopped(_)
+        ));
+        match produce_error(Error::Missing(vec![part])) {
+            ProduceError::Missing { missing, .. } => assert_eq!(missing, [part]),
+            other => panic!("{other}"),
+        }
+        assert!(matches!(
+            produce_error(Error::History("locked".into())),
+            ProduceError::Film(_)
+        ));
+    }
+}
