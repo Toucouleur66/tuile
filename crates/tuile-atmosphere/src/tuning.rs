@@ -305,7 +305,7 @@ pub const LOOK_LOCAL_TONE_LATITUDE: Knob = knob(
 );
 
 /// Every tuning value, in the order they are documented.
-pub const KNOBS: [Knob; 33] = [
+pub const KNOBS: [Knob; 34] = [
     TURBIDITY,
     AOD_550,
     MIE_SCALE_HEIGHT,
