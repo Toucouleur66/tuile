@@ -240,7 +240,10 @@ fn a_line_of_sight_leaving_the_air_shows_no_night_floor() {
         row_of(25_000.0),
         row_of(-50_000.0)
     );
-    assert!(ground > 5.0, "the night side shows its floor: {ground:.1}");
+    // The night floor shown is a sixty-fourth of what noon shows by
+    // default (`CameraResponse::shown_floor`): about 4.5 of 255 here, where
+    // black is nought.
+    assert!(ground > 2.0, "the night side shows its floor: {ground:.1}");
     assert!(
         air >= ground - 1.0,
         "a line through the air keeps the night floor: {air:.1} against {ground:.1}"

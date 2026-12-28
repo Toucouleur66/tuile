@@ -542,7 +542,10 @@ const LATER_FIELDS: [&str; 15] = [
     // The air's refractivity at the Earth's (`tuile_atmosphere::refraction`):
     // the name a film had before the medium carried it.
     ", refractivity: 0.000287, refractivity_scale_height: 9600.0",
-    ", camera: CameraResponse { follows: 0.75, night_depth_ev: 3.0, white_adaptation: 0.35, meter_reflectance: 0.18, meter_floor: 1.0 }",
+    // Its shown floor at a sixteenth, the floor every film had before the
+    // value was stated: a film at the default since, a sixty-fourth, is
+    // another picture and has another name.
+    ", camera: CameraResponse { follows: 0.75, night_depth_ev: 3.0, white_adaptation: 0.35, meter_reflectance: 0.18, meter_floor: 1.0, shown_floor: 0.0625 }",
     // The veil's bound at its default, no bound (`tuile_atmosphere::veil`),
     // and its release, which a film without a bound never reads.
     ", veil_bound: 0.0",
@@ -937,17 +940,20 @@ mod tests {
         );
     }
 
-    /// A rendering at the defaults, its ground's smoothing stated: off,
-    /// the order's default when [`FROZEN_DEFAULT_LOOK`] was recorded, so the
-    /// frozen name stays the name of this very rendering. The order's default
-    /// since (geometry) is another picture, another name: see
+    /// A rendering at the defaults, its ground's smoothing and its shown
+    /// floor stated: off and a sixteenth, the defaults when
+    /// [`FROZEN_DEFAULT_LOOK`] was recorded, so the frozen name stays the
+    /// name of this very rendering. The defaults since (geometry, a
+    /// sixty-fourth) are another picture, another name: see
     /// `a_film_is_kept_under_its_packs_and_its_look_and_not_under_its_frames`.
     fn rendering() -> Rendering {
+        let mut order = Order {
+            smooth: tuile_film::smoothing::Smooth::Off,
+            ..Order::default()
+        };
+        order.look.camera.shown_floor = 1.0 / 16.0;
         Rendering {
-            order: Order {
-                smooth: tuile_film::smoothing::Smooth::Off,
-                ..Order::default()
-            },
+            order,
             codec: None,
             bitrate: 12_000_000,
             sun: None,
@@ -1170,6 +1176,7 @@ mod tests {
             |r| r.order.stereo = Some(tuile_film::Stereo::default()),
             |r| r.order.look.camera.follows = 0.6,
             |r| r.order.look.camera.meter_reflectance = 0.25,
+            |r| r.order.look.camera.shown_floor = 1.0 / 64.0,
             |r| r.order.look.veil_bound = 3.0,
             |r| r.order.look.march_steps = [16, 24],
             |r| r.order.look.highlight_knee = 0.6,

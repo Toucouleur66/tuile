@@ -570,6 +570,7 @@ when the file was transcribed.
 | `TUILE_AIR_WHITE_ADAPTATION` | 0.35 | 0 – 1 | how far the white balance goes to the light's white |
 | `TUILE_AIR_METER_REFLECTANCE` | 0.18 | 0.05 – 0.5 | the reflectance the meter takes the scene for |
 | `TUILE_AIR_METER_FLOOR` | 1.0 | 0.001 – 10⁶ | the floor ε of the meter's log-average, in night-floor lights |
+| `TUILE_AIR_SHOWN_FLOOR` | 1/64 | 0.0001 – 1 | the least brightness, on the picture, of night ground beside day ground, against noon's; an engine before it showed 1/16 |
 | `TUILE_AIR_VEIL_BOUND` | 0.0 | 0 – 100 | soft cap of the veil where the ground is seen, in ground-of-0.1 lights; 0: none (the default, fitted) |
 | `TUILE_AIR_VEIL_RELEASE` | 1.0 | 0 – 100 | power p of the bound's release, 1 - T^p; 0: never let go, the bound over all the ground |
 | `TUILE_AIR_MARCH_STEPS` | 12 | 4 – 64, whole | steps of the eye-to-ground march under 10 km |

@@ -441,13 +441,15 @@ fn a_stated_brightness_and_contrast_are_honoured() {
 
 /// From noon to night the shown brightness of a fixed texel never rises
 /// as the sun goes down, and it never jumps: through the terminator, each
-/// step of the sun moves it by little.
+/// step of the sun moves it by little. Below -10° the night is shown down
+/// to its floor, a sixty-fourth of noon's by default, and keeps darkening:
+/// the steps there are two degrees.
 #[test]
-#[ignore = "slow: gpu: 22 frames, ~2 min under a software adapter"]
+#[ignore = "slow: gpu: 24 frames, ~2 min under a software adapter"]
 fn a_baked_texel_darkens_with_the_sun_and_never_jumps() {
     let elevations = [
         70.0, 45.0, 30.0, 20.0, 12.0, 8.0, 5.0, 3.0, 2.0, 1.0, 0.5, 0.0, -0.5, -1.0, -2.0, -3.0,
-        -4.0, -6.0, -8.0, -10.0, -14.0, -18.0,
+        -4.0, -6.0, -8.0, -10.0, -12.0, -14.0, -16.0, -18.0,
     ];
     let mut last: Option<(f64, [u8; 3], f64)> = None;
     for e in elevations {

@@ -1071,10 +1071,11 @@ impl LutAtmosphere {
         let x = (luminance(metered) / wanted).log2() as f32;
         let ev100 = DAYLIGHT_EV100 + x;
         // Where the camera is exposed for brighter ground than the floor's,
-        // ground is never lit by less than what shows it at `SHOWN_FLOOR`
-        // of noon: a night side beside a day side is dark, not black. A
-        // least light, not an added one: it changes nothing lit by more.
-        let least_light = f64::from(ReferenceIllumination::SHOWN_FLOOR)
+        // ground is never lit by less than what shows it at the camera's
+        // shown floor of noon: a night side beside a day side is dark, not
+        // black. A least light, not an added one: it changes nothing lit by
+        // more.
+        let least_light = f64::from(calibration.camera.shown_floor)
             * wanted
             * f64::from(x - calibration.camera.shown_ev(x)).exp2();
         let least = tint.map(|t| t * least_light.max(floor_light) / luminance(tint));
@@ -1631,7 +1632,7 @@ pub struct SkyLight {
     /// The night floor's light on every surface, in the renderer's units.
     pub added: [f32; 3],
     /// The least light any ground is lit by, in the renderer's units: what
-    /// shows it at [`ReferenceIllumination::SHOWN_FLOOR`] of noon, under
+    /// shows it at [`CameraResponse::shown_floor`] of noon, under
     /// this frame's exposure. Ground lit by more is lit as it is.
     pub least: [f32; 3],
     /// Level ground's sky light where the light was worked out, as the
@@ -2216,13 +2217,13 @@ mod tests {
             n.illumination.ev100
         );
         // The night side under the day's exposure: lit at least to be shown
-        // at a sixteenth of noon, not left black.
+        // at the camera's shown floor of noon, not left black.
         let i = b.illumination;
         let shown = luminance(b.least.map(f64::from))
             / luminance(level(&lit(45.0, 0.0), up_ecef()))
             * f64::from(i.exposure_offset_ev()).exp2();
         assert!(
-            (shown - f64::from(ReferenceIllumination::SHOWN_FLOOR)).abs() < 0.01,
+            (shown / f64::from(CALIBRATION.camera.shown_floor) - 1.0).abs() < 0.16,
             "{shown}"
         );
     }
@@ -2420,7 +2421,8 @@ mod tests {
         let there = fragment_light(&light, clear(), night, up);
         let here = level(&light, enu_frame(at).z_axis);
         // Under the day's exposure the night is lit by the least light
-        // alone: shown at a sixteenth of noon, dark and not black.
+        // alone: shown at the camera's shown floor of noon, dark and not
+        // black.
         assert!(
             luminance(there) < 0.08 * luminance(here),
             "{there:?} against {here:?}"

@@ -173,6 +173,11 @@ night_depth_ev = 3.0
 white_adaptation = 0.35
 meter_reflectance = 0.18
 meter_floor = 1.0
+# The least brightness, on the picture, of ground lit by the night floor,
+# against noon's, where the camera is exposed for brighter ground in the same
+# frame: a night side beside a day side. A sixty-fourth; an engine before it
+# showed a sixteenth (0.0625).
+shown_floor = 0.015625
 
 [[preset]]
 name = "clear"

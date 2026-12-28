@@ -47,7 +47,7 @@ const MEDIUM: [(&str, Kind); 13] = [
 ];
 
 /// Every other value.
-const OTHERS: [(&str, Kind); 34] = [
+const OTHERS: [(&str, Kind); 35] = [
     ("medium.channel_wavelengths_um", Kind::F64x3),
     ("sun.angular_radius_rad", Kind::F64),
     ("sun.limb_darkening.a", Kind::F64),
@@ -81,6 +81,7 @@ const OTHERS: [(&str, Kind); 34] = [
     ("camera.white_adaptation", Kind::F32),
     ("camera.meter_reflectance", Kind::F64),
     ("camera.meter_floor", Kind::F64),
+    ("camera.shown_floor", Kind::F32),
     // Not a number: checked, not written.
     ("sun.limb_darkening.law", Kind::F64),
 ];

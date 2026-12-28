@@ -351,7 +351,10 @@ fn a_night_side_beside_a_sunset_is_never_drawn_below_the_night_sky() {
     let ground = pixel(px, py);
     // The night sky at the frame's top left, drawn at its least.
     let sky = pixel(2, 2);
-    assert!(sky > 5.0, "the night sky is drawn: {sky}");
+    // At its least the night sky is the shown floor, a sixty-fourth of
+    // noon's by default (`CameraResponse::shown_floor`): about 4 of 255
+    // here, where black is nought.
+    assert!(sky > 2.0, "the night sky is drawn: {sky}");
     assert!(
         ground >= 0.5 * sky,
         "night ground {ground} under a night sky of {sky}: a black band"

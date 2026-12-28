@@ -206,7 +206,7 @@ fn ground_level(light: &SkyLight, toward_eye: DVec3, gain: f64) -> f64 {
 }
 
 /// The display level of the least light, the same under every law: the
-/// least light is what shows ground at `SHOWN_FLOOR` of noon under the
+/// least light is what shows ground at the camera's shown floor of noon under the
 /// frame's own exposure.
 fn least_level(light: &SkyLight) -> f64 {
     let gain = f64::from(light.illumination.exposure_offset_ev_under(&FILM.camera));

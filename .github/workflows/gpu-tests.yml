@@ -54,3 +54,26 @@ jobs:
           profile: slow
           run-ignored: only
           filter: ${{ steps.filter.outputs.expr }}
+      # The pictures the tests write, to be looked at: kept a week.
+      - if: always()
+        id: renders
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-renders
+          path: target/test-renders
+          if-no-files-found: ignore
+          retention-days: 7
+      # Where the artifact cannot be stored (the account's quota), the
+      # pictures are written into the log instead, as a base64 tar between
+      # two markers, when they are small enough to read back from it.
+      - if: always() && steps.renders.outcome == 'failure'
+        shell: bash
+        run: |
+          [ -d target/test-renders ] || exit 0
+          tar -C target -czf "$RUNNER_TEMP/test-renders.tgz" test-renders
+          size=$(stat -c %s "$RUNNER_TEMP/test-renders.tgz")
+          if [ "$size" -gt 8000000 ]; then echo "test-renders: $size bytes, too many for the log"; exit 0; fi
+          echo "---- test-renders.tgz base64 begin"
+          base64 -w 0 "$RUNNER_TEMP/test-renders.tgz"; echo
+          echo "---- test-renders.tgz base64 end"

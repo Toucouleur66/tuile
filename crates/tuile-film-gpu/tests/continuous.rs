@@ -421,9 +421,11 @@ fn patch(picture: &[u8], view: &BakedView, lon: f64, lat: f64) -> [f64; 3] {
 
 /// The most a patch of night ground may change from one frame to the next,
 /// in levels of any channel. It darkens by some seventeen levels as the day
-/// enters, most of them in a dozen frames, by three at once where it goes
-/// fastest. With ground metered by the sun's beam alone it is five.
-const MOST_LEVELS_A_FRAME: f64 = 3.0;
+/// enters, most of them in a dozen frames, by four at once where it goes
+/// fastest under the default shown floor (a sixty-fourth of noon's; three
+/// under a sixteenth). With ground metered by the sun's beam alone it was
+/// five under a sixteenth.
+const MOST_LEVELS_A_FRAME: f64 = 4.0;
 
 /// A camera 3 000 km up carried from the night into the day, a hundredth of
 /// its height a frame, the day's edge entering by the side of its frame: a
@@ -469,10 +471,11 @@ fn a_night_carried_into_the_day_keeps_its_ground_from_one_frame_to_the_next() {
         );
     }
     eprintln!("the night's ground: at most {worst:.2} levels a frame");
-    // The crossing was made: the night's exposure and the day's differ.
+    // The crossing was made: the night's exposure and the day's differ, by
+    // more than five of the steps a frame was held to under a sixteenth.
     let (night, day) = (ground(0, 0), ground(199, 199));
     assert!(
-        apart(night, day) > 5.0 * MOST_LEVELS_A_FRAME,
+        apart(night, day) > 15.0,
         "the frame was exposed for the night, then for the day: {night:.1?}, {day:.1?}"
     );
     for i in (0..views.len()).rev().step_by(10) {
