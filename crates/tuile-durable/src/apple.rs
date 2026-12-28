@@ -10,6 +10,9 @@
 //! - what the steps make — packs, tiles, parts, the film before it is
 //!   handed over — in Caches: the system may purge it when space runs out,
 //!   and the history then has those steps made again;
+//! - the finished film in Documents, where the user keeps it: never purged,
+//!   backed up, visible in the Files app when the app's property list
+//!   shares its documents;
 //! - on iOS, both readable once the device has been unlocked after it
 //!   started, so that a production goes on with the screen locked.
 
@@ -29,6 +32,8 @@ pub struct AppDirs {
     pub history: PathBuf,
     /// What the steps make: `<Caches>/<app>/store`.
     pub store: PathBuf,
+    /// The finished films: `<Documents>/Films`.
+    pub films: PathBuf,
 }
 
 impl AppDirs {
@@ -38,15 +43,20 @@ impl AppDirs {
     pub fn resolve(app: &str) -> io::Result<Self> {
         let support = system_dir(NSSearchPathDirectory::ApplicationSupportDirectory)?;
         let caches = system_dir(NSSearchPathDirectory::CachesDirectory)?;
+        let documents = system_dir(NSSearchPathDirectory::DocumentDirectory)?;
         let dirs = Self {
             history: support.join(app).join("history"),
             store: caches.join(app).join("store"),
+            films: documents.join("Films"),
         };
         for dir in [&dirs.history, &dirs.store] {
             std::fs::create_dir_all(dir)?;
             kept_out_of_backup(dir)?;
             readable_after_first_unlock(dir)?;
         }
+        // The user's: backed up like the rest of their documents.
+        std::fs::create_dir_all(&dirs.films)?;
+        readable_after_first_unlock(&dirs.films)?;
         Ok(dirs)
     }
 
@@ -148,7 +158,8 @@ mod tests {
             dirs.store.ends_with("dev.test.tuile-durable/store"),
             "{dirs:?}"
         );
-        assert!(dirs.history.is_dir() && dirs.store.is_dir());
+        assert!(dirs.films.ends_with("Films"), "{dirs:?}");
+        assert!(dirs.history.is_dir() && dirs.store.is_dir() && dirs.films.is_dir());
         assert_eq!(dirs.history_of("film/1"), dirs.history.join("film_1.db"));
     }
 }
