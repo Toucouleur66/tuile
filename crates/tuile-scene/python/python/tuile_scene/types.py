@@ -781,6 +781,30 @@ The word `daylight`.
 """
 
 
+class ExtensionId(TypedDict, closed=True):
+    """
+    An extension, as a scene names it.
+    """
+    id: str
+    """
+    `owner.name`, lowercase.
+    """
+    version: str
+    """
+    The major version the scene was written for, `"1"`, or a major and
+    the least minor it takes, `"1.2"`. A string, so that `1.10` is not
+    read as `1.1`.
+    """
+
+
+class ExtensionDefinition(TypedDict, closed=True):
+    """
+    `{ extension: { id, version } }` in `define`: a host's extension, by
+    its identifier and the version the scene was written for.
+    """
+    extension: ExtensionId
+
+
 class NamedPlace(TypedDict, closed=True):
     """
     A place of `define`: a place, and the name a layer may show there.
@@ -803,13 +827,15 @@ class NamedPlace(TypedDict, closed=True):
     """
 
 
-Definition: TypeAlias = Line | Timed | NamedPlace
+Definition: TypeAlias = Line | Timed | ExtensionDefinition | NamedPlace
 """
 What a name of `define` holds.
 
 - ``Line``: `{ line: … }`: a line, with no times.
 
 - ``Timed``: `{ timed: … }`: a line given times.
+
+- ``ExtensionDefinition``: `{ extension: { id, version } }`: a host's extension, used by layers of kind `extension` ([`crate::extension`]).
 
 - ``NamedPlace``: A place, with a name or none.
 """
@@ -900,7 +926,7 @@ Ground = TypedDict(
 """
 
 
-LayerKind: TypeAlias = Literal['imagery', 'tileset', 'trail', 'text']
+LayerKind: TypeAlias = Literal['imagery', 'tileset', 'trail', 'text', 'extension']
 """
 The kinds of layer this version reads.
 
@@ -911,6 +937,8 @@ The kinds of layer this version reads.
 - ``Literal['trail']``: A timed line of `define`, drawn up to the scene's clock: the route as it is travelled.
 
 - ``Literal['text']``: A text at a place of `define`: its name.
+
+- ``Literal['extension']``: A use of a host's extension, declared in `define` and named by `use`, with its arguments in `with` ([`crate::extension`]).
 """
 
 
@@ -1017,7 +1045,7 @@ Layer = TypedDict(
     {
         'name': str,
         'kind': LayerKind,
-        'from': Provider,
+        'from': NotRequired[Provider],
         'credential': NotRequired[str],
         'attribution': NotRequired[str],
         'pictures': NotRequired[Pictures],
@@ -1028,6 +1056,8 @@ Layer = TypedDict(
         'text': NotRequired[TextOf],
         'size_ln': NotRequired[float],
         'colour': NotRequired[Colour],
+        'use': NotRequired[str],
+        'with': NotRequired[dict[str, object]],
     },
     closed=True,
 )
@@ -1284,7 +1314,7 @@ class Document(TypedDict, closed=True):
     layers: NotRequired[list[Layer]]
     """
     Everything drawn, in order: this version reads `imagery`, `tileset`,
-    `trail` and `text` layers.
+    `trail`, `text` and `extension` layers.
     """
     camera: NotRequired[Camera]
     authoring: NotRequired[object]

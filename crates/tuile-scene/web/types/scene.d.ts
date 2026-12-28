@@ -289,6 +289,11 @@ export type Definition =
    */
   | Timed
   /**
+   * `{ extension: { id, version } }`: a host's extension, used by
+   * layers of kind `extension` ([`crate::extension`]).
+   */
+  | ExtensionDefinition
+  /**
    * A place, with a name or none.
    */
   | NamedPlace;
@@ -337,7 +342,7 @@ export type Document = {
   ground?: Ground;
   /**
    * Everything drawn, in order: this version reads `imagery`, `tileset`,
-   * `trail` and `text` layers.
+   * `trail`, `text` and `extension` layers.
    */
   layers?: Layer[];
   camera?: Camera;
@@ -457,6 +462,30 @@ export type ExprPlace =
    * `{ keys: [[time, value], …] }`.
    */
   | KeysPlace;
+
+/**
+ * `{ extension: { id, version } }` in `define`: a host's extension, by
+ * its identifier and the version the scene was written for.
+ */
+export type ExtensionDefinition = {
+  extension: ExtensionId;
+};
+
+/**
+ * An extension, as a scene names it.
+ */
+export type ExtensionId = {
+  /**
+   * `owner.name`, lowercase.
+   */
+  id: string;
+  /**
+   * The major version the scene was written for, `"1"`, or a major and
+   * the least minor it takes, `"1.2"`. A string, so that `1.10` is not
+   * read as `1.1`.
+   */
+  version: string;
+};
 
 /**
  * The fields a layer may read of a place.
@@ -700,7 +729,10 @@ export type Layer = {
    */
   name: string;
   kind: LayerKind;
-  from: Provider;
+  /**
+   * Where its content comes from; every kind but `extension` has one.
+   */
+  from?: Provider;
   /**
    * The name of the credential the host resolves for this source.
    */
@@ -751,6 +783,15 @@ export type Layer = {
    * A trail or a text: its colour.
    */
   colour?: Colour;
+  /**
+   * An extension layer: the name of its extension in `define`.
+   */
+  use?: string;
+  /**
+   * An extension layer: its arguments, by the name of the parameter the
+   * host's extension declares.
+   */
+  with?: { [key: string]: unknown };
 };
 
 /**
@@ -775,7 +816,12 @@ export type LayerKind =
   /**
    * A text at a place of `define`: its name.
    */
-  | "text";
+  | "text"
+  /**
+   * A use of a host's extension, declared in `define` and named by
+   * `use`, with its arguments in `with` ([`crate::extension`]).
+   */
+  | "extension";
 
 /**
  * A line: its points, each with its height.

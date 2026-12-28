@@ -121,7 +121,26 @@ pub struct Argument(pub Value);
 
 impl<'de> Deserialize<'de> for Argument {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        Value::deserialize(deserializer).map(Argument)
+        Value::deserialize(deserializer).map(|value| Argument(numbers_as_reals(value)))
+    }
+}
+
+/// `value`, every number in it a real: the language has one kind of
+/// number, so `1000` and `1000.0` are one argument, in either notation.
+fn numbers_as_reals(value: Value) -> Value {
+    match value {
+        Value::Number(n) => n
+            .as_f64()
+            .and_then(serde_json::Number::from_f64)
+            .map_or(Value::Number(n), Value::Number),
+        Value::Array(items) => Value::Array(items.into_iter().map(numbers_as_reals).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key, numbers_as_reals(value)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 
@@ -450,7 +469,14 @@ impl ExtensionLayer {
     /// Playable with `offered`: the extension there, and its arguments
     /// taken at every key and at the first picture.
     pub(crate) fn check_with(&self, offered: &Offered) -> Result<()> {
-        self.declared(offered).map(|_| ())
+        let declared = self.declared(offered)?;
+        let typed = self.typed(&declared)?;
+        let mut times = vec![0.0];
+        typed.iter().for_each(|(_, t)| t.times(&mut times));
+        for t in times {
+            self.offered_use(offered, params_at(&typed, t))?;
+        }
+        Ok(())
     }
 }
 
