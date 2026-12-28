@@ -711,7 +711,10 @@ pub async fn render(
     let mut gpu = FilmGpu::new(device, queue, settings);
     // The host's passes over the picture, before any frame: one it cannot
     // run fails the render here, naming it.
-    let _ = overlays.picture_passes();
+    if let Some(passes) = overlays.picture_passes() {
+        gpu.set_picture_passes(&passes)
+            .map_err(|refused| refused.0)?;
+    }
     // Towns lit at night, under a physical atmosphere: the layer of the
     // tile store the film's packs name, its tiles read as any of the
     // store's, put together whole.
