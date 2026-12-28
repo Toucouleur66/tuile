@@ -54,3 +54,11 @@ jobs:
           profile: slow
           run-ignored: only
           filter: ${{ steps.filter.outputs.expr }}
+      # The pictures the tests write, to be looked at: kept a week.
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-renders
+          path: target/test-renders
+          if-no-files-found: ignore
+          retention-days: 7
