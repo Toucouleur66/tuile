@@ -624,6 +624,7 @@ impl App {
             return;
         };
         let shown = play.at(wall);
+        tracing::trace!(shown_s = shown.shown_s, "the scene played");
         if let Some(camera) = shown.camera {
             crate::steer::jump(&mut self.controller, camera);
         }
