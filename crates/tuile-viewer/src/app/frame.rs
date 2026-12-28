@@ -925,7 +925,26 @@ impl App {
             || super::tile_labels::WITH_LEVEL_VIEWS.contains(&self.views.diagnostic);
         // The host's shadows, where this frame can draw them.
         let drawn_shadows = self.shadows_drawn();
+        // What the hosts' passes over the picture are asked for: the first
+        // eye, through the ground's projection.
+        let seen = {
+            let (w, h) = self.viewport();
+            let camera = self.controller.camera;
+            super::extensions::Seen {
+                camera,
+                aspect: self.aspect(),
+                viewport: (w as u32, h as u32),
+                view_proj: camera.view_proj_with_clearance(
+                    camera.position,
+                    self.aspect(),
+                    clearance,
+                ),
+                instant: self.instant,
+                to_sun: self.sun.direction_ecef,
+            }
+        };
         let active = self.active.as_mut()?;
+        active.picture_passes.frame(&active.gpu, &seen);
         // For any selected tile not yet uploaded, fall back to its nearest ready
         // ancestor so refinement never flashes the background.
         //
@@ -1156,6 +1175,7 @@ impl App {
         // see through two closures.
         let world = std::cell::RefCell::new(&mut active.world_overlay);
         let world_gpu = &active.gpu;
+        let (picture_passes, pass_gpu) = (&active.picture_passes, &active.gpu);
         // The picture, inside whatever the window is: everything of the scene
         // is drawn in it, and the bars around it keep the clear.
         let box_ = picture;
@@ -1210,6 +1230,9 @@ impl App {
                 world.render_in_scene(renderer, pass);
                 world.render_with_shadows(renderer, pass);
             }
+            // The hosts' passes over the picture, over the scene they veil;
+            // after the frame's pass where one reads the distance.
+            picture_passes.render(pass);
         };
         // What is drawn over the picture once it is written: the display's
         // own, which no exposure touches (`tuile_wgpu::Over`).
@@ -1241,6 +1264,8 @@ impl App {
         // once resolved rather than written out for a pass that never comes.
         let has_after = world.borrow().needs_own_depth();
         let after = |encoder: &mut wgpu::CommandEncoder, frame: &tuile_wgpu::FramePass<'_>| {
+            // The hosts' passes that read the distance, under the overlays.
+            picture_passes.render_after(pass_gpu, encoder, frame);
             world.borrow_mut().render_overlays_only(
                 world_gpu,
                 encoder,
