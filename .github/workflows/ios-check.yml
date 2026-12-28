@@ -26,6 +26,7 @@ jobs:
     runs-on: tuile-linux
     env:
       LANG: C.UTF-8
+      IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     steps:
       - uses: actions/checkout@v4
       # The image's toolchain cannot add a target: one of the job's own.
@@ -47,6 +48,9 @@ jobs:
           out=""
           while [ $# -gt 0 ]; do
             case "$1" in
+              # The build scripts ask the compiler what it is by what it
+              # preprocesses: it says it is clang, as Apple's is.
+              -E) echo clang; exit 0 ;;
               -o) out="$2"; shift ;;
               -o*) out="${1#-o}" ;;
             esac
@@ -60,7 +64,13 @@ jobs:
           # it where the SDK is get an answer, and the stand-in compiler
           # reads nothing there.
           mkdir -p "$RUNNER_TEMP/ios-bin" "$RUNNER_TEMP/ios-sdk"
-          printf '#!/bin/sh\necho "%s"\n' "$RUNNER_TEMP/ios-sdk" > "$RUNNER_TEMP/ios-bin/xcrun"
+          cat > "$RUNNER_TEMP/ios-bin/xcrun" <<EOF
+          #!/bin/sh
+          case "\$*" in
+            *--show-sdk-version*) echo 17.0 ;;
+            *) echo "$RUNNER_TEMP/ios-sdk" ;;
+          esac
+          EOF
           chmod +x "$RUNNER_TEMP/ios-bin/xcrun"
           echo "$RUNNER_TEMP/ios-bin" >> "$GITHUB_PATH"
           echo "CC_aarch64_apple_ios=$cc_stub" >> "$GITHUB_ENV"
