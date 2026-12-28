@@ -22,7 +22,9 @@
 //! change") and describes no renewal call: a renewal is a new session, and
 //! the one who makes sessions is ion. So a session is renewed by asking the
 //! endpoint again, **past any cache**, and the lifetime in force is the
-//! `expiry` the endpoint states, never a number written here.
+//! `expiry` the endpoint states, never a number written here. An endpoint
+//! that states none (ion's, today) gives a session of unknown lifetime: it
+//! is held until the service refuses a tile.
 //!
 //! - **Before it lapses.** [`Renewal`] says when, as a share of the stated
 //!   lifetime or as a margin before the stated expiry; the host specifies it.
@@ -166,7 +168,9 @@ struct Session {
     key: String,
     token: String,
     received: u64,
-    expiry: u64,
+    /// When it lapses, where the endpoint says; `None`, an unknown
+    /// lifetime: held until the service refuses it.
+    expiry: Option<u64>,
 }
 
 impl Session {
@@ -185,11 +189,7 @@ impl Session {
             base.set_path(&path);
         }
         let (key, token) = (text(&o.key, "key")?, text(&o.session, "session")?);
-        let expiry = o
-            .expiry
-            .as_ref()
-            .and_then(crate::Expiry::seconds)
-            .ok_or_else(|| IonError::Transport("the endpoint states no session expiry".into()))?;
+        let expiry = o.expiry.as_ref().and_then(crate::Expiry::seconds);
         Ok(Self {
             base,
             key,
@@ -227,15 +227,17 @@ impl Session {
         Ok(url)
     }
 
-    /// The second at which it is renewed.
-    fn renew_at(&self, renewal: Renewal) -> u64 {
-        match renewal {
+    /// The second at which it is renewed: never, for a session of unknown
+    /// lifetime, until the service refuses it.
+    fn renew_at(&self, renewal: Renewal) -> Option<u64> {
+        let expiry = self.expiry?;
+        Some(match renewal {
             Renewal::Fraction(share) => {
-                let lifetime = self.expiry.saturating_sub(self.received) as f64;
+                let lifetime = expiry.saturating_sub(self.received) as f64;
                 self.received + (lifetime * share.clamp(0.0, 1.0)) as u64
             }
-            Renewal::Margin(margin) => self.expiry.saturating_sub(margin.as_secs()),
-        }
+            Renewal::Margin(margin) => expiry.saturating_sub(margin.as_secs()),
+        })
     }
 }
 
@@ -329,7 +331,10 @@ impl<H: IonHttp> MapTilesImagery<H> {
     /// that fails leaves the one in hand, and is said.
     async fn current(&self) -> Session {
         let held = self.session();
-        if self.clock.epoch_seconds() >= held.renew_at(self.renewal) {
+        if held
+            .renew_at(self.renewal)
+            .is_some_and(|due| self.clock.epoch_seconds() >= due)
+        {
             if let Err(why) = self.renew(&held.token).await {
                 tracing::warn!(
                     asset = self.asset_id,
@@ -356,7 +361,13 @@ impl<H: IonHttp> MapTilesImagery<H> {
             }
         };
         let renewed = Session::of(&endpoint, self.clock.epoch_seconds())?;
-        if renewed.expiry <= held.expiry {
+        // Where both lifetimes are stated, the new one must outlast the
+        // one held; where either is unknown, a different session is new.
+        let stale = match (renewed.expiry, held.expiry) {
+            (Some(renewed), Some(held)) => renewed <= held,
+            _ => renewed.token == held.token,
+        };
+        if stale {
             return Err(IonError::Transport(
                 "the renewed session lapses no later than the one held".into(),
             ));
@@ -607,10 +618,10 @@ mod tests {
         http.push(ENDPOINT, 200, &endpoint("S1", 2000));
         let (provider, _) = block(open(&http));
         let session = provider.session();
-        assert_eq!(session.renew_at(Renewal::Fraction(0.5)), 1500);
+        assert_eq!(session.renew_at(Renewal::Fraction(0.5)), Some(1500));
         assert_eq!(
             session.renew_at(Renewal::Margin(Duration::from_secs(60))),
-            1940
+            Some(1940)
         );
     }
 
@@ -633,7 +644,41 @@ mod tests {
         assert!(!said.contains("key=K"), "{said}");
     }
 
-    /// An endpoint with no session, or no expiry, is refused in words.
+    /// An endpoint that states no expiry — what ion answers today — still
+    /// draws: its session is held until the service refuses a tile, which
+    /// renews it once and asks again.
+    #[test]
+    fn a_session_without_an_expiry_draws_until_refused() {
+        let unstated = |session: &str| endpoint(session, 0).replace(r#""expiry":"0","#, "");
+        let http = Arc::new(MockHttp::default());
+        http.push(ENDPOINT, 200, &unstated("S1"));
+        http.push(ENDPOINT, 200, &unstated("S2"));
+        http.push(&tile("S1"), 200, "one");
+        http.push(&tile("S1"), 200, "one");
+        http.push(&tile("S1"), 403, "");
+        http.push(&tile("S2"), 200, "two");
+        let (provider, clock) = block(open(&http));
+        assert_eq!(
+            block(provider.fetch_tile_bytes(HERE)).expect("S1").value,
+            "one"
+        );
+        clock.0.store(u64::from(u32::MAX), Ordering::SeqCst);
+        assert_eq!(
+            block(provider.fetch_tile_bytes(HERE)).expect("S1").value,
+            "one"
+        );
+        assert!(
+            http.fresh().is_empty(),
+            "no stated lifetime: no renewal due"
+        );
+        assert_eq!(
+            block(provider.fetch_tile_bytes(HERE)).expect("S2").value,
+            "two"
+        );
+        assert_eq!(provider.session().token, "S2");
+    }
+
+    /// An endpoint with no session is refused in words.
     #[test]
     fn an_endpoint_without_a_session_is_refused() {
         let bare = ImageryEndpoint {
