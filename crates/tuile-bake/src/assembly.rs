@@ -97,7 +97,7 @@ impl Making {
             imagery_draws: tuile_planetary::DEFAULT_IMAGERY_PASSES,
             imagery_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
             mesh_cache_tiles: tuile_planetary::DEFAULT_CACHE_TILES,
-            terrain_errors_allowed: tuile_terrain::tree::ERRORS_ALLOWED,
+            terrain_errors_allowed: self.terrain_errors_allowed,
         }
     }
 
