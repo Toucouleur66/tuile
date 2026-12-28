@@ -62,7 +62,10 @@ const RELIEF_FLOOR_M: f64 = 20.0;
 /// culled until its parent's range lands. A wider allowance costs only
 /// taller volumes for tiles not decoded yet, so a few more pass the
 /// culling and are asked for.
-const ERRORS_ALLOWED: f64 = 8.0;
+///
+/// The default, which a host states otherwise with
+/// [`TerrainTree::with_errors_allowed`]: an engine before it allowed 2.
+pub const ERRORS_ALLOWED: f64 = 8.0;
 
 /// A terrain quadtree as a [`TileTree`].
 #[derive(Debug, Clone)]
@@ -97,6 +100,10 @@ pub struct TerrainTree {
     /// geometric error halves like any other — and this only keeps a degenerate
     /// view from dividing without end.
     max_level: u32,
+    /// How many times its ancestor's error a tile not decoded yet is allowed
+    /// past its ancestor's range: [`ERRORS_ALLOWED`] unless a host states it.
+    #[allow(dead_code)]
+    errors_allowed: f64,
 }
 
 impl TerrainTree {
@@ -128,6 +135,7 @@ impl TerrainTree {
             max_height: 9000.0,
             heights: None,
             max_level,
+            errors_allowed: ERRORS_ALLOWED,
         }
     }
 
@@ -233,6 +241,14 @@ impl TerrainTree {
     /// own `max_level`.
     pub fn with_max_level(mut self, level: u32) -> Self {
         self.max_level = level;
+        self
+    }
+
+    /// How many times its ancestor's stated error a tile not decoded yet is
+    /// allowed above and below its ancestor's range ([`ERRORS_ALLOWED`] by
+    /// default): the same law, another value. At least nought.
+    pub fn with_errors_allowed(mut self, errors: f64) -> Self {
+        self.errors_allowed = errors.max(0.0);
         self
     }
 
@@ -1612,5 +1628,17 @@ mod tests {
         let before = 2.0 * error(13) + RELIEF_FLOOR_M;
         let narrow = tree.properties_over(c, (0.0 - before, 100.0 + before));
         assert!(!narrow.bounding_volume.intersects_frustum(view.frustum()));
+        // And a host that states that allowance gets that volume, and that
+        // culling: the value is the host's, the law the engine's.
+        let stated = TerrainTree::new(cwt_layer())
+            .with_heights(Arc::clone(&heights))
+            .with_errors_allowed(2.0);
+        assert_eq!(
+            stated.height_range(c),
+            (0.0 - before, 100.0 + before),
+            "the stated allowance widens the parent's range by it"
+        );
+        let volume = stated.properties(TerrainTree::id(c)).bounding_volume;
+        assert!(!volume.intersects_frustum(view.frustum()));
     }
 }
