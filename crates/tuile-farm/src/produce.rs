@@ -1532,7 +1532,7 @@ mod tests {
             ]
         );
         // Two packs and the mark of what every chunk needs; six segments
-        // and their receipts, the film, the journal.
+        // and their receipts, the film and its receipt, the journal.
         let keys = world.keys().await;
         assert_eq!(
             keys.iter()
@@ -1546,7 +1546,7 @@ mod tests {
                 .count(),
             12
         );
-        assert_eq!(keys.len(), 3 + 12 + 2, "{keys:?}");
+        assert_eq!(keys.len(), 3 + 12 + 3, "{keys:?}");
         let said =
             std::fs::read_to_string(world.at("films/scene-a/look-1/journal.log")).expect("journal");
         assert!(
