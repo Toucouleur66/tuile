@@ -672,7 +672,9 @@ impl Track {
 /// The two clocks at one instant, and the date the scene's counts from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Clocks {
-    /// Seconds of picture since the first one.
+    /// Seconds of picture since the first one, as the document writes
+    /// them: the authored clock, which an ending that comes to rest slows
+    /// (`time.settle_s`).
     pub shown_s: f64,
     /// Scene seconds after `time.at`.
     pub scene_s: f64,

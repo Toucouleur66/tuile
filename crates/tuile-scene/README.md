@@ -53,6 +53,8 @@ time:
   at: "2026-06-21T13:05:00Z"          # or `now`, the default
   pace: 30                            # scene seconds a shown second; 1 by default
                                       # or the clock: { keys: [[shown_s, scene_s or a date], …] }
+  settle_s: 4                         # the film comes to rest over its last 4 shown seconds:
+                                      # every clock slows to a stop, the film 2 s longer
 camera:                               # the host's own view when left out
   pose:                               # or follow, below
     eye: { lon: 0.1418, lat: 42.9365, height_m: 3100 }   # WGS 84 degrees, metres above the ellipsoid

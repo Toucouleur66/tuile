@@ -197,6 +197,7 @@ fn document() -> impl Strategy<Value = Document> {
             at,
             pace,
             chapters: None,
+            settle_s: None,
         });
     (
         (

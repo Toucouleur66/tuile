@@ -50,8 +50,11 @@ pub const REAL_TIME_PACE: f64 = 1.0;
 pub struct ResolvedScene {
     /// The scene's date at the first picture.
     pub at: At,
-    /// How the scene's clock follows the shown one.
+    /// How the scene's clock follows the authored one.
     pub pace: ResolvedPace,
+    /// The ending that comes to rest (`time.settle_s`); `None` when the
+    /// authored clock is the shown one throughout.
+    pub settle: Option<Settle>,
     /// The camera, its expressions as written: read at an instant by
     /// [`ResolvedScene::view_at`]. `None` leaves the eye to the host, which
     /// opens on its own view.
@@ -86,6 +89,54 @@ pub enum ResolvedPace {
     Clock(Expr<f64>),
 }
 
+/// The ending that comes to rest: from `from_s` on, the authored clock
+/// slows at one constant rate, from the shown clock's speed to a standstill
+/// `for_s` shown seconds later, on the film's last picture. Before
+/// `from_s` the two clocks are one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Settle {
+    /// The shown second the slowing starts at: the film's authored length
+    /// less half of `for_s`.
+    pub from_s: f64,
+    /// The shown seconds it lasts, `time.settle_s`.
+    pub for_s: f64,
+}
+
+impl Settle {
+    /// The ending of a film `length_s` authored seconds long that settles
+    /// over `for_s` shown seconds.
+    pub fn of(length_s: f64, for_s: f64) -> Self {
+        Self {
+            from_s: length_s - for_s / 2.0,
+            for_s,
+        }
+    }
+
+    /// The authored second at `shown_s`: it runs at the shown clock's speed
+    /// until `from_s`, then slows linearly to a stop, and holds after.
+    pub fn authored_s(&self, shown_s: f64) -> f64 {
+        let into = (shown_s - self.from_s).min(self.for_s);
+        if into <= 0.0 {
+            return shown_s;
+        }
+        self.from_s + into - into * into / (2.0 * self.for_s)
+    }
+
+    /// The first shown second at which the authored clock reaches
+    /// `authored_s`; `None` past the film's end, which it never reaches.
+    pub fn shown_s(&self, authored_s: f64) -> Option<f64> {
+        let into = authored_s - self.from_s;
+        if into <= 0.0 {
+            return Some(authored_s);
+        }
+        if into > self.for_s / 2.0 {
+            return None;
+        }
+        let left = (1.0 - 2.0 * into / self.for_s).max(0.0);
+        Some(self.from_s + self.for_s * (1.0 - left.sqrt()))
+    }
+}
+
 impl ResolvedScene {
     /// `time.at` as Unix seconds; `None` for a live scene.
     pub fn at_unix(&self) -> Option<f64> {
@@ -95,18 +146,41 @@ impl ResolvedScene {
         }
     }
 
+    /// The authored second at `shown_s` seconds of picture: the clock
+    /// every second of the document is written on. It is the shown one,
+    /// but in an ending that comes to rest ([`Settle`]).
+    pub fn authored_s(&self, shown_s: f64) -> f64 {
+        self.settle
+            .map_or(shown_s, |settle| settle.authored_s(shown_s))
+    }
+
     /// Scene seconds after `time.at` at `shown_s` seconds of picture.
     pub fn scene_s(&self, shown_s: f64) -> f64 {
+        self.pace_at(self.authored_s(shown_s))
+    }
+
+    /// Scene seconds after `time.at` at `authored_s` authored seconds.
+    pub(crate) fn pace_at(&self, authored_s: f64) -> f64 {
         match &self.pace {
-            ResolvedPace::Rate(rate) => rate * shown_s,
-            ResolvedPace::Clock(clock) => clock.at(shown_s),
+            ResolvedPace::Rate(rate) => rate * authored_s,
+            ResolvedPace::Clock(clock) => clock.at(authored_s),
         }
     }
 
     /// The first shown second, from the first picture on, at which the
     /// scene's clock reaches `scene_s`; `None` when it never does.
     pub fn shown_s(&self, scene_s: f64) -> Option<f64> {
-        if self.scene_s(0.0) >= scene_s {
+        let authored_s = self.authored_reaching(scene_s)?;
+        match &self.settle {
+            None => Some(authored_s),
+            Some(settle) => settle.shown_s(authored_s),
+        }
+    }
+
+    /// The first authored second, from the first picture on, at which the
+    /// scene's clock reaches `scene_s`; `None` when it never does.
+    pub(crate) fn authored_reaching(&self, scene_s: f64) -> Option<f64> {
+        if self.pace_at(0.0) >= scene_s {
             return Some(0.0);
         }
         match &self.pace {
@@ -264,6 +338,7 @@ pub fn compile(document: &Document) -> ResolvedScene {
     let mut scene = ResolvedScene {
         at,
         pace,
+        settle: None,
         camera: None,
         ground: document.ground.clone(),
         imagery: layers_of(document, LayerKind::Imagery),

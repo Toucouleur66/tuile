@@ -49,8 +49,9 @@ pub struct EngineAir {
 
 /// The engine's atmosphere and look at `scene_s` seconds of scene time
 /// after `time.at` (the air's clock) and `shown_s` seconds of picture (the
-/// look's clock).
+/// look's clock, read authored: an ending that comes to rest slows it).
 pub fn air_at(scene: &ResolvedScene, scene_s: f64, shown_s: f64) -> EngineAir {
+    let shown_s = scene.authored_s(shown_s);
     let mut not_taken = Vec::new();
     let mut note = |path: Path, why: &'static str| not_taken.push(NotTaken { path, why });
     let root = Path::root();

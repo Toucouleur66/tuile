@@ -79,16 +79,29 @@ struct Rig {
 impl ResolvedScene {
     /// The two clocks at `shown_s` seconds of picture.
     pub fn clocks(&self, shown_s: f64) -> Clocks {
+        self.clocks_authored(self.authored_s(shown_s))
+    }
+
+    /// The two clocks at `authored_s` authored seconds.
+    pub(crate) fn clocks_authored(&self, authored_s: f64) -> Clocks {
         Clocks {
-            shown_s,
-            scene_s: self.scene_s(shown_s),
+            shown_s: authored_s,
+            scene_s: self.pace_at(authored_s),
             at_unix: self.at_unix(),
         }
     }
 
     /// The film's length in shown seconds: the end of the camera's last
-    /// span, when the document states it.
+    /// span, when the document states it, and half the ending that comes
+    /// to rest.
     pub fn length_s(&self) -> Option<f64> {
+        let rest_s = self.settle.map_or(0.0, |settle| settle.for_s / 2.0);
+        self.authored_length_s().map(|length_s| length_s + rest_s)
+    }
+
+    /// The film's length in authored seconds: the end of the camera's last
+    /// span.
+    pub(crate) fn authored_length_s(&self) -> Option<f64> {
         self.camera.as_ref()?.length_s()
     }
 
@@ -99,6 +112,7 @@ impl ResolvedScene {
     /// given its ground ([`ResolvedScene::ground_wanted`], then
     /// [`ResolvedScene::over_ground`]): refused, never given without it.
     pub fn view_at(&self, shown_s: f64) -> Result<Option<View>, GroundNotGiven> {
+        let shown_s = self.authored_s(shown_s);
         let clear = self.camera.as_ref().and_then(|camera| camera.clear);
         if clear.is_some() && self.lift.is_none() {
             return Err(GroundNotGiven);
@@ -109,9 +123,10 @@ impl ResolvedScene {
         }))
     }
 
-    /// Past the last span's end the view holds.
+    /// Past the last span's end the view holds. Authored seconds.
     fn held(&self, shown_s: f64) -> f64 {
-        self.length_s().map_or(shown_s, |end| shown_s.min(end))
+        self.authored_length_s()
+            .map_or(shown_s, |end| shown_s.min(end))
     }
 
     fn sight(&self, shown_s: f64) -> Option<Sight> {
@@ -142,13 +157,13 @@ impl ResolvedScene {
     /// What span `i` gives at an instant, blended with the one before it
     /// while it takes over.
     fn shot_of(&self, spans: &[Placed<'_>], i: usize, shown_s: f64) -> Option<Shot> {
-        let clocks = self.clocks(shown_s);
+        let clocks = self.clocks_authored(shown_s);
         let span = spans.get(i)?;
         let previous = i.checked_sub(1).and_then(|before| spans.get(before));
         let blend_s = self.camera.as_ref()?.blend_s;
         Some(match (previous, blend_s) {
             (Some(before), Some(blend_s)) if shown_s < span.start_s + blend_s => {
-                let handed_over = self.clocks(span.start_s);
+                let handed_over = self.clocks_authored(span.start_s);
                 // The way from one heading to the other, chosen where the
                 // blend starts and kept: two headings that come to face
                 // each other midway do not send the view the other way.
@@ -180,7 +195,7 @@ impl ResolvedScene {
                 break;
             };
             let start_s = span.start_s;
-            let left = shot(&before.span, &self.clocks(start_s))
+            let left = shot(&before.span, &self.clocks_authored(start_s))
                 .left(matches!(span.span, Span::Follow(_)));
             let heading = camera
                 .then

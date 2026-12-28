@@ -69,7 +69,7 @@ impl ResolvedScene {
         let name = |text: &Text| {
             let at = ecef(text.at);
             // Nothing is typeset for a place the picture does not show.
-            if !text.shown_at(shown_s) || !picture.shows(at) {
+            if !text.shown_at(clocks.shown_s) || !picture.shows(at) {
                 return None;
             }
             let em = pixels(text.size_ln, picture) as f32;

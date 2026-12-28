@@ -838,6 +838,97 @@ fn marks_are_refused_at_their_nodes() {
     ]);
 }
 
+// ── An ending that comes to rest ────────────────────────────────────────
+
+/// Ten authored seconds of an eye gliding east, an hour a minute.
+const GLIDE: &str = "time: { at: \"2026-06-21T12:00:00Z\", pace: 60 }\ncamera:\n  then:\n    \
+     - pose: { eye: { keys: [[0, { lon: 6.2, lat: 45.9, height_m: 3000 }], [10, { lon: 6.3, lat: 45.9, height_m: 3000 }]] }, heading_deg: 90, pitch_deg: 20 }\n      \
+       until: 10\n";
+
+fn settled(settle_s: &str) -> String {
+    GLIDE.replace("pace: 60 }", &format!("pace: 60, settle_s: {settle_s} }}"))
+}
+
+/// `time.settle_s`: the last four shown seconds cover two authored ones,
+/// slowing at one constant rate to a standstill on the last picture, and
+/// the camera and the scene's clock — the Sun's — slow together.
+#[test]
+fn an_ending_comes_to_rest() {
+    let plain = scene(GLIDE);
+    let s = scene(&settled("4"));
+    assert_eq!(plain.length_s(), Some(10.0));
+    assert_eq!(s.length_s(), Some(12.0), "two seconds longer");
+    // The same film until the slowing starts, at the eighth second.
+    for t in [0.0, 3.0, 7.999] {
+        assert_eq!(s.view_at(t), plain.view_at(t), "at {t}");
+        assert_eq!(s.scene_s(t), plain.scene_s(t), "at {t}");
+    }
+    // It ends where the film without it ends, and holds there.
+    assert_eq!(s.view_at(12.0), plain.view_at(10.0));
+    assert_eq!(s.view_at(20.0), plain.view_at(10.0));
+    assert_eq!(s.scene_s(12.0), plain.scene_s(10.0));
+    // One clock for everything: the view and the instant at each shown
+    // second are those of the authored second it shows.
+    for n in 0..=1200 {
+        let t = f64::from(n) / 100.0;
+        let authored = s.authored_s(t);
+        assert_eq!(s.view_at(t), plain.view_at(authored), "at {t}");
+        assert_eq!(s.scene_s(t), plain.scene_s(authored), "at {t}");
+        assert_eq!(s.clocks(t), plain.clocks(authored), "at {t}");
+    }
+    // Slowing at one rate: each tenth of a second covers less than the one
+    // before, by the same amount, from a whole tenth to almost nothing.
+    let covered =
+        |n: u32| s.authored_s(f64::from(n + 1) / 10.0) - s.authored_s(f64::from(n) / 10.0);
+    assert!((covered(80) - 0.09875).abs() < 1e-12, "{}", covered(80));
+    for n in 80..119 {
+        let less = covered(n) - covered(n + 1);
+        assert!((less - 0.0025).abs() < 1e-12, "at {n}: {less}");
+    }
+    assert!((covered(119) - 0.00125).abs() < 1e-12, "{}", covered(119));
+    let step = |t: f64| apart(&view(&s, t), &view(&s, t + 0.1));
+    assert!(
+        step(11.9) < step(5.0) / 50.0,
+        "{} {}",
+        step(11.9),
+        step(5.0)
+    );
+    // The instant back to the shown second: half way through the slowing.
+    let shown = s.shown_s(plain.scene_s(9.0)).unwrap();
+    assert!(
+        (shown - (8.0 + 4.0 * (1.0 - 0.5f64.sqrt()))).abs() < 1e-12,
+        "{shown}"
+    );
+    assert!((s.scene_s(shown) - 540.0).abs() < 1e-9);
+    assert_eq!(s.shown_s(plain.scene_s(10.0) + 1.0), None, "past the end");
+}
+
+/// An ending that comes to rest needs the film's end, and starts within
+/// the film.
+#[test]
+fn an_ending_that_comes_to_rest_is_refused_where_it_cannot_be() {
+    refused(&[
+        (
+            "time: { settle_s: 4 }\n".to_owned(),
+            "/time/settle_s",
+            "not-in-this-version",
+        ),
+        (
+            "time: { settle_s: 4 }\ncamera: { pose: { eye: { lon: 6, lat: 45, height_m: 900 }, heading_deg: 0, pitch_deg: 10 } }\n".to_owned(),
+            "/time/settle_s",
+            "not-in-this-version",
+        ),
+        (settled("0"), "/time/settle_s", "out-of-range"),
+        (settled("-2"), "/time/settle_s", "out-of-range"),
+        (settled("21"), "/time/settle_s", "out-of-range"),
+    ]);
+    assert_eq!(
+        scene(&settled("20")).length_s(),
+        Some(20.0),
+        "from the first picture"
+    );
+}
+
 // ── The film ────────────────────────────────────────────────────────────
 
 /// The whole of it: 24 s, no jump of the eye or of the gaze at 50 pictures
