@@ -32,6 +32,11 @@ use tokio::sync::Semaphore;
 use tuile_film::make::{Ended, Failed, Retry, Steps, Try};
 use tuile_film::parts::{Lane, Stretch};
 
+// The system's services are reached through Objective-C, whose calls
+// are unsafe: kept to that module, each with its reason.
+#[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
+pub mod apple;
 mod dispatcher;
 
 pub use dispatcher::produce_dispatched;
