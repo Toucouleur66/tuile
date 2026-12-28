@@ -2152,7 +2152,6 @@ fn deepest_content_along(
 /// Whether a [`DetailArea`] refines a tile the screen-space error chose at
 /// its own level: the first area that wants it and still has room for the
 /// `children` it brings in place of one. Counted against that area.
-#[allow(dead_code)] // The test first: the descent asks it in the next commit.
 fn detail_refines(
     config: &Config,
     props: &crate::source::TileProperties,
@@ -2388,6 +2387,9 @@ fn visit(
     // tell, the tile is a leaf: drawn, or asked for, at its level, until its
     // parent's heights land and make its volume exact.
     let refines = has_children && (least > threshold || !has_content);
+    // Or when a detail area wants it finer than its stated error says,
+    // within the area's bound.
+    let refines = refines || (has_children && detail_refines(config, &props, children.len(), out));
     if has_children && sse > threshold && !refines {
         crate::det!("tile", id = id.0, depth = depth, act = "guessed");
     }
