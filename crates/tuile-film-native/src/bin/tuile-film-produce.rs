@@ -19,9 +19,10 @@
 //! each frame's light, its air and look, and the sources it names; a flag
 //! wins over what it says.
 //!
-//! The tape's frames are cut in packs and each pack in parts; each pack is
-//! baked, each part rendered to a segment, several packs at once
-//! (`--at-once`), and the segments are joined. All of it in this process —
+//! The tape's frames are cut in packs and each pack in parts; what every
+//! pack needs is made once, each pack is baked and each part rendered to a
+//! segment as soon as its own pack is there — so many bakes (`--bakes`) and
+//! renders (`--renders`) at once — and the segments are joined. All of it in this process —
 //! the bake and the render are the engine's own, called — and all of it kept
 //! in the run store: the packs under `packs/<scene>…/`, the parts and the
 //! film under `films/<scene>…/<look>/`, where the scene names everything a
@@ -298,13 +299,19 @@ struct Args {
     /// rendered sooner than many short ones.
     #[arg(long, default_value_t = 450)]
     part_frames: u32,
-    /// Packs worked on at once, each on a thread: so many bakes or renders
-    /// run together. A 4K render holds 4 to 6.5 GB.
+    /// Bakes run at once, each on a thread.
     #[arg(long, default_value_t = 1)]
-    at_once: usize,
-    /// Times a bake or a render is tried.
+    bakes: usize,
+    /// Renders run at once, each on a thread: no more than the cards there
+    /// are, and a 4K render holds 4 to 6.5 GB.
+    #[arg(long, default_value_t = 1)]
+    renders: usize,
+    /// Times a step is tried.
     #[arg(long, default_value_t = 3)]
     tries: u32,
+    /// Times a part that finds its pack out of date has it baked anew.
+    #[arg(long, default_value_t = 3)]
+    recoveries: u32,
     /// Minutes a bake or a render may take before the production stops.
     #[arg(long)]
     step_minutes: Option<u64>,
@@ -634,8 +641,10 @@ async fn run(args: Args) -> Result<Ended, Error> {
     let order = Order {
         pack_frames: args.pack_frames,
         part_frames: args.part_frames,
-        at_once: args.at_once,
+        bakes: args.bakes,
+        renders: args.renders,
         tries: args.tries,
+        recoveries: args.recoveries,
         step_timeout: args
             .step_minutes
             .map(|minutes| Duration::from_secs(minutes * 60)),
@@ -786,10 +795,12 @@ mod tests {
                 args.fps,
                 args.pack_frames,
                 args.part_frames,
-                args.at_once,
-                args.tries
+                args.bakes,
+                args.renders,
+                args.tries,
+                args.recoveries
             ),
-            (30, 450, 450, 1, 3)
+            (30, 450, 450, 1, 1, 3, 3)
         );
         assert_eq!(args.content, tuile_pack::Content::References);
         assert!(!args.bake_again && !args.render_again);
@@ -842,7 +853,7 @@ mod tests {
             "tuile-film-produce flight.mcap --frames 12800:14599 --resolution 3840x2160 --fps 25 \
              --sse 3 --imagery 3954 --terrain 1 --content both --sun 255,10 --exposure -0.5 \
              --shadow 1 --haze-horizon 1.0,0.42,0.16 --sun-light 3.2,1.7,0.8 --mbps 45 \
-             --codec h264 --no-tone --at-once 2 --render-again --step-minutes 30",
+             --codec h264 --no-tone --bakes 3 --renders 2 --render-again --step-minutes 30",
         )
         .expect("parse");
         assert_eq!(
@@ -859,7 +870,10 @@ mod tests {
         );
         assert_eq!(args.content, tuile_pack::Content::Both);
         assert!(args.render_again && !args.bake_again);
-        assert_eq!((args.at_once, args.step_minutes), (2, Some(30)));
+        assert_eq!(
+            (args.bakes, args.renders, args.step_minutes),
+            (3, 2, Some(30))
+        );
         let rendering = spec(&args, None).rendering().expect("rendering");
         assert_eq!(rendering.order.fps, 25);
         assert_eq!(rendering.sun, Some((255.0, 10.0)));

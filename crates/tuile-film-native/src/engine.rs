@@ -770,6 +770,13 @@ impl Host for Engine {
         self.film.clone()
     }
 
+    /// Nothing yet: each chunk's bake fetches what it reads into the tile
+    /// store itself, and what the whole film shares — the sun's place, the
+    /// night lights' plan — is worked out when the engine is opened.
+    fn shared(&self, _frames: Stretch) -> Result<(), Failed> {
+        Ok(())
+    }
+
     fn bake(&self, frames: Stretch, out: &Path) -> Result<(), Failed> {
         if self.bake.token.is_empty() && self.bake.needs_token() {
             return Err(Failed::for_good(

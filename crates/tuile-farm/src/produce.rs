@@ -11,9 +11,12 @@
 //! film    ═══════════════════════════════════════     the segments, joined
 //! ```
 //!
-//! Each pack is a lane: its bake, then its parts one after the other.
-//! Several lanes run at once ([`Order::at_once`]), each step on a thread of
-//! the runtime's blocking pool, in this process: a bake and a render are
+//! Each pack is a chunk: its bake, then its parts, each a step of its own
+//! ([`tuile_film::make`]). What every chunk needs is made once, before the
+//! first render ([`Host::shared`]). Bakes run beside each other, up to
+//! [`Order::bakes`], and renders up to [`Order::renders`]; a chunk's renders
+//! begin once its own pack is baked. Each step runs on a thread of the
+//! runtime's blocking pool, in this process: a bake and a render are
 //! functions of the [`Host`], called, not programs run.
 //!
 //! # Where it all is
@@ -56,7 +59,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use tuile_film::make::{make, Bakes, Ended, Made, Many, Renders, Try};
+use tuile_film::make::{make, Ended, Made, Many, Steps, Try};
 
 use crate::{concat, RunStore, StoreError};
 
@@ -72,10 +75,15 @@ pub struct Order {
     /// Frames to a pack, and to a part. A part never straddles two packs.
     pub pack_frames: u32,
     pub part_frames: u32,
-    /// Packs worked on at once: so many bakes or renders run together.
-    pub at_once: usize,
-    /// How many times a bake or a render is tried.
+    /// Bakes run at once.
+    pub bakes: usize,
+    /// Renders run at once: the cards there are to render on.
+    pub renders: usize,
+    /// How many times a step is tried.
     pub tries: u32,
+    /// How many times a part that finds its pack out of date has it baked
+    /// anew ([`Retry::Baked`]).
+    pub recoveries: u32,
     /// How long a bake or a render may take. `None`: as long as it does.
     pub step_timeout: Option<Duration>,
     /// The film's cadence, checked against what was joined. `None`: not checked.
@@ -92,14 +100,17 @@ pub struct Order {
 
 impl Order {
     /// `frames`, cut and tried as a film usually is, nothing done again:
-    /// packs and parts of 450 frames, one at a time, three tries.
+    /// packs and parts of 450 frames, one bake and one render at a time,
+    /// three tries, three recoveries.
     pub fn of(frames: Stretch) -> Self {
         Self {
             frames,
             pack_frames: tuile_film::parts::PART_FRAMES,
             part_frames: tuile_film::parts::PART_FRAMES,
-            at_once: 1,
+            bakes: 1,
+            renders: 1,
             tries: 3,
+            recoveries: 3,
             step_timeout: None,
             fps: None,
             bake_again: false,
@@ -168,6 +179,7 @@ pub fn plan(order: &Order) -> Result<Vec<Lane>, ProduceError> {
 /// A step of the production.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
+    Shared,
     Bake,
     Render,
 }
@@ -175,6 +187,7 @@ pub enum Step {
 impl Step {
     fn name(self) -> &'static str {
         match self {
+            Step::Shared => "shared inputs",
             Step::Bake => "bake",
             Step::Render => "render",
         }
@@ -196,6 +209,10 @@ pub trait Host: Send + Sync + 'static {
     /// The prefix of the film's keys: its parts, their receipts, the film.
     /// It names the packs and everything a rendered picture depends on.
     fn film(&self) -> String;
+    /// Makes what every chunk of `frames` reads and no chunk makes, where
+    /// the steps after it read it. Called once, before the first render; a
+    /// host whose chunks share nothing has nothing to make.
+    fn shared(&self, frames: Stretch) -> Result<(), Failed>;
     /// Bakes `frames` into a pack written at `out`, a scratch file.
     fn bake(&self, frames: Stretch, out: &Path) -> Result<(), Failed>;
     /// Renders `frames`, whose pack is in the store at the key `pack`, to a
@@ -258,6 +275,11 @@ impl Keys {
     }
     fn pack(&self, frames: Stretch) -> String {
         format!("{}/{frames}.tuilepack", self.packs)
+    }
+    /// Where it is said that what every chunk needs is made: beside the
+    /// packs, since what they share they share whatever the look.
+    fn shared(&self) -> String {
+        format!("{}/shared.json", self.packs)
     }
     fn parts(&self) -> String {
         format!("{}/parts", self.film)
@@ -480,10 +502,42 @@ impl Run<'_> {
 }
 
 #[async_trait]
-impl Bakes for Run<'_> {
+impl Steps for Run<'_> {
     /// Its key in the store.
     type Pack = String;
+    /// In the store, its receipt beside it.
+    type Part = ();
     type Stop = ProduceError;
+
+    async fn shared(&self, asked: Try) -> Result<(), Ended<ProduceError>> {
+        let made = self.keys.shared();
+        if asked.number == 1 {
+            self.going_on().await?;
+            if !self.order.bake_again && self.store.exists(&made).await.map_err(stop)? {
+                return Ok(());
+            }
+        }
+        let frames = asked.frames;
+        let seconds = self
+            .step(
+                Step::Shared,
+                asked,
+                move |host| host.shared(frames),
+                || Ok(()),
+            )
+            .await?;
+        // Said only now: what is said made was made whole.
+        let said = serde_json::json!({ "frames": frames, "seconds": seconds });
+        put_bytes(
+            self.store,
+            self.scratch,
+            "shared.json",
+            said.to_string().as_bytes(),
+            &made,
+        )
+        .await
+        .map_err(stop)
+    }
 
     async fn bake(&self, asked: Try) -> Result<String, Ended<ProduceError>> {
         let pack = self.keys.pack(asked.frames);
@@ -504,14 +558,6 @@ impl Bakes for Run<'_> {
         gone(&baking);
         put.map(|_| pack)
     }
-}
-
-#[async_trait]
-impl Renders for Run<'_> {
-    type Pack = String;
-    /// In the store, its receipt beside it.
-    type Part = ();
-    type Stop = ProduceError;
 
     async fn render(&self, asked: Try, pack: &String) -> Result<(), Ended<ProduceError>> {
         if asked.number == 1 && !asked.renewing {
@@ -551,10 +597,12 @@ fn left(order: &Order, lanes: &[Lane], done: &[Stretch]) -> Vec<Lane> {
 /// Makes the parts of `lanes` in the store, and gives those still missing.
 async fn made(run: &Run<'_>, lanes: Vec<Lane>) -> Result<Vec<Stretch>, ProduceError> {
     let many = Many {
-        at_once: run.order.at_once,
+        bakes: run.order.bakes,
+        renders: run.order.renders,
         tries: run.order.tries,
+        recoveries: run.order.recoveries,
     };
-    let mut parts = std::pin::pin!(make(lanes, many, run, run));
+    let mut parts = std::pin::pin!(make(lanes, many, run));
     let (mut missing, mut stopped) = (Vec::new(), None);
     while let Some(part) = parts.next().await {
         match part {
@@ -618,7 +666,7 @@ pub async fn produce(
     let parts: Vec<Stretch> = lanes.iter().flat_map(|l| l.parts.iter().copied()).collect();
     let done = done(store, &keys, &parts).await?;
     journal.say(&format!(
-        "frames {}: {} packs under {}, {} parts under {} ({}), {} at once, {} tries each",
+        "frames {}: {} packs under {}, {} parts under {} ({}), {} bakes and {} renders at once, {} tries and {} recoveries each",
         order.frames,
         lanes.len(),
         keys.packs,
@@ -628,8 +676,10 @@ pub async fn produce(
             true => format!("{} already done, rendered again", done.len()),
             false => format!("{} already done", done.len()),
         },
-        order.at_once.max(1),
-        order.tries.max(1)
+        order.bakes.max(1),
+        order.renders.max(1),
+        order.tries.max(1),
+        order.recoveries
     ));
     let scratch = tempfile::tempdir().map_err(|source| ProduceError::Io {
         path: std::env::temp_dir(),
@@ -777,6 +827,7 @@ mod tests {
         }
     }
 
+    type Share = Box<dyn Fn(Stretch) -> Result<(), Failed> + Send + Sync>;
     type Bake = Box<dyn Fn(Stretch, &Path) -> Result<(), Failed> + Send + Sync>;
     type Render = Box<dyn Fn(Stretch, &Path) -> Result<(), Failed> + Send + Sync>;
 
@@ -786,6 +837,7 @@ mod tests {
         asked: Mutex<Vec<String>>,
         packs: String,
         film: String,
+        shared: Share,
         bake: Bake,
         render: Render,
     }
@@ -801,6 +853,7 @@ mod tests {
                 asked: Mutex::new(Vec::new()),
                 packs: "packs/scene-a".into(),
                 film: "films/scene-a/look-1".into(),
+                shared: Box::new(|_| Ok(())),
                 bake: Box::new(|_, out| {
                     std::fs::write(out, b"pack").map_err(|e| Failed::once(e.to_string()))
                 }),
@@ -824,6 +877,13 @@ mod tests {
         }
         fn film(&self) -> String {
             self.film.clone()
+        }
+        fn shared(&self, frames: Stretch) -> Result<(), Failed> {
+            self.asked
+                .lock()
+                .expect("lock")
+                .push(format!("shared {frames}"));
+            (self.shared)(frames)
         }
         fn bake(&self, frames: Stretch, out: &Path) -> Result<(), Failed> {
             self.asked
@@ -976,10 +1036,12 @@ mod tests {
             (
                 order.pack_frames,
                 order.part_frames,
-                order.at_once,
-                order.tries
+                order.bakes,
+                order.renders,
+                order.tries,
+                order.recoveries
             ),
-            (450, 450, 1, 3)
+            (450, 450, 1, 1, 3, 3)
         );
         assert!(!order.bake_again && !order.render_again);
         let lanes = plan(&order).expect("plan");
@@ -1210,26 +1272,64 @@ mod tests {
         assert_eq!(film.frames, 30);
         assert_eq!(host.asked("bake "), ["1-30", "1-30"]);
         let from = " from packs/scene-a/1-30.tuilepack";
+        let mut rendered = host.asked("render ");
+        rendered.sort();
         assert_eq!(
-            host.asked("render "),
+            rendered,
             ["1-10", "11-20", "11-20", "21-30"].map(|part| format!("{part}{from}"))
         );
         let said = world.journal.text();
         assert!(said.contains("tile 3/4/5 was renewed"), "{said}");
     }
 
-    /// Once: a part that meets a renewed tile again is the film's failure.
+    /// As many times as the order says: a part that meets a renewed tile
+    /// once more is the film's failure.
     #[tokio::test]
-    async fn a_part_whose_pack_ages_twice_ends_the_film() {
+    async fn a_part_whose_pack_ages_past_its_recoveries_ends_the_film() {
         let world = World::new();
         let host = Arc::new(Told {
             render: Box::new(|_, _| Err(Failed::until_baked("tile 3/4/5 was renewed"))),
             ..Told::new()
         });
-        let failed = world.made(&order((1, 10)), &host).await;
-        assert_eq!(missing(&failed.expect_err("aged twice")), [(1, 10)]);
-        assert_eq!(host.asked("bake ").len(), 2);
-        assert_eq!(host.asked("render ").len(), 2);
+        let twice = Order {
+            recoveries: 2,
+            ..order((1, 10))
+        };
+        let failed = world.made(&twice, &host).await;
+        assert_eq!(missing(&failed.expect_err("aged thrice")), [(1, 10)]);
+        assert_eq!(host.asked("bake ").len(), 3);
+        assert_eq!(host.asked("render ").len(), 3);
+    }
+
+    /// What every chunk needs is made once, before the first render; when
+    /// it cannot be, no part is rendered and every one is named.
+    #[tokio::test]
+    async fn the_shared_inputs_are_made_once_before_the_first_render() {
+        let world = World::new();
+        let host = Arc::new(Told::new());
+        let together = Order {
+            bakes: 2,
+            renders: 2,
+            ..order((1, 60))
+        };
+        world.made(&together, &host).await.expect("film");
+        assert_eq!(host.asked("shared "), ["1-60"]);
+        let asked = host.asked.lock().expect("lock").clone();
+        let at = |start: &str| asked.iter().position(|a| a.starts_with(start));
+        assert!(at("shared ") < at("render "), "{asked:?}");
+
+        let world = World::new();
+        let host = Arc::new(Told {
+            shared: Box::new(|_| Err(Failed::once("the ground went away"))),
+            ..Told::new()
+        });
+        let failed = world.made(&order((1, 30)), &host).await;
+        assert_eq!(
+            missing(&failed.expect_err("no ground")),
+            [(1, 10), (11, 20), (21, 30)]
+        );
+        assert_eq!(host.asked("shared ").len(), 3);
+        assert!(host.asked("render ").is_empty());
     }
 
     #[tokio::test]
@@ -1311,7 +1411,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn lanes_at_once_run_together_and_give_the_same_film() {
+    async fn chunks_at_once_run_together_and_give_the_same_film_as_one_at_a_time() {
         let world = World::new();
         // Each bake waits until three are in at once: with fewer lanes than
         // that, none would ever return.
@@ -1324,7 +1424,8 @@ mod tests {
             ..Told::new()
         });
         let together = Order {
-            at_once: 3,
+            bakes: 3,
+            renders: 2,
             step_timeout: Some(Duration::from_secs(20)),
             ..order((1, 90))
         };
