@@ -304,7 +304,7 @@ fn a_pass_that_reads_the_distance_reads_the_frames_depth() {
     let mut passes = PicturePasses::new(&gpu, FORMAT, &band()).expect("a pass the viewer draws");
     assert!(passes.reads_distance());
     // The eye at the origin looking down -z, a square picture 1 radian high.
-    let projection = glam::Mat4::perspective_rh(1.0, 1.0, 1.0, 100_000.0);
+    let projection = glam::camera::rh::proj::directx::perspective(1.0, 1.0, 1.0, 100_000.0);
     passes.set_view(&gpu, projection.to_cols_array());
     let camera = View {
         eye: DVec3::ZERO,
