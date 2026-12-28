@@ -339,7 +339,8 @@ pub(crate) fn check_time(value: &Value, path: &Path) -> Result<()> {
 }
 
 /// `time`: the scene's clock. This version reads its date, `at`, its
-/// `pace` — a constant, or keys of the clock — and its `chapters`.
+/// `pace` — a constant, or keys of the clock — its `chapters`, and
+/// `settle_s`, the ending that comes to rest.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
@@ -355,6 +356,16 @@ pub struct Time {
     /// camera ends at one, a layer appears at one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chapters: Option<Chapters>,
+    /// The shown seconds over which the film comes to rest. Every clock
+    /// the document states — the camera's, the subject's, the scene's and
+    /// so the Sun's, the layers' — slows over them at one constant rate,
+    /// from its own speed to a standstill on the last picture: the last
+    /// `settle_s` shown seconds cover half as many authored ones, and the
+    /// film is `settle_s / 2` seconds longer than its camera's last span.
+    /// Every second the document writes is an authored one. It needs the
+    /// camera's length, and at most twice it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settle_s: Option<f64>,
 }
 
 impl Time {
@@ -366,11 +377,45 @@ impl Time {
         }
     }
 
+    /// `settle_s` against the film's length, `length_s` authored seconds:
+    /// the slowing starts within the film.
+    fn check_settle(&self, path: &Path, length_s: Option<f64>) -> Result<()> {
+        let Some(settle_s) = self.settle_s else {
+            return Ok(());
+        };
+        let at = path.key("settle_s");
+        match length_s {
+            None => refuse(
+                &at,
+                ErrorKind::NotInThisVersion {
+                    what: "an ending that comes to rest in a film with no end (`then`, its last `until` stated, has one)"
+                        .to_owned(),
+                },
+            ),
+            Some(length_s) => decode::within(
+                settle_s,
+                &at,
+                f64::MIN_POSITIVE,
+                2.0 * length_s,
+                "at most twice the film's length: the slowing starts within the film",
+            ),
+        }
+    }
+
     fn check(&self, path: &Path) -> Result<()> {
         for (name, shown_s) in self.chapters.iter().flatten() {
             let at = path.key("chapters").key(name);
             crate::source::check_identifier(name, &at)?;
             decode::within(*shown_s, &at, 0.0, f64::MAX, "a shown second")?;
+        }
+        if let Some(settle_s) = self.settle_s {
+            decode::within(
+                settle_s,
+                &path.key("settle_s"),
+                f64::MIN_POSITIVE,
+                f64::MAX,
+                "a duration, more than zero",
+            )?;
         }
         match &self.pace {
             Some(Pace::Rate(pace)) => decode::within(
@@ -575,10 +620,17 @@ impl Document {
         if let Some(layers) = &self.layers {
             Layer::check_list(layers, &path.key("layers"), &definitions, &self.chapters())?;
         }
-        if let Some(camera) = &self.camera {
-            camera
-                .resolved(&definitions, &self.chapters(), &path.key("camera"))?
-                .check(&path.key("camera"), self.at_unix())?;
+        let length_s = match &self.camera {
+            Some(camera) => {
+                let camera =
+                    camera.resolved(&definitions, &self.chapters(), &path.key("camera"))?;
+                camera.check(&path.key("camera"), self.at_unix())?;
+                camera.length_s()
+            }
+            None => None,
+        };
+        if let Some(time) = &self.time {
+            time.check_settle(&path.key("time"), length_s)?;
         }
         Ok(())
     }

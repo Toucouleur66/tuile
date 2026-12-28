@@ -1229,7 +1229,8 @@ Pace: TypeAlias = float | KeysWhen
 class Time(TypedDict, closed=True):
     """
     `time`: the scene's clock. This version reads its date, `at`, its
-    `pace` — a constant, or keys of the clock — and its `chapters`.
+    `pace` — a constant, or keys of the clock — its `chapters`, and
+    `settle_s`, the ending that comes to rest.
     """
     at: NotRequired[At]
     """
@@ -1244,6 +1245,17 @@ class Time(TypedDict, closed=True):
     """
     Named instants of the film: shown seconds, by name. A span of the
     camera ends at one, a layer appears at one.
+    """
+    settle_s: NotRequired[float]
+    """
+    The shown seconds over which the film comes to rest. Every clock
+    the document states — the camera's, the subject's, the scene's and
+    so the Sun's, the layers' — slows over them at one constant rate,
+    from its own speed to a standstill on the last picture: the last
+    `settle_s` shown seconds cover half as many authored ones, and the
+    film is `settle_s / 2` seconds longer than its camera's last span.
+    Every second the document writes is an authored one. It needs the
+    camera's length, and at most twice it.
     """
 
 

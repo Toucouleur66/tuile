@@ -1903,7 +1903,7 @@
     },
     "Time": {
       "additionalProperties": false,
-      "description": "`time`: the scene's clock. This version reads its date, `at`, its\n`pace` — a constant, or keys of the clock — and its `chapters`.",
+      "description": "`time`: the scene's clock. This version reads its date, `at`, its\n`pace` — a constant, or keys of the clock — its `chapters`, and\n`settle_s`, the ending that comes to rest.",
       "properties": {
         "at": {
           "anyOf": [
@@ -1928,6 +1928,11 @@
             }
           ],
           "description": "How the scene's clock follows the shown one: scene seconds for each\nshown second (1, real time, by default), or the clock's keys."
+        },
+        "settle_s": {
+          "description": "The shown seconds over which the film comes to rest. Every clock\nthe document states — the camera's, the subject's, the scene's and\nso the Sun's, the layers' — slows over them at one constant rate,\nfrom its own speed to a standstill on the last picture: the last\n`settle_s` shown seconds cover half as many authored ones, and the\nfilm is `settle_s / 2` seconds longer than its camera's last span.\nEvery second the document writes is an authored one. It needs the\ncamera's length, and at most twice it.",
+          "format": "double",
+          "type": "number"
         }
       },
       "type": "object"

@@ -83,7 +83,8 @@ pub struct Text {
 }
 
 impl Text {
-    /// Whether it is on the picture at `shown_s` seconds of it.
+    /// Whether it is on the picture at `shown_s` seconds of it, on the
+    /// authored clock ([`ResolvedScene::authored_s`]).
     pub fn shown_at(&self, shown_s: f64) -> bool {
         shown_at(&self.shown, shown_s)
     }
@@ -206,7 +207,7 @@ impl Reading<'_> {
         entries(series, at, within_m)
             .into_iter()
             .filter_map(|metres| self.scene_s_at(series, metres))
-            .filter_map(|scene_s| self.scene.shown_s(scene_s))
+            .filter_map(|scene_s| self.scene.authored_reaching(scene_s))
             .collect()
     }
 
