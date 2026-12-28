@@ -177,7 +177,7 @@ pub const VEIL_BOUND: Knob = knob(
 pub const VEIL_RELEASE: Knob = knob(
     "TUILE_AIR_VEIL_RELEASE",
     air_default_text!("look.veil_release"),
-    (0.01, 100.0),
+    (0.0, 100.0),
     1,
     "the power p of the share of the veil's bound let go, 1 - T^p, T what the air lets through of the ground (crate::veil); 1: the share the air hides; 0: none, the bound held over the whole of the ground",
 );

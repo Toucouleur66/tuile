@@ -51,7 +51,7 @@ const RELIEF_FLOOR_M: f64 = 20.0;
 /// of the range of the level-13 world tile over it, whose error is 9.4 m.
 ///
 /// Where 8 comes from: that one observation. 73 m is 7.8 of those errors,
-/// so 8 holds it even without [`RELIEF_FLOOR_M`] beside it; with the floor
+/// so 8 holds it even without the relief floor (20 m) beside it; with the floor
 /// it holds 95 m. Twice the error, the allowance before, held 39 m and
 /// culled that ground while it was on screen
 /// (`a_tile_climbing_out_of_its_ancestors_range_is_not_culled`).
@@ -102,7 +102,6 @@ pub struct TerrainTree {
     max_level: u32,
     /// How many times its ancestor's error a tile not decoded yet is allowed
     /// past its ancestor's range: [`ERRORS_ALLOWED`] unless a host states it.
-    #[allow(dead_code)]
     errors_allowed: f64,
 }
 
@@ -211,12 +210,16 @@ impl TerrainTree {
         let thickness = |(lo, hi): (f64, f64)| (hi - lo).max(0.0);
         match heights.nearest_range(parent) {
             Some((a, range)) if a == parent => (
-                widened(range, ERRORS_ALLOWED * error(parent.level) + RELIEF_FLOOR_M),
+                widened(
+                    range,
+                    self.errors_allowed * error(parent.level) + RELIEF_FLOOR_M,
+                ),
                 None,
             ),
             Some((a, range)) => {
-                let slack =
-                    error(a.level) + (ERRORS_ALLOWED + 1.0) * error(parent.level) + RELIEF_FLOOR_M;
+                let slack = error(a.level)
+                    + (self.errors_allowed + 1.0) * error(parent.level)
+                    + RELIEF_FLOOR_M;
                 let guess = widened(range, slack);
                 (guess, Some(thickness(guess)))
             }

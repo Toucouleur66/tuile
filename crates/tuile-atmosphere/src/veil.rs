@@ -42,9 +42,10 @@ fn luma(c: [f64; 3]) -> f64 {
 ///   times the radiance of ground of [`BOUND_REFLECTANCE`] under the same
 ///   light. Nought is no bound: the air's whole veil, the physics.
 /// - `release` is the power `p` of the share let go, `1 − T^p`: the share
-///   of the ground the air hides when `p` is one. Towards nought the bound
-///   never lets go; towards infinity it lets go wherever the air takes
-///   anything — no bound again.
+///   of the ground the air hides when `p` is one. At nought the bound
+///   never lets go, `v / √(1 + (v/B)²)` over the whole of the ground, the
+///   hidden ground included; towards infinity it lets go wherever the air
+///   takes anything — no bound again.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VeilLaw {
     pub strength: f64,
@@ -83,7 +84,14 @@ impl VeilLaw {
         let base = BOUND_REFLECTANCE * light / std::f64::consts::PI;
         let x = self.strength * luma(veil) / base.max(1e-30);
         let held = 1.0 / (1.0 + x * x).sqrt();
-        let let_go = 1.0 - through.clamp(0.0, 1.0).powf(self.release.max(0.0));
+        // A power of nought lets nothing go, ground the air hides whole
+        // included: the shader's `pow` does not promise `0^0`, so neither
+        // twin relies on it.
+        let let_go = if self.release > 0.0 {
+            1.0 - through.clamp(0.0, 1.0).powf(self.release)
+        } else {
+            0.0
+        };
         let scale = held + (1.0 - held) * let_go;
         veil.map(|c| c * scale)
     }
@@ -121,6 +129,25 @@ mod tests {
                     "{t}: {v:?}"
                 );
                 assert!((v[c] / veil[c] - v[1] / veil[1]).abs() < 1e-12);
+            }
+        }
+    }
+
+    /// A release of nought is the veil drawn before there was one: held
+    /// softly under the bound wherever the ground is, `v / √(1 + (v/B)²)`,
+    /// whatever the air lets through of it, ground it hides whole included.
+    #[test]
+    fn a_release_of_nought_holds_the_bound_over_all_the_ground() {
+        let law = VeilLaw::of(6.0, 0.0);
+        let veil = [0.04, 0.03, 0.05];
+        let light = 0.1;
+        let cap = 6.0 * BOUND_REFLECTANCE * light / std::f64::consts::PI;
+        let v = luma(veil);
+        let held = veil.map(|c| c / (1.0 + (v / cap) * (v / cap)).sqrt());
+        for t in [0.0, 1e-9, 0.25, 0.5, 1.0] {
+            let drawn = law.over_ground(veil, t, light);
+            for c in 0..3 {
+                assert!((drawn[c] - held[c]).abs() < 1e-15, "{t}: {drawn:?}");
             }
         }
     }
