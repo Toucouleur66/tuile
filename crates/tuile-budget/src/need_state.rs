@@ -26,14 +26,14 @@ use super::need::{DeltaOp, ImageryNeed, LayerReach, Membership, Need, NeedDelta,
 use super::priority::Quantised;
 use super::sorted::{Cursor, SortedMap};
 use super::stats::{KeptMap, Upkeep};
-use super::types::{sat_u32, Class, TileId};
+use super::types::{sat_u32, Bytes, Class, TileId};
 use super::TileInfo;
 
 /// What a step reads of a wanted tile's need: its best entry's.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Wanted {
     /// The tile's parent's id, when `has_parent` (0 otherwise): packed
-    /// apart from its flag, so a kept record is 80 bytes, not 88.
+    /// apart from its flag, which saves a kept record eight bytes.
     parent: u64,
     /// The tile's level in its tree.
     pub level: u32,
@@ -42,6 +42,9 @@ pub(crate) struct Wanted {
     has_parent: bool,
     /// The water its mask shows.
     pub water: Option<Water>,
+    /// What its mesh will cost once landed, as declared
+    /// ([`Need::mesh_bytes`]); zero where nothing declares it.
+    pub mesh_bytes: Bytes,
     /// The imagery the tile wants.
     pub imagery: Option<WantedImagery>,
 }
@@ -112,6 +115,7 @@ impl Default for Wanted {
             class: Class::TerrainMesh,
             has_parent: false,
             water: None,
+            mesh_bytes: Bytes::ZERO,
             imagery: None,
         }
     }
@@ -130,6 +134,7 @@ impl Wanted {
         self.has_parent = n.parent.is_some();
         self.class = n.class;
         self.water = n.water;
+        self.mesh_bytes = n.mesh_bytes.unwrap_or(Bytes::ZERO);
         match (&mut self.imagery, &n.imagery) {
             (Some(w), Some(i)) => {
                 w.footprint = i.footprint;

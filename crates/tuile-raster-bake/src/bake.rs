@@ -77,7 +77,7 @@ use tuile_geoid::{ToEllipsoidal, VerticalDatum};
 use tuile_raster::geotiff::GeoTiff;
 use tuile_raster::offsets::RasterOffsets;
 use tuile_raster::raster::{sample_first, Raster};
-use tuile_terrain::{GeoRect, HeightfieldSource, Heights, TileCoord};
+use tuile_terrain::{GeoRect, HeightfieldSource, Heights, TileCoord, TileSteps};
 
 use crate::corridor::{
     archive_coord, digest_of, mercator_range, write_archive_streaming, Bounds, Layer, Role, Spec,
@@ -145,8 +145,14 @@ pub struct LayerDescription {
     /// Terrain baked into a store: a coarser model in the holes and at the
     /// rim. See `store_layer`.
     pub fill: Option<FillDescription>,
-    /// Terrain baked into a store: vertices along a tile's side.
+    /// Terrain baked into a store: vertices along a tile's side, the same
+    /// at every level. `tile_steps` says it by level instead; not both.
     pub vertices_per_side: Option<usize>,
+    /// Terrain: the steps along a tile's side, by level or level range,
+    /// and no vertex finer than the survey's sample spacing
+    /// ([`tuile_terrain::TileSteps`]). A corridor's terrain and a store's
+    /// alike; unstated, each keeps its own default.
+    pub tile_steps: Option<TileSteps>,
     /// Terrain baked into a store: the ground distance the lighting's slopes
     /// are taken over, metres.
     pub normals_over_m: Option<f64>,
@@ -643,6 +649,7 @@ impl Dem {
 fn bake_terrain(
     layer: &Layer,
     dem: &Dem,
+    steps: &TileSteps,
     options: &BakeOptions,
     spool: &SpoolFile,
 ) -> Result<(), String> {
@@ -652,7 +659,10 @@ fn bake_terrain(
         options.max_supersample,
         Uncovered::Refused,
     ));
-    let source = HeightfieldSource::new(heights.clone(), layer.max_level);
+    let source = HeightfieldSource {
+        tile_steps: steps.clone(),
+        ..HeightfieldSource::new(heights.clone(), layer.max_level)
+    };
     let coords: Vec<TileCoord> = source
         .tiles()
         .filter(|c| c.level >= layer.min_level)
@@ -950,6 +960,15 @@ pub(crate) fn check(desc: &Description) -> Result<(), String> {
                 l.name
             ));
         }
+        if l.role == Role::Imagery && l.tile_steps.is_some() {
+            return Err(format!("layer {}: `tile_steps` is terrain's", l.name));
+        }
+        if l.tile_steps.is_some() && l.vertices_per_side.is_some() {
+            return Err(format!(
+                "layer {}: `vertices_per_side` and `tile_steps` say the same thing: one of them",
+                l.name
+            ));
+        }
     }
     Ok(())
 }
@@ -1074,7 +1093,8 @@ fn bake_into(
             Role::Terrain => {
                 let dem = Dem::open(l.dem(), base, plan.cache_per_input_bytes)?;
                 limit += dem.cache_limit_bytes;
-                bake_terrain(&layer, &dem, options, &spool)?;
+                let steps = l.tile_steps.clone().unwrap_or_default();
+                bake_terrain(&layer, &dem, &steps, options, &spool)?;
                 dem.files.into_iter().chain(dem.grid).collect()
             }
             Role::Imagery => {

@@ -44,6 +44,17 @@ pub trait TerrainSource: Send + Sync {
         let _ = out;
         false
     }
+
+    /// The vertices along a side of tile `coord`'s mesh, when the source
+    /// makes it as a grid of heights and declares how many
+    /// ([`tuile_core::tile_steps`]): what the graphics budget counts the
+    /// tile at before it lands. **Synchronous, and never any I/O.** `None`
+    /// where it cannot say — a server's quantized mesh has its own
+    /// vertices, known once it is read — and for a tile it does not serve.
+    fn vertices_per_side(&self, coord: TileCoord) -> Option<usize> {
+        let _ = coord;
+        None
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -127,6 +138,10 @@ impl<T: TerrainSource> TerrainSource for CachedTerrain<T> {
 
     fn stored(&self, out: &mut tuile_core::budget::ByLevel) -> bool {
         self.store.stored(&format!("mesh/{}", self.namespace), out)
+    }
+
+    fn vertices_per_side(&self, coord: TileCoord) -> Option<usize> {
+        self.inner.vertices_per_side(coord)
     }
 
     async fn fetch_tile(&self, coord: TileCoord) -> Result<Fetched<Vec<u8>>, TerrainSourceError> {

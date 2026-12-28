@@ -1870,6 +1870,56 @@ mod tiers {
         );
     }
 
+    /// A mesh whose need declares its cost — a source that makes its tiles
+    /// from a grid of heights knows their vertices before they land — is
+    /// counted at it, not at the meshes landed lately: four meshes landed at
+    /// the estimate, a tier of three times it, two more wanted whose
+    /// grids are three times as costly. The first starts on the floor
+    /// clause, the second waits; counted at the meshes landed, both would.
+    #[test]
+    fn a_mesh_start_is_counted_at_the_cost_its_need_declares() {
+        let declared = Bytes(MESH.0 * 3);
+        let mut c = small(8);
+        c.decoded_target = declared;
+        let mut r = Rig::new(c);
+        let first = [t(3, 0, 0), t(3, 1, 0), t(3, 2, 0), t(3, 3, 0)];
+        r.settle(&drawn(&first), 30);
+        let more = [t(3, 4, 0), t(3, 5, 0)];
+        let mut all = first.to_vec();
+        all.extend(more);
+        let mut need = drawn(&all);
+        for (id, n) in &mut need.drawn {
+            if more.contains(id) {
+                n.mesh_bytes = Some(declared);
+            }
+        }
+        let d = r.step(&need);
+        let started = d
+            .start
+            .iter()
+            .filter(|s| more.iter().any(|&m| s.resource == mesh(m)))
+            .count();
+        assert_eq!(
+            started, 1,
+            "{RED}: {started} meshes started where their declared grids leave room for one"
+        );
+        // Undeclared, the same two are counted as the meshes landed: both
+        // start.
+        let mut r = Rig::new({
+            let mut c = small(8);
+            c.decoded_target = declared;
+            c
+        });
+        r.settle(&drawn(&first), 30);
+        let d = r.step(&drawn(&all));
+        let undeclared = d
+            .start
+            .iter()
+            .filter(|s| more.iter().any(|&m| s.resource == mesh(m)))
+            .count();
+        assert_eq!(undeclared, 2, "the control: nothing declared, both start");
+    }
+
     /// #484: a resource that landed once is counted at that size. The GPU
     /// full of a drawn tile's drape, a second drape waits decoded at the
     /// base's size; a third, counted at the base's size, lands four times

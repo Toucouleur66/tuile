@@ -32,6 +32,7 @@
 //! | `url`, `asset_suffix`, `crs` | a STAC collection's (`stac`, a terrain's heights as files on a projected grid): its `items` endpoint, how the key of the GeoTIFF read ends, the grid's EPSG code (2056, 3035 and 25828 to 25838 read); with `elevation_encoding = "geotiff"` |
 //! | `elevation_no_data` | a `float32` terrain's: the value it draws where it has no height, a hole the relief under it fills |
 //! | `elevation_scale` | a survey's (`float32`, `geotiff`): the metres one unit of its samples is, `0.01` for a survey answering centimetres (1 unless said); its no-data value is the sample's own |
+//! | `tile_steps` | a terrain made from height grids (one read from image tiles): the steps along a tile's side, a number for every level or `{ steps, levels = [{ from, to, steps }], sample_spacing_m }` — by level range, and no vertex finer than the survey's sample spacing ([`tuile_core::tile_steps`]); 76 where unstated. A quantized-mesh terrain's tiles have their own vertices and are never resampled: refused there |
 //! | `vertical_datum` | a terrain's: `ellipsoid` (WGS 84 ellipsoidal heights) or `EPSG:<code>` of a vertical reference; required, never guessed |
 //! | `vertical_grid` | a terrain above `EPSG:<code>` other than EGM96's 5773: where its datum's grid of offsets is and how it is laid out — `url`, `columns`, `rows`, `bbox` (the first and last samples' edges, degrees), `no_data`; little-endian `f32`, row 0 to the north ([`tuile_geoid::OffsetGridSource`]); fetched by the host at run time ([`Source::vertical_model`]) |
 //! | `zoom`, `bbox` | the levels served, `[min, max]`; the area covered, `[west, south, east, north]` in degrees (west past east crosses the antimeridian) |
@@ -55,6 +56,7 @@ use crate::date::{read_date, Asked, DateDimension};
 use tuile_core::fetch::TileFetcher;
 use tuile_core::raster::{template_tiling, LevelFormat, TileTemplate, TilingScheme};
 use tuile_core::template::AxisOrder;
+use tuile_core::tile_steps::TileSteps;
 use tuile_core::wcs::{AxisLabels, GetCoverage, WcsVersion};
 use tuile_core::wms::{GetMap, WmsVersion, FLOAT_GRID_FORMAT};
 use url::Url;
@@ -528,6 +530,10 @@ pub struct Source {
     pub elevation_no_data: Option<f32>,
     /// The metres one unit of a survey's samples is (1 unless said).
     pub elevation_scale: Option<f32>,
+    /// A terrain made from height grids: the steps along a tile's side, by
+    /// level, as declared; `None` where the entry says nothing, and the
+    /// reader's default applies.
+    pub tile_steps: Option<TileSteps>,
     pub coverage: Coverage,
     pub licence: String,
     pub attribution: String,
@@ -649,6 +655,7 @@ impl Source {
             }
             _ => {}
         }
+        let tile_steps = read_tile_steps(kind, &reader, raw.tile_steps.clone())?;
         let vertical_datum = read_datum(kind, raw.vertical_datum.as_deref())?;
         let vertical_grid = raw
             .vertical_grid
@@ -682,6 +689,7 @@ impl Source {
             elevation_encoding,
             elevation_no_data: raw.elevation_no_data,
             elevation_scale: raw.elevation_scale,
+            tile_steps,
             coverage: read_coverage(raw.zoom, raw.bbox)?,
             licence: raw.licence,
             attribution: raw.attribution,
@@ -1585,6 +1593,42 @@ fn read_encoding(
         Some("terrain-rgb") => Ok(Some(ElevationEncoding::TerrainRgb)),
         Some(other) => Err(Fault::at("elevation_encoding", format!("{other:?} is not terrarium or terrain-rgb"))),
     }
+}
+
+/// Whether a source of `kind` read by `reader` is a terrain whose tiles are
+/// made from grids of heights: one read from image tiles. A quantized-mesh
+/// terrain — read from its `layer.json`, the asset service's, a
+/// connector's — has its own vertices.
+fn made_from_grids(kind: Kind, reader: &Reader) -> bool {
+    kind == Kind::Terrain && matches!(reader, Reader::TileTemplate(_) | Reader::TileJson { .. })
+}
+
+/// A terrain's `tile_steps`: only a terrain made from height grids
+/// declares them, and the numbers make tiles ([`TileSteps::new`]).
+fn read_tile_steps(
+    kind: Kind,
+    reader: &Reader,
+    written: Option<serde_json::Value>,
+) -> Result<Option<TileSteps>, Fault> {
+    let Some(written) = written else {
+        return Ok(None);
+    };
+    if !made_from_grids(kind, reader) {
+        return Err(Fault::at(
+            "tile_steps",
+            "only a terrain made from height grids lays its own vertices: a quantized-mesh \
+             terrain's tiles have theirs, and they are never resampled",
+        ));
+    }
+    serde_json::from_value(written).map(Some).map_err(|e| {
+        Fault::at(
+            "tile_steps",
+            format!(
+                "{e}: a number of steps for every level, or {{ steps, levels = [{{ from, to, \
+                 steps }}], sample_spacing_m }}"
+            ),
+        )
+    })
 }
 
 fn check_kind_and_reader(kind: Kind, reader: &Reader, encoded: bool) -> Result<(), Fault> {

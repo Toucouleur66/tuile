@@ -67,7 +67,7 @@ use tuile_core::raster::{
     ImageryCoord, ImageryProvider, RasterError, TilingScheme, MERCATOR_MAX_LAT,
 };
 
-use crate::heightfield::{HeightfieldSource, Heights, Outside, DEFAULT_VERTICES_PER_SIDE};
+use crate::heightfield::{HeightfieldSource, Heights, Outside, TileSteps};
 use crate::layer::LayerJson;
 use crate::source::{TerrainSource, TerrainSourceError};
 use crate::tiling::{GeoRect, GeographicTilingScheme, TileCoord};
@@ -206,8 +206,9 @@ impl Heights for Mosaic {
 pub struct RgbTerrainSource {
     images: Arc<dyn ImageryProvider>,
     encoding: RgbEncoding,
-    /// Vertices along a terrain tile's side.
-    pub vertices_per_side: usize,
+    /// The steps along a terrain tile's side, by level: the entry's
+    /// declaration, the default where it says nothing.
+    pub tile_steps: TileSteps,
 }
 
 impl RgbTerrainSource {
@@ -217,13 +218,19 @@ impl RgbTerrainSource {
         Self {
             images,
             encoding,
-            vertices_per_side: DEFAULT_VERTICES_PER_SIDE,
+            tile_steps: TileSteps::default(),
         }
+    }
+
+    /// The same, its tiles `tile_steps` a side.
+    pub fn with_tile_steps(mut self, tile_steps: TileSteps) -> Self {
+        self.tile_steps = tile_steps;
+        self
     }
 
     /// Degrees between two vertices of a terrain tile at `level`.
     fn vertex_spacing(&self, level: u32) -> f64 {
-        let steps = (self.vertices_per_side.max(2) - 1) as f64;
+        let steps = f64::from(self.tile_steps.at(level));
         360.0 / (GeographicTilingScheme::default().tiles_x(level) as f64 * steps)
     }
 
@@ -268,7 +275,7 @@ impl RgbTerrainSource {
         HeightfieldSource {
             heights: mosaic,
             max_level: self.max_level(),
-            vertices_per_side: self.vertices_per_side,
+            tile_steps: self.tile_steps.clone(),
             outside: Outside::Ellipsoid,
             normal_reach_m: 0.0,
         }
@@ -335,6 +342,11 @@ impl TerrainSource for RgbTerrainSource {
         };
         let mosaic = self.mosaic(coord, level).await?;
         self.heightfield(mosaic).tile(coord).map(Fetched::undated)
+    }
+
+    fn vertices_per_side(&self, coord: TileCoord) -> Option<usize> {
+        self.image_level(coord.level)
+            .map(|_| self.tile_steps.vertices_per_side(coord.level))
     }
 }
 
@@ -475,6 +487,28 @@ mod tests {
             wide.image_level(3),
             Some(2),
             "512-pixel tiles: a level shallower"
+        );
+    }
+
+    /// The entry's declared steps are the tiles' grid, and the image level
+    /// read follows the vertices they space: twice the steps, a level
+    /// finer.
+    #[test]
+    fn the_declared_steps_are_the_tiles_grid() {
+        let images: Arc<dyn ImageryProvider> = Arc::new(Images::new(256, 8));
+        let plain = RgbTerrainSource::new(images.clone(), RgbEncoding::Terrarium);
+        let dense = RgbTerrainSource::new(images, RgbEncoding::Terrarium)
+            .with_tile_steps(TileSteps::uniform(152));
+        assert_eq!(plain.image_level(3), Some(3));
+        assert_eq!(dense.image_level(3), Some(4), "vertices twice as close");
+        let c = TileCoord::new(4, 17, 10);
+        assert_eq!(tile(&plain, c).vertex_count(), 77 * 77);
+        assert_eq!(tile(&dense, c).vertex_count(), 153 * 153);
+        assert_eq!(dense.vertices_per_side(c), Some(153));
+        assert_eq!(
+            dense.vertices_per_side(TileCoord::new(12, 0, 0)),
+            None,
+            "deeper than the images"
         );
     }
 

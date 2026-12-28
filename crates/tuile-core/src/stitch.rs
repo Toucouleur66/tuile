@@ -2869,6 +2869,52 @@ mod tests {
         assert!(left(&unsplit).0 > 0.5, "{}", left(&unsplit).0);
     }
 
+    /// Sources side by side at one level, each laying its own declared
+    /// steps along its tiles' sides (`tile_steps`) — 76, 152 and 61, the
+    /// last a multiple of neither — and stating its own ground: their edges
+    /// are put on one line, every vertex of one given to the others where
+    /// they lack it. No crack opens between grids of different counts:
+    /// what joins them is the stitch, not matching vertex counts.
+    #[test]
+    fn grids_of_different_steps_side_by_side_are_put_on_one_line() {
+        let (x, y) = (2 * X, 2 * Y);
+        let made = vec![
+            (15, x, y, tile(15, x, y, 76, None)),
+            (
+                15,
+                x + 1,
+                y,
+                tile_over(15, x + 1, y, 152, None, &|lon, lat| relief(16, lon, lat)),
+            ),
+            (
+                15,
+                x + 2,
+                y,
+                tile_over(15, x + 2, y, 61, None, &|lon, lat| relief(14, lon, lat)),
+            ),
+            (
+                15,
+                x,
+                y + 1,
+                tile_over(15, x, y + 1, 61, None, &|lon, lat| relief(14, lon, lat)),
+            ),
+        ];
+        let (before, shared) = left(&made);
+        assert!(shared >= 3, "{shared}");
+        assert!(before > 1.0, "the sources part by metres: {before}");
+        let after = stitched(&made);
+        let (left_after, _) = left(&after);
+        assert!(
+            left_after < 1.0e-2,
+            "what is left is rounding: {left_after} m"
+        );
+        // The 76-step tile's east side holds the 152-step tile's vertices,
+        // and its north side the 61-step tile's: every vertex either has.
+        let west = Edges::of(&after[0].3);
+        assert!(west.sides[2].len() >= 153, "{}", west.sides[2].len());
+        assert!(west.sides[3].len() >= 62, "{}", west.sides[3].len());
+    }
+
     #[test]
     fn the_level_of_the_data_breaks_a_tie_of_levels() {
         let content = tile(15, 2 * X, 2 * Y, 4, None);

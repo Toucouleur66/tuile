@@ -5,7 +5,7 @@
 //! about the view.
 
 use super::imagery::{GeoRect, TexelFootprint};
-use super::types::{Class, LayerId, Micros, TileId};
+use super::types::{Bytes, Class, LayerId, Micros, TileId};
 
 /// What the traversal wants: the whole need of one decision step.
 ///
@@ -662,6 +662,11 @@ pub struct Need {
     /// sea and the tile has some: the seas of its drapes are wanted
     /// ([`ResourceId::Sea`](crate::ResourceId::Sea)). `None` wants none.
     pub water: Option<Water>,
+    /// What the tile's mesh will cost once landed, when its source declares
+    /// the grid it makes it of: a denser grid, more bytes. The budget
+    /// counts a start of the mesh at it; `None` counts it as its class's
+    /// meshes landed lately. Once landed, the mesh's own cost.
+    pub mesh_bytes: Option<Bytes>,
 }
 
 /// The water a tile's mask shows ([`Need::water`]). A tile all land has
@@ -867,6 +872,7 @@ impl Clone for Need {
             rect: self.rect,
             uses: self.uses.clone(),
             water: self.water,
+            mesh_bytes: self.mesh_bytes,
         }
     }
 
@@ -881,6 +887,7 @@ impl Clone for Need {
         self.rect = source.rect;
         self.uses.clone_from(&source.uses);
         self.water = source.water;
+        self.mesh_bytes = source.mesh_bytes;
     }
 }
 
@@ -908,6 +915,7 @@ impl Need {
             && self.rect.as_ref().map(rect_bits) == other.rect.as_ref().map(rect_bits)
             && self.uses == other.uses
             && self.water == other.water
+            && self.mesh_bytes == other.mesh_bytes
     }
 
     /// A need for a tile at `level`, of mesh class `class`, with neutral
@@ -924,6 +932,7 @@ impl Need {
             rect: None,
             uses: Vec::new(),
             water: None,
+            mesh_bytes: None,
         }
     }
 
@@ -960,6 +969,11 @@ impl Need {
     /// Sets the water the tile's mask shows.
     pub fn with_water(mut self, v: Water) -> Self {
         self.water = Some(v);
+        self
+    }
+    /// Sets what the tile's mesh will cost once landed.
+    pub fn with_mesh_bytes(mut self, v: Bytes) -> Self {
+        self.mesh_bytes = Some(v);
         self
     }
     /// Adds a pose's use, kept in [`PoseUse`]'s order.

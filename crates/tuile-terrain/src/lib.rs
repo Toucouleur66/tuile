@@ -27,7 +27,7 @@ mod upsample;
 pub use availability::Availability;
 pub use decode::{decode, encode_with, DecodeError, Header, QuantizedMesh};
 pub use ellipsoid::{Ellipsoid, Nothing};
-pub use heightfield::{Grid, HeightfieldSource, Heights, Outside, ReliefTile};
+pub use heightfield::{Grid, HeightfieldSource, Heights, Outside, ReliefTile, TileSteps};
 pub use heights::TerrainHeights;
 pub use http::HttpTerrainSource;
 pub use inset::{Inset, DEFAULT_INSET_BLEND_M};

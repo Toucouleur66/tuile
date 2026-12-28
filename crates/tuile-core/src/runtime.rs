@@ -4850,6 +4850,44 @@ mod tests {
         );
     }
 
+    /// **A mesh made from a declared grid is counted at that grid's
+    /// cost**: the need of a tile whose loader says how many vertices its
+    /// side holds carries what that grid costs, a denser one more; a tile
+    /// its loader cannot say of carries nothing, and the budget counts it
+    /// as its class's meshes landed. Red with the loader's answer left out
+    /// of the need.
+    #[test]
+    fn the_need_carries_the_cost_of_a_declared_grid() {
+        use crate::traversal::tests::BandTree;
+        struct Gridded;
+        #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+        #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+        impl TileLoader for Gridded {
+            async fn load(&self, _id: TileId) -> Result<Loaded, LoadError> {
+                Err(LoadError::Failed("never asked".into()))
+            }
+            fn vertices_per_side(&self, id: TileId) -> Option<u32> {
+                (id == TileId(0)).then_some(153)
+            }
+        }
+        let loader: Arc<dyn TileLoader> = Arc::new(Gridded);
+        let tree = BandTree;
+        let clock = default_clock();
+        let host = Host {
+            tree: &tree,
+            loader: &loader,
+            clock: &clock,
+            composite: None,
+        };
+        let views = [BandTree::view(0.0)];
+        let need =
+            |t: u64| State::need_of(&host, &HashMap::new(), None, &views, true, 16.0, TileId(t));
+        let declared = crate::tile_steps::grid_mesh_cost(153).gpu;
+        assert_eq!(need(0).mesh_bytes, Some(declared));
+        assert!(declared > crate::tile_steps::grid_mesh_cost(77).gpu);
+        assert_eq!(need(1).mesh_bytes, None);
+    }
+
     /// **A drape is a load of its own, and every drawn item is dressed.**
     /// Once the view has settled, every drawn tile wears a drape of the layer
     /// it needs (I1 extended by D-A1), the drapes were loaded beside the

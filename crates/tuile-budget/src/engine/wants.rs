@@ -17,7 +17,7 @@ use crate::priority::{score, PriorityKey, Quantised, Urgency};
 use crate::sorted::SortedMap;
 use crate::state::{Mark, Slot};
 use crate::tier::{Presence, PresenceOracle, Tier};
-use crate::types::{sat_u32, Class, LayerId, Micros, Policy, Pressure, ResourceId, TileId};
+use crate::types::{sat_u32, Bytes, Class, LayerId, Micros, Policy, Pressure, ResourceId, TileId};
 use crate::view::Protection;
 use crate::Budget;
 
@@ -95,6 +95,7 @@ impl Budget {
                 q: tn.q,
                 class: tn.need.class,
                 level: tn.need.level,
+                mesh_bytes: tn.need.mesh_bytes,
             },
         );
         if floor {
@@ -107,6 +108,7 @@ impl Budget {
                         q: tn.q,
                         class: Class::Drape,
                         level: tn.need.level,
+                        mesh_bytes: Bytes::ZERO,
                     },
                 );
             }
@@ -198,6 +200,7 @@ impl Budget {
                             q: tn.q,
                             class: Class::Drape,
                             level: tn.need.level,
+                            mesh_bytes: Bytes::ZERO,
                         },
                     );
                 }
@@ -219,6 +222,7 @@ impl Budget {
                         q: tn.q,
                         class: Class::Drape,
                         level: tn.need.level,
+                        mesh_bytes: Bytes::ZERO,
                     },
                 );
             }
@@ -308,6 +312,7 @@ impl Budget {
                     q: tn.q,
                     class: Class::Sea,
                     level: tn.need.level,
+                    mesh_bytes: Bytes::ZERO,
                 },
             ));
         }
@@ -387,6 +392,7 @@ impl Budget {
             q: Quantised::default(),
             class,
             level: self.arena.level(s),
+            mesh_bytes: Bytes::ZERO,
         })
     }
 

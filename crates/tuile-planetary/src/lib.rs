@@ -2330,6 +2330,16 @@ impl<T: TerrainSource + 'static, I: ImageryProvider + 'static> TileLoader
         Ok(Loaded::Content(content))
     }
 
+    /// The grid the terrain source makes the tile's mesh of, as it declares
+    /// it ([`TerrainSource::vertices_per_side`]): what the budget counts
+    /// the tile at before it lands.
+    fn vertices_per_side(&self, id: TileId) -> Option<u32> {
+        let (z, x, y) = id.terrain_coord();
+        self.terrain
+            .vertices_per_side(TileCoord::new(z, x, y))
+            .and_then(|n| u32::try_from(n).ok())
+    }
+
     /// The imagery that drapes a terrain tile: the provider's layer, and
     /// the night layer above it when there is one, each reaching as deep as
     /// its source serves over the tile's latitude.

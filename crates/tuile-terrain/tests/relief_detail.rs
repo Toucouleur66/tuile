@@ -29,7 +29,7 @@ const DEEPEST: u32 = 19;
 fn source(relief: fn(f64, f64) -> f64, vertices: usize) -> HeightfieldSource<tuile_terrain::Grid> {
     let deepest = if vertices > 50 { DEEPEST - 1 } else { DEEPEST };
     HeightfieldSource {
-        vertices_per_side: vertices,
+        tile_steps: tuile_core::tile_steps::TileSteps::uniform(vertices as u32 - 1),
         ..HeightfieldSource::new(reliefs::surveyed(relief), deepest)
     }
 }

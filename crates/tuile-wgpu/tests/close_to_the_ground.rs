@@ -342,7 +342,8 @@ fn session() -> Session {
     source.outside = Outside::Ellipsoid;
     // A source whose coarse tiles have few vertices, as an irregular
     // network's do: an ancestor standing in is far from the ground.
-    source.vertices_per_side = env("CLOSE_POSTS", source.vertices_per_side as u64) as usize;
+    let posts = env("CLOSE_POSTS", source.tile_steps.vertices_per_side(0) as u64);
+    source.tile_steps = tuile_core::tile_steps::TileSteps::uniform(posts as u32 - 1);
     let layer = source.layer();
     let (tree, loader, _) = tuile_planetary::globe(
         Relief(source),

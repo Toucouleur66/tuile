@@ -610,7 +610,10 @@ impl CatalogueSources {
             }
         };
         let images = self.pictures(source, source.reader.clone()).await?;
-        let terrain = RgbTerrainSource::new(images, encoding);
+        // The steps along its tiles' sides, as the entry declares them:
+        // the reader's default where it says nothing.
+        let terrain = RgbTerrainSource::new(images, encoding)
+            .with_tile_steps(source.tile_steps.clone().unwrap_or_default());
         Ok((terrain.layer(), Arc::new(terrain)))
     }
 

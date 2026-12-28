@@ -48,7 +48,7 @@ use tuile_core::wcs::GetCoverage;
 use tuile_core::wms::GetMap;
 use url::Url;
 
-use crate::heightfield::{Grid, HeightfieldSource, Outside, DEFAULT_VERTICES_PER_SIDE};
+use crate::heightfield::{Grid, HeightfieldSource, Outside, TileSteps};
 use crate::layer::LayerJson;
 use crate::projected::{ProjectedBox, Projection, TiledFiles};
 use crate::source::{TerrainSource, TerrainSourceError};
@@ -282,9 +282,11 @@ pub struct SurveyTerrainSource {
     scale: f32,
     footprint: GeoRect,
     levels: (u32, u32),
-    /// Vertices along a terrain tile's side.
-    pub vertices_per_side: usize,
     offset: Option<Offset>,
+    /// The steps along a terrain tile's side, by level: the entry's
+    /// declaration, the default where it says nothing. The grid asked of
+    /// the service is as many samples a side, and the ring around them.
+    pub tile_steps: TileSteps,
 }
 
 /// The farthest from its datum a height of the ground lies, metres: the
@@ -321,8 +323,8 @@ impl SurveyTerrainSource {
             scale: 1.0,
             footprint,
             levels,
-            vertices_per_side: DEFAULT_VERTICES_PER_SIDE,
             offset: None,
+            tile_steps: TileSteps::default(),
         })
     }
 
@@ -365,7 +367,7 @@ impl SurveyTerrainSource {
 
     /// Degrees between two vertices of a terrain tile at `level`.
     fn vertex_spacing(&self, level: u32) -> f64 {
-        let steps = (self.vertices_per_side.max(2) - 1) as f64;
+        let steps = f64::from(self.tile_steps.at(level));
         360.0 / (GeographicTilingScheme::default().tiles_x(level) as f64 * steps)
     }
 
@@ -395,7 +397,7 @@ impl SurveyTerrainSource {
             north: north.to_radians(),
         };
         let half = s / 2.0;
-        let size = (self.vertices_per_side + 2) as u32;
+        let size = (self.tile_steps.vertices_per_side(coord.level) + 2) as u32;
         (
             places,
             (west - half, south - half, east + half, north + half),
@@ -485,7 +487,7 @@ impl SurveyTerrainSource {
         HeightfieldSource {
             heights: grid,
             max_level: self.levels.1,
-            vertices_per_side: self.vertices_per_side,
+            tile_steps: self.tile_steps.clone(),
             outside: Outside::NoSuchTile,
             normal_reach_m: 0.0,
         }
@@ -645,6 +647,11 @@ impl TerrainSource for SurveyTerrainSource {
             ))),
         }
     }
+
+    fn vertices_per_side(&self, coord: TileCoord) -> Option<usize> {
+        self.serves(coord)
+            .then(|| self.tile_steps.vertices_per_side(coord.level))
+    }
 }
 
 #[cfg(test)]
@@ -736,7 +743,7 @@ mod tests {
             (10, 18),
         )
         .unwrap();
-        source.vertices_per_side = 9;
+        source.tile_steps = TileSteps::uniform(8);
         (source, service)
     }
 
@@ -898,7 +905,7 @@ mod tests {
             (12, 18),
         )
         .unwrap();
-        source.vertices_per_side = 9;
+        source.tile_steps = TileSteps::uniform(8);
         let coord = tile_at(15, 8.68, 50.11);
         let mesh = crate::decode(&block(source.fetch_tile(coord)).expect("a tile").value).unwrap();
         let rect = GeographicTilingScheme::default().tile_rect(coord);
@@ -968,7 +975,7 @@ mod tests {
         )
         .unwrap()
         .scaled(0.01);
-        source.vertices_per_side = 9;
+        source.tile_steps = TileSteps::uniform(8);
         let coord = tile_at(15, 7.0, 49.23);
         let grid = block(source.grid(coord)).expect("a grid");
         let rect = GeographicTilingScheme::default().tile_rect(coord);
@@ -1034,7 +1041,7 @@ mod tests {
             (10, 18),
         )
         .unwrap();
-        source.vertices_per_side = 9;
+        source.tile_steps = TileSteps::uniform(8);
         let coord = tile_at(14, 1.44, 43.6);
         let mesh = crate::decode(&block(source.fetch_tile(coord)).expect("a tile").value).unwrap();
         let rect = GeographicTilingScheme::default().tile_rect(coord);
@@ -1084,6 +1091,33 @@ mod tests {
                 .unwrap();
         let answer = block(refused.fetch_tile(tile_at(14, 1.44, 43.6))).expect_err("refused");
         assert!(answer.is_absence(), "{answer}");
+    }
+
+    /// **No vertex finer than a sample.** A survey 50 m a sample asks a
+    /// level-12 tile (4.9 km) at the declared 76 steps, a level-14 one
+    /// (1.2 km) at the 24 samples across it, and makes its mesh of as
+    /// many.
+    #[test]
+    fn the_grid_asked_follows_the_steps_of_the_level() {
+        let (mut source, service) = source(-180.0);
+        source.tile_steps = TileSteps::new(76, Vec::new(), Some(50.0)).expect("steps");
+        for (level, side) in [(12u32, 77usize), (14, 25)] {
+            let coord = tile_at(level, 1.44, 43.6);
+            assert_eq!(source.vertices_per_side(coord), Some(side));
+            let bytes = block(source.fetch_tile(coord)).expect("a tile").value;
+            let asked = service
+                .asked
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .expect("asked");
+            let width = asked.query_pairs().find(|(k, _)| k == "WIDTH").unwrap().1;
+            assert_eq!(width, (side + 2).to_string(), "level {level}");
+            let mesh = crate::decode(&bytes).expect("a quantized mesh");
+            assert_eq!(mesh.u.len(), side * side, "level {level}");
+        }
+        assert_eq!(source.vertices_per_side(tile_at(9, 1.44, 43.6)), None);
     }
 
     /// **Neighbours agree.** Two tiles side by side ask for the same places

@@ -388,6 +388,10 @@ impl TerrainSource for DeferredTerrain {
     fn holds(&self, coord: TileCoord) -> bool {
         self.held().is_some_and(|source| source.holds(coord))
     }
+
+    fn vertices_per_side(&self, coord: TileCoord) -> Option<usize> {
+        self.held()?.vertices_per_side(coord)
+    }
 }
 
 /// The host's imagery `asset`, resolved when it can be, on the tiling
