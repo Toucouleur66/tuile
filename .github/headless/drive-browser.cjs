@@ -8,8 +8,14 @@ const chromium = require("@sparticuz/chromium");
 const puppeteer = require("puppeteer-core");
 
 (async () => {
+  // The page's own flags beside Chromium's, space-separated: a GPU drawn in
+  // software, for a page that asks WebGPU for an adapter.
+  const extra = (process.env.CHROMIUM_FLAGS || "").split(" ").filter((f) => f);
+  const dropped = new Set(extra.length ? ["--disable-gpu"] : []);
+  const args = chromium.args.filter((a) => !dropped.has(a)).concat(extra);
+  console.log(`flags: ${args.join(" ")}`);
   const browser = await puppeteer.launch({
-    args: chromium.args,
+    args,
     executablePath: await chromium.executablePath(),
     headless: true,
   });

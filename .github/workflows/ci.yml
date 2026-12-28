@@ -383,6 +383,18 @@ jobs:
         run: >-
           .github/headless/run.sh "$RUNNER_TEMP/headless"
           -p tuile-film-web --test encode
+      # WebGPU in the headless browser, drawn in software (SwiftShader's
+      # Vulkan): what a render worker of the page draws on.
+      - name: the headless browser gives a WebGPU device
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          CHROMIUM_FLAGS: >-
+            --enable-unsafe-webgpu --enable-features=Vulkan
+            --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+            --disable-vulkan-fallback-to-gl-for-testing --enable-unsafe-swiftshader
+        run: >-
+          .github/headless/run.sh "$RUNNER_TEMP/headless"
+          -p tuile-film-web --test webgpu
       - run: packages/tuile-viewer/build.sh --dev
       - working-directory: examples/web-viewer-vite
         run: |
