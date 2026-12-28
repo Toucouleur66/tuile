@@ -1031,6 +1031,14 @@ pub struct Follow {
     /// sight changes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub look_at: Option<Gaze>,
+    /// The authored seconds over which the subject's places are averaged
+    /// before the camera follows them, under a raised cosine centred on
+    /// each instant: a camera calmer than the subject it follows. More
+    /// than zero; the subject's own places when left out. Only the
+    /// camera's subject is smoothed: a trail of the same line is drawn as
+    /// it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smooth_s: Option<f64>,
 }
 
 impl Follow {
@@ -1047,6 +1055,7 @@ impl Follow {
             pitch_deg: self.pitch_deg.clone(),
             distance_m: self.distance_m.clone(),
             look_at,
+            smooth_s: self.smooth_s,
         })
     }
 
@@ -1063,6 +1072,15 @@ impl Follow {
         )?;
         if let Some(gaze) = &self.look_at {
             gaze.check(&path.key("look_at"), at_unix)?;
+        }
+        if let Some(smooth_s) = self.smooth_s {
+            decode::within(
+                smooth_s,
+                &path.key("smooth_s"),
+                f64::MIN_POSITIVE,
+                f64::MAX,
+                "seconds of picture, more than zero",
+            )?;
         }
         Ok(())
     }
