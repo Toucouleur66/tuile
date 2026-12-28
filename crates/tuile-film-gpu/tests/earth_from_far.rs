@@ -457,9 +457,11 @@ const MOON_RADIUS_RAD: f64 = 1_737.4 / 384_400.0;
 /// leaves the picture, by no more a frame than the share of the disc a
 /// step is — its pixels over the disc's width in pixels, `2 ρ s / θ` for a
 /// disc of angular radius ρ drawn `s` times its size and pixels θ across —
-/// while some of the drawn disc is in, some of its glare is; once the disc
-/// is out, nothing of it is left. Read where the glare
-/// is, on the middle row ([`Disc::column`]).
+/// while some of the drawn disc is in, some of its glare is. The glare
+/// reaches a quarter of the picture's height past the frame, so that a disc
+/// coming in brings it over frames, not at once: just out of the frame
+/// it is still fading; past that reach, nothing of it is left. Read where
+/// the glare is, on the middle row ([`Disc::column`]).
 fn a_disc_leaving_the_frame_takes_its_glare_with_it(disc: Disc, scale: f32) {
     let eye = geodetic_to_ecef(Geodetic {
         lon: 10f64.to_radians(),
@@ -574,8 +576,14 @@ fn a_disc_leaving_the_frame_takes_its_glare_with_it(disc: Disc, scale: f32) {
     }
     let out = *levels.last().expect("levels");
     assert!(
-        (out - none).abs() <= 1.0,
-        "a {disc:?} out of the frame leaves no glare: {out:.1} against {none:.1}"
+        out < inside,
+        "a {disc:?} out of the frame fades its glare: {out:.1} against {inside:.1} at the edge"
+    );
+    let reach = 0.25 * f64::from(HEIGHT);
+    let gone = read(disc.glare(), reach + across + 2.0).expect("an adapter");
+    assert!(
+        (gone - none).abs() <= 1.0,
+        "a {disc:?} past the glare's reach leaves no glare: {gone:.1} against {none:.1}"
     );
 }
 
