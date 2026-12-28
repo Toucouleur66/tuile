@@ -95,7 +95,7 @@ impl Budget {
                 q: tn.q,
                 class: tn.need.class,
                 level: tn.need.level,
-                mesh_bytes: tn.need.mesh_bytes,
+                mesh_bytes: tn.mesh_bytes(),
             },
         );
         if floor {

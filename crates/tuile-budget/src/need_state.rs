@@ -33,7 +33,7 @@ use super::TileInfo;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Wanted {
     /// The tile's parent's id, when `has_parent` (0 otherwise): packed
-    /// apart from its flag, which saves a kept record eight bytes.
+    /// apart from its flag, so a kept record is 80 bytes, not 88.
     parent: u64,
     /// The tile's level in its tree.
     pub level: u32,
@@ -42,9 +42,6 @@ pub(crate) struct Wanted {
     has_parent: bool,
     /// The water its mask shows.
     pub water: Option<Water>,
-    /// What its mesh will cost once landed, as declared
-    /// ([`Need::mesh_bytes`]); zero where nothing declares it.
-    pub mesh_bytes: Bytes,
     /// The imagery the tile wants.
     pub imagery: Option<WantedImagery>,
 }
@@ -115,7 +112,6 @@ impl Default for Wanted {
             class: Class::TerrainMesh,
             has_parent: false,
             water: None,
-            mesh_bytes: Bytes::ZERO,
             imagery: None,
         }
     }
@@ -134,7 +130,6 @@ impl Wanted {
         self.has_parent = n.parent.is_some();
         self.class = n.class;
         self.water = n.water;
-        self.mesh_bytes = n.mesh_bytes.unwrap_or(Bytes::ZERO);
         match (&mut self.imagery, &n.imagery) {
             (Some(w), Some(i)) => {
                 w.footprint = i.footprint;
@@ -241,6 +236,11 @@ pub(crate) struct TileNeed {
     rejected: u16,
     /// Its entries in the blockers' list.
     blockers: u16,
+    /// What the best entry's mesh will cost once landed, as declared
+    /// ([`Need::mesh_bytes`]), in bytes saturating at 4 GiB (the densest
+    /// grid is about 7 MB); zero where nothing declares it. Here and not
+    /// in [`Wanted`], whose alignment would cost the record eight bytes.
+    mesh_bytes: u32,
 }
 
 impl Default for TileNeed {
@@ -252,7 +252,16 @@ impl Default for TileNeed {
             listed: 0,
             rejected: 0,
             blockers: 0,
+            mesh_bytes: 0,
         }
+    }
+}
+
+impl TileNeed {
+    /// What the best entry's mesh will cost once landed, as declared;
+    /// [`Bytes::ZERO`] where nothing declares it.
+    pub fn mesh_bytes(&self) -> Bytes {
+        Bytes(u64::from(self.mesh_bytes))
     }
 }
 
@@ -308,6 +317,7 @@ impl<'n> Resolve<'n> {
         let ((m, n, q), (_, last)) = (self.best?, self.last?);
         rec.membership = m;
         rec.need.assign(n);
+        rec.mesh_bytes = u32::try_from(n.mesh_bytes.map_or(0, |b| b.0)).unwrap_or(u32::MAX);
         rec.q = q;
         let n = |x: u32| u16::try_from(x).unwrap_or(u16::MAX);
         rec.listed = n(self.listed);
