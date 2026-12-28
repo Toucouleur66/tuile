@@ -231,13 +231,13 @@ pub fn config_of(unit: &[u8]) -> Result<Vec<u8>, Mp4Error> {
     let seq = parse_sequence(&obu[start..start + payload])?;
     let mut record = vec![
         0x81,
-        seq.profile << 5 | seq.level,
-        seq.tier << 7
-            | seq.high_bitdepth << 6
-            | seq.twelve_bit << 5
-            | seq.monochrome << 4
-            | seq.subsampling_x << 3
-            | seq.subsampling_y << 2
+        (seq.profile << 5) | seq.level,
+        (seq.tier << 7)
+            | (seq.high_bitdepth << 6)
+            | (seq.twelve_bit << 5)
+            | (seq.monochrome << 4)
+            | (seq.subsampling_x << 3)
+            | (seq.subsampling_y << 2)
             | seq.chroma_position,
         0,
     ];
@@ -324,7 +324,7 @@ impl Bits<'_> {
                 .bytes
                 .get(self.at / 8)
                 .ok_or(Mp4Error::BadAv1c("a sequence header cut short"))?;
-            value = value << 1 | u64::from(byte >> (7 - self.at % 8) & 1);
+            value = (value << 1) | u64::from((byte >> (7 - self.at % 8)) & 1);
             self.at += 1;
         }
         Ok(value)
@@ -360,10 +360,9 @@ fn parse_sequence(payload: &[u8]) -> Result<Sequence, Mp4Error> {
     };
     let _still = b.flag()?;
     let reduced = b.flag()?;
-    let order_hint;
+    let order_hint = !reduced;
     if reduced {
         seq.level = b.f(5)? as u8;
-        order_hint = false;
     } else {
         let mut decoder_model = false;
         let mut buffer_delay = 0;
@@ -401,8 +400,6 @@ fn parse_sequence(payload: &[u8]) -> Result<Sequence, Mp4Error> {
                 b.f(4)?;
             }
         }
-        // Read below, past the frame size.
-        order_hint = true;
     }
     let width_bits = b.f(4)? as u32 + 1;
     let height_bits = b.f(4)? as u32 + 1;
@@ -511,7 +508,7 @@ mod tests {
     impl Writer {
         fn put(&mut self, value: u64, n: u32) -> &mut Self {
             for i in (0..n).rev() {
-                self.bits.push(value >> i & 1 == 1);
+                self.bits.push((value >> i) & 1 == 1);
             }
             self
         }
@@ -521,7 +518,7 @@ mod tests {
                 .map(|c| {
                     c.iter()
                         .enumerate()
-                        .fold(0u8, |b, (i, on)| b | u8::from(*on) << (7 - i))
+                        .fold(0u8, |b, (i, on)| b | (u8::from(*on) << (7 - i)))
                 })
                 .collect()
         }
