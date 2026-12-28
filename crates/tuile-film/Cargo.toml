@@ -15,7 +15,7 @@ categories.workspace = true
 # sin/cos/atan2 with the same bits on every target, as tuile-core's `geo`.
 libm = { workspace = true }
 glam = { workspace = true }
-# The lanes of a film made together (`make`): combinators over futures, no
+# The steps of a film made together (`make`): combinators over futures, no
 # runtime, and a trait's async functions, whose futures need not be `Send` in
 # a page.
 async-trait = { workspace = true }
