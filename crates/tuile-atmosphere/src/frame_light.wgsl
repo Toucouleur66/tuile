@@ -45,7 +45,7 @@ struct LightInputs {
     // The look's white balance; w: how far the camera adapts to the white.
     look_white: vec4f,
     // x: the look's exposure, stops; y: the meter's floor, in night
-    // floors; z, w: nothing.
+    // floors; z: the shown floor, against noon; w: nothing.
     look: vec4f,
     // The w of the extras: the sky's ambient, the sun, the white balance.
     extras_w: vec4f,
@@ -607,7 +607,7 @@ fn light_slot(j: u32) -> vec4f {
     metered += added;
     let x = log2(dot(metered, LIGHT_LUMA) / wanted);
     let ev100 = DAYLIGHT_EV100 + x;
-    let least_light = SHOWN_FLOOR * wanted * exp2(x - light_shown_ev(x));
+    let least_light = light_in.look.z * wanted * exp2(x - light_shown_ev(x));
     let least = tint * max(least_light, floor_light) / dot(tint, LIGHT_LUMA);
     ambient += added;
 

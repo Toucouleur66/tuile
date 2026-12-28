@@ -180,7 +180,6 @@ fn constants() -> String {
          const NIGHT_TINT: vec3f = {};\n\
          const NIGHT_WHITE: vec3f = {};\n\
          const NIGHT_FLOOR: f32 = {:?};\n\
-         const SHOWN_FLOOR: f32 = {:?};\n\
          const NIGHT_SKY_ALBEDO: f32 = {:?};\n\
          const DAYLIGHT_EV100: f32 = {:?};\n\
          const METER_AIR: f32 = {:?};\n\
@@ -188,7 +187,6 @@ fn constants() -> String {
         v(NIGHT_TINT),
         v(NIGHT_WHITE),
         ReferenceIllumination::NIGHT_FLOOR,
-        ReferenceIllumination::SHOWN_FLOOR,
         NIGHT_SKY_ALBEDO as f32,
         DAYLIGHT_EV100,
         crate::hillaire::METER_AIR as f32,
@@ -380,7 +378,12 @@ impl FrameLightInputs {
                 white_balance[2],
                 camera.white_adaptation,
             ],
-            look: [exposure_ev, camera.meter_floor as f32, 0.0, 0.0],
+            look: [
+                exposure_ev,
+                camera.meter_floor as f32,
+                camera.shown_floor,
+                0.0,
+            ],
             extras_w: [extras_w[0], extras_w[1], extras_w[2], 0.0],
             meter_toward: v3(local * toward, distance),
             meter_radii: [
