@@ -15,6 +15,7 @@ members = [
     "crates/tuile-cesium-ion",
     "crates/tuile-extension",
     "crates/tuile-farm",
+    "crates/tuile-durable",
     "crates/tuile-film",
     "crates/tuile-overlay",
     "crates/tuile-film-gpu",
