@@ -177,9 +177,9 @@ pub const VEIL_BOUND: Knob = knob(
 pub const VEIL_RELEASE: Knob = knob(
     "TUILE_AIR_VEIL_RELEASE",
     air_default_text!("look.veil_release"),
-    (0.01, 100.0),
+    (0.0, 100.0),
     1,
-    "the power p of the share of the veil's bound let go, 1 - T^p, T what the air lets through of the ground (crate::veil); 1: the share the air hides",
+    "the power p of the share of the veil's bound let go, 1 - T^p, T what the air lets through of the ground (crate::veil); 1: the share the air hides; 0: none, the bound held over the whole of the ground",
 );
 pub const MARCH_STEPS: Knob = knob(
     "TUILE_AIR_MARCH_STEPS",
@@ -691,6 +691,18 @@ mod tests {
         assert!((t.params.turbidity() - 1.5).abs() < 1e-12);
     }
 
+    /// The veil an engine drew before the release existed: a bound of six
+    /// held over the whole of the ground, which a release of nought states.
+    #[test]
+    fn a_veil_held_everywhere_can_be_stated() {
+        let t = with(&[
+            ("TUILE_AIR_VEIL_BOUND", "6"),
+            ("TUILE_AIR_VEIL_RELEASE", "0"),
+        ])
+        .expect("a release of nought is a value");
+        assert_eq!((t.veil_bound, t.veil_release), (6.0, 0.0));
+    }
+
     #[test]
     fn a_value_out_of_its_range_or_not_a_number_is_refused() {
         for (name, value) in [
@@ -709,7 +721,7 @@ mod tests {
             ("TUILE_AIR_METER_REFLECTANCE", "0"),
             ("TUILE_AIR_VEIL_BOUND", "-1"),
             ("TUILE_AIR_VEIL_BOUND", "101"),
-            ("TUILE_AIR_VEIL_RELEASE", "0"),
+            ("TUILE_AIR_VEIL_RELEASE", "-0.5"),
             ("TUILE_AIR_MARCH_STEPS", "12.5"),
             ("TUILE_AIR_MARCH_STEPS", "2"),
             ("TUILE_AIR_VIEWER_STRENGTH", "-1"),

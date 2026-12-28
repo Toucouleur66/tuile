@@ -582,13 +582,16 @@ fn light_along(c: f32, weight: f32, radius: f32) -> Light {
 // luminance of its transmittance), ground of a tenth's reflectance there
 // shining `ground`: under a bound `bound` (0: none) held softly under that
 // many times `ground` where the ground is seen, and let go by 1 − T^p, `p`
-// the release's power. The CPU's twin is `tuile_atmosphere::veil`.
+// the release's power. The CPU's twin is `tuile_atmosphere::veil`. A
+// power of nought lets nothing go, `T^0` being one even where `T` is
+// nought, which `pow` does not promise.
 fn veil_over_ground(veil: vec3f, through: f32, ground: f32, bound: f32, release: f32) -> vec3f {
     var strength = 0.0;
     if (bound > 0.0) { strength = 1.0 / bound; }
     let x = strength * dot(veil, REC709_LUMA) / max(ground, 1e-30);
     let held = 1.0 / sqrt(1.0 + x * x);
-    let let_go = 1.0 - pow(clamp(through, 0.0, 1.0), max(release, 0.0));
+    var let_go = 0.0;
+    if (release > 0.0) { let_go = 1.0 - pow(clamp(through, 0.0, 1.0), release); }
     return veil * (held + (1.0 - held) * let_go);
 }
 
