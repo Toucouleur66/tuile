@@ -525,8 +525,9 @@ impl Sky {
             height: frame.ground_height.clamp(0.0, at_eye.height.max(0.0)),
             ..at_eye
         };
-        // What the meter meets: the ground under the eye, or the ground a
-        // host states (`SkyLook::metered_over`), never over the eye.
+        // What the meter meets, and the light is worked out over: the
+        // ground under the eye, or the ground a host states
+        // (`SkyLook::metered_over`), never over the eye.
         let met = Geodetic {
             height: self
                 .look
@@ -545,7 +546,7 @@ impl Sky {
         );
         let inputs = FrameLightInputs::new(
             &self.params,
-            ground,
+            met,
             frame.eye,
             Moment {
                 to_sun_ecef: to_sun,
