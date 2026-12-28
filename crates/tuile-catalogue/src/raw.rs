@@ -40,6 +40,8 @@ pub(crate) struct RawSource {
     #[serde(default)]
     pub depicts: Option<String>,
     #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
     pub fallback: Option<String>,

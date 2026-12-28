@@ -15,13 +15,14 @@
 # An id once shipped is never renamed: a scene may name it.
 
 schema_version = 1
-version = "built-in-3"
+version = "built-in-4"
 
 # ---------------------------------------------------------------- open ---
 
 [[source]]
 id = "fr.ign.ortho"
 name = "IGN aerial photographs"
+provider = "IGN"
 kind = "imagery"
 depicts = "aerial-photograph"
 reader = "tile-template"
@@ -36,6 +37,7 @@ docs = "https://cartes.gouv.fr/cgu"
 [[source]]
 id = "fr.ign.plan"
 name = "Plan IGN"
+provider = "IGN"
 kind = "map"
 depicts = "road-map"
 reader = "tile-template"
@@ -50,6 +52,7 @@ docs = "https://cartes.gouv.fr/cgu"
 [[source]]
 id = "ch.swisstopo.swissimage"
 name = "SWISSIMAGE"
+provider = "swisstopo"
 kind = "imagery"
 depicts = "aerial-photograph"
 reader = "tile-template"
@@ -65,6 +68,7 @@ docs = "https://www.geo.admin.ch/en/general-terms-of-use-fsdi"
 [[source]]
 id = "ch.swisstopo.pixelkarte-farbe"
 name = "Swiss national map"
+provider = "swisstopo"
 kind = "map"
 depicts = "topographic-map"
 reader = "tile-template"
@@ -80,6 +84,7 @@ docs = "https://www.geo.admin.ch/en/general-terms-of-use-fsdi"
 [[source]]
 id = "at.basemap.orthofoto"
 name = "basemap.at orthophoto"
+provider = "basemap.at"
 kind = "imagery"
 depicts = "aerial-photograph"
 reader = "tile-template"
@@ -95,6 +100,7 @@ docs = "https://basemap.at/"
 [[source]]
 id = "at.basemap.karte"
 name = "basemap.at map"
+provider = "basemap.at"
 kind = "map"
 depicts = "road-map"
 reader = "tile-template"
@@ -110,6 +116,7 @@ docs = "https://basemap.at/"
 [[source]]
 id = "de.bkg.topplusopen"
 name = "TopPlusOpen"
+provider = "BKG"
 kind = "map"
 depicts = "topographic-map"
 reader = "tile-template"
@@ -125,6 +132,7 @@ docs = "https://sgx.geodatenzentrum.de/wmts_topplus_open/1.0.0/WMTSCapabilities.
 [[source]]
 id = "no.kartverket.topo"
 name = "Kartverket topographic map"
+provider = "Kartverket"
 kind = "map"
 depicts = "topographic-map"
 reader = "tile-template"
@@ -140,6 +148,7 @@ docs = "https://kartverket.no/en/api-and-data/terms-of-use"
 [[source]]
 id = "us.usgs.imagery"
 name = "USGS imagery"
+provider = "USGS"
 kind = "imagery"
 depicts = "aerial-photograph"
 reader = "tile-template"
@@ -159,6 +168,7 @@ docs = "https://www.usgs.gov/information-policies-and-instructions/copyrights-an
 [[source]]
 id = "org.openstreetmap.standard"
 name = "OpenStreetMap"
+provider = "OpenStreetMap"
 kind = "map"
 depicts = "road-map"
 reader = "tile-template"
@@ -258,6 +268,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.sentinel-2"
 name = "Sentinel-2 cloudless"
+provider = "EOX"
 description = "To level 13; the service's terms."
 kind = "imagery"
 depicts = "satellite-image"
@@ -273,6 +284,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.bing-aerial"
 name = "Bing Aerial"
+provider = "Microsoft Bing"
 description = "The provider's terms."
 kind = "imagery"
 depicts = "aerial-photograph"
@@ -287,6 +299,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.bing-aerial-labels"
 name = "Bing Aerial with Labels"
+provider = "Microsoft Bing"
 description = "The provider's terms."
 kind = "imagery"
 depicts = "aerial-photograph"
@@ -301,6 +314,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.bing-road"
 name = "Bing Road"
+provider = "Microsoft Bing"
 description = "The provider's terms."
 kind = "map"
 depicts = "road-map"
@@ -315,6 +329,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.bing-labels"
 name = "Bing Labels Only"
+provider = "Microsoft Bing"
 description = "The provider's terms."
 kind = "overlay"
 depicts = "labels"
@@ -330,6 +345,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.google-2d-satellite"
 name = "Google Maps 2D Satellite"
+provider = "Google"
 description = "The provider's platform terms."
 kind = "imagery"
 depicts = "satellite-image"
@@ -344,6 +360,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.google-2d-satellite-labels"
 name = "Google Maps 2D Satellite with Labels"
+provider = "Google"
 description = "The provider's platform terms."
 kind = "imagery"
 depicts = "satellite-image"
@@ -358,6 +375,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.google-2d-roadmap"
 name = "Google Maps 2D Roadmap"
+provider = "Google"
 description = "The provider's platform terms."
 kind = "map"
 depicts = "road-map"
@@ -372,6 +390,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.google-2d-contour"
 name = "Google Maps 2D Contour"
+provider = "Google"
 description = "The provider's platform terms."
 kind = "map"
 depicts = "topographic-map"
@@ -386,6 +405,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.google-2d-labels"
 name = "Google Maps 2D Labels Only"
+provider = "Google"
 description = "The provider's platform terms."
 kind = "overlay"
 depicts = "labels"
@@ -400,6 +420,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.azure-aerial"
 name = "Azure Maps Aerial (preview, evaluation only)"
+provider = "Microsoft Azure Maps"
 description = "Technology preview: evaluation only, not production."
 kind = "imagery"
 depicts = "aerial-photograph"
@@ -415,6 +436,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.azure-roads"
 name = "Azure Maps Roads (preview, evaluation only)"
+provider = "Microsoft Azure Maps"
 description = "Technology preview: evaluation only, not production."
 kind = "map"
 depicts = "road-map"
@@ -430,6 +452,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.azure-labels"
 name = "Azure Maps Labels Only (preview, evaluation only)"
+provider = "Microsoft Azure Maps"
 description = "Technology preview: evaluation only, not production."
 kind = "overlay"
 depicts = "labels"
@@ -445,6 +468,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.blue-marble"
 name = "Blue Marble Next Generation, July 2004"
+provider = "NASA"
 description = "500 m; free on the service."
 kind = "imagery"
 depicts = "satellite-image"
@@ -460,6 +484,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.earth-at-night"
 name = "Earth at Night"
+provider = "NASA"
 description = "Black Marble, 500 m; free on the service."
 kind = "imagery"
 depicts = "night-lights"
@@ -475,6 +500,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.natural-earth-ii"
 name = "Natural Earth II"
+provider = "Natural Earth"
 description = "Free on the service."
 kind = "imagery"
 depicts = "shaded-relief"
@@ -490,6 +516,7 @@ credential = { name = "CESIUM_ION_TOKEN" }
 [[source]]
 id = "ion.washington-dc-2017"
 name = "Washington DC 2017, 8 cm"
+provider = "District of Columbia"
 description = "Free on the service."
 kind = "imagery"
 depicts = "aerial-photograph"
