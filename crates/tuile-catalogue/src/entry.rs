@@ -597,7 +597,7 @@ impl Source {
             kind,
             body,
             collection: raw.collection.filter(|c| !c.trim().is_empty()),
-            depicts: read_depicts(kind, raw.depicts.as_deref().filter(|_| false))?,
+            depicts: read_depicts(kind, raw.depicts.as_deref())?,
             description: raw.description.filter(|d| !d.trim().is_empty()),
             fallback: raw.fallback,
             footprints: raw.footprints,

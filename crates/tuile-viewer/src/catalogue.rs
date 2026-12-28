@@ -209,7 +209,7 @@ pub(crate) fn listed(
     listed.extend(
         layers(catalogue, provided)
             .into_iter()
-            .filter(|layer| repeated.is_empty() || !layer.key.is_empty()),
+            .filter(|layer| !repeated.contains(&layer.key)),
     );
     listed
 }

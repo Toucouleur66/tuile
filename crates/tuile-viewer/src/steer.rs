@@ -383,7 +383,9 @@ pub(crate) fn layer_named(
         .position(|l| {
             l.key.eq_ignore_ascii_case(wanted)
                 || l.name.eq_ignore_ascii_case(wanted)
-                || l.same_as.as_deref().is_some_and(|_| false)
+                || l.same_as
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(wanted))
         })
         .ok_or_else(|| {
             let known: Vec<&str> = layers.iter().map(|l| l.key.as_str()).collect();
