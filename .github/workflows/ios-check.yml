@@ -43,14 +43,16 @@ jobs:
           cat > "$cc_stub" <<'EOF'
           #!/bin/sh
           # Writes an empty object where one is asked for; says nothing else.
+          echo "$*" >> "${0}.log"
           out=""
           while [ $# -gt 0 ]; do
             case "$1" in
               -o) out="$2"; shift ;;
+              -o*) out="${1#-o}" ;;
             esac
             shift
           done
-          [ -n "$out" ] && : > "$out"
+          if [ -n "$out" ]; then mkdir -p "$(dirname "$out")"; : > "$out"; fi
           exit 0
           EOF
           chmod +x "$cc_stub"
@@ -66,3 +68,6 @@ jobs:
           echo "AR_aarch64_apple_ios=ar" >> "$GITHUB_ENV"
       - name: the durable engine, for the iPhone
         run: cargo check --target aarch64-apple-ios -p tuile-durable -p tuile-film
+      - if: failure()
+        name: what the stand-in compiler was asked
+        run: sort -u "$RUNNER_TEMP/ios-cc.log" | cut -c1-400 | head -20
