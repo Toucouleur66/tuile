@@ -58,6 +58,11 @@ pub struct FrameTargets {
     /// The local tone's values and the highlight knee, kept across a
     /// resize.
     tone_values: (tuile_atmosphere::tone::LocalTone, f32),
+    /// The frame's depth kept past its pass and read after it — the
+    /// attachment, and its depth read as a texture — where a host's pass
+    /// reads the distance ([`FrameTargets::with_distance`]). Kept across a
+    /// resize.
+    distance: Option<(wgpu::TextureView, wgpu::TextureView)>,
 }
 
 impl FrameTargets {
@@ -78,7 +83,59 @@ impl FrameTargets {
                 tuile_atmosphere::tone::LocalTone::NONE,
                 tuile_atmosphere::tuning::DEFAULT_HIGHLIGHT_KNEE,
             ),
+            distance: None,
         }
+    }
+
+    /// These targets with the frame's depth kept past its pass, to be read
+    /// after it as the distance to what was drawn
+    /// ([`crate::PicturePasses::render_after`], through
+    /// [`crate::FramePass::depth`]); `false` keeps it transient. A depth of
+    /// its own, never memoryless: made only for a host whose pass reads the
+    /// distance.
+    pub fn with_distance(mut self, gpu: &GpuContext, on: bool) -> Self {
+        self.set_distance(gpu, on);
+        self
+    }
+
+    fn set_distance(&mut self, gpu: &GpuContext, on: bool) {
+        self.distance = on.then(|| {
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("tuile frame depth (kept for the distance)"),
+                size: wgpu::Extent3d {
+                    width: self.size.0,
+                    height: self.size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: SAMPLES,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let attachment = texture.create_view(&Default::default());
+            let read = texture.create_view(&wgpu::TextureViewDescriptor {
+                aspect: wgpu::TextureAspect::DepthOnly,
+                ..Default::default()
+            });
+            (attachment, read)
+        });
+    }
+
+    /// The depth the frame's pass draws into, and whether it is kept past
+    /// it: the one kept for the distance, or the transient one.
+    pub(crate) fn frame_depth(&self) -> (&wgpu::TextureView, bool) {
+        match &self.distance {
+            Some((attachment, _)) => (attachment, true),
+            None => (&self.depth, false),
+        }
+    }
+
+    /// The frame's depth read as a texture, where it is kept.
+    pub(crate) fn distance(&self) -> Option<&wgpu::TextureView> {
+        self.distance.as_ref().map(|(_, read)| read)
     }
 
     /// These targets with the scene drawn in `scene`, a float format
@@ -171,6 +228,7 @@ impl FrameTargets {
         }
         let scene = self.tone.as_ref().map(|t| t.format);
         let values = self.tone_values;
+        let distance = self.distance.is_some();
         *self = match self.surface {
             Some(surface) => Self::for_surface(
                 gpu,
@@ -188,6 +246,7 @@ impl FrameTargets {
         };
         self.tone_values = values;
         self.set_scene(gpu, scene);
+        self.set_distance(gpu, distance);
         true
     }
 

@@ -1,28 +1,64 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
 
-//! A host's passes over the picture (`tuile_extension`), in the viewer: each
-//! a full-screen draw inside the frame's pass, its result composed by the
-//! blend, `scene × (1 − a) + rgb` (premultiplied), in the order of the
-//! registry. A host draws them after the scene — the ground with its air,
-//! the sea, the sky, the tilesets, the overlays tested against the ground —
-//! and before what is over the air: they veil the world, never a readout.
+//! A host's passes over the picture (`tuile_extension`), in the viewer:
+//! each a full-screen draw, its result composed by the blend, `scene × (1 −
+//! a) + rgb` (premultiplied), in the order of the registry.
 //!
-//! A pass that reads the distance is refused here, naming it: the viewer's
-//! scene distance target is not built yet (`docs/explorations/extensions.md`
-//! section 4.6), and a pass is never left out in silence. The film runs it.
+//! Passes that do not read the distance are drawn inside the frame's pass
+//! ([`PicturePasses::render`]), after the scene — the ground with its air,
+//! the sea, the sky, the tilesets, the overlays tested against the ground —
+//! and before what is over the air. Where one reads the distance, all are
+//! drawn in a pass after the frame's ([`PicturePasses::render_after`]), which
+//! reads the frame's depth, kept for it ([`crate::FrameTargets::with_distance`]),
+//! as metres from the eye along each pixel's line of sight: `TUILE_FAR` where
+//! nothing was drawn. A WebGL2 context cannot read a multisampled depth: a
+//! pass that reads the distance is refused there, by name.
 
 use tuile_extension::gpu::{PassFrame, Passes, Waiting};
 use tuile_extension::wgsl::Drawn;
 use tuile_extension::{Refusal, Registry};
 
 use crate::context::{GpuContext, DEPTH_FORMAT, SAMPLES};
+use crate::surface::FramePass;
 
 /// The passes, their group and a pipeline each.
 pub struct PicturePasses {
     passes: Passes,
     bind: Option<wgpu::BindGroup>,
     pipelines: Vec<wgpu::RenderPipeline>,
+    /// Where a pass reads the distance: the eye's inverse projection the
+    /// frame's depth is read back through, and the passes drawn after the
+    /// frame's pass.
+    distance: Option<wgpu::Buffer>,
+}
+
+/// The viewer's own bindings beside the passes', where one reads the
+/// distance: the frame's depth, and the inverse of the projection it was
+/// drawn with.
+fn distance_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    vec![
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: true,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ]
 }
 
 impl PicturePasses {
@@ -32,6 +68,7 @@ impl PicturePasses {
             passes: Passes::none(0, wgpu::ShaderStages::FRAGMENT),
             bind: None,
             pipelines: Vec::new(),
+            distance: None,
         }
     }
 
@@ -44,19 +81,30 @@ impl PicturePasses {
         target_format: wgpu::TextureFormat,
         registry: &Registry,
     ) -> Result<Self, Refusal> {
+        let reads = registry
+            .manifests()
+            .any(|m| m.pass.as_ref().is_some_and(|pass| pass.distance));
+        let webgl = gpu.device.adapter_info().backend == wgpu::Backend::Gl;
+        let own = if reads {
+            distance_entries()
+        } else {
+            Vec::new()
+        };
         let passes = Passes::of(
             &gpu.device,
             &gpu.queue,
             registry,
             0,
             wgpu::ShaderStages::FRAGMENT,
-            Vec::new(),
+            own,
         )?;
-        if let Some(i) = (0..passes.len()).find(|i| passes.reads_distance(*i)) {
-            return Err(Refusal(format!(
-                "extension `{}`: its pass reads the distance, and the viewer has no scene distance to give it yet",
-                passes.id(i)
-            )));
+        if webgl {
+            if let Some(i) = (0..passes.len()).find(|i| passes.reads_distance(*i)) {
+                return Err(Refusal(format!(
+                    "extension `{}`: its pass reads the distance, and a WebGL2 context cannot read the frame's depth",
+                    passes.id(i)
+                )));
+            }
         }
         let Some(group) = passes.layout() else {
             return Ok(Self::none());
@@ -65,7 +113,7 @@ impl PicturePasses {
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("tuile picture passes"),
-                source: wgpu::ShaderSource::Wgsl(wgsl(&passes).into()),
+                source: wgpu::ShaderSource::Wgsl(wgsl(&passes, reads).into()),
             });
         let layout = gpu
             .device
@@ -89,8 +137,9 @@ impl PicturePasses {
                         },
                         primitive: wgpu::PrimitiveState::default(),
                         // In the frame's pass, whose attachment it shares:
-                        // tested against nothing, writing nothing.
-                        depth_stencil: Some(wgpu::DepthStencilState {
+                        // tested against nothing, writing nothing. After
+                        // it, reading its depth: no depth attachment.
+                        depth_stencil: (!reads).then(|| wgpu::DepthStencilState {
                             format: DEPTH_FORMAT,
                             depth_write_enabled: Some(false),
                             depth_compare: Some(wgpu::CompareFunction::Always),
@@ -116,11 +165,49 @@ impl PicturePasses {
                     })
             })
             .collect();
+        let distance = reads.then(|| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tuile picture passes: the eye's inverse projection"),
+                size: 64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         Ok(Self {
-            bind: passes.bind_group(&gpu.device, &[]),
+            // Where the distance is read, the group holds the frame's depth
+            // and is made with it, each frame ([`Self::render_after`]).
+            bind: (!reads)
+                .then(|| passes.bind_group(&gpu.device, &[]))
+                .flatten(),
             passes,
             pipelines,
+            distance,
         })
+    }
+
+    /// Whether a pass reads the distance: the frame then keeps its depth
+    /// ([`crate::FrameTargets::with_distance`]) and the passes are drawn
+    /// after its pass ([`Self::render_after`]).
+    pub fn reads_distance(&self) -> bool {
+        self.distance.is_some()
+    }
+
+    /// The projection the frame is drawn with, from world positions taken
+    /// relative to the eye to clip space — the renderer's `view_proj`
+    /// where its render origin is the eye: what the frame's depth is read
+    /// back through, from the next frame on. Nothing where no pass reads
+    /// the distance.
+    pub fn set_view(&self, gpu: &GpuContext, view_proj_from_eye: [f32; 16]) {
+        let Some(buffer) = &self.distance else {
+            return;
+        };
+        let inverse = glam::Mat4::from_cols_array(&view_proj_from_eye)
+            .as_dmat4()
+            .inverse()
+            .as_mat4()
+            .to_cols_array();
+        gpu.queue
+            .write_buffer(buffer, 0, bytemuck::cast_slice(&inverse));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -143,7 +230,8 @@ impl PicturePasses {
     }
 
     /// Draws every pass that has been ready, in order, inside the frame's
-    /// pass.
+    /// pass. Nothing where a pass reads the distance: they are drawn after
+    /// it ([`Self::render_after`]).
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         let Some(bind) = &self.bind else {
             return;
@@ -157,11 +245,67 @@ impl PicturePasses {
             pass.draw(0..3, 0..1);
         }
     }
+
+    /// Where a pass reads the distance: every pass that has been ready, in
+    /// order, in a pass of its own after the frame's, over its samples and
+    /// resolved as the frame's was, reading its depth. `frame` is what the
+    /// frame's pass leaves ([`FramePass`]); a frame that kept no depth
+    /// draws nothing here. Nothing where no pass reads the distance.
+    pub fn render_after(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &FramePass<'_>,
+    ) {
+        let (Some(eye), Some(depth)) = (&self.distance, frame.depth) else {
+            return;
+        };
+        if !(0..self.passes.len()).any(|i| self.passes.drawn(i)) {
+            return;
+        }
+        let Some(bind) = self.passes.bind_group(
+            &gpu.device,
+            &[
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: eye.as_entire_binding(),
+                },
+            ],
+        ) else {
+            return;
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("tuile picture passes"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: frame.colour,
+                resolve_target: Some(frame.resolve),
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        for (i, pipeline) in self.pipelines.iter().enumerate() {
+            if !self.passes.drawn(i) {
+                continue;
+            }
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
 }
 
 /// The passes' module: their WGSL, a full-screen triangle, and a fragment
-/// entry each, `tuile_picture_{i}`.
-fn wgsl(passes: &Passes) -> String {
+/// entry each, `tuile_picture_{i}`; where the distance is read, what reads
+/// it from the frame's depth.
+fn wgsl(passes: &Passes, reads: bool) -> String {
     let mut out = passes.wgsl();
     out += "
 @vertex
@@ -170,8 +314,31 @@ fn tuile_picture_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(at * 2.0 - 1.0, 0.0, 1.0);
 }
 ";
+    let distance = if reads {
+        out += "
+@group(0) @binding(1) var tuile_viewer_depth: texture_depth_multisampled_2d;
+// From clip space back to world positions relative to the eye.
+@group(0) @binding(2) var<uniform> tuile_viewer_unproject: mat4x4f;
+
+// Metres from the eye to what the frame drew at `coord`, along its line of
+// sight; `TUILE_FAR` where it drew nothing (the depth as cleared).
+fn tuile_viewer_distance(coord: vec2u) -> f32 {
+    let depth = textureLoad(tuile_viewer_depth, coord, 0);
+    if (depth >= 1.0) { return TUILE_FAR; }
+    let size = vec2f(textureDimensions(tuile_viewer_depth));
+    let uv = (vec2f(coord) + 0.5) / size;
+    let ndc = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    let at = tuile_viewer_unproject * ndc;
+    if (abs(at.w) < 1e-30) { return TUILE_FAR; }
+    return min(length(at.xyz / at.w), TUILE_FAR);
+}
+";
+        "TUILE_FAR"
+    } else {
+        "TUILE_FAR"
+    };
     for i in 0..passes.len() {
-        let call = passes.call(i, "coord", "tuile_ray(coord)", "TUILE_FAR");
+        let call = passes.call(i, "coord", "tuile_ray(coord)", distance);
         out += &format!(
             "
 @fragment
