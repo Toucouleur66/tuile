@@ -182,25 +182,54 @@ pub(crate) fn layers(catalogue: &Catalogue, provided: &Provided<'_>) -> Vec<Imag
 
 /// The Imagery menu's layers: the host's, then the catalogue's
 /// ([`layers`]), **one entry per map**. A host layer that is a catalogue
-/// entry's map by another route ([`ImageryChoice::same_as`]) stands for
-/// it: the entry is not listed again, and what the entry says the map
-/// shows is said of the host's layer where the host says nothing.
+/// entry's map by another route stands for it: the entry is not listed
+/// again, and what the entry says of the map — what it shows, who
+/// publishes it — is said of the host's layer where the host says nothing.
+///
+/// A host layer is an entry's map when it says so
+/// ([`ImageryChoice::same_as`]), or when its asset is the one the entry
+/// reads at the asset service or through a connector: the host's sources
+/// answer the account's assets by their numbers (a layer of its own has a
+/// negative one).
 pub(crate) fn listed(
     host: Vec<ImageryChoice>,
     catalogue: &Catalogue,
     provided: &Provided<'_>,
 ) -> Vec<ImageryChoice> {
-    let entry = |id: &str| catalogue.sources().iter().find(|s| s.id == id);
+    let raster = |s: &&Source| s.kind.is_raster();
+    let entry = |id: &str| {
+        catalogue
+            .sources()
+            .iter()
+            .filter(raster)
+            .find(|s| s.id == id)
+    };
+    let of_asset = |asset: i64| {
+        (asset > 0)
+            .then(|| {
+                catalogue
+                    .sources()
+                    .iter()
+                    .filter(raster)
+                    .find(|s| s.asset() == Some(asset))
+            })
+            .flatten()
+    };
     let mut listed: Vec<ImageryChoice> = host
         .into_iter()
         .map(|mut layer| {
-            if layer.depicts.is_none() {
-                layer.depicts = layer
-                    .same_as
-                    .as_deref()
-                    .and_then(entry)
-                    .and_then(|s| s.depicts)
-                    .map(|d| d.words().to_owned());
+            let same = match layer.same_as.as_deref() {
+                Some(id) => entry(id),
+                None => of_asset(layer.asset),
+            };
+            if let Some(same) = same {
+                layer.same_as = Some(same.id.clone());
+                if layer.depicts.is_none() {
+                    layer.depicts = same.depicts.map(|d| d.words().to_owned());
+                }
+                if layer.provider.is_none() {
+                    layer.provider = same.provider.clone();
+                }
             }
             layer
         })
@@ -231,6 +260,7 @@ fn layer_of(source: &Source, listing: &Listing) -> ImageryChoice {
             .cached_as(&format!("catalogue-{}", source.id));
     choice.note = listing.note();
     choice.depicts = source.depicts.map(|d| d.words().to_owned());
+    choice.provider = source.provider.clone();
     choice
 }
 
@@ -616,6 +646,58 @@ attribution = "(c) Relief"
         assert_eq!(listed[0].asset, 2, "the host's layer stands");
         let keys: Vec<&str> = listed.iter().map(|l| l.key.as_str()).collect();
         assert!(!keys.contains(&"example.open"), "{keys:?}");
+    }
+
+    /// **A host layer of the asset a catalogue entry reads is that entry's
+    /// map**, whether or not the host says so: a configuration file's
+    /// layer of the account's asset 2 and the built-in entry reading asset
+    /// 2 through the connector are one map, listed once, saying what it
+    /// shows and who publishes it.
+    #[test]
+    fn a_host_layer_of_an_entrys_asset_stands_for_it() {
+        let document = r#"
+schema_version = 1
+
+[[source]]
+id = "ion.aerial"
+name = "Connector aerial"
+kind = "imagery"
+depicts = "aerial-photograph"
+provider = "Aerial publisher"
+reader = "connector"
+connector = "cesium-ion"
+asset = 2
+licence = "LicenseRef-provider-terms"
+attribution = "Aerial publisher"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "EXAMPLE_TOKEN" }
+
+[[source]]
+id = "ion.road"
+name = "Connector road"
+kind = "map"
+depicts = "road-map"
+provider = "Aerial publisher"
+reader = "connector"
+connector = "cesium-ion"
+asset = 4
+licence = "LicenseRef-provider-terms"
+attribution = "Aerial publisher"
+permissions = { may_store = "no", may_derive = "no", may_mix_with_others = "unknown", may_use_commercially = "unknown", may_prefetch = "no" }
+credential = { name = "EXAMPLE_TOKEN" }
+"#;
+        let loaded = Catalogue::read(document.as_bytes()).expect("a document");
+        assert!(loaded.refusals.is_empty(), "{:?}", loaded.refusals);
+        let host = vec![
+            ImageryChoice::new("photo", "Photo", 2, "a"),
+            ImageryChoice::new("far", "Far", -1, "b"),
+        ];
+        let listed = listed(host, &loaded.catalogue, &Provided::everything());
+        let keys: Vec<&str> = listed.iter().map(|l| l.key.as_str()).collect();
+        assert_eq!(keys, ["photo", "far", "ion.road"]);
+        assert_eq!(listed[0].depicts.as_deref(), Some("aerial photograph"));
+        assert_eq!(listed[0].provider.as_deref(), Some("Aerial publisher"));
+        assert_eq!(listed[2].provider.as_deref(), Some("Aerial publisher"));
     }
 
     /// Raster entries are listed; one whose credential is missing is greyed

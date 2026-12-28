@@ -39,12 +39,21 @@ impl Configured {
 }
 
 /// The layers a file names, each stored where the host's layer of the same
-/// asset is — so a layer the host already had starts as warm as before.
+/// asset is — so a layer the host already had starts as warm as before —
+/// and standing for the same map: the catalogue entry the host's layer is
+/// ([`ImageryChoice::same_as`]), what it shows and who publishes it, where
+/// the file says nothing of them.
 pub(crate) fn layers(host: &[ImageryChoice], named: &[ImageryChoice]) -> Vec<ImageryChoice> {
     named
         .iter()
         .map(|layer| match host.iter().find(|h| h.asset == layer.asset) {
-            Some(same) => layer.clone().cached_as(&same.cache),
+            Some(same) => {
+                let mut layer = layer.clone().cached_as(&same.cache);
+                layer.same_as = layer.same_as.or_else(|| same.same_as.clone());
+                layer.depicts = layer.depicts.or_else(|| same.depicts.clone());
+                layer.provider = layer.provider.or_else(|| same.provider.clone());
+                layer
+            }
             None => layer.clone(),
         })
         .collect()
@@ -496,5 +505,25 @@ mod tests {
         assert_eq!(out[0].cache, "old-namespace");
         assert_eq!(out[0].key, "photo");
         assert_eq!(out[1].cache, "imagery-mine");
+    }
+
+    /// **A file's layer of an asset the host offers is the host's map**: it
+    /// keeps which catalogue entry the host's layer stands for, what it
+    /// shows and who publishes it, so the menu lists the map once.
+    #[test]
+    fn a_named_layer_of_a_known_asset_stands_for_the_same_map() {
+        let mut aerial = ImageryChoice::new("aerial", "Aerial", 2, "a")
+            .same_map_as("ion.bing-aerial")
+            .by("Microsoft Bing");
+        aerial.depicts = Some("aerial photograph".into());
+        let named = vec![
+            ImageryChoice::new("photo", "Photo", 2, "a"),
+            ImageryChoice::new("mine", "Mine", 99, "b"),
+        ];
+        let out = layers(&[aerial], &named);
+        assert_eq!(out[0].same_as.as_deref(), Some("ion.bing-aerial"));
+        assert_eq!(out[0].depicts.as_deref(), Some("aerial photograph"));
+        assert_eq!(out[0].provider.as_deref(), Some("Microsoft Bing"));
+        assert_eq!(out[1].same_as, None);
     }
 }

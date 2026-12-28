@@ -11,6 +11,7 @@
 //! | `kind` | `imagery`, `map`, `overlay` (drawn above a base), `terrain`, `tileset` (3D Tiles) |
 //! | `collection` | the group it is listed under (STAC `collection`) |
 //! | `depicts` | a raster layer: what its pictures show — `aerial-photograph`, `satellite-image`, `road-map`, `topographic-map`, `shaded-relief`, `night-lights`, `labels` — for a menu to say beside its name |
+//! | `provider` | who publishes the source — `IGN`, `Microsoft Bing` — the first level a menu orders its entries by |
 //! | `description` | text for a reader (STAC `description`) |
 //! | `fallback` | a raster layer: the id of the source drawn where it has nothing, shallower than its first level or outside its box; the host's base layer when absent |
 //! | `content` | a tileset: its 3D Tiles content formats (`b3dm`, `i3dm`, `pnts`, `cmpt`, `glb`, `gltf`), so a host lists one it cannot draw as not yet drawable |
@@ -463,6 +464,9 @@ pub struct Source {
     pub collection: Option<String>,
     /// A raster layer: what its pictures show.
     pub depicts: Option<Depicts>,
+    /// Who publishes it, as a person reads it: what a menu orders its
+    /// entries by first.
+    pub provider: Option<String>,
     /// What a reader should know of it, as text (STAC `description`).
     pub description: Option<String>,
     /// The source drawn where this one has nothing: shallower than its
@@ -598,6 +602,10 @@ impl Source {
             body,
             collection: raw.collection.filter(|c| !c.trim().is_empty()),
             depicts: read_depicts(kind, raw.depicts.as_deref())?,
+            provider: raw
+                .provider
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty()),
             description: raw.description.filter(|d| !d.trim().is_empty()),
             fallback: raw.fallback,
             footprints: raw.footprints,

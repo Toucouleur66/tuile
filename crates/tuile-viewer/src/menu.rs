@@ -451,9 +451,9 @@ pub(crate) fn layout(
         item("Go to Copied Link", Ask::Do(Command::PasteLink)),
     ];
 
-    let mut imagery: Vec<Entry> = layers
-        .iter()
-        .enumerate()
+    let mut imagery: Vec<Entry> = crate::embed::menu_order(layers)
+        .into_iter()
+        .map(|index| (index, &layers[index]))
         .map(|(index, layer)| match &layer.note {
             None => Entry::Item {
                 title: layer.listed_title(),
@@ -940,6 +940,45 @@ mod tests {
             Entry::Separator | Entry::Note { .. } => None,
         })
         .collect()
+    }
+
+    /// **Layers are listed by provider, then by what they show, then by
+    /// name**, alphabetically in any case, each still asking for its own
+    /// layer; a layer that names no provider is ordered by its attribution.
+    #[test]
+    fn layers_are_listed_by_provider_then_type_then_name() {
+        let mut road = ImageryChoice::new("road", "Road", 4, "").by("Microsoft Bing");
+        road.depicts = Some("road map".into());
+        let mut aerial = ImageryChoice::new("aerial", "Aerial", 2, "").by("Microsoft Bing");
+        aerial.depicts = Some("aerial photograph".into());
+        let mut labelled =
+            ImageryChoice::new("labels", "Aerial with labels", 3, "").by("microsoft bing");
+        labelled.depicts = Some("aerial photograph".into());
+        let mut plan = ImageryChoice::new("plan", "Plan", 7, "© IGN");
+        plan.depicts = Some("road map".into());
+        let mut ortho = ImageryChoice::new("ortho", "Ortho", 8, "").by("IGN");
+        ortho.depicts = Some("aerial photograph".into());
+        let google = ImageryChoice::new("g", "Satellite", 9, "").by("Google");
+        let layers = vec![road, aerial, plan, google, labelled, ortho];
+        let listed: Vec<(String, Ask)> = items(&layers)
+            .into_iter()
+            .filter(|(_, ask, _)| matches!(ask, Ask::Imagery(_)))
+            .map(|(title, ask, _)| (title, ask))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Satellite".to_owned(), Ask::Imagery(3)),
+                ("Ortho · aerial photograph".to_owned(), Ask::Imagery(5)),
+                ("Plan · road map".to_owned(), Ask::Imagery(2)),
+                ("Aerial · aerial photograph".to_owned(), Ask::Imagery(1)),
+                (
+                    "Aerial with labels · aerial photograph".to_owned(),
+                    Ask::Imagery(4)
+                ),
+                ("Road · road map".to_owned(), Ask::Imagery(0)),
+            ]
+        );
     }
 
     /// A layer listed with why it cannot be chosen is a greyed line, with

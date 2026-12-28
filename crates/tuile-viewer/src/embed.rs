@@ -235,12 +235,33 @@ pub struct ImageryChoice {
     /// says of the map (`depicts`) is said of this layer. `None`, the
     /// default, for a layer no catalogue entry repeats.
     pub same_as: Option<String>,
+    /// Who publishes the map, as a person reads it — `IGN`, `Microsoft
+    /// Bing` — what a menu orders its layers by first.
+    /// `None`, the default, reads it from the attribution.
+    pub provider: Option<String>,
 }
 
 impl ImageryChoice {
     /// Whether it can be chosen.
     pub fn can_be_chosen(&self) -> bool {
         self.note.is_none()
+    }
+
+    /// Who publishes it, as the menu orders it: the provider said, or the
+    /// attribution without its copyright sign.
+    pub fn listed_provider(&self) -> String {
+        match &self.provider {
+            Some(provider) => provider.clone(),
+            None => {
+                let a = self.attribution.trim();
+                let a = a
+                    .strip_prefix('©')
+                    .or_else(|| a.strip_prefix("(c)"))
+                    .or_else(|| a.strip_prefix("(C)"))
+                    .unwrap_or(a);
+                a.trim().to_owned()
+            }
+        }
     }
 
     /// What the menu lists it as: its name, and what it shows where that is
@@ -251,6 +272,25 @@ impl ImageryChoice {
             None => self.name.clone(),
         }
     }
+}
+
+/// The order a menu lists `layers` in, as their indices: by provider, then
+/// by what the map shows, then by name, each alphabetically and in any case.
+/// One order for every menu — desktop, handheld, web, terminal.
+pub(crate) fn menu_order(layers: &[ImageryChoice]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..layers.len()).collect();
+    // What it shows: a layer that says nothing comes after those that do,
+    // under its provider.
+    let key = |l: &ImageryChoice| {
+        (
+            l.listed_provider().to_lowercase(),
+            l.depicts.is_none(),
+            l.depicts.as_deref().unwrap_or_default().to_lowercase(),
+            l.name.to_lowercase(),
+        )
+    };
+    order.sort_by_cached_key(|&i| key(&layers[i]));
+    order
 }
 
 /// A layer's substitute, as the host names it: an asset of its sources,
@@ -282,7 +322,16 @@ impl ImageryChoice {
             pictures: tuile_wgpu::Pictures::default(),
             depicts: None,
             same_as: None,
+            provider: None,
         }
+    }
+
+    /// The same layer, published by `provider` (see
+    /// [`ImageryChoice::provider`]).
+    #[must_use]
+    pub fn by(mut self, provider: &str) -> Self {
+        self.provider = Some(provider.to_owned());
+        self
     }
 
     /// The same layer, said to be the catalogue entry `id` by another
