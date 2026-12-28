@@ -430,6 +430,7 @@ impl App {
         // — so the render, the traversal and the log line all come from the
         // same recorded numbers, with nothing to drift between them.
         self.run_the_tape();
+        self.play_the_scene();
         self.watch_for_a_sudden_turn();
     }
 
@@ -611,6 +612,23 @@ impl App {
                 self,
                 tuile_core::protocol::ClientMessage::ReserveFrame { bytes },
             );
+        }
+    }
+
+    /// Puts the eye and the instant of the scene being played, at the
+    /// second of picture this frame shows: after the gestures, the glide and
+    /// a tape, as a tape overrides them.
+    fn play_the_scene(&mut self) {
+        let wall = self.frame_wall();
+        let Some(play) = self.scene_play.as_mut() else {
+            return;
+        };
+        let shown = play.at(wall);
+        if let Some(camera) = shown.camera {
+            crate::steer::jump(&mut self.controller, camera);
+        }
+        if let Some(instant) = shown.instant {
+            self.atmosphere.clock.set(instant, wall);
         }
     }
 

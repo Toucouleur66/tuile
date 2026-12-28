@@ -41,6 +41,7 @@ mod pictures;
 pub(crate) mod playback;
 mod predicting;
 mod readout;
+mod scene_play;
 mod screen;
 mod script;
 mod settings_page;
@@ -109,6 +110,9 @@ pub struct ViewerConfig {
     /// The look's compensation where a scene changes it as the film goes
     /// ([`crate::scene::Air::compensation_ev`]).
     pub compensation_ev: Option<tuile_scene::Expr<f64>>,
+    /// The scene played, when it moves ([`crate::scene::Played`]): each
+    /// frame drawn at its own second of picture.
+    pub played: Option<crate::scene::Played>,
     /// The level held in memory for the session, if any.
     pub pinned_level: Option<u32>,
     /// How hard the session may push the machine.
@@ -351,6 +355,8 @@ pub struct App {
     atmosphere: tuile_wgpu::Atmosphere,
     /// The exposure a scene opens its shot by.
     compensation: compensation::Compensation,
+    /// The scene being played, if one is ([`scene_play`]).
+    scene_play: Option<scene_play::ScenePlay>,
     /// The sea a host states ([`crate::HostFrame::sea`]).
     sea: Option<tuile_sea::SeaField>,
     /// The sea the viewer states itself, while the person has it on and no
@@ -659,6 +665,7 @@ impl App {
             sun: tuile_atmosphere::Sun::at_unix_seconds(atmosphere.instant(wall)),
             atmosphere,
             compensation: compensation::Compensation::of(config.compensation_ev),
+            scene_play: scene_play::ScenePlay::of(config.played),
             sea: None,
             own_sea: None,
             water: crate::sea::Water::default(),

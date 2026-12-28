@@ -272,6 +272,10 @@ impl App {
                     self.drape(next);
                 }
             }
+            Command::Scene(ask) => match self.scene_play.as_mut() {
+                Some(play) => play.ask(ask, super::wall_seconds()),
+                None => tracing::warn!("no scene is being played: scene ignored"),
+            },
         }
     }
 

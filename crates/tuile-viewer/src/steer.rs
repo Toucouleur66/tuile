@@ -367,6 +367,49 @@ pub(crate) enum Command {
     /// block format otherwise — and kept for the next session: see
     /// `crate::app::compression`.
     Compression(tuile_wgpu::ImageryCompression),
+    /// The scene being played ([`crate::scene::Played`]) played or paused,
+    /// and moved to a second of picture.
+    Scene(SceneAsk),
+}
+
+/// What `tuile://scene?playing=on|off&at=<seconds>` asks of a played scene:
+/// each part left out leaves what it says as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct SceneAsk {
+    /// Played, or paused.
+    pub(crate) playing: Option<bool>,
+    /// The second of picture to show, from the first.
+    pub(crate) at_s: Option<f64>,
+}
+
+/// The ask of a `scene` URL's `pairs`.
+fn scene_ask(pairs: &[(&str, &str)]) -> Result<SceneAsk, String> {
+    let mut ask = SceneAsk::default();
+    for (key, value) in pairs {
+        match *key {
+            "playing" => {
+                ask.playing = Some(match *value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("playing is on or off, not {value:?}")),
+                })
+            }
+            "at" => {
+                let seconds: f64 = value
+                    .parse()
+                    .map_err(|_| format!("at is a number of seconds, not {value:?}"))?;
+                if !(seconds.is_finite() && seconds >= 0.0) {
+                    return Err(format!("at is a second of picture, from 0, not {value:?}"));
+                }
+                ask.at_s = Some(seconds);
+            }
+            _ => return Err(format!("scene takes playing and at, not {key:?}")),
+        }
+    }
+    if ask == SceneAsk::default() {
+        return Err("scene takes playing=on|off, at=<seconds>, or both".to_owned());
+    }
+    Ok(ask)
 }
 
 /// Which of `layers` a person, a flag, a URL or a script means by `text`: a
@@ -804,6 +847,7 @@ pub(crate) fn parse_url_among(
                 })
                 .collect()
         }
+        "scene" => Ok(vec![Command::Scene(scene_ask(&pairs)?)]),
         _ => Err(format!("unknown command {name:?}")),
     }
 }
@@ -1053,6 +1097,31 @@ mod tests {
         assert_eq!(parse_url("tuile://snapshot"), Ok(vec![Command::Snapshot]));
         assert_eq!(parse_url("TUILE:snapshot/"), Ok(vec![Command::Snapshot]));
         assert!(parse_url("tuile://snapshot?folder=/etc").is_err());
+    }
+
+    /// `scene` plays, pauses and moves a played scene along; what it does
+    /// not say stays as it is, and it must say something.
+    #[test]
+    fn a_scene_url_plays_pauses_and_moves_the_scene() {
+        let ask = |playing, at_s| Ok(vec![Command::Scene(SceneAsk { playing, at_s })]);
+        assert_eq!(
+            parse_url("tuile://scene?playing=off"),
+            ask(Some(false), None)
+        );
+        assert_eq!(
+            parse_url("tuile://scene?playing=on&at=12.5"),
+            ask(Some(true), Some(12.5))
+        );
+        assert_eq!(parse_url("tuile://scene?at=0"), ask(None, Some(0.0)));
+        for refused in [
+            "tuile://scene",
+            "tuile://scene?playing=yes",
+            "tuile://scene?at=-1",
+            "tuile://scene?at=soon",
+            "tuile://scene?speed=2",
+        ] {
+            assert!(parse_url(refused).is_err(), "{refused}");
+        }
     }
 
     /// The imagery URL names one of the host's layers, or the next one, and

@@ -165,6 +165,8 @@ pub struct OffscreenStart {
     /// The look's compensation where a scene changes it as the film goes
     /// ([`crate::scene::Air::compensation_ev`]).
     pub compensation_ev: Option<tuile_scene::Expr<f64>>,
+    /// The scene played, when it moves ([`crate::scene::Opened::played`]).
+    pub played: Option<crate::scene::Played>,
     /// Whether the on-screen controls (the compass, the zoom buttons) are
     /// drawn into the frame and take the pointer first, as in a window.
     pub controls: bool,
@@ -455,6 +457,7 @@ pub fn from_command_line(
         imagery_encode_level: scene.encode_level,
         air: scene.air,
         compensation_ev: scene.compensation_ev,
+        played: scene.played,
         controls: false,
         tilesets: taken.offered(Vec::new()),
         tilesets_on: taken.on.clone().unwrap_or_default(),
@@ -582,6 +585,7 @@ pub(crate) fn bring_up(bringing: Bringing) -> Result<Brought, Refused> {
         clock: start.clock,
         air: start.air,
         compensation_ev: start.compensation_ev,
+        played: start.played,
         pinned_level,
         profile,
         retries,

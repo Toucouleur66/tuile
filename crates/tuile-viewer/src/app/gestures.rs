@@ -220,7 +220,11 @@ impl App {
             // kept: it is read back over the next few.
             indicator: indicator.is_some() || self.shutter.busy(),
             animating,
-            exposing: self.compensation.moves(),
+            exposing: self.compensation.moves()
+                || self
+                    .scene_play
+                    .as_ref()
+                    .is_some_and(super::scene_play::ScenePlay::moves),
             uploaded: self.uploaded,
             pending_uploads: self.active.as_ref().map_or(0, |a| a.pump.pending_uploads()),
             sliding: self.active.as_ref().map_or(0, |a| a.pump.sliding()),

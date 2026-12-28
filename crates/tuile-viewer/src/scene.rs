@@ -49,6 +49,26 @@ pub struct Opened {
     pub imagery: Option<Imagery>,
     /// The 3D Tiles over the globe, in the document's order.
     pub tilesets: Vec<Tileset>,
+    /// The scene played, when its camera moves or its clock is keyed:
+    /// what each frame shows, on the shown clock ([`Played`]). `None`: a
+    /// start view, and the viewer's clock.
+    pub played: Option<Played>,
+}
+
+/// A scene the viewer plays: each frame drawn at its own second of picture
+/// ([`ResolvedScene::view_at`] and [`ResolvedScene::clocks`] on the shown
+/// clock), played, paused and moved along by whoever drives the viewer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Played {
+    /// The compiled scene.
+    pub scene: std::sync::Arc<ResolvedScene>,
+    /// Its length in shown seconds, when its camera states one: where it
+    /// stops.
+    pub length_s: Option<f64>,
+    /// Whether its camera moves: the eye is the scene's on every frame
+    /// played. A still camera with a keyed clock leaves the eye to the
+    /// person after the start.
+    pub drives_the_eye: bool,
 }
 
 /// The eye, in the units the viewer's start view takes: degrees and metres
@@ -176,15 +196,68 @@ pub fn opened(document: &Document) -> Result<Opened, Refusal> {
     let scene = document.compile();
     host::sky(&scene)?;
     marks(document)?;
+    let moving = moves(&scene)? && scene.camera.is_none();
+    let keyed = matches!(scene.pace, ResolvedPace::Clock(_));
+    let view = if moving {
+        start_of(&scene)?
+    } else {
+        view(&scene)?
+    };
+    let played = (moving || keyed).then(|| Played {
+        length_s: scene.length_s(),
+        drives_the_eye: moving,
+        scene: std::sync::Arc::new(scene.clone()),
+    });
     Ok(Opened {
         digest: document.digest().to_string(),
-        view: view(&scene)?,
+        view,
         clock: clock(document, &scene)?,
         air: host::air(document, &scene)?,
         ground: ground(document)?,
         imagery: imagery(document)?,
         tilesets: tilesets(document)?,
+        played,
     })
+}
+
+/// Whether the scene's camera moves: it follows a subject, has several
+/// spans, or its pose changes with time. What a playing camera states that
+/// this viewer cannot honour yet is refused at its node.
+fn moves(scene: &ResolvedScene) -> Result<bool, Refusal> {
+    let Some(camera) = &scene.camera else {
+        return Ok(false);
+    };
+    let posed = camera.pose.as_ref().is_some_and(|pose| {
+        !matches!(&pose.eye, Track::Expr(Expr::Constant(_)))
+            || !matches!(&pose.heading_deg, Heading::Expr(Expr::Constant(_)))
+            || !matches!(&pose.pitch_deg, Expr::Constant(_))
+    });
+    let moving = camera.follow.is_some() || camera.then.is_some() || posed;
+    if moving && camera.clear.is_some() {
+        return refuse(
+            "/camera/clear",
+            "a camera held over the ground: this viewer reads no heights for it yet",
+        );
+    }
+    Ok(moving)
+}
+
+/// The eye a moving camera starts from: its view at the first picture,
+/// held to the start view's bounds.
+fn start_of(scene: &ResolvedScene) -> Result<Option<Eye>, Refusal> {
+    let Ok(Some(view)) = scene.view_at(0.0) else {
+        return Ok(None);
+    };
+    let (low, high) = crate::start::bounds(crate::start::Bounded::Altitude);
+    let altitude = view.eye.height_m.clamp(low, high);
+    let (low, high) = crate::start::bounds(crate::start::Bounded::Pitch);
+    Ok(Some(Eye {
+        lon: view.eye.lon,
+        lat: view.eye.lat,
+        altitude,
+        heading: view.heading_deg,
+        pitch: view.pitch_deg.clamp(low, high),
+    }))
 }
 
 /// The layers this viewer does not draw yet.
@@ -207,17 +280,16 @@ fn clock(document: &Document, scene: &ResolvedScene) -> Result<Option<ClockSetti
     }
     let rate = match scene.pace {
         ResolvedPace::Rate(rate) => rate,
-        ResolvedPace::Clock(_) => {
-            return refuse(
-                "/time/pace",
-                "a clock keyed over the film: this viewer's clock runs at one rate",
-            )
-        }
+        // Keyed: the scene's own instant is set on every frame played
+        // ([`Played`]); the clock starts where the keys start, in real time.
+        ResolvedPace::Clock(_) => 1.0,
     };
     Ok(Some(ClockSettings {
         start: match &scene.at {
             At::Now => tuile_atmosphere::Start::Now,
-            At::Instant { unix_seconds, .. } => tuile_atmosphere::Start::At(*unix_seconds),
+            At::Instant { unix_seconds, .. } => {
+                tuile_atmosphere::Start::At(*unix_seconds + scene.scene_s(0.0))
+            }
         },
         offset: 0.0,
         rate,
@@ -689,6 +761,43 @@ mod tests {
         assert!(opened.tilesets.is_empty());
     }
 
+    /// **A scene that moves is played**: a camera of several spans, one
+    /// that follows a subject or one whose pose changes, and a keyed clock.
+    /// The eye starts at the first picture's view; only a moving camera
+    /// drives the eye.
+    #[test]
+    fn a_scene_that_moves_is_played() {
+        let spans = "scene: 0\ncamera:\n  then:\n    - { pose: { eye: { lon: 0, lat: 0, height_m: 1000 }, heading_deg: 0, pitch_deg: 10 }, until: 5 }\n    - { pose: { eye: { lon: 1, lat: 0, height_m: 2000 }, heading_deg: 90, pitch_deg: 20 }, until: 10 }\n";
+        let opened = yaml(spans).expect("played");
+        let played = opened.played.expect("a scene that moves");
+        assert!(played.drives_the_eye);
+        assert_eq!(played.length_s, Some(10.0));
+        let eye = opened.view.expect("a start view");
+        assert_eq!((eye.lon, eye.lat, eye.altitude), (0.0, 0.0, 1000.0));
+        let later = played.scene.view_at(10.0).unwrap().expect("a view");
+        assert!((later.eye.lon - 1.0).abs() < 1e-9, "{later:?}");
+
+        let pitched = "scene: 0\ncamera:\n  pose:\n    eye: { lon: 0, lat: 0, height_m: 1000 }\n    heading_deg: { turn: { from_deg: 0, rate_deg_s: 3 } }\n    pitch_deg: { keys: [[0, 10], [5, 20]] }\n";
+        let opened = yaml(pitched).expect("played");
+        assert!(opened.played.expect("a turning camera").drives_the_eye);
+
+        let followed = "scene: 0\ncamera:\n  follow:\n    subject: { lon: 0, lat: 0, height_m: 1000 }\n    heading_deg: 0\n    pitch_deg: 20\n    distance_m: 500\n";
+        assert!(yaml(followed).expect("played").played.is_some());
+
+        let keyed = "scene: 0\ntime:\n  at: \"2026-06-21T12:00:00Z\"\n  pace: { keys: [[0, 0], [10, 600]] }\n";
+        let opened = yaml(keyed).expect("played");
+        let played = opened.played.expect("a keyed clock");
+        assert!(!played.drives_the_eye);
+        assert_eq!(opened.view, None);
+        let clocks = played.scene.clocks(10.0);
+        assert_eq!(clocks.scene_s, 600.0);
+        assert!(opened.clock.is_some());
+
+        // A still scene is a start view, as it always was.
+        let still = "scene: 0\ncamera:\n  pose:\n    eye: { lon: 0, lat: 0, height_m: 1000 }\n    heading_deg: 0\n    pitch_deg: 10\n";
+        assert_eq!(yaml(still).expect("opens").played, None);
+    }
+
     /// A document's own refusal reaches the viewer with its node.
     #[test]
     fn a_documents_refusal_keeps_its_node() {
@@ -728,35 +837,12 @@ mod tests {
                 "/camera/pose/pitch_deg",
             ),
             (
-                &format!("{pose}    pitch_deg: {{ keys: [[0, 10], [5, 20]] }}\n"),
-                "/camera/pose/pitch_deg",
-            ),
-            (
-                &format!("{pose}    pitch_deg: 10\n").replace(
-                    "heading_deg: 0",
-                    "heading_deg: { turn: { from_deg: 0, rate_deg_s: 3 } }",
-                ),
-                "/camera/pose/heading_deg",
-            ),
-            (
                 &format!("{pose}    pitch_deg: 10\n  field_deg: 40\n"),
                 "/camera/field_deg",
             ),
             (
-                "camera:\n  follow:\n    subject: { lon: 0, lat: 0, height_m: 1000 }\n    heading_deg: 0\n    pitch_deg: 20\n    distance_m: 500\n",
-                "/camera/follow",
-            ),
-            (
-                "time:\n  at: \"2026-06-21T12:00:00Z\"\n  pace: { keys: [[0, 0], [10, 600]] }\n",
-                "/time/pace",
-            ),
-            (
                 "camera:\n  pose:\n    eye: { lon: 0, lat: 0, height_m: 0.5 }\n    heading_deg: 0\n    pitch_deg: 10\n",
                 "/camera/pose/eye/height_m",
-            ),
-            (
-                "camera:\n  then: [{ pose: { eye: { lon: 0, lat: 0, height_m: 1000 }, heading_deg: 0, pitch_deg: 10 }, until: 5 }]\n",
-                "/camera/then",
             ),
             (
                 "define:\n  peak: { lon: 0, lat: 0, height_m: 9 }\nlayers:\n  - { name: a, kind: text, from: { ref: peak }, text: Peak, size_ln: 30, colour: \"#ffffff\" }\n",
@@ -765,6 +851,10 @@ mod tests {
             (
                 "define:\n  walk: { timed: { of: { line: [[0, 0, 0], [1, 0, 0]] }, stops: [[0, 0], [1, 9]] } }\nlayers:\n  - { name: a, kind: trail, from: { ref: walk }, width_ln: 4, colour: \"#ffffff\" }\n",
                 "/layers/0",
+            ),
+            (
+                "camera:\n  then: [{ pose: { eye: { lon: 0, lat: 0, height_m: 1000 }, heading_deg: 0, pitch_deg: 10 }, until: 5 }]\n  clear: { clearance_m: 60, level: 12 }\n",
+                "/camera/clear",
             ),
             (
                 "ground:\n  from: { url: \"https://t.example/layer.json\" }\n  attribution: x\n",
