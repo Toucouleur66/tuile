@@ -3,7 +3,7 @@
 
 //! A film made in a browser. Its artifacts — what every chunk needs, the
 //! packs, the parts, the film — are kept in the origin's private file system
-//! ([`opfs::Opfs`]), under the keys a farm uses
+//! (`opfs::Opfs`, built for wasm32 only), under the keys a farm uses
 //! ([`tuile_film::artifacts::Keys`]).
 //!
 //! Everything here exists only in a browser: built for a machine, the crate
