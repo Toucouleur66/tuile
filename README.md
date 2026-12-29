@@ -253,6 +253,7 @@ Routing, authentication and limits belong to whoever deploys it.
 | | `tuile-ui` | On-screen controls for viewers |
 | Scenes | `tuile-scene` | The scene document: its model, refusals, canonical form, digest and emitted schema |
 | | `tuile-scene-web` | The scene model for browsers and Node, by WebAssembly (`crates/tuile-scene/web`, with the npm package) |
+| | `tuile-module` | Runs a scene's author module (WebAssembly: sandboxed, metered, deterministic), the same in a window, a page and a film |
 | | `tuile-scene-python` | The scene model for Python, as a PyO3 extension (`crates/tuile-scene/python`, with the Python package) |
 | Sources | `tuile-catalogue` | A catalogue of map sources as data: schema, validation, a revalidating loader |
 | Sources | `tuile-geoid` | Heights above a geoid or a national vertical datum made ellipsoidal: EGM96, offset grids fetched through the host |
