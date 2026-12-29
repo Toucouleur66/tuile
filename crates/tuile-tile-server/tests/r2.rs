@@ -11,7 +11,7 @@
 //! `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`. Everything happens under a
 //! fresh `_tests/tuile-tile-server/<run>/` prefix, removed at the end.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

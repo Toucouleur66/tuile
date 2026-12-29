@@ -4,7 +4,7 @@
 //! The store as the engine's cache: the catalog in the bucket, the engine's
 //! keys, absences remembered in a sibling layer.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

@@ -4,7 +4,7 @@
 //! The corridor format: what is read, what is refused, what is declared and
 //! what answers a tile. On a synthetic corridor the tests build themselves.
 
-mod common;
+use crate::common;
 
 use common::{build, standard, Built, Plan, BOUNDS, GLOBE, TERRAIN_MAX};
 use tuile_bench::corridor::{Corridor, Lookup, StageOptions};

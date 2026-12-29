@@ -12,8 +12,7 @@
 //! along the line between them — rendered over a magenta sheet laid under
 //! the ground. A magenta pixel is a ray that went between two tiles.
 
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use crate::support;
 
 use glam::DVec3;
 use support::{encoded, measured, tile_at, LAT, LON};

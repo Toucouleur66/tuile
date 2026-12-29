@@ -13,7 +13,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-mod budget_common;
+use crate::budget_common;
 
 use std::collections::BTreeSet;
 

@@ -5,7 +5,7 @@
 //! tiers: kept there as one object under a key derived from its archives,
 //! and read back in one request instead of the zone's archives.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

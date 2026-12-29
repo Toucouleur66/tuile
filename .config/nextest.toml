@@ -13,14 +13,14 @@ slow-timeout = { period = "60s" }
 
 [[profile.default.overrides]]
 filter = '''
-    binary_id(tuile-wgpu::sky_flicker)
-    | binary_id(tuile-wgpu::fast_zoom_never_empties)
-    | binary_id(tuile-planetary::selection_covers_the_ground)
+    (binary_id(tuile-wgpu::integration) & test(/^sky_flicker::/))
+    | (binary_id(tuile-wgpu::integration) & test(/^fast_zoom_never_empties::/))
+    | (binary_id(tuile-planetary::integration) & test(/^selection_covers_the_ground::/))
     | binary_id(tuile-budget::budget_properties)
     | binary_id(tuile-budget::budget_sim)
-    | binary_id(tuile-bake::ground_memory)
-    | binary_id(tuile-film-gpu::atmosphere)
-    | binary_id(tuile-film-gpu::headless)
+    | (binary_id(tuile-bake::integration) & test(/^ground_memory::/))
+    | (binary_id(tuile-film-gpu::integration) & test(/^atmosphere::/))
+    | (binary_id(tuile-film-gpu::integration) & test(/^headless::/))
 '''
 priority = 100
 
@@ -33,14 +33,14 @@ priority = 100
 # it, and its measure is printed in every run, passed or failed. The default
 # profile's overrides apply to the other profiles too.
 [[profile.default.overrides]]
-filter = 'binary_id(tuile-wgpu::readback_ring) & test(=recording_a_frame_costs_the_frame_little)'
+filter = 'binary_id(tuile-wgpu::integration) & test(=readback_ring::recording_a_frame_costs_the_frame_little)'
 threads-required = "num-test-threads"
 success-output = "final"
 
 # The census of the ground a glide does not have prints one line a frame:
 # its numbers are the result, read passed or failed.
 [[profile.default.overrides]]
-filter = 'binary_id(tuile-wgpu::seam_census)'
+filter = 'binary_id(tuile-wgpu::integration) & test(/^seam_census::/)'
 success-output = "final"
 
 # The terrain descent's rounds, before and after, one row a third of the
@@ -52,7 +52,7 @@ success-output = "final"
 # The ground's light, recorded: its numbers are what a change to the
 # ground's normals is decided on, read passed or failed.
 [[profile.default.overrides]]
-filter = 'binary_id(tuile-wgpu::ground_light_record)'
+filter = 'binary_id(tuile-wgpu::integration) & test(/^ground_light_record::/)'
 success-output = "final"
 
 [profile.ci]

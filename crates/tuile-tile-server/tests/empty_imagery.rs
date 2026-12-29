@@ -6,7 +6,7 @@
 //! absence where an older writer stored it, so the ground stands on the
 //! coarser tile above.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

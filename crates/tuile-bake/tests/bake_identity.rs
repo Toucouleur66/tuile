@@ -20,10 +20,8 @@
 //! `BAKE_IDENTITY_RECORD=1` prints the line without comparing it, to record
 //! it again when what a bake makes is meant to change.
 
-#[path = "bake_memory_support/mod.rs"]
-mod flight;
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use crate::flight;
+use crate::support;
 
 use std::sync::Arc;
 

@@ -10,6 +10,9 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 rust-version.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [dependencies]
 # For `geo::geodetic_to_ecef`. A tape places a camera on the Earth, and
@@ -57,3 +60,7 @@ tuile-terrain = { version = "0.22.0", path = "../tuile-terrain" }
 tuile-core = { version = "0.22.0", path = "../tuile-core", features = ["http"] }
 tokio = { workspace = true }
 url = { workspace = true }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

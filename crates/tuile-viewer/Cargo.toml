@@ -7,6 +7,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -267,3 +270,7 @@ offscreen = []
 # ships, and refused outright in an iOS release build. A build feature and
 # never a runtime switch: a binary either has it or does not.
 control = ["offscreen"]
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

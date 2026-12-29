@@ -4,7 +4,7 @@
 //! The archive format and the grids: what goes in comes out, byte for byte,
 //! and what others wrote reads as they wrote it.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::sync::Arc;

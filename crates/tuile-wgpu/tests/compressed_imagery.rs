@@ -14,7 +14,7 @@
 //! block format the adapter does not sample is skipped the same way. Set
 //! `TUILE_REQUIRE_GPU=1` to turn the first into a failure.
 
-mod support;
+use crate::support;
 
 use support::{drape, gpu_with, painted, whole_drape, Scripted, PLANS};
 use tuile_core::budget::{FrameDeadline, LayerId, ResourceId};

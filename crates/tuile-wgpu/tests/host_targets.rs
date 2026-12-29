@@ -23,7 +23,7 @@
 //! The quads are the host's: drawn by a pipeline of this test's own, at a
 //! fixed clip-space depth, before tuile is.
 
-mod support;
+use crate::support;
 
 use glam::DVec3;
 

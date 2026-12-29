@@ -29,7 +29,7 @@
 //!
 //! A machine without a usable adapter skips, with a printed reason.
 
-mod support;
+use crate::support;
 
 use glam::{DVec3, Mat4};
 

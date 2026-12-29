@@ -11,8 +11,6 @@
 //! and under a large one: the first stays within the bound plus the process's
 //! fixed overhead, the second does not, so the measure tells them apart.
 
-mod common;
-
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

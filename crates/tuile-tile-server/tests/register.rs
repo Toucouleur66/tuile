@@ -5,7 +5,7 @@
 //! as the archives do: the same tiles, the same copies a reader gets,
 //! nothing listed and no archive read.
 
-mod common;
+use crate::common;
 
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};

@@ -5,7 +5,7 @@
 //! several replicas of a server would be, writing, flushing and compacting the
 //! same zone at the same time. Nothing written may be lost or come back wrong.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

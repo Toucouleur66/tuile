@@ -23,7 +23,7 @@
 //! *is* expected: a test that silently skips for a year is a test that does not
 //! exist.
 
-mod support;
+use crate::support;
 
 use glam::{DVec3, Vec3};
 

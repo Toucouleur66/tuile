@@ -10,6 +10,9 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -43,3 +46,7 @@ image = { workspace = true }
 texcomp = { workspace = true }
 futures-executor = { workspace = true }
 glam = { workspace = true }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

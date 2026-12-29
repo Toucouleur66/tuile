@@ -22,8 +22,7 @@ use tuile_terrain::{
 };
 use tuile_tile_server::{catalog, document, Catalog, StoreConfig, StoreContent, TileStore};
 
-#[path = "../../tuile-terrain/tests/support/reliefs.rs"]
-mod reliefs;
+use crate::reliefs;
 
 /// The survey: 0.06° a side, and a margin around the bounds stated.
 const WEST: f64 = 6.80;

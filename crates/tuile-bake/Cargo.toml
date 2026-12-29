@@ -10,6 +10,9 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 # Deliberately NOT `[lints] workspace = true` for `unsafe_code`. The workspace
 # denies it, which is right everywhere else and impossible in one place here:
@@ -131,3 +134,19 @@ dhat = "0.3"
 # The projection probe (`examples/projection_probe.rs`) runs on its own
 # runtime; a substitute's tile server in the tests is a local socket.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[[test]]
+name = "hosted_identity"
+path = "tests/hosted_identity.rs"
+
+[[test]]
+name = "bake_memory"
+path = "tests/bake_memory.rs"
+
+[[test]]
+name = "bake_memory_sites"
+path = "tests/bake_memory_sites.rs"

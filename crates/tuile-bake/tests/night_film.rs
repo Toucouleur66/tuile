@@ -23,10 +23,7 @@
 //! drapes were withheld — only that the night film withholds more than the
 //! dark one, which selects the same tiles and so the same ground.
 
-#[path = "bake_memory_support/mod.rs"]
-mod flight;
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use crate::flight;
 
 use std::sync::Arc;
 

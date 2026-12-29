@@ -10,6 +10,9 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Sun position, aerial perspective and sky for a rendered globe — renderer-agnostic"
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [dependencies]
 glam.workspace = true
@@ -40,3 +43,7 @@ wgpu = ["dep:wgpu", "dep:half"]
 pollster.workspace = true
 # The Moon's pictures the tests write (`tests/moon_seen.rs`).
 image.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

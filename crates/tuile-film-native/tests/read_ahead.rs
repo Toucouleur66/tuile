@@ -5,7 +5,7 @@
 //! (`support/moving.rs`), on the machine's adapter: skipped when there is
 //! none.
 
-mod support;
+use crate::support;
 
 use support::moving::{self, Renewed, Shape};
 use tuile_film_native::{

@@ -13,8 +13,7 @@
 //! are the same bytes, and the second read nothing from the bucket: every
 //! tile it asked for was in its projections.
 
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 
@@ -785,7 +784,7 @@ fn a_second_machine_reads_each_whole_zone_as_one_object() {
 /// at the bucket: requests and bytes, the catalog's reads, archives read
 /// more than once; timed: the projection and the bake. One JSON line per
 /// chunk to `TUILE_BENCH_OUT`. Run on demand:
-/// `TUILE_BENCH_OUT=… cargo test -p tuile-bake --test projection_bake -- --ignored bench`.
+/// `TUILE_BENCH_OUT=… cargo test -p tuile-bake --test integration -- --ignored projection_bake::bench`.
 #[test]
 #[ignore]
 fn bench_two_chunks_of_one_film() {

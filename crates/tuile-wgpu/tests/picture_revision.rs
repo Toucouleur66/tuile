@@ -12,7 +12,7 @@
 //! ahead of the camera, draws the same picture again, which is the cost the host
 //! was avoiding.
 
-mod support;
+use crate::support;
 
 use support::{drape, exact, flat_drape, gpu, mesh, select, wearing, Scripted};
 use tuile_core::budget::{FrameDeadline, LayerId, Micros, ResourceId, Underlay, UvTransform};

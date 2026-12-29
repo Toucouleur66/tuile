@@ -22,7 +22,7 @@
 //! a bake handing its frames to a host renderer hangs them back — and these
 //! scenes hold those skirts, hung back, to closing what they did.
 
-mod support;
+use crate::support;
 
 use support::{along, measured, meeting, tile_at, LAT, LON};
 use tuile_core::seam::{seam, Seam, Side};

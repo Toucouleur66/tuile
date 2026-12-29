@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -39,3 +42,23 @@ tracing-subscriber = { workspace = true }
 [[bench]]
 name = "budget_decide"
 harness = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[[test]]
+name = "budget_sim"
+path = "tests/budget_sim/main.rs"
+
+[[test]]
+name = "budget_properties"
+path = "tests/budget_properties.rs"
+
+[[test]]
+name = "budget_core"
+path = "tests/budget_core.rs"
+
+[[test]]
+name = "budget_signals"
+path = "tests/budget_signals.rs"

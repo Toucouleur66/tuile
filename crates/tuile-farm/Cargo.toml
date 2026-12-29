@@ -10,6 +10,9 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -97,3 +100,7 @@ tuile-core = { version = "0.22.0", path = "../tuile-core", features = ["http"] }
 wat = "1"
 # Paused time: a wait of minutes asserted in no time.
 tokio = { workspace = true, features = ["test-util"] }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

@@ -7,10 +7,10 @@
 //! release build on the machine to be measured:
 //!
 //! ```text
-//! TUILE_BENCH_MEASURE=1 cargo test --release -p tuile-bench-run --test measure -- --nocapture --test-threads 1
+//! TUILE_BENCH_MEASURE=1 cargo test --release -p tuile-bench-run --test integration -- measure:: --nocapture --test-threads 1
 //! ```
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 

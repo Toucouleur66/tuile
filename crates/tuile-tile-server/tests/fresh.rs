@@ -5,7 +5,7 @@
 //! what it emits, what it no longer does, and what another process makes of
 //! a batch.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

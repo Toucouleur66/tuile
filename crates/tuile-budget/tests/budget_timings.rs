@@ -12,7 +12,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-mod budget_common;
+use crate::budget_common;
 
 use budget_common::*;
 use tuile_budget::{

@@ -4,7 +4,7 @@
 //! The committed JSON Schema is the one the types emit.
 //!
 //! When the types change, write the new schema with
-//! `TUILE_SCENE_WRITE_SCHEMA=1 cargo test -p tuile-scene --test schema`
+//! `TUILE_SCENE_WRITE_SCHEMA=1 cargo test -p tuile-scene --test integration -- schema::`
 //! and commit it with them.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -27,7 +27,7 @@ fn the_committed_schema_is_the_emitted_one() {
         println!("----- BEGIN EMITTED SCHEMA -----\n{emitted}----- END EMITTED SCHEMA -----");
         panic!(
             "schema/scene.schema.json is not what the types emit: \
-             TUILE_SCENE_WRITE_SCHEMA=1 cargo test -p tuile-scene --test schema"
+             TUILE_SCENE_WRITE_SCHEMA=1 cargo test -p tuile-scene --test integration -- schema::"
         );
     }
 }

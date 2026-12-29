@@ -16,10 +16,7 @@
 //! the tiles added are the ones that cast (`tuile_core::traversal`'s own
 //! tests), and the picture the film draws of them.
 
-#[path = "bake_memory_support/mod.rs"]
-mod flight;
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use crate::flight;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

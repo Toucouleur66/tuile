@@ -53,13 +53,13 @@ mutate crates/tuile-terminal/src/probe.rs \
 
 mutate crates/tuile-terminal/src/encode/cells.rs \
   '            if last.0 != Some(upper) {' '            if true {' \
-  --test encoding -E 'test(half_block_cells_are_these_bytes)'
+  --test integration -E 'test(/^encoding::half_block_cells_are_these_bytes$/)'
 
 mutate crates/tuile-terminal/src/encode.rs \
   '                apc::transmit_and_place(frame, span, id, out)?;' \
   '                if let Some(old) = self.shown { apc::delete(old, out); }
                 apc::transmit_and_place(frame, span, id, out)?;' \
-  --test encoding -E 'test(apc_graphics_places_the_new_frame_before_deleting_the_old)'
+  --test integration -E 'test(/^encoding::apc_graphics_places_the_new_frame_before_deleting_the_old$/)'
 
 echo "mutations caught: $caught, missed or broken: $missed"
 [ "$missed" -eq 0 ]

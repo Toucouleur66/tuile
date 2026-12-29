@@ -18,7 +18,7 @@
 //! tile selected there, a tile drawn as itself, or an ancestor standing in
 //! for a tile that is not there.
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 

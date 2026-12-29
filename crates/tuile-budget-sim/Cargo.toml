@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish = false
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -32,3 +35,15 @@ path = "src/bin/viewer_scale.rs"
 [[bin]]
 name = "tuile-budget-trace"
 path = "src/bin/trace.rs"
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[[test]]
+name = "aggressive"
+path = "tests/aggressive.rs"
+
+[[test]]
+name = "prediction"
+path = "tests/prediction.rs"

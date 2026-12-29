@@ -22,8 +22,7 @@
 //! - and the same with a low sun and shadows, where a depth pass that did
 //!   not displace would shade the ground from where it is not.
 
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use crate::support;
 
 use glam::DVec3;
 use support::{encoded, measured, tile_at, LAT, LON};

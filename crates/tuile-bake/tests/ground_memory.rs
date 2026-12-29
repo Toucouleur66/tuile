@@ -21,8 +21,7 @@
 //!
 //! What the ground takes, frame by frame, is printed (`--nocapture`).
 
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

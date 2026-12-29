@@ -7,6 +7,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -58,3 +61,7 @@ async-trait = { workspace = true }
 # `tests/pin_tile_server.rs`. Nothing that ships links it.
 tuile-tile-server = { version = "0.22.0", path = "../tuile-tile-server" }
 tokio = { workspace = true }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
