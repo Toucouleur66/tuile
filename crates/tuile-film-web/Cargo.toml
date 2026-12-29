@@ -19,9 +19,9 @@ workspace = true
 async-trait = { workspace = true }
 # What a worker says of its GPU (`crew::Lost`), sent to its page.
 serde = { workspace = true }
-tuile-film = { version = "0.21.0", path = "../tuile-film" }
+tuile-film = { version = "0.22.0", path = "../tuile-film" }
 # A part encoded in the page written as a farm's is.
-tuile-mp4 = { version = "0.21.0", path = "../tuile-mp4" }
+tuile-mp4 = { version = "0.22.0", path = "../tuile-mp4" }
 
 # The browser is the only target this crate has: gated rather than optional,
 # so a `--workspace` build on a machine skips it.
@@ -32,31 +32,31 @@ futures-channel = { workspace = true }
 futures-util = { workspace = true }
 serde_json = { workspace = true }
 # What a page keeps by key: the contract the render and the bake keep with.
-tuile-core = { version = "0.21.0", path = "../tuile-core" }
+tuile-core = { version = "0.22.0", path = "../tuile-core" }
 # The renderer every host makes a film with, on the page's device.
-tuile-film-render = { version = "0.21.0", path = "../tuile-film-render" }
+tuile-film-render = { version = "0.22.0", path = "../tuile-film-render" }
 # A film from a scene document (`film`): the bake every host makes a
 # pack with, the scene, its sources, its cameras, the relief under them.
-tuile-bake = { version = "0.21.0", path = "../tuile-bake" }
+tuile-bake = { version = "0.22.0", path = "../tuile-bake" }
 # The scene's air and the sun of each frame's instant.
 glam = { workspace = true }
-tuile-atmosphere = { version = "0.21.0", path = "../tuile-atmosphere" }
-tuile-pack = { version = "0.21.0", path = "../tuile-pack" }
-tuile-planetary = { version = "0.21.0", path = "../tuile-planetary" }
-tuile-scene = { version = "0.21.0", path = "../tuile-scene" }
-tuile-tape = { version = "0.21.0", path = "../tuile-tape" }
-tuile-terrain = { version = "0.21.0", path = "../tuile-terrain" }
+tuile-atmosphere = { version = "0.22.0", path = "../tuile-atmosphere" }
+tuile-pack = { version = "0.22.0", path = "../tuile-pack" }
+tuile-planetary = { version = "0.22.0", path = "../tuile-planetary" }
+tuile-scene = { version = "0.22.0", path = "../tuile-scene" }
+tuile-tape = { version = "0.22.0", path = "../tuile-tape" }
+tuile-terrain = { version = "0.22.0", path = "../tuile-terrain" }
 # A scene's camera module, found by its digest and run in the sandbox
 # (`modules`), fetched by the browser's own requests.
-tuile-module = { version = "0.21.0", path = "../tuile-module" }
-tuile-web = { version = "0.21.0", path = "../tuile-web" }
+tuile-module = { version = "0.22.0", path = "../tuile-module" }
+tuile-web = { version = "0.22.0", path = "../tuile-web" }
 web-time = { workspace = true }
 wgpu = { workspace = true }
 # The film's steps driven by the durable engine, its history in the page's
 # IndexedDB: a production started again after a reload resumes.
-tuile-durable = { version = "0.21.0", path = "../tuile-durable" }
+tuile-durable = { version = "0.22.0", path = "../tuile-durable" }
 # The render's chunk cache: its contract, kept in the private file system.
-tuile-repository = { version = "0.21.0", path = "../tuile-repository" }
+tuile-repository = { version = "0.22.0", path = "../tuile-repository" }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

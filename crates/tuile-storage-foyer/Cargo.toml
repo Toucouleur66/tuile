@@ -24,7 +24,7 @@ thiserror = { workspace = true }
 # runtime of a disk cache.
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 tracing = { workspace = true }
-tuile-core = { version = "0.21.0", path = "../tuile-core" }
+tuile-core = { version = "0.22.0", path = "../tuile-core" }
 
 [dev-dependencies]
 foyer-storage = { workspace = true, features = ["test_utils"] }

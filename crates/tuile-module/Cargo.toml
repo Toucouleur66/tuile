@@ -16,7 +16,7 @@ workspace = true
 
 [dependencies]
 # What a module implements (`pose-signal`) and what it is given.
-tuile-scene = { version = "0.21.0", path = "../tuile-scene" }
+tuile-scene = { version = "0.22.0", path = "../tuile-scene" }
 serde_json = { workspace = true }
 # The digest a module is named by: SHA-256 of its bytes.
 sha2 = "0.11"
@@ -33,7 +33,7 @@ wasmi = { version = "2.0.6", default-features = false, features = ["std", "valid
 
 # Where a module's bytes are found (`store`): the content store and the
 # fetcher are the core's traits, so the page, a window and a film look alike.
-tuile-core = { version = "0.21.0", path = "../tuile-core" }
+tuile-core = { version = "0.22.0", path = "../tuile-core" }
 async-trait = { workspace = true }
 bytes = { workspace = true }
 url = { workspace = true }

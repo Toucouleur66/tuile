@@ -75,22 +75,22 @@ glob = "0.3"
 tempfile = { workspace = true }
 # `tuile-migrate-packs` reads a pack's table, and only its table, to know what the
 # pack is before it is re-baked.
-tuile-pack = { version = "0.21.0", path = "../tuile-pack" }
+tuile-pack = { version = "0.22.0", path = "../tuile-pack" }
 # How a film is cut in packs and parts: one rule, a farm's and a page's.
-tuile-film = { version = "0.21.0", path = "../tuile-film" }
+tuile-film = { version = "0.22.0", path = "../tuile-film" }
 # Spatial (MV-HEVC) segments, joined as their own kind of film.
-tuile-mp4 = { version = "0.21.0", path = "../tuile-mp4" }
+tuile-mp4 = { version = "0.22.0", path = "../tuile-mp4" }
 # A film's substitute file is refused before it is uploaded if it carries a
 # token: read as TOML, by the same rule the bake applies (`template`).
 toml = "1.1"
-tuile-native-fetchers = { version = "0.21.0", path = "../tuile-native-fetchers" }
+tuile-native-fetchers = { version = "0.22.0", path = "../tuile-native-fetchers" }
 # Authors' modules kept in the run store, by digest (`modules`), and
 # published by the launcher's `module` verb.
-tuile-module = { version = "0.21.0", path = "../tuile-module" }
+tuile-module = { version = "0.22.0", path = "../tuile-module" }
 # A film's scene, read before it is launched for the module its camera is.
-tuile-scene = { version = "0.21.0", path = "../tuile-scene" }
+tuile-scene = { version = "0.22.0", path = "../tuile-scene" }
 # A module fetched by its address, once, by the launcher.
-tuile-core = { version = "0.21.0", path = "../tuile-core", features = ["http"] }
+tuile-core = { version = "0.22.0", path = "../tuile-core", features = ["http"] }
 
 [dev-dependencies]
 # The test modules, written as text.
