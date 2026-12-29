@@ -130,8 +130,8 @@ fn written(of: &TextOf, place: &NamedPlace) -> Option<String> {
 
 /// A place's height above the sea, the EGM96 geoid, to the metre: `3100 m`.
 fn altitude(place: &NamedPlace) -> String {
-    let _ = place;
-    String::new()
+    let geoid = tuile_geoid::WorldGeoid::exact(place.lon, place.lat);
+    format!("{:.0} m", place.height_m - geoid)
 }
 
 impl Text {

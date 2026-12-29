@@ -26,8 +26,26 @@ impl Letters {
     /// These letters over `under`, each line centred on the wider: a name
     /// and the line written under it, as one block.
     pub fn over(&self, under: &Letters) -> Letters {
-        let _ = under;
-        self.clone()
+        let width = self.width.max(under.width);
+        let mut coverage = vec![0u8; (width * (self.height + under.height)) as usize];
+        let mut top = 0;
+        for lines in [self, under] {
+            let left = (width - lines.width) / 2;
+            let rows = lines
+                .coverage
+                .chunks_exact(lines.width.max(1) as usize)
+                .take(lines.height as usize);
+            for (row, pixels) in (top..).zip(rows) {
+                let start = (row * width + left) as usize;
+                coverage[start..start + pixels.len()].copy_from_slice(pixels);
+            }
+            top += lines.height;
+        }
+        Letters {
+            width,
+            height: self.height + under.height,
+            coverage,
+        }
     }
 }
 
@@ -64,8 +82,24 @@ pub fn on_stalk(
     picture: &Picture,
     stalk: Stalk,
 ) -> Option<OverlayMesh> {
-    let _ = stalk;
-    lifted(at, letters, colour, picture, 0.0)
+    let mut mesh = lifted(at, letters, colour, picture, stalk.length_px)?;
+    let pixel = picture.depth(at) * picture.pixel();
+    let (right, up) = (picture.right() * pixel, picture.up * pixel);
+    let half = stalk.width_px / 2.0;
+    let first = mesh.positions.len() as u32;
+    for (x, y) in [
+        (-half, 0.0),
+        (half, 0.0),
+        (half, stalk.length_px),
+        (-half, stalk.length_px),
+    ] {
+        mesh.positions
+            .push((right * x + up * y).as_vec3().to_array());
+        mesh.colors.push(colour);
+    }
+    mesh.indices
+        .extend([0, 1, 2, 0, 2, 3].map(|corner| first + corner));
+    Some(mesh)
 }
 
 /// [`facing`], its letters' foot `lift_px` pixels above the place.
