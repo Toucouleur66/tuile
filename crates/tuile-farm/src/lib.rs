@@ -17,6 +17,7 @@ use object_store::path::Path as ObjectPath;
 use object_store::{GetOptions, GetRange, ObjectStore, ObjectStoreExt, PutPayload, WriteMultipart};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+pub mod artifacts;
 pub mod assemble;
 pub mod chunk;
 pub mod composite;
