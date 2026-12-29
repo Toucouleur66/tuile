@@ -383,6 +383,19 @@ jobs:
         run: >-
           .github/headless/run.sh "$RUNNER_TEMP/headless"
           -p tuile-film-web --test encode
+      # WebGPU in the headless browser, drawn in software: what a render
+      # worker of the page draws on. The npm build's headless shell finds no
+      # Vulkan adapter (no loader in the image); Dawn's OpenGL ES backend,
+      # over ANGLE on SwiftShader, gives one, which says it is SwiftShader.
+      - name: the headless browser gives a WebGPU device
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          CHROMIUM_FLAGS: >-
+            --enable-unsafe-webgpu --enable-unsafe-swiftshader --ignore-gpu-blocklist
+            --use-webgpu-adapter=opengles --use-angle=swiftshader
+        run: >-
+          .github/headless/run.sh "$RUNNER_TEMP/headless"
+          -p tuile-film-web --test webgpu
       - run: packages/tuile-viewer/build.sh --dev
       - working-directory: examples/web-viewer-vite
         run: |
