@@ -929,7 +929,8 @@ fn parse_directory(key: &str, header: &Header, bytes: Vec<u8>) -> Result<Directo
 impl TileRepository for ArchivedTiles {
     fn layers(&self) -> Vec<LayerInfo> {
         let kept = self.kept.as_ref().map(|k| k.layers()).unwrap_or_default();
-        self.layers
+        let mut layers: Vec<LayerInfo> = self
+            .layers
             .iter()
             .filter(|l| !kept.iter().any(|k| k.name == l.name))
             .map(|l| LayerInfo {
@@ -938,8 +939,9 @@ impl TileRepository for ArchivedTiles {
                 max_level: l.grid.max_level(),
                 content_type: l.content_type.clone(),
             })
-            .chain(kept)
-            .collect()
+            .collect();
+        layers.extend(kept);
+        layers
     }
 
     async fn tile(
