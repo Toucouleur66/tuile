@@ -10987,6 +10987,10 @@ version = "0.21.0"
 dependencies = [
  "async-trait",
  "duroxide",
+ "futures-channel",
+ "futures-executor",
+ "gloo-timers",
+ "js-sys",
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
  "serde",
@@ -10995,6 +10999,11 @@ dependencies = [
  "tokio",
  "tuile-farm",
  "tuile-film",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]

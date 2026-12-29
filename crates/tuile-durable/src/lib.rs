@@ -47,6 +47,11 @@ pub mod apple;
 // A machine's executor dispatches the units; a page has none.
 #[cfg(not(target_arch = "wasm32"))]
 mod dispatcher;
+pub mod history;
+#[cfg(target_arch = "wasm32")]
+pub mod indexed_db;
+
+pub use history::{History, MemoryHistory};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use dispatcher::produce_dispatched;
