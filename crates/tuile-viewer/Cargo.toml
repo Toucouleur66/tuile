@@ -84,6 +84,9 @@ tuile-storage-foyer = { version = "0.21.0", path = "../tuile-storage-foyer" }
 # The sources the command line names by address (`--terrain-url`,
 # `--imagery-template`), fetched with no token over the native HTTP stack.
 tuile-native-fetchers = { version = "0.21.0", path = "../tuile-native-fetchers" }
+# A scene's camera module, found by its digest and run in the sandbox
+# (`native::scene`).
+tuile-module = { version = "0.21.0", path = "../tuile-module" }
 # Ctrl-C, SIGTERM and SIGHUP have to end the *session*, not the process: a
 # recording is most valuable in exactly the run that ends badly. A safe wrapper
 # rather than raw `libc::signal`, because the workspace denies `unsafe_code`.

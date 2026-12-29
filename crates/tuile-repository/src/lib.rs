@@ -8,6 +8,8 @@ pub mod bench;
 mod cached;
 mod config;
 mod films;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod modules;
 mod objects;
 pub mod remote;
 mod revalidated;

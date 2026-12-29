@@ -33,11 +33,19 @@
 //! | `tuile_at` | `(shown_s: f64) -> i32` | where the picture at `shown_s` is: `f64`s, the eye's Earth-centred `x, y, z`, the line of sight's, the up's, the vertical field in degrees, the scene's instant in Unix seconds (NaN: none), then `lon, lat, height_m` of each named place |
 //! | `tuile_places` | `() -> i64`, optional | the names of those places: `ptr << 32 \| len` of a UTF-8 JSON list of strings |
 //!
+//! Its bytes are found by their digest, in the stores a host keeps before
+//! the address the document gives, and checked on the way in
+//! ([`Modules`]).
+//!
 //! `tuile_init` runs once and may compute the whole film; `tuile_at` is then
 //! asked for any second, in any order: it must give picture `i` at
 //! `i / frame_rate`, and give it alike whenever it is asked.
 
 use std::sync::Mutex;
+
+pub mod store;
+
+pub use store::{ModuleStore, Modules, Unresolved};
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest as _, Sha256};

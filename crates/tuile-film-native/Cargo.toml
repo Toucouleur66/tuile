@@ -56,6 +56,9 @@ tuile-scene = { version = "0.21.0", path = "../tuile-scene" }
 tuile-catalogue = { version = "0.21.0", path = "../tuile-catalogue" }
 tuile-tape = { version = "0.21.0", path = "../tuile-tape" }
 tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
+# A scene's camera module: found by its digest in the run, then by its
+# address, and run in the sandbox.
+tuile-module = { version = "0.21.0", path = "../tuile-module" }
 tuile-film = { version = "0.21.0", path = "../tuile-film" }
 tuile-film-gpu = { version = "0.21.0", path = "../tuile-film-gpu" }
 # The render itself, shared with every host that makes a film.

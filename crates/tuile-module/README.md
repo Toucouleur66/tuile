@@ -32,4 +32,13 @@ The crate documentation gives the layout. Every call is metered: a module
 that never ends is refused, never left to hang. The interpreter runs the
 deterministic profile, so a module's numbers are the same on every target.
 
+A module's bytes are found by their digest (`Modules`): in the stores a
+host keeps, then at the address the document gives, checked on the way in
+whoever gave them, and kept where they were looked for. A host's own
+implementation registered under the digest is taken first. Sharing a
+module is putting its bytes where a host looks (`Modules::publish`); there
+is no server and no registry. The stores here are memory, a directory and
+a content store; the run store of the farm and a repository's bucket have
+theirs in their own crates.
+
 License: MIT OR Apache-2.0.

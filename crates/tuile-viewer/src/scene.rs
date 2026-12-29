@@ -24,7 +24,7 @@ use tuile_core::raster::Pictures;
 use tuile_scene::host::{self, refuse};
 use tuile_scene::{
     At, Degrees, Document, Expr, Heading, Layer, Provider, ResolvedPace, ResolvedScene, Scheme,
-    Track,
+    Signals, Track,
 };
 
 pub use tuile_scene::host::{Air, LookStated, Refusal};
@@ -209,9 +209,25 @@ fn extensions(document: &Document) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// What `document` asks of the viewer: see [`open`].
+/// The pictures a second a played camera module is asked on the grid of
+/// ([`tuile_scene::SignalInit::frame_rate`]): a window's usual refresh.
+/// Between them the module gives what it chooses.
+pub const MODULE_PICTURES_A_SECOND: f64 = 60.0;
+
+/// What `document` asks of the viewer: see [`open`]. A host that offers no
+/// camera module.
 pub fn opened(document: &Document) -> Result<Opened, Refusal> {
-    let scene = document.compile();
+    opened_with(document, &Signals::default())
+}
+
+/// What `document` asks of the viewer, its camera's module, when it is
+/// one, made ready by what the host offers (`signals`): one it does not
+/// offer, or that refuses the scene, is refused at the camera's `use`.
+pub fn opened_with(document: &Document, signals: &Signals) -> Result<Opened, Refusal> {
+    let scene = document
+        .compile()
+        .with_signals(signals, MODULE_PICTURES_A_SECOND)
+        .or_else(|why| refuse("/camera/use", why.to_string()))?;
     host::sky(&scene)?;
     let moving = moves(&scene)?;
     let keyed = matches!(scene.pace, ResolvedPace::Clock(_));
@@ -246,6 +262,10 @@ pub fn opened(document: &Document) -> Result<Opened, Refusal> {
 /// spans, or its pose changes with time. What a playing camera states that
 /// this viewer cannot honour yet is refused at its node.
 fn moves(scene: &ResolvedScene) -> Result<bool, Refusal> {
+    if scene.signal.is_some() {
+        // An author's module: its eye on every frame, as it gives it.
+        return Ok(true);
+    }
     let Some(camera) = &scene.camera else {
         return Ok(false);
     };
@@ -292,12 +312,9 @@ fn clock(document: &Document, scene: &ResolvedScene) -> Result<Option<ClockSetti
         // Keyed: the scene's own instant is set on every frame played
         // ([`Played`]); the clock starts where the keys start, in real time.
         ResolvedPace::Clock(_) => 1.0,
-        ResolvedPace::Signal => {
-            return refuse(
-                "/time/pace/use",
-                "a clock a camera's module gives: this viewer runs no module yet",
-            )
-        }
+        // The module's: its instant is set on every frame played, as the
+        // keyed clock's is.
+        ResolvedPace::Signal => 1.0,
     };
     Ok(Some(ClockSettings {
         start: match &scene.at {
@@ -334,12 +351,6 @@ fn view(scene: &ResolvedScene) -> Result<Option<Eye>, Refusal> {
         return refuse(
             "/camera/then",
             "a camera of several spans: this viewer takes one start view",
-        );
-    }
-    if camera.use_.is_some() {
-        return refuse(
-            "/camera/use",
-            "a camera that is a module: this viewer runs no module yet",
         );
     }
     if camera.field_deg.is_some() {
@@ -851,6 +862,70 @@ mod tests {
                 .expect("played")
                 .sets_the_instant
         );
+    }
+
+    /// A host's camera module: its eye along the Earth's x axis, looking
+    /// at the centre, its instant ten scene seconds a shown second after
+    /// `time.at`.
+    struct Rig;
+
+    impl tuile_scene::PoseSignal for Rig {
+        fn at(&self, shown_s: f64) -> Result<tuile_scene::SignalFrame, String> {
+            Ok(tuile_scene::SignalFrame {
+                pose: tuile_scene::SignalPose {
+                    eye_ecef: [7e6 + shown_s, 0.0, 0.0],
+                    forward: [-1.0, 0.0, 0.0],
+                    up: [0.0, 0.0, 1.0],
+                    fovy_deg: 40.0,
+                },
+                places: Default::default(),
+                at_unix: Some(1_782_021_600.0 + 10.0 * shown_s),
+            })
+        }
+    }
+
+    impl tuile_scene::PoseSignalFactory for Rig {
+        fn init(
+            &self,
+            _init: &tuile_scene::SignalInit,
+        ) -> Result<Box<dyn tuile_scene::PoseSignal>, String> {
+            Ok(Box::new(Rig))
+        }
+    }
+
+    /// **A camera that is an author's module is played**, once the host
+    /// offers it: the eye the module gives on every frame, to the bit, and
+    /// the module's clock. Offered nothing, it is refused at its `use`,
+    /// naming the module.
+    #[test]
+    fn a_camera_module_is_played() {
+        let digest = format!("sha256:{}", "7".repeat(64));
+        let text = format!(
+            "scene: 0\n\
+             time: {{ at: \"2026-06-21T06:00:00Z\", chapters: {{ end: 4 }}, pace: {{ use: rig }} }}\n\
+             define:\n  \
+               rig: {{ module: {{ from: {{ url: \"https://example.org/rig.wasm\" }}, digest: \"{digest}\", implements: pose-signal }} }}\n\
+             camera: {{ use: rig, until: end }}\n"
+        );
+        let document = tuile_scene::from_yaml(&text).expect("a document");
+        let e = opened(&document).expect_err("no module offered");
+        assert_eq!(e.path, "/camera/use");
+        assert!(e.why.contains(&digest), "{}", e.why);
+        let signals = Signals::default().with(&digest, std::sync::Arc::new(Rig));
+        let played_scene = opened_with(&document, &signals).expect("played");
+        let played = played_scene.played.expect("a module's camera");
+        assert!(played.drives_the_eye);
+        assert_eq!(played.length_s, Some(4.0));
+        let camera = played.scene.view_at(2.0).unwrap().expect("a view").camera();
+        assert_eq!(camera.position.to_array(), [7e6 + 2.0, 0.0, 0.0]);
+        assert_eq!(camera.direction.to_array(), [-1.0, 0.0, 0.0]);
+        let clocks = played.scene.clocks(2.0);
+        let instant = clocks.at_unix.expect("a date") + clocks.scene_s;
+        assert!(
+            (instant - (1_782_021_600.0 + 20.0)).abs() < 1e-6,
+            "{instant}"
+        );
+        assert_eq!(played_scene.clock.expect("a clock").rate, 1.0);
     }
 
     /// A document's own refusal reaches the viewer with its node.

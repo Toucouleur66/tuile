@@ -644,7 +644,7 @@ impl Cameras {
     /// The file `args` name, a scene's by its extension, a tape otherwise.
     async fn of(
         args: &Args,
-        store: &dyn RunStore,
+        store: &Arc<dyn RunStore>,
         scratch: &std::path::Path,
         hosted: &tuile_film::Hosted,
     ) -> Result<Self, Error> {
@@ -654,11 +654,13 @@ impl Cameras {
             .filter(|_| tuile_scene::Notation::of_file(args.tape.as_ref()).is_some());
         if let Some(extension) = extension {
             let name = format!("scene.{extension}");
-            let file = here_or_fetched(store, &args.tape, scratch, &name).await?;
-            let film = crate::scene::read_hosted(&file, f64::from(args.fps.max(1)), hosted)?;
+            let file = here_or_fetched(store.as_ref(), &args.tape, scratch, &name).await?;
+            let modules = crate::scene::modules_of(store, &args.tape);
+            let hosted = crate::scene::with_modules(&file, hosted, &modules).await?;
+            let film = crate::scene::read_hosted(&file, f64::from(args.fps.max(1)), &hosted)?;
             return Ok(Self::Scene(Box::new(film)));
         }
-        let tape = here_or_fetched(store, &args.tape, scratch, "tape.mcap").await?;
+        let tape = here_or_fetched(store.as_ref(), &args.tape, scratch, "tape.mcap").await?;
         let cameras = TapeBake::film_poses_of(&tape, args.fps.max(1))?;
         println!("TAPE {}", cameras.timing);
         Ok(Self::Tape {
@@ -724,7 +726,8 @@ pub async fn run(
     // The frame rate the film is joined at, below: the one a recording is
     // resampled to, and a scene is cut at.
     let fps = args.fps.max(1);
-    let cameras = Cameras::of(&args, store.as_ref(), scratch.path(), hosted).await?;
+    let runs: Arc<dyn RunStore> = store.clone();
+    let cameras = Cameras::of(&args, &runs, scratch.path(), hosted).await?;
     let whole = Stretch {
         first: 1,
         last: cameras.frames(),
@@ -1076,8 +1079,10 @@ mod tests {
     #[tokio::test]
     async fn a_scene_file_is_a_film() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = ObjectRunStore::local(&dir.path().join("store"), tuile_farm::Tuning::default())
-            .expect("store");
+        let store: Arc<dyn RunStore> = Arc::new(
+            ObjectRunStore::local(&dir.path().join("store"), tuile_farm::Tuning::default())
+                .expect("store"),
+        );
         let file = dir.path().join("walk.json");
         let text = include_str!("../../tuile-scene/tests/shared/film.json");
         std::fs::write(&file, text).expect("write");

@@ -30,6 +30,7 @@ pub mod jobs;
 pub mod launch;
 pub mod listen;
 pub mod memory;
+pub mod modules;
 pub mod produce;
 pub mod progress;
 pub mod saturation;
