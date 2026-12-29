@@ -235,7 +235,7 @@
       "description": "`camera`: a planned span — a pose or a follow — or several in sequence,\nthe field of view, the blend between spans and the clearance.",
       "properties": {
         "blend_s": {
-          "description": "Shown seconds each span of `then` takes over from the one before,\nfrom the instant it starts; a cut when left out. The span before\ngoes on moving as it was: the view leaves it at its own speed and\njoins the next at the next one's. Never longer than a span it leads\ninto.",
+          "description": "Shown seconds each span of `then` takes over from the one before,\nfrom the instant it starts; a cut when left out. The span before\ngoes on moving as it was: the view leaves it at its own speed and\njoins the next at the next one's. Never longer than a span it leads\ninto. A span's own `blend_s` is its own.",
           "format": "double",
           "type": "number"
         },
@@ -312,6 +312,11 @@
       "additionalProperties": false,
       "description": "One span of `then`: a pose or a follow, and when it ends.",
       "properties": {
+        "blend_s": {
+          "description": "Shown seconds this span takes over from the one before, from the\ninstant it starts: the camera's `blend_s` when left out, 0 a cut.\nNever longer than the span; not for the first one.",
+          "format": "double",
+          "type": "number"
+        },
         "follow": {
           "anyOf": [
             {
@@ -334,7 +339,7 @@
               "$ref": "#/definitions/Moment"
             }
           ],
-          "description": "When the span ends and the next one starts: a chapter of `time`, or\na shown second. Every span but the last states one; the last one's,\nwhen stated, is the film's length."
+          "description": "When the span ends and the next one starts: a chapter of `time`, or\na shown second. Every span but the last states one; the last one's,\nwhen stated, is the film's length. A span may end where the one\nbefore it ends: it lasts no time and is never on the picture, and\nthe next one takes over from the one before it."
         }
       },
       "type": "object"

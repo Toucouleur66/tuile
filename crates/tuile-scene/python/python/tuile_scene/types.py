@@ -733,7 +733,15 @@ class CameraSpan(TypedDict, closed=True):
     """
     When the span ends and the next one starts: a chapter of `time`, or
     a shown second. Every span but the last states one; the last one's,
-    when stated, is the film's length.
+    when stated, is the film's length. A span may end where the one
+    before it ends: it lasts no time and is never on the picture, and
+    the next one takes over from the one before it.
+    """
+    blend_s: NotRequired[float]
+    """
+    Shown seconds this span takes over from the one before, from the
+    instant it starts: the camera's `blend_s` when left out, 0 a cut.
+    Never longer than the span; not for the first one.
     """
 
 
