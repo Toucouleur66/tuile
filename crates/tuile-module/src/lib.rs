@@ -272,7 +272,8 @@ impl Running {
         memory
             .read(&*store, ptr, &mut bytes)
             .map_err(|e| e.to_string())?;
-        let numbers: Vec<f64> = bytes.iter().map(|_| 0.0).collect();
+        let (words, _) = bytes.as_chunks::<8>();
+        let numbers: Vec<f64> = words.iter().map(|b| f64::from_le_bytes(*b)).collect();
         let three = |i: usize| [numbers[i], numbers[i + 1], numbers[i + 2]];
         Ok(SignalFrame {
             pose: SignalPose {
