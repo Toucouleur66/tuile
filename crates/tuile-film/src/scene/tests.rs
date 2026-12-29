@@ -399,7 +399,6 @@ mod module_camera {
 }
 
 mod extension_shapes {
-    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use tuile_extension::{
