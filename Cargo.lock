@@ -11231,15 +11231,22 @@ name = "tuile-film-web"
 version = "0.21.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "futures-channel",
+ "glam 0.33.2",
+ "image",
  "js-sys",
+ "tuile-core",
  "tuile-film",
+ "tuile-film-render",
  "tuile-mp4",
+ "tuile-pack",
  "tuile-repository",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
+ "wgpu",
 ]
 
 [[package]]

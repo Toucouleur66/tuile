@@ -334,8 +334,9 @@ impl Store {
     /// The store read through `live`, its archives' chunks from `archives`,
     /// its manifests believed by a clock that stands at this moment.
     async fn read_through(live: Arc<Revalidated>, archives: &Cache) -> Result<Self, Error> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
+        // The clock of the platform: a page has no `std` one, which panics.
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)?
             .as_secs();
         let tiles = ArchivedTiles::open(
             live.clone(),
