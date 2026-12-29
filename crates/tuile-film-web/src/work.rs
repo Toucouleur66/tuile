@@ -69,6 +69,11 @@ pub struct Workers {
     /// The machine, when the host states it; `None`: as the browser says
     /// ([`crate::crew::Machine::said`]).
     pub machine: Option<crate::crew::Machine>,
+    /// How many render and bake workers, when the host states it: honoured
+    /// as it is, or the film refused when the GPU's budget or the bakes'
+    /// memory cannot hold them (`Crew::stated`). `None`: as many as the
+    /// cores and the memory allow.
+    pub count: Option<crate::crew::Count>,
 }
 
 /// What a worker is equipped with by its host: what a page could not send.

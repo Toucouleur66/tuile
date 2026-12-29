@@ -286,7 +286,11 @@ async fn make(
         ahead: order.ahead.bytes,
     }
     .bytes();
-    let crew = Crew::new(job.workers.machine.unwrap_or_else(browser_machine), need);
+    let machine = job.workers.machine.unwrap_or_else(browser_machine);
+    let crew = match job.workers.count {
+        Some(count) => Crew::stated(machine, need, count)?,
+        None => Crew::new(machine, need),
+    };
     let many = Many {
         bakes: crew.bakes(),
         renders: crew.renders(),

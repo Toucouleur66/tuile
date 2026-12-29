@@ -143,7 +143,16 @@ pub struct Crew {
     machine: Machine,
     need: u64,
     renders: usize,
+    /// The bakes the host stated, if it did.
+    bakes: Option<usize>,
     losses: Vec<Lost>,
+}
+
+/// How many workers a host states, in place of the machine's plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Count {
+    pub renders: usize,
+    pub bakes: usize,
 }
 
 impl Crew {
@@ -152,8 +161,48 @@ impl Crew {
             machine,
             need,
             renders: plan(machine, need).renders,
+            bakes: None,
             losses: Vec::new(),
         }
+    }
+
+    /// The crew the host states: `count` honoured as it is, whatever the
+    /// cores; refused, saying why, when its renders' need passes the GPU's
+    /// budget or its bakes cannot each be given [`BAKE_FLOOR`] of the
+    /// memory, or when it states none of either.
+    pub fn stated(machine: Machine, need: u64, count: Count) -> Result<Self, String> {
+        const MB: u64 = 1 << 20;
+        if count.renders == 0 || count.bakes == 0 {
+            return Err(format!(
+                "{} render and {} bake workers: a film needs one of each at least",
+                count.renders, count.bakes
+            ));
+        }
+        let gpu = need.saturating_mul(count.renders as u64);
+        if gpu > machine.gpu_budget {
+            return Err(format!(
+                "{} render workers need {} MB of the GPU; its budget is {} MB",
+                count.renders,
+                gpu / MB,
+                machine.gpu_budget / MB
+            ));
+        }
+        let memory = BAKE_FLOOR.saturating_mul(count.bakes as u64);
+        if memory > machine.memory {
+            return Err(format!(
+                "{} bake workers need {} MB at least; the bakes' memory is {} MB",
+                count.bakes,
+                memory / MB,
+                machine.memory / MB
+            ));
+        }
+        Ok(Self {
+            machine,
+            need,
+            renders: count.renders,
+            bakes: Some(count.bakes),
+            losses: Vec::new(),
+        })
     }
 
     /// The render workers to keep alive.
@@ -163,7 +212,8 @@ impl Crew {
 
     /// The bakes to run beside them.
     pub fn bakes(&self) -> usize {
-        bakes_beside(self.machine, self.renders)
+        self.bakes
+            .unwrap_or_else(|| bakes_beside(self.machine, self.renders))
     }
 
     /// What each bake may hold, in bytes: its share of the memory, at most
@@ -353,6 +403,57 @@ mod tests {
         assert_eq!(crew.bakes(), 2, "a core given back to the bakes");
         assert_eq!(crew.lost(Lost::DeviceLost), 4);
         assert_eq!(crew.losses(), [Lost::OutOfMemory, Lost::DeviceLost]);
+    }
+
+    #[test]
+    fn a_count_the_host_states_is_honoured_within_the_memory() {
+        let machine = Machine {
+            cores: 2,
+            gpu_budget: 4 * GB,
+            memory: GB,
+        };
+        // More than the cores say: honoured.
+        let crew = Crew::stated(
+            machine,
+            GB,
+            Count {
+                renders: 3,
+                bakes: 5,
+            },
+        )
+        .expect("within the memory");
+        assert_eq!((crew.renders(), crew.bakes()), (3, 5));
+        assert_eq!(crew.bake_bound(), GB / 5, "each its share");
+        // Past the GPU's budget, or the bakes' memory: refused, saying so.
+        let gpu = Crew::stated(
+            machine,
+            GB,
+            Count {
+                renders: 5,
+                bakes: 1,
+            },
+        )
+        .expect_err("five renders of 1 GB in 4 GB");
+        assert!(gpu.contains("5120 MB") && gpu.contains("4096 MB"), "{gpu}");
+        let memory = Crew::stated(
+            machine,
+            GB,
+            Count {
+                renders: 1,
+                bakes: 17,
+            },
+        )
+        .expect_err("seventeen bakes of 64 MB in 1 GB");
+        assert!(memory.contains("17 bake workers"), "{memory}");
+        assert!(Crew::stated(
+            machine,
+            GB,
+            Count {
+                renders: 0,
+                bakes: 1
+            }
+        )
+        .is_err());
     }
 
     #[test]
