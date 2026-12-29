@@ -27,6 +27,16 @@ thiserror = { workspace = true }
 # numbers are the same on every target. No `wat` here (tests only), no SIMD.
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "deterministic"] }
 
+# Where a module's bytes are found (`store`): the content store and the
+# fetcher are the core's traits, so the page, a window and a film look alike.
+tuile-core = { version = "0.21.0", path = "../tuile-core" }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+url = { workspace = true }
+
 [dev-dependencies]
+# The stores' futures, driven to completion in a test.
+pollster = { workspace = true }
+tempfile = { workspace = true }
 # The test modules, written as text.
 wat = "1"

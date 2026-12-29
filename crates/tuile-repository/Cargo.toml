@@ -46,6 +46,9 @@ reqwest = { workspace = true }
 tokio = { workspace = true, features = ["fs", "time"] }
 tracing = { workspace = true }
 tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
+# Authors' modules in a bucket (`modules`): already in the tree through the
+# farm's store.
+tuile-module = { version = "0.21.0", path = "../tuile-module" }
 tuile-tile-server = { version = "0.21.0", path = "../tuile-tile-server" }
 
 [dev-dependencies]

@@ -14,13 +14,17 @@
 //! ([`tuile_bake::addressed`]), a catalogue entry by what its reader names.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use tuile_bake::addressed::TemplateLayer;
 use tuile_bake::open::Ground;
 use tuile_bake::tape::TapeBake;
 use tuile_catalogue::entry::Reader;
 use tuile_catalogue::{Catalogue, Kind, Source};
+use tuile_farm::modules::RunModules;
+use tuile_farm::RunStore;
 use tuile_film::{BakedView, Hosted, SceneFilm, SceneSource};
+use tuile_module::Modules;
 use tuile_scene::Notation;
 
 use crate::engine::asset_of;
@@ -36,15 +40,58 @@ pub fn read(path: &Path, fps: f64) -> Result<SceneFilm, Error> {
 /// host with `hosted` ([`SceneFilm::of_hosted`]).
 pub fn read_hosted(path: &Path, fps: f64, hosted: &Hosted) -> Result<SceneFilm, Error> {
     let named = path.display();
+    let document = document(path)?;
+    SceneFilm::of_hosted(&document, fps, hosted).map_err(|e| format!("{named}: {e}").into())
+}
+
+/// The scene document at `path`.
+fn document(path: &Path) -> Result<tuile_scene::Document, Error> {
+    let named = path.display();
     let notation = Notation::of_file(path)
         .ok_or_else(|| format!("{named}: a scene is a .yaml, .yml or .json file"))?;
     let text = std::fs::read_to_string(path).map_err(|e| format!("{named}: {e}"))?;
-    let document = match notation {
+    match notation {
         Notation::Json => tuile_scene::from_json(&text),
         Notation::Yaml => tuile_scene::from_yaml(&text),
     }
-    .map_err(|e| format!("{named}: {e}"))?;
-    SceneFilm::of_hosted(&document, fps, hosted).map_err(|e| format!("{named}: {e}").into())
+    .map_err(|e| format!("{named}: {e}").into())
+}
+
+/// Where a scene's camera module is looked for: in its run, beside the
+/// scene, when the scene is read from the run store (`store:<run>/<file>`);
+/// at the store's root, where a module is published; then at the address
+/// the scene gives. Wherever they come from, the bytes are the digest's.
+pub fn modules_of(store: &Arc<dyn RunStore>, scene: &str) -> Modules {
+    let mut modules = Modules::default();
+    let run = scene
+        .strip_prefix("store:")
+        .and_then(|key| key.rsplit_once('/'))
+        .map(|(run, _)| run);
+    if let Some(run) = run {
+        modules = modules.with_store(Arc::new(RunModules::new(store.clone(), run)));
+    }
+    modules
+        .with_store(Arc::new(RunModules::new(store.clone(), "")))
+        .fetching_by(Arc::new(tuile_core::fetch::HttpFetcher::default()))
+}
+
+/// What the host offers, and the runner of the camera module the scene at
+/// `path` names when the host has no implementation of its own under its
+/// digest: its bytes found by `modules`, checked, run in the sandbox.
+pub async fn with_modules(
+    path: &Path,
+    hosted: &Hosted,
+    modules: &Modules,
+) -> Result<Hosted, Error> {
+    let scene = document(path)?.compile();
+    let signals = modules
+        .signals(&scene, hosted.signals.clone())
+        .await
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Hosted {
+        extensions: hosted.extensions.clone(),
+        signals,
+    })
 }
 
 /// The catalogue document at `path`; an entry it refuses is said, and the

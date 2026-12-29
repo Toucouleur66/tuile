@@ -66,7 +66,56 @@ pub(crate) fn read(path: &Path) -> Result<Opened, String> {
         ));
     }
     let text = std::fs::read_to_string(path).map_err(|e| format!("--scene {named}: {e}"))?;
-    crate::scene::open(&text, notation).map_err(|refusal| format!("--scene {named}: {refusal}"))
+    let document = match notation {
+        crate::scene::Notation::Json => tuile_scene::from_json(&text),
+        crate::scene::Notation::Yaml => tuile_scene::from_yaml(&text),
+    }
+    .map_err(|e| format!("--scene {named}: {e}"))?;
+    let signals = signals(&document).map_err(|why| format!("--scene {named}: {why}"))?;
+    crate::scene::opened_with(&document, &signals)
+        .map_err(|refusal| format!("--scene {named}: {refusal}"))
+}
+
+/// Where the viewer keeps authors' modules, by digest
+/// ([`tuile_module::store::key`]): beside its cache, so that a module is
+/// fetched once, and a module put there is found with no address fetched.
+pub(crate) fn modules_dir() -> std::path::PathBuf {
+    tuile_native_fetchers::default_cache_dir().with_file_name("tuile-modules")
+}
+
+/// The camera module `document` names, made ready: found in the viewer's
+/// modules ([`modules_dir`]), else at the address the scene gives — its
+/// bytes the digest's either way — on a runtime of its own: the
+/// application's is not up yet. None is looked for when the camera is no
+/// module.
+fn signals(document: &tuile_scene::Document) -> Result<tuile_scene::Signals, String> {
+    let scene = document.compile();
+    if scene.signal_wanted().is_none() {
+        return Ok(tuile_scene::Signals::default());
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(async move {
+        let http = tuile_native_fetchers::NativeHttp::shared()
+            .await
+            .map_err(|e| e.to_string())?;
+        let modules = tuile_module::Modules::default()
+            .with_store(std::sync::Arc::new(tuile_module::store::Directory(
+                modules_dir(),
+            )))
+            .fetching_by(std::sync::Arc::new(http.clone()));
+        let signals = modules
+            .signals(&scene, tuile_scene::Signals::default())
+            .await
+            .map_err(|e| e.to_string());
+        // Closed before the application opens the same directory.
+        if let Err(why) = http.close().await {
+            tracing::warn!("the HTTP cache did not close: {why}");
+        }
+        signals
+    })
 }
 
 /// The asset `asset` names, if it names the host's own service: `service`,

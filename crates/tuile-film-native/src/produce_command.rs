@@ -644,7 +644,7 @@ impl Cameras {
     /// The file `args` name, a scene's by its extension, a tape otherwise.
     async fn of(
         args: &Args,
-        store: &dyn RunStore,
+        store: &Arc<dyn RunStore>,
         scratch: &std::path::Path,
         hosted: &tuile_film::Hosted,
     ) -> Result<Self, Error> {
@@ -654,11 +654,13 @@ impl Cameras {
             .filter(|_| tuile_scene::Notation::of_file(args.tape.as_ref()).is_some());
         if let Some(extension) = extension {
             let name = format!("scene.{extension}");
-            let file = here_or_fetched(store, &args.tape, scratch, &name).await?;
-            let film = crate::scene::read_hosted(&file, f64::from(args.fps.max(1)), hosted)?;
+            let file = here_or_fetched(store.as_ref(), &args.tape, scratch, &name).await?;
+            let modules = crate::scene::modules_of(store, &args.tape);
+            let hosted = crate::scene::with_modules(&file, hosted, &modules).await?;
+            let film = crate::scene::read_hosted(&file, f64::from(args.fps.max(1)), &hosted)?;
             return Ok(Self::Scene(Box::new(film)));
         }
-        let tape = here_or_fetched(store, &args.tape, scratch, "tape.mcap").await?;
+        let tape = here_or_fetched(store.as_ref(), &args.tape, scratch, "tape.mcap").await?;
         let cameras = TapeBake::film_poses_of(&tape, args.fps.max(1))?;
         println!("TAPE {}", cameras.timing);
         Ok(Self::Tape {
@@ -724,7 +726,8 @@ pub async fn run(
     // The frame rate the film is joined at, below: the one a recording is
     // resampled to, and a scene is cut at.
     let fps = args.fps.max(1);
-    let cameras = Cameras::of(&args, store.as_ref(), scratch.path(), hosted).await?;
+    let runs: Arc<dyn RunStore> = store.clone();
+    let cameras = Cameras::of(&args, &runs, scratch.path(), hosted).await?;
     let whole = Stretch {
         first: 1,
         last: cameras.frames(),
@@ -1076,8 +1079,10 @@ mod tests {
     #[tokio::test]
     async fn a_scene_file_is_a_film() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = ObjectRunStore::local(&dir.path().join("store"), tuile_farm::Tuning::default())
-            .expect("store");
+        let store: Arc<dyn RunStore> = Arc::new(
+            ObjectRunStore::local(&dir.path().join("store"), tuile_farm::Tuning::default())
+                .expect("store"),
+        );
         let file = dir.path().join("walk.json");
         let text = include_str!("../../tuile-scene/tests/shared/film.json");
         std::fs::write(&file, text).expect("write");
@@ -1100,6 +1105,80 @@ mod tests {
             said.contains("walk.json") && said.contains("/camera"),
             "{said}"
         );
+    }
+
+    /// A module whose eye sits 7 000 km along the Earth's x axis.
+    const MODULE: &str = r#"(module
+  (memory (export "memory") 1)
+  (func (export "tuile_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "tuile_init") (param i32 i32) (result i64) (i64.const 0))
+  (func (export "tuile_at") (param f64) (result i32)
+    (f64.store (i32.const 0) (f64.const 7e6))
+    (f64.store (i32.const 24) (f64.const -1))
+    (f64.store (i32.const 64) (f64.const 1))
+    (f64.store (i32.const 72) (f64.const 40))
+    (f64.store (i32.const 80) (f64.const nan))
+    (i32.const 0)))"#;
+
+    /// **A scene whose camera is a module is read with the module the
+    /// launcher put in its run**, beside it: every task's eyes are its, and
+    /// no address is fetched. Read from another run, it is found nowhere.
+    #[tokio::test]
+    async fn a_scenes_module_is_read_from_its_run() {
+        use tuile_module::ModuleStore as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: Arc<dyn RunStore> = Arc::new(
+            ObjectRunStore::local(&dir.path().join("store"), tuile_farm::Tuning::default())
+                .expect("store"),
+        );
+        let bytes = wat::parse_str(MODULE).expect("a module");
+        let named = tuile_module::digest(&bytes);
+        tuile_farm::modules::RunModules::new(store.clone(), "renders/r1")
+            .put(&named, bytes.into())
+            .await
+            .expect("staged");
+        let file = dir.path().join("scene.yaml");
+        let text = format!(
+            "scene: 0\n\
+             time: {{ at: \"2026-06-21T06:00:00Z\", chapters: {{ end: 4 }} }}\n\
+             define:\n  \
+               rig: {{ module: {{ from: {{ url: \"https://example.invalid/rig.wasm\" }}, digest: \"{named}\", implements: pose-signal }} }}\n\
+             camera: {{ use: rig, until: end }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        store
+            .put(&file, "renders/r1/scene.yaml")
+            .await
+            .expect("put");
+        let asked =
+            |key: &str| parsed(&format!("tuile-film-produce store:{key} --fps 25")).expect("parse");
+        let read = Cameras::of(
+            &asked("renders/r1/scene.yaml"),
+            &store,
+            dir.path(),
+            &Default::default(),
+        )
+        .await
+        .expect("read");
+        assert!(matches!(read, Cameras::Scene(_)));
+        if let Cameras::Scene(film) = read {
+            let views = film.views([960.0, 540.0]).expect("cameras");
+            assert_eq!(views.len(), 100);
+            assert!(views.iter().all(|view| view.position == [7e6, 0.0, 0.0]));
+        }
+        store
+            .put(&file, "renders/r2/scene.yaml")
+            .await
+            .expect("put");
+        let elsewhere = Cameras::of(
+            &asked("renders/r2/scene.yaml"),
+            &store,
+            dir.path(),
+            &Default::default(),
+        )
+        .await;
+        let said = elsewhere.err().expect("found nowhere").to_string();
+        assert!(said.contains("found nowhere"), "{said}");
     }
 
     #[test]
