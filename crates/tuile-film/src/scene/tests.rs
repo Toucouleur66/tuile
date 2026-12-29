@@ -397,3 +397,112 @@ mod module_camera {
         assert!(refused.why.contains(DIGEST), "{}", refused.why);
     }
 }
+
+mod extension_shapes {
+    use std::sync::Arc;
+
+    use tuile_extension::{
+        Extension, FrameContext, FrameOut, GeometrySet, Instance, Manifest, Readiness, Refusal,
+        Setup, Version,
+    };
+
+    use super::*;
+
+    /// An extension that lays one triangle a frame, `frame` metres east of
+    /// the eye, and is not ready on frame `late`.
+    struct Marker {
+        manifest: Manifest,
+        late: u32,
+    }
+
+    struct Marking(u32);
+
+    impl Extension for Marker {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+
+        fn instance(&self, _: &mut Setup<'_>) -> Result<Box<dyn Instance>, Refusal> {
+            Ok(Box::new(Marking(self.late)))
+        }
+    }
+
+    impl Instance for Marking {
+        fn frame(&mut self, cx: &FrameContext<'_>, out: &mut FrameOut<'_>) -> Readiness {
+            if cx.clock.frame == self.0 {
+                return Readiness::Waiting("its tiles are not in");
+            }
+            let mesh = OverlayMesh {
+                origin_ecef: (cx.camera.eye + DVec3::X * f64::from(cx.clock.frame)).to_array(),
+                positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                colors: vec![[1.0; 4]; 3],
+                indices: vec![0, 1, 2],
+                ..OverlayMesh::default()
+            };
+            out.geometry.set("marks", GeometrySet::Placed(vec![mesh]));
+            Readiness::Ready
+        }
+    }
+
+    fn offered(late: u32) -> Offered {
+        let manifest = Manifest {
+            id: "example.marker".into(),
+            version: Version(1, 0, 0),
+            prefix: "marker".into(),
+            params: (&[][..]).into(),
+            geometry: true,
+            pass: None,
+            scales: false,
+        };
+        Offered(vec![
+            Arc::new(Marker { manifest, late }) as Arc<dyn Extension>
+        ])
+    }
+
+    fn film(late: u32) -> SceneFilm {
+        let then = r##""camera":{"then":[{"pose":{"eye":{"lon":0,"lat":0,"height_m":900},"heading_deg":0,"pitch_deg":5},"until":4}]}"##;
+        let scene = tuile_scene::from_json(&format!(
+            r##"{{"scene":0,{then},"define":{{"marker":{{"extension":{{"id":"example.marker","version":"1"}}}}}},"layers":[{{"name":"marks","kind":"extension","use":"marker"}}]}}"##
+        ))
+        .expect("a scene");
+        SceneFilm::of_with(&scene, 25.0, &offered(late)).expect("a film")
+    }
+
+    /// **A film draws an extension's shapes**: what its instance sets on a
+    /// frame, from that frame's camera and clock, is among the frame's
+    /// overlays.
+    #[test]
+    fn an_extensions_shapes_are_among_the_frames_overlays() {
+        let film = film(0);
+        let views = film.views(PICTURE).expect("its cameras");
+        let mut overlays = film.overlays(Look::default());
+        for frame in [1u32, 2, 50] {
+            let seen = views[frame as usize - 1];
+            let mut shapes = Vec::new();
+            overlays.frame(frame, &OverlayCamera::of(seen, 16.0 / 9.0), &mut shapes);
+            assert_eq!(overlays.refused(frame), None);
+            let [mesh] = &shapes[..] else {
+                panic!("frame {frame}: one shape, not {}", shapes.len())
+            };
+            let eye = DVec3::from_array(seen.position);
+            let east = DVec3::from_array(mesh.origin_ecef) - eye;
+            assert!(
+                (east - DVec3::X * f64::from(frame)).length() < 1e-6,
+                "frame {frame}: {east}"
+            );
+        }
+    }
+
+    /// One that is not ready on a frame fails that frame, naming itself: a
+    /// film is exact.
+    #[test]
+    fn an_extension_not_ready_fails_its_frame() {
+        let film = film(3);
+        let views = film.views(PICTURE).expect("its cameras");
+        let mut overlays = film.overlays(Look::default());
+        let mut shapes = Vec::new();
+        overlays.frame(3, &OverlayCamera::of(views[2], 16.0 / 9.0), &mut shapes);
+        let why = overlays.refused(3).expect("refused");
+        assert!(why.contains("example.marker"), "{why}");
+    }
+}

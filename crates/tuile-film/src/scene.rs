@@ -25,11 +25,15 @@
 //! render(&mut film.overlays(look));
 //! ```
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use glam::DVec3;
 use tuile_atmosphere::AirTuning;
-use tuile_extension::{Clock, Offered, Registry, Span};
+use tuile_extension::{
+    Clock, FrameContext, FrameOut, GeometryOut, GeometrySet, Instance, Light, Offered, Registry,
+    Rows, Span, UniformLayout, UniformWriter,
+};
 use tuile_overlay::name::Letters;
 use tuile_overlay::Picture;
 use tuile_pack::BakedView;
@@ -270,10 +274,13 @@ impl SceneFilm {
     /// What the render asks for beside the ground, lit by `look` where the
     /// scene says nothing.
     pub fn overlays(&self, look: Look) -> SceneOverlays {
+        let (shapers, refused) = self.shapers();
         SceneOverlays {
             film: self.clone(),
             look,
             routes: Vec::new(),
+            shapers,
+            refused,
         }
     }
 
@@ -300,13 +307,122 @@ impl SceneFilm {
     }
 }
 
-/// A scene's light and marks, frame by frame.
-#[derive(Debug, Clone)]
+/// A scene's light and marks, frame by frame. A copy asks instances of
+/// its own of the extensions that contribute shapes.
 pub struct SceneOverlays {
     film: SceneFilm,
     look: Look,
     /// The routes of the frame last asked for, made with its names.
     routes: Vec<(String, Vec<GroundedMesh>)>,
+    /// The instances of the extensions that contribute shapes, asked for
+    /// them once a frame.
+    shapers: Vec<Shaper>,
+    /// Why the frame last asked for cannot be drawn.
+    refused: Option<String>,
+}
+
+impl Clone for SceneOverlays {
+    fn clone(&self) -> Self {
+        let (shapers, refused) = self.film.shapers();
+        Self {
+            film: self.film.clone(),
+            look: self.look,
+            routes: self.routes.clone(),
+            shapers,
+            refused: self.refused.clone().or(refused),
+        }
+    }
+}
+
+impl std::fmt::Debug for SceneOverlays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SceneOverlays")
+            .field("film", &self.film)
+            .field("look", &self.look)
+            .field("routes", &self.routes)
+            .field("shapers", &self.shapers.len())
+            .field("refused", &self.refused)
+            .finish()
+    }
+}
+
+impl SceneFilm {
+    /// An instance of each use that contributes shapes, and why one could
+    /// not be made.
+    fn shapers(&self) -> (Vec<Shaper>, Option<String>) {
+        let mut refused = None;
+        let uses = self.passes.as_ref().map_or(&[][..], Registry::uses);
+        let shapers = uses
+            .iter()
+            .enumerate()
+            .filter(|(_, held)| held.manifest().geometry)
+            .filter_map(|(i, held)| match held.instance() {
+                Ok((instance, _)) => Some(Shaper {
+                    held: i,
+                    instance,
+                    sets: BTreeMap::new(),
+                }),
+                Err(why) => {
+                    refused.get_or_insert(why.0);
+                    None
+                }
+            })
+            .collect();
+        (shapers, refused)
+    }
+}
+
+/// One use of an extension that contributes shapes, and the sets it has
+/// set: one it does not name again on a frame stays as it was.
+struct Shaper {
+    /// Its place among the film's uses.
+    held: usize,
+    instance: Box<dyn Instance>,
+    sets: BTreeMap<String, GeometrySet>,
+}
+
+impl SceneOverlays {
+    /// Each shaper asked for `frame`, seen by `camera`; a set it changes
+    /// replaces the one of that name.
+    fn shape(&mut self, frame: u32, camera: &OverlayCamera) {
+        let Some(registry) = &self.film.passes else {
+            return;
+        };
+        let [width, height] = camera
+            .view
+            .viewport_px
+            .map(|side| side.round().max(1.0) as u32);
+        let view = crate::extension_view(&camera.camera, [width, height]);
+        let clock = self.film.clock(frame);
+        let light = Light::default();
+        let layout = UniformLayout::default();
+        for shaper in &mut self.shapers {
+            let held = &registry.uses()[shaper.held];
+            let rows: &dyn Rows = match held.rows() {
+                Some(baked) => baked,
+                None => &(),
+            };
+            let cx = FrameContext {
+                clock,
+                params: &held.used().with,
+                camera: &view,
+                eyes: None,
+                light: &light,
+                rows,
+                quality: 1.0,
+            };
+            let mut changed = BTreeMap::new();
+            let mut out = FrameOut {
+                geometry: GeometryOut::new(&mut changed),
+                uniform: UniformWriter::new(&layout),
+            };
+            let readiness = shaper.instance.frame(&cx, &mut out);
+            if let Err(why) = readiness.in_a_film(&held.manifest().id, frame) {
+                self.refused.get_or_insert(why.0);
+            }
+            shaper.sets.extend(changed);
+        }
+    }
 }
 
 impl Overlays for SceneOverlays {
@@ -314,6 +430,14 @@ impl Overlays for SceneOverlays {
         let marks = self.film.marks(frame, &camera.view);
         out.extend(marks.names.into_iter().map(|(_, mesh)| mesh));
         self.routes = marks.routes;
+        self.shape(frame, camera);
+        for shaper in &self.shapers {
+            for set in shaper.sets.values() {
+                if let GeometrySet::Placed(meshes) = set {
+                    out.extend(meshes.iter().cloned());
+                }
+            }
+        }
     }
 
     fn grounded(&mut self, _: u32, layers: &mut Placer) {
@@ -325,6 +449,25 @@ impl Overlays for SceneOverlays {
                 layers.clear(&trail.name);
             }
         }
+        let Some(registry) = &self.film.passes else {
+            return;
+        };
+        for shaper in &self.shapers {
+            let id = &registry.uses()[shaper.held].manifest().id;
+            for (name, set) in &shaper.sets {
+                let layer = format!("{id}/{name}");
+                if let GeometrySet::Grounded(meshes) = set {
+                    if let Err(why) = layers.set(&layer, meshes.clone()) {
+                        self.refused
+                            .get_or_insert(format!("extension `{id}`: shapes `{name}`: {why}"));
+                    }
+                }
+            }
+        }
+    }
+
+    fn refused(&mut self, _: u32) -> Option<String> {
+        self.refused.take()
     }
 
     fn light(&mut self, frame: u32) -> Option<FrameLight> {

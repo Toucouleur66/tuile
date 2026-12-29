@@ -95,9 +95,9 @@ impl Passes {
     /// profile (`crate::check`), its instance made and its textures filled
     /// and uploaded here; what fails is refused, naming the extension.
     ///
-    /// A use that contributes shapes is refused: a renderer that runs
-    /// passes draws no extension's geometry yet, and nothing a scene asks
-    /// for is dropped in silence.
+    /// A use that contributes shapes is refused unless the renderer
+    /// `draws_shapes` itself, beside these passes (a film does, through its
+    /// overlays): nothing a scene asks for is dropped in silence.
     pub fn of(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -105,12 +105,13 @@ impl Passes {
         group: u32,
         visibility: wgpu::ShaderStages,
         own: Vec<wgpu::BindGroupLayoutEntry>,
+        draws_shapes: bool,
     ) -> Result<Self, Refusal> {
         let mut first = 1 + own.len() as u32;
         let mut passes = Vec::new();
         for held in registry.uses() {
             let manifest = held.manifest();
-            if manifest.geometry {
+            if manifest.geometry && !draws_shapes {
                 return Err(Refusal(format!(
                     "extension `{}`: it contributes shapes, and this renderer draws no extension's shapes yet",
                     manifest.id
