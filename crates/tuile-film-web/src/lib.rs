@@ -6,8 +6,13 @@
 //! (`opfs::Opfs`, built for wasm32 only), under the keys a farm uses
 //! ([`tuile_film::artifacts::Keys`]).
 //!
+//! Its parts are encoded by the browser's WebCodecs into the MP4 a farm's
+//! part is (`webcodecs::Encoder`, wasm32 only).
+//!
 //! Everything here exists only in a browser: built for a machine, the crate
 //! is empty.
 
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
+#[cfg(target_arch = "wasm32")]
+pub mod webcodecs;
