@@ -13,7 +13,11 @@
 //! a machine keeps them on its disk.
 //!
 //! Its parts are encoded by the browser's WebCodecs into the MP4 a farm's
-//! part is (`webcodecs::Encoder`, wasm32 only).
+//! part is (`webcodecs::Encoder`, wasm32 only), and rendered by the renderer
+//! every host makes a film with, on the page's WebGPU device
+//! (`part::render_part`). What a render keeps by key between two reloads —
+//! the store's small objects, the source tiles a bake reads — is kept there
+//! too (`kept::OpfsKept`).
 //!
 //! How many workers it runs on, and how that falls when a worker's GPU
 //! gives out, is `crew`: arithmetic, built and tested on every target.
@@ -26,8 +30,12 @@ pub mod crew;
 #[cfg(target_arch = "wasm32")]
 pub mod chunks;
 #[cfg(target_arch = "wasm32")]
+pub mod kept;
+#[cfg(target_arch = "wasm32")]
 pub mod objects;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
+#[cfg(target_arch = "wasm32")]
+pub mod part;
 #[cfg(target_arch = "wasm32")]
 pub mod webcodecs;

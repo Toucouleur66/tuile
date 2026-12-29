@@ -168,6 +168,15 @@ impl Encoder {
         if !supported.is_truthy() {
             return Err(format!("this browser cannot encode {}", settings.codec()));
         }
+        Self::open(settings)
+    }
+
+    /// An encoder for `settings`, opened at once, without asking first
+    /// whether the browser can encode them: what a render's sink opens when
+    /// it is told the picture's size, which it cannot wait in. Settings the
+    /// browser refuses fail the next frame pushed, or the finish.
+    pub fn open(settings: Settings) -> Result<Self, String> {
+        let config = settings.config()?;
         let out = Rc::new(RefCell::new(Out::default()));
         let output = {
             let out = out.clone();
@@ -235,11 +244,7 @@ impl Encoder {
     /// then the two chroma planes, each of half the size. Waits while the
     /// encoder holds enough frames already.
     pub async fn push_i420(&mut self, i420: &[u8]) -> Result<(), String> {
-        let (w, h) = (self.settings.width as usize, self.settings.height as usize);
-        let expected = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
-        if i420.len() != expected {
-            return Err(format!("{} bytes, not a {w}×{h} I420 frame", i420.len()));
-        }
+        self.fits(i420)?;
         self.failed()?;
         while self.encoder.encode_queue_size() >= QUEUE {
             let (sender, receiver) = oneshot::channel();
@@ -247,6 +252,16 @@ impl Encoder {
             let _ = receiver.await;
             self.failed()?;
         }
+        self.enqueue_i420(i420)
+    }
+
+    /// Hands the next frame to the encoder without waiting, however many it
+    /// holds: for a caller that cannot wait, and paces itself — a render,
+    /// which waits for each picture to come back from the GPU before it
+    /// hands it over, giving the encoder its turn.
+    pub fn enqueue_i420(&mut self, i420: &[u8]) -> Result<(), String> {
+        self.fits(i420)?;
+        self.failed()?;
         let fps = f64::from(self.settings.fps.max(1));
         let init = Object::new();
         set(&init, "format", &"I420".into())?;
@@ -266,6 +281,16 @@ impl Encoder {
         frame.close_frame();
         encoded.map_err(|e| said(&e))?;
         self.frames += 1;
+        Ok(())
+    }
+
+    /// Whether `i420` is a frame of the settings' size.
+    fn fits(&self, i420: &[u8]) -> Result<(), String> {
+        let (w, h) = (self.settings.width as usize, self.settings.height as usize);
+        let expected = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
+        if i420.len() != expected {
+            return Err(format!("{} bytes, not a {w}×{h} I420 frame", i420.len()));
+        }
         Ok(())
     }
 

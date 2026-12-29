@@ -24,7 +24,13 @@ tuile-mp4 = { version = "0.21.0", path = "../tuile-mp4" }
 # The browser is the only target this crate has: gated rather than optional,
 # so a `--workspace` build on a machine skips it.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+bytes = { workspace = true }
 futures-channel = { workspace = true }
+# What a page keeps by key: the contract the render and the bake keep with.
+tuile-core = { version = "0.21.0", path = "../tuile-core" }
+# The renderer every host makes a film with, on the page's device.
+tuile-film-render = { version = "0.21.0", path = "../tuile-film-render" }
+wgpu = { workspace = true }
 # The render's chunk cache: its contract, kept in the private file system.
 tuile-repository = { version = "0.21.0", path = "../tuile-repository" }
 js-sys = "0.3"
@@ -50,4 +56,8 @@ web-sys = { version = "0.3", features = [
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+glam = { workspace = true }
+# The test film's one texture, a PNG as a bake writes it.
+image = { workspace = true }
+tuile-pack = { version = "0.21.0", path = "../tuile-pack" }
 wasm-bindgen-test = { workspace = true }
