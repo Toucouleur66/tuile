@@ -37,7 +37,7 @@ use tuile_scene::host::{self, refuse, Refusal};
 use tuile_scene::NotGiven;
 use tuile_scene::{
     AssetService, Document, GroundUnknown, GroundWanted, Layer, LayerKind, Marks, Provider,
-    ResolvedScene, Scheme,
+    ResolvedScene, Scheme, Signals,
 };
 use tuile_ui::Font;
 
@@ -121,6 +121,16 @@ pub struct SceneTileset {
     pub detail: f64,
 }
 
+/// What the host a film is made by was built with, beyond the language:
+/// the extensions a scene's layers may use, and the implementations of the
+/// modules a scene may name as its camera (`pose-signal`), by digest. A
+/// scene that names one the host has not is refused, naming it.
+#[derive(Clone, Default)]
+pub struct Hosted {
+    pub extensions: Offered,
+    pub signals: Signals,
+}
+
 impl SceneFilm {
     /// The film of `document` at `fps` pictures a second, as long as its
     /// camera's last span says. What a film cannot show as the document
@@ -138,6 +148,19 @@ impl SceneFilm {
     /// A film hands each extension one value of each argument: one that
     /// changes over time is refused.
     pub fn of_with(document: &Document, fps: f64, offered: &Offered) -> Result<Self, Refusal> {
+        let hosted = Hosted {
+            extensions: offered.clone(),
+            signals: Signals::default(),
+        };
+        Self::of_hosted(document, fps, &hosted)
+    }
+
+    /// The film of `document`, made by a host with `hosted`: its extension
+    /// layers as [`SceneFilm::of_with`] makes them, and its camera, when it
+    /// is a module, flown by the implementation the host offers under its
+    /// digest.
+    pub fn of_hosted(document: &Document, fps: f64, hosted: &Hosted) -> Result<Self, Refusal> {
+        let offered = &hosted.extensions;
         if !(fps.is_finite() && fps > 0.0) {
             return refuse("", format!("{fps} pictures a second is no film"));
         }
