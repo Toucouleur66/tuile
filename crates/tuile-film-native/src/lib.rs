@@ -19,6 +19,7 @@ pub mod meter;
 #[cfg(all(target_os = "linux", feature = "nvenc"))]
 pub mod nvenc;
 pub mod observe;
+pub mod produce_command;
 pub mod progress;
 pub mod reference;
 pub mod render;

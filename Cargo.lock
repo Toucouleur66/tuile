@@ -11073,6 +11073,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuile-film-durable"
+version = "0.21.0"
+dependencies = [
+ "async-trait",
+ "tuile-durable",
+ "tuile-farm",
+ "tuile-film-native",
+]
+
+[[package]]
 name = "tuile-film-gpu"
 version = "0.21.0"
 dependencies = [

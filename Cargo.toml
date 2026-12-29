@@ -20,6 +20,7 @@ members = [
     "crates/tuile-overlay",
     "crates/tuile-film-gpu",
     "crates/tuile-film-native",
+    "crates/tuile-film-durable",
     "crates/tuile-forecast-bench",
     "crates/tuile-mp4",
     "crates/tuile-pack-api",
