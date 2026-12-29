@@ -47,6 +47,7 @@ use tuile_terrain::{LayerJson, TerrainSource};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::globe::Sources;
+#[cfg(not(target_arch = "wasm32"))]
 use image::ImageEncoder as _;
 
 /// Where a bake's ground comes from.
@@ -646,7 +647,7 @@ impl NightLights {
 
     /// The tile `(x, y)` of [`NIGHT_LEVEL`], cut out of the coarse picture:
     /// a grey PNG, as the store keeps it.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     fn tile_png(&self, x: u32, y: u32) -> Result<Vec<u8>, String> {
         let mut cut = Vec::with_capacity((NIGHT_SIDE * NIGHT_SIDE) as usize);
         for row in 0..NIGHT_SIDE {
@@ -727,6 +728,7 @@ impl Mosaic {
 }
 
 /// `texels`, a tile's, as a grey PNG.
+#[cfg(not(target_arch = "wasm32"))]
 fn grey_png(texels: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     image::codecs::png::PngEncoder::new(&mut out)
