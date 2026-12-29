@@ -63,8 +63,13 @@ pub struct ResolvedScene {
     pub camera: Option<Camera>,
     /// The relief; `None` is the host's own.
     pub ground: Option<Ground>,
-    /// The imagery layers, in order; empty is the host's own pictures.
+    /// The imagery layers, bottom first; empty is the host's own pictures.
+    /// The first drawn is the ground; each above it is laid over those
+    /// under it at its opacity ([`ResolvedScene::imagery_opacity`]).
     pub imagery: Vec<Layer>,
+    /// The windows of the film each imagery layer is shown in, as its
+    /// `visible` places them; `None` throughout.
+    pub(crate) imagery_windows: Vec<Option<Vec<crate::marks::Window>>>,
     /// The 3D Tiles tilesets, in order.
     pub tilesets: Vec<Layer>,
     /// The routes drawn as they are travelled, in order
@@ -149,6 +154,31 @@ impl Settle {
 }
 
 impl ResolvedScene {
+    /// How much of the imagery layer `index` ([`Self::imagery`]) is laid
+    /// over those under it at `shown_s` seconds of picture, from 0 to 1:
+    /// its `opacity`, times how far its `visible` window has come in (its
+    /// `fade_s`), both read on the authored clock. A layer not drawn is 0;
+    /// one with no `opacity` and no window is 1, as is the ground.
+    pub fn imagery_opacity(&self, index: usize, shown_s: f64) -> f64 {
+        let Some(layer) = self.imagery.get(index).filter(|layer| layer.drawn()) else {
+            return 0.0;
+        };
+        let windows = self.imagery_windows.get(index).and_then(Option::as_deref);
+        layer.opacity_at(self.authored_s(shown_s), windows)
+    }
+
+    /// Whether the imagery layer `index` is laid at one opacity throughout:
+    /// no keys in its `opacity`, no window in its `visible`. A host that
+    /// mixes layers only at a fixed opacity reads it so.
+    pub fn imagery_opacity_is_constant(&self, index: usize) -> bool {
+        let Some(layer) = self.imagery.get(index) else {
+            return true;
+        };
+        let keyed = layer.opacity.as_ref().is_some_and(|o| o.depends_on_time());
+        let windowed = self.imagery_windows.get(index).is_some_and(Option::is_some);
+        !keyed && !windowed
+    }
+
     /// `time.at` as Unix seconds; `None` for a live scene.
     pub fn at_unix(&self) -> Option<f64> {
         match &self.at {
@@ -355,6 +385,7 @@ pub fn compile(document: &Document) -> ResolvedScene {
         camera: None,
         ground: document.ground.clone(),
         imagery: layers_of(document, LayerKind::Imagery),
+        imagery_windows: Vec::new(),
         tilesets: layers_of(document, LayerKind::Tileset),
         sky: resolve_sky(document),
         atmosphere: match &document.atmosphere {
@@ -377,6 +408,7 @@ pub fn compile(document: &Document) -> ResolvedScene {
         .zip(scene.authored_length_s())
         .map(|(for_s, length_s)| Settle::of(length_s, for_s));
     (scene.trails, scene.texts) = crate::marks::compiled(&scene, document, &definitions, &chapters);
+    scene.imagery_windows = crate::marks::imagery_windows(&scene, &definitions, &chapters);
     scene
 }
 

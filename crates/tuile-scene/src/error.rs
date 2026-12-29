@@ -247,6 +247,9 @@ pub enum ErrorKind {
     /// A key or a provider a layer of this kind does not take.
     #[error("`{field}` is not for a layer of kind `{kind}`")]
     NotForThisKind { field: String, kind: &'static str },
+    /// A key the first imagery layer, the ground, does not take.
+    #[error("the first imagery layer is the ground, drawn whole throughout: `{field}` is for a layer above it")]
+    NotForTheGround { field: String },
     /// A `ref` to a name `define` does not hold.
     #[error("`define` holds no `{name}`; it holds: {}", .known.join(", "))]
     UnknownReference { name: String, known: Vec<String> },
@@ -320,6 +323,7 @@ impl ErrorKind {
             Self::BadIdentifier { .. } => "bad-identifier",
             Self::OneProvider { .. } => "one-provider",
             Self::NotForThisKind { .. } => "not-for-this-kind",
+            Self::NotForTheGround { .. } => "not-for-the-ground",
             Self::UnknownReference { .. } => "unknown-reference",
             Self::WrongReference { .. } => "wrong-reference",
             Self::UnknownChapter { .. } => "unknown-chapter",

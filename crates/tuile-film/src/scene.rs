@@ -413,10 +413,13 @@ impl SceneSources {
 
     fn add(&mut self, layer: &Layer, at: &str) -> Result<(), Refusal> {
         match layer.kind {
-            LayerKind::Imagery => {
+            LayerKind::Imagery if layer.drawn() => {
                 spoken_for(&layer.credential, &layer.attribution, at)?;
                 if self.imagery.is_some() {
-                    return refuse(at, "a second imagery layer: a film draws one");
+                    return refuse(
+                        at,
+                        "a second imagery layer, laid over the first: a film draws one",
+                    );
                 }
                 self.imagery = Some(imagery(sourced(layer, at)?, at)?);
             }
@@ -436,7 +439,11 @@ impl SceneSources {
                     detail: layer.detail.unwrap_or(1.0),
                 });
             }
-            LayerKind::Tileset | LayerKind::Trail | LayerKind::Text | LayerKind::Extension => {}
+            LayerKind::Imagery
+            | LayerKind::Tileset
+            | LayerKind::Trail
+            | LayerKind::Text
+            | LayerKind::Extension => {}
         }
         Ok(())
     }

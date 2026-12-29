@@ -27,6 +27,23 @@ pub struct Window {
     pub to_s: f64,
 }
 
+impl Window {
+    /// How far the window has come in at `shown_s`, from 0 to 1: rising
+    /// over `fade_s` from `from_s`, falling over the `fade_s` before `to_s`,
+    /// whole between; nothing outside it. A `fade_s` of 0 is a cut.
+    pub fn weight(&self, shown_s: f64, fade_s: f64) -> f64 {
+        if !(self.from_s..self.to_s).contains(&shown_s) {
+            return 0.0;
+        }
+        if fade_s <= 0.0 {
+            return 1.0;
+        }
+        let rising = (shown_s - self.from_s) / fade_s;
+        let falling = (self.to_s - shown_s) / fade_s;
+        rising.min(falling).clamp(0.0, 1.0)
+    }
+}
+
 /// When a layer is shown; `None` is throughout.
 type Shown = Option<Vec<Window>>;
 
@@ -88,6 +105,25 @@ impl Text {
     pub fn shown_at(&self, shown_s: f64) -> bool {
         shown_at(&self.shown, shown_s)
     }
+}
+
+/// The windows each of the scene's imagery layers is shown in, in the
+/// order of [`ResolvedScene::imagery`].
+pub(crate) fn imagery_windows(
+    scene: &ResolvedScene,
+    definitions: &Definitions,
+    chapters: &Chapters,
+) -> Vec<Shown> {
+    let read = Reading {
+        scene,
+        definitions,
+        chapters,
+    };
+    scene
+        .imagery
+        .iter()
+        .map(|layer| read.imagery(layer))
+        .collect()
 }
 
 /// The trails and the texts of a valid document. A text with nothing to
@@ -168,6 +204,11 @@ impl Reading<'_> {
             colour: layer.colour.clone()?,
             shown: self.shown(layer, Some(place.place())),
         })
+    }
+
+    /// The windows an imagery layer is shown in; `None` throughout.
+    pub(crate) fn imagery(&self, layer: &Layer) -> Shown {
+        self.shown(layer, None)
     }
 
     fn shown(&self, layer: &Layer, at: Option<Place>) -> Shown {

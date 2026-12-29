@@ -548,6 +548,11 @@
       "additionalProperties": false,
       "description": "A layer shown from an instant of the film.",
       "properties": {
+        "fade_s": {
+          "description": "An imagery layer: the shown seconds it takes to come in from\nnothing at `from`, and to go back to nothing at the end of its\n`for_s`, at a constant rate; 0, a cut, when left out. At most half\nof `for_s`.",
+          "format": "double",
+          "type": "number"
+        },
         "for_s": {
           "description": "Seconds of picture it is shown for, more than zero.",
           "format": "double",
@@ -1201,6 +1206,14 @@
         "name": {
           "description": "The layer's name, unique in the scene: `[A-Za-z0-9._-]`.",
           "type": "string"
+        },
+        "opacity": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ExprNumber"
+            }
+          ],
+          "description": "An imagery layer above the first: how much of it is laid over the\nlayers under it, from 0 (none) to 1 (all of it, the default), on\nthe shown clock. The first imagery layer is the ground and is drawn\nwhole."
         },
         "pictures": {
           "anyOf": [

@@ -475,14 +475,16 @@ fn placed(
 }
 
 fn imagery(document: &Document) -> Result<Option<Imagery>, Refusal> {
-    let mut layers = placed(document, tuile_scene::LayerKind::Imagery);
+    // A layer that is not drawn is no layer here.
+    let mut layers =
+        placed(document, tuile_scene::LayerKind::Imagery).filter(|(_, layer)| layer.drawn());
     let Some((at, layer)) = layers.next() else {
         return Ok(None);
     };
     if let Some((second, _)) = layers.next() {
         return refuse(
             second,
-            "a second imagery layer: this viewer draws one imagery layer at a time",
+            "a second imagery layer, laid over the first: this viewer draws one imagery layer at a time",
         );
     }
     no_credential(&layer.credential, &at)?;
