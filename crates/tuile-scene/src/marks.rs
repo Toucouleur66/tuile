@@ -78,7 +78,7 @@ impl Trail {
             return None;
         }
         let timed = &self.series.timed;
-        let metres = timed.metres_at(clocks.scene_s, clocks.at_unix);
+        let metres = timed.metres_at(clocks);
         (metres > 0.0)
             .then(|| timed.of.line().map(|line| line.up_to(metres)))
             .flatten()
@@ -247,9 +247,19 @@ impl Reading<'_> {
     fn arrivals(&self, series: &Timed, at: Place, within_m: f64) -> Vec<f64> {
         entries(series, at, within_m)
             .into_iter()
-            .filter_map(|metres| self.scene_s_at(series, metres))
-            .filter_map(|scene_s| self.scene.authored_reaching(scene_s))
+            .filter_map(|metres| self.authored_at(series, metres))
             .collect()
+    }
+
+    /// The first authored second at which the series is `metres` along
+    /// its line: on the shown clock for a progress written there, through
+    /// the scene's clock for stops.
+    fn authored_at(&self, series: &Timed, metres: f64) -> Option<f64> {
+        if let Some((along, unit)) = series.timed.shown_along() {
+            return camera::first_reaching(along, metres / unit);
+        }
+        let scene_s = self.scene_s_at(series, metres)?;
+        self.scene.authored_reaching(scene_s)
     }
 
     /// The first scene second at which the series is `metres` along its

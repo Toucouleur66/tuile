@@ -63,6 +63,7 @@ camera:                               # the host's own view when left out
     pitch_deg: 8                      # below the horizon: 0 level, 90 straight down
   # follow:
   #   subject: <a place, keys of places, or { timed: { of: { line: … }, stops: [[along, when], …] } }>
+  #                                   # or { timed: { of: …, along: { keys: [[shown_s, share, ease], …] } } }
   #   heading_deg: 70                 # the direction looked along
   #   pitch_deg: 26                   # looked down at the subject
   #   distance_m: 1030
@@ -163,7 +164,11 @@ Four operators are read only where they mean something:
   stops: [[along, when], …] } }`. `along` is a share of the line (0 to 1) or
   `{ along_m }`; `when` is scene seconds after `time.at` or a date. The
   place moves at a constant speed between stops, on the scene's clock; a
-  repeated place is a dwell.
+  repeated place is a dwell. In place of `stops`, `along` writes the progress on
+  the shown clock, a share of the line from 0 to 1 — a constant, or `{ keys:
+  [[shown_s, share, ease], …] }` whose eases carry the subject from key to
+  key, a repeated share holding it while the world's clock goes on — and
+  `along_m` the same in metres. It never goes back.
 - `offset`, in a follow's `look_at`: `{ offset: { of: subject | <place>,
   up_m, east_m, north_m } }`, or `ahead_m` and `right_m` along the heading.
   The gaze only turns the line of sight; the eye stays where the follow put
