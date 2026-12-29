@@ -1107,6 +1107,80 @@ mod tests {
         );
     }
 
+    /// A module whose eye sits 7 000 km along the Earth's x axis.
+    const MODULE: &str = r#"(module
+  (memory (export "memory") 1)
+  (func (export "tuile_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "tuile_init") (param i32 i32) (result i64) (i64.const 0))
+  (func (export "tuile_at") (param f64) (result i32)
+    (f64.store (i32.const 0) (f64.const 7e6))
+    (f64.store (i32.const 24) (f64.const -1))
+    (f64.store (i32.const 64) (f64.const 1))
+    (f64.store (i32.const 72) (f64.const 40))
+    (f64.store (i32.const 80) (f64.const nan))
+    (i32.const 0)))"#;
+
+    /// **A scene whose camera is a module is read with the module the
+    /// launcher put in its run**, beside it: every task's eyes are its, and
+    /// no address is fetched. Read from another run, it is found nowhere.
+    #[tokio::test]
+    async fn a_scenes_module_is_read_from_its_run() {
+        use tuile_module::ModuleStore as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: Arc<dyn RunStore> = Arc::new(
+            ObjectRunStore::local(&dir.path().join("store"), tuile_farm::Tuning::default())
+                .expect("store"),
+        );
+        let bytes = wat::parse_str(MODULE).expect("a module");
+        let named = tuile_module::digest(&bytes);
+        tuile_farm::modules::RunModules::new(store.clone(), "renders/r1")
+            .put(&named, bytes.into())
+            .await
+            .expect("staged");
+        let file = dir.path().join("scene.yaml");
+        let text = format!(
+            "scene: 0\n\
+             time: {{ at: \"2026-06-21T06:00:00Z\", chapters: {{ end: 4 }} }}\n\
+             define:\n  \
+               rig: {{ module: {{ from: {{ url: \"https://example.invalid/rig.wasm\" }}, digest: \"{named}\", implements: pose-signal }} }}\n\
+             camera: {{ use: rig, until: end }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        store
+            .put(&file, "renders/r1/scene.yaml")
+            .await
+            .expect("put");
+        let asked =
+            |key: &str| parsed(&format!("tuile-film-produce store:{key} --fps 25")).expect("parse");
+        let read = Cameras::of(
+            &asked("renders/r1/scene.yaml"),
+            &store,
+            dir.path(),
+            &Default::default(),
+        )
+        .await
+        .expect("read");
+        assert!(matches!(read, Cameras::Scene(_)));
+        if let Cameras::Scene(film) = read {
+            let views = film.views([960.0, 540.0]).expect("cameras");
+            assert_eq!(views.len(), 100);
+            assert!(views.iter().all(|view| view.position == [7e6, 0.0, 0.0]));
+        }
+        store
+            .put(&file, "renders/r2/scene.yaml")
+            .await
+            .expect("put");
+        let elsewhere = Cameras::of(
+            &asked("renders/r2/scene.yaml"),
+            &store,
+            dir.path(),
+            &Default::default(),
+        )
+        .await;
+        let said = elsewhere.err().expect("found nowhere").to_string();
+        assert!(said.contains("found nowhere"), "{said}");
+    }
+
     #[test]
     fn what_is_said_of_the_film_is_what_it_is_made_with() {
         let args = parsed(

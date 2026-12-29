@@ -11060,6 +11060,7 @@ dependencies = [
  "toml 1.1.8+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "tuile-core",
  "tuile-film",
  "tuile-module",
  "tuile-mp4",
@@ -11067,6 +11068,7 @@ dependencies = [
  "tuile-pack",
  "tuile-scene",
  "url",
+ "wat",
 ]
 
 [[package]]
@@ -11183,6 +11185,7 @@ dependencies = [
  "tuile-tile-server",
  "tuile-ui",
  "url",
+ "wat",
  "wgpu",
 ]
 

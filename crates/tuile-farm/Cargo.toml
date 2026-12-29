@@ -87,9 +87,13 @@ tuile-native-fetchers = { version = "0.21.0", path = "../tuile-native-fetchers" 
 # Authors' modules kept in the run store, by digest (`modules`), and
 # published by the launcher's `module` verb.
 tuile-module = { version = "0.21.0", path = "../tuile-module" }
+# A film's scene, read before it is launched for the module its camera is.
+tuile-scene = { version = "0.21.0", path = "../tuile-scene" }
+# A module fetched by its address, once, by the launcher.
+tuile-core = { version = "0.21.0", path = "../tuile-core", features = ["http"] }
 
 [dev-dependencies]
-# A module's declaration, in the run store's test.
-tuile-scene = { version = "0.21.0", path = "../tuile-scene" }
+# The test modules, written as text.
+wat = "1"
 # Paused time: a wait of minutes asserted in no time.
 tokio = { workspace = true, features = ["test-util"] }
