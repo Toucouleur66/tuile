@@ -15,10 +15,16 @@
 //! thread: workers, several parts at once and a production resumed after a
 //! reload come on top of it, without changing what a host calls.
 //!
-//! The pack refers to its tiles ([`tuile_pack::Content::References`]); the
-//! render reads them in the tile store the host names ([`Ground::tiles`]),
-//! under the layers [`Ground::terrain_layer`] and [`Ground::imagery_layer`].
-//! A tile the store does not hold fails the film, naming it: never a hole.
+//! The pack refers to its tiles ([`tuile_pack::Content::References`]). With
+//! no tile store ([`Ground::store`] `None`), every tile the bake downloads is
+//! kept in the private file system as it comes, frame by frame — a reload
+//! downloads none of them again — and the render reads those same bytes back
+//! ([`crate::kept::KeptTiles`]). With one, the render reads them there. A
+//! tile neither holds fails the film, naming it: never a hole.
+//!
+//! The film is lit as the scene says: its air and look over the defaults,
+//! the sun of each frame's instant for a dated scene, casting shadows the
+//! bake selects the relief for.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -26,7 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use tuile_bake::hosted::{bake_over, Film as Baked, Host, Over};
-use tuile_bake::{Cancel, PackContent, SceneName, Tuning};
+use tuile_bake::{source_namespace, Cancel, PackContent, SceneName, Tuning};
 use tuile_core::budget::Micros;
 use tuile_core::traversal::Config;
 use tuile_film::artifacts::{Artifacts, Keys};
@@ -39,7 +45,7 @@ use tuile_planetary::Sources as GroundSources;
 use tuile_repository::Objects;
 
 use crate::chunks::OpfsChunks;
-use crate::kept::OpfsKept;
+use crate::kept::{KeptTiles, OpfsKept};
 use crate::opfs::Opfs;
 use crate::part::{render_part, webgpu, Encoding};
 
@@ -65,10 +71,17 @@ pub struct Ground {
     pub sources: Arc<dyn GroundSources>,
     pub terrain: i64,
     pub imagery: Option<i64>,
-    /// The tile store the render reads the pack's tiles in: HTTP ranges
-    /// over a served store ([`crate::ranged::Ranged`]), or any bucket.
-    pub tiles: Arc<dyn Objects>,
-    /// The store's layers of the relief and the imagery.
+    /// The tile store holding the sources' tiles, when there is one;
+    /// `None`: what the bake downloads is kept in the page.
+    pub store: Option<Store>,
+}
+
+/// A tile store the render reads the pack's tiles in.
+pub struct Store {
+    /// HTTP ranges over a served store ([`crate::ranged::Ranged`]), or any
+    /// bucket.
+    pub objects: Arc<dyn Objects>,
+    /// Its layers of the relief and the imagery.
     pub terrain_layer: String,
     pub imagery_layer: String,
 }
@@ -179,14 +192,38 @@ async fn make(
         return Err("stopped".into());
     }
     said(&on, Progress::Baking);
+    // Where the downloaded tiles are kept, when no store holds them.
+    let kept_tiles = match &ground.store {
+        Some(_) => None,
+        None => Some(Arc::new(
+            OpfsKept::open(&format!("tuile-film/{}/tiles", job.name)).await?,
+        )),
+    };
+    let (terrain_layer, imagery_layer) = match &ground.store {
+        Some(store) => (store.terrain_layer.clone(), store.imagery_layer.clone()),
+        None => (
+            source_namespace(ground.terrain),
+            ground.imagery.map(source_namespace).unwrap_or_default(),
+        ),
+    };
+    let suns = views_suns(&film, frames);
     let packed = bake_over(
-        baked(&film, &views, viewport, &ground, cancel),
+        baked(
+            &film,
+            &views,
+            viewport,
+            (terrain_layer.clone(), imagery_layer.clone()),
+            suns,
+            cancel,
+        ),
         Over {
             sources: ground.sources.clone(),
             terrain: ground.terrain,
             imagery: ground.imagery,
             night: None,
-            cache: None,
+            cache: kept_tiles
+                .clone()
+                .map(|kept| kept as Arc<dyn tuile_core::storage::ContentStore>),
         },
         host(),
     )
@@ -207,28 +244,64 @@ async fn make(
     }
     let runs: Arc<dyn Objects> = Arc::new(files.clone());
     let under = format!("tuile-film/{}/cache", job.name);
+    let tiles_objects: Arc<dyn Objects> = match &ground.store {
+        Some(store) => store.objects.clone(),
+        None => {
+            // A store of no layer, its layers kept beside it.
+            let empty = Opfs::open(&format!("tuile-film/{}/store", job.name))
+                .await
+                .map_err(|e| e.to_string())?;
+            empty
+                .put("catalog.json", br#"{"layers": []}"#.to_vec())
+                .await
+                .map_err(|e| e.to_string())?;
+            Arc::new(empty)
+        }
+    };
     let packs = OpfsChunks::open(&format!("{under}/packs")).await?;
     let tiles = OpfsChunks::open(&format!("{under}/tiles")).await?;
     let kept = OpfsKept::open(&format!("{under}/kept")).await?;
-    let sources = Sources::over(
+    let mut sources = Sources::over(
         runs.clone(),
-        ground.tiles.clone(),
+        tiles_objects.clone(),
         Cache::with(runs.clone(), packs),
-        Cache::with(ground.tiles.clone(), tiles),
+        Cache::with(tiles_objects, tiles),
         Arc::new(kept),
     )
     .await
     .map_err(|e| e.to_string())?;
+    if let Some(kept) = kept_tiles {
+        let geographic = match ground.imagery {
+            Some(asset) => {
+                let provider = ground.sources.imagery(asset).await?;
+                provider.tiling_scheme().root_tiles_x == 2
+            }
+            None => false,
+        };
+        let mut layers = KeptTiles::new(kept).terrain(&terrain_layer);
+        if !imagery_layer.is_empty() {
+            layers = layers.imagery(&imagery_layer, geographic);
+        }
+        sources.store.tiles = sources.store.tiles.view().with_kept(Arc::new(layers));
+    }
     let pack = Film::of(sources.packs.objects.as_ref(), &[pack_key.as_str()])
         .await
         .map_err(|e| e.to_string())?;
     let order = Order {
         supersample: job.supersample.clamp(1, 2),
         fps: job.fps.round().max(1.0) as u32,
+        // No grade is kept beside a page's packs.
         tone: Tone::Off,
+        look: look_of(&film),
+        // A dated scene: each frame lit by its own instant, which its
+        // overlays place ([`tuile_film::Overlays::light`]).
+        clock: film.instant(1).map(|start_utc| tuile_tape::Clock {
+            start_utc,
+            seconds_per_frame: 0.0,
+        }),
         ..Order::default()
     };
-    let mut overlays = film.overlays(Look::default());
+    let mut overlays = film.overlays(order.look);
     let mut told = Told {
         on: on.clone(),
         of: frames,
@@ -264,17 +337,45 @@ async fn make(
     Ok(rendered.mp4)
 }
 
-/// The bake of the whole film, by reference into the host's store.
+/// The look the scene states over the defaults, its physical air when it
+/// asks for one: what a machine's film of it is lit by.
+fn look_of(film: &SceneFilm) -> Look {
+    let mut air = tuile_atmosphere::AirTuning::default();
+    film.tune(&mut air);
+    let mut look = Look::default().tuned(&air);
+    if film.lit() {
+        look.atmosphere = Some(air.params);
+    }
+    look
+}
+
+/// The sun of each frame's instant, for the bake to select the relief that
+/// casts a shadow into it; none for a scene with no date.
+fn views_suns(film: &SceneFilm, frames: u32) -> Vec<glam::DVec3> {
+    (1..=frames)
+        .map_while(|frame| film.instant(frame))
+        .map(|t| tuile_atmosphere::Sun::at_unix_seconds(t).direction_ecef)
+        .filter(|sun| sun.is_finite())
+        .collect()
+}
+
+/// The bake of the whole film, by reference into the layers named.
 fn baked(
     film: &SceneFilm,
     views: &[BakedView],
     viewport: [f64; 2],
-    ground: &Ground,
+    (terrain_layer, imagery_layer): (String, String),
+    suns: Vec<glam::DVec3>,
     cancel: Cancel,
 ) -> Baked {
+    let suns = if suns.len() == views.len() {
+        suns
+    } else {
+        Vec::new()
+    };
     Baked {
         poses: views.iter().map(posed).collect(),
-        suns: Vec::new(),
+        suns,
         frames: (1, views.len() as u32),
         viewport: (viewport[0], viewport[1]),
         scene: SceneName::OfPoses {
@@ -283,8 +384,8 @@ fn baked(
         culling: "full".into(),
         content: PackContent {
             content: tuile_pack::Content::References,
-            terrain_layer: ground.terrain_layer.clone(),
-            imagery_layer: ground.imagery_layer.clone(),
+            terrain_layer,
+            imagery_layer,
             ..PackContent::embedded()
         },
         traversal: Config::default(),

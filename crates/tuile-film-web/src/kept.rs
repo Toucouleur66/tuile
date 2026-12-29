@@ -90,3 +90,107 @@ impl ContentStore for OpfsKept {
         self.get(key).await
     }
 }
+
+/// The tiles a bake downloaded, read back as a tile store's layers: what a
+/// page's render reads its pack's references in when no store was ever
+/// written (`tuile_repository::ArchivedTiles::with_kept`).
+///
+/// A bake keeps a relief's tile under `mesh/<layer>/<level>/<x>/<y>` and an
+/// imagery's under `img/<layer>/<level>/<x>/<y>`, as its source gave the
+/// bytes; an empty value is the source's "nothing here". The render checks
+/// each against the digest the pack recorded.
+pub struct KeptTiles {
+    kept: std::sync::Arc<OpfsKept>,
+    layers: Vec<(tuile_repository::LayerInfo, &'static str)>,
+}
+
+impl KeptTiles {
+    pub fn new(kept: std::sync::Arc<OpfsKept>) -> Self {
+        Self {
+            kept,
+            layers: Vec::new(),
+        }
+    }
+
+    /// The relief kept as `layer`, on the geographic grid.
+    pub fn terrain(mut self, layer: &str) -> Self {
+        self.layers.push((
+            tuile_repository::LayerInfo {
+                name: layer.to_string(),
+                grid: "geographic".into(),
+                max_level: 24,
+                content_type: "application/vnd.quantized-mesh".into(),
+            },
+            "mesh",
+        ));
+        self
+    }
+
+    /// The imagery kept as `layer`, on its grid.
+    pub fn imagery(mut self, layer: &str, geographic: bool) -> Self {
+        self.layers.push((
+            tuile_repository::LayerInfo {
+                name: layer.to_string(),
+                grid: if geographic {
+                    "geographic"
+                } else {
+                    "web-mercator"
+                }
+                .into(),
+                max_level: 24,
+                content_type: "image/png".into(),
+            },
+            "img",
+        ));
+        self
+    }
+}
+
+/// What an image's first bytes say it is.
+fn sniffed(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0xFF, 0xD8, ..] => "image/jpeg",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ => "application/octet-stream",
+    }
+}
+
+#[async_trait(?Send)]
+impl tuile_repository::TileRepository for KeptTiles {
+    fn layers(&self) -> Vec<tuile_repository::LayerInfo> {
+        self.layers.iter().map(|(info, _)| info.clone()).collect()
+    }
+
+    async fn tile(
+        &self,
+        layer: &str,
+        level: u8,
+        x: u32,
+        y: u32,
+    ) -> Result<Option<tuile_repository::Tile>, tuile_repository::RepoError> {
+        let Some((info, kind)) = self.layers.iter().find(|(l, _)| l.name == layer) else {
+            return Err(tuile_repository::RepoError::NotFound(format!(
+                "layer {layer}"
+            )));
+        };
+        let Some(bytes) = self
+            .kept
+            .get(&format!("{kind}/{layer}/{level}/{x}/{y}"))
+            .await
+        else {
+            return Ok(None);
+        };
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let content_type = match *kind {
+            "img" => sniffed(&bytes).to_string(),
+            _ => info.content_type.clone(),
+        };
+        Ok(Some(tuile_repository::Tile {
+            bytes: bytes.to_vec(),
+            content_type,
+        }))
+    }
+}
