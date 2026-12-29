@@ -8,7 +8,8 @@
 #![cfg(target_arch = "wasm32")]
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,6 +19,22 @@ use tuile_film::parts::{lanes, Lane, Stretch};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 wasm_bindgen_test_configure!(run_in_browser);
+
+/// Panics in the page since the test began, the engine's own tasks' too: a
+/// panic in a spawned task fails no test by itself, and leaves the page's
+/// executor broken behind it.
+static PANICS: AtomicU32 = AtomicU32::new(0);
+
+fn counting_panics() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            PANICS.fetch_add(1, Ordering::SeqCst);
+            before(info);
+        }));
+    });
+}
 
 async fn sleep(ms: u32) {
     gloo_timers::future::TimeoutFuture::new(ms).await;
@@ -113,6 +130,7 @@ fn database(what: &str) -> String {
 
 #[wasm_bindgen_test]
 async fn a_film_is_made_with_its_history_in_indexed_db() {
+    counting_panics();
     let history = Arc::new(indexed_db::open(&database("made")).await.expect("database"));
     let (frames, lanes) = film(60);
     let fake = Arc::new(Fake::default());
@@ -129,6 +147,7 @@ async fn a_film_is_made_with_its_history_in_indexed_db() {
     assert_eq!(made, 6, "{:?}", fake.said());
     assert_eq!(fake.said().first().map(String::as_str), Some("shared"));
     assert_eq!(fake.said().last().map(String::as_str), Some("join"));
+    assert_eq!(PANICS.load(Ordering::SeqCst), 0, "a panic in the page");
 }
 
 /// The history that began the film stops answering once two of its three
@@ -136,6 +155,7 @@ async fn a_film_is_made_with_its_history_in_indexed_db() {
 /// it: nothing baked or shared again, only the part under way, then the join.
 #[wasm_bindgen_test]
 async fn a_film_resumes_from_indexed_db_doing_only_what_is_left() {
+    counting_panics();
     let name = database("resumed");
     let (frames, lanes) = film(30);
 
@@ -171,4 +191,5 @@ async fn a_film_resumes_from_indexed_db_doing_only_what_is_left() {
     .expect("film");
     assert_eq!(made, 1, "{:?}", fake.said());
     assert_eq!(fake.said(), ["render 1-30/21-30 try 1", "join"]);
+    assert_eq!(PANICS.load(Ordering::SeqCst), 0, "a panic in the page");
 }
