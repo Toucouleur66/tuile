@@ -69,7 +69,7 @@ impl Objects for Opfs {
             format!("{prefix}/")
         };
         let mut listing = Listing::default();
-        for entry in self.list(&below).await? {
+        for entry in Objects::list(self, &below).await? {
             match entry.key[below.len()..].find('/') {
                 None => listing.files.push(entry),
                 Some(at) => {

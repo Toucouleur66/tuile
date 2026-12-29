@@ -31,7 +31,7 @@ async fn artifacts_are_read_as_objects() {
         .await
         .expect("put");
 
-    let listed = store.list("packs/scene/").await.expect("listed");
+    let listed = Objects::list(&store, "packs/scene/").await.expect("listed");
     let keys: Vec<(&str, u64)> = listed.iter().map(|e| (e.key.as_str(), e.size)).collect();
     assert_eq!(
         keys,
@@ -41,11 +41,17 @@ async fn artifacts_are_read_as_objects() {
         ]
     );
     assert_eq!(
-        store.list("packs/scene/1-").await.expect("listed").len(),
+        Objects::list(&store, "packs/scene/1-")
+            .await
+            .expect("listed")
+            .len(),
         1,
         "a prefix that is not a directory"
     );
-    assert!(store.list("nothing/").await.expect("listed").is_empty());
+    assert!(Objects::list(&store, "nothing/")
+        .await
+        .expect("listed")
+        .is_empty());
 
     let top = store.browse("").await.expect("browsed");
     assert_eq!(top.dirs, ["films/", "packs/"]);
