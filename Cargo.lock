@@ -3588,7 +3588,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "duroxide"
 version = "0.2.1"
-source = "git+https://github.com/lapoule-dev/duroxide?rev=a0e1689d2b1a302e2178e3434c7bf0883be81178#a0e1689d2b1a302e2178e3434c7bf0883be81178"
+source = "git+https://github.com/lapoule-dev/duroxide?rev=ccde93c3fcfdf32bb4a5f458e14e2461e59d2b7c#ccde93c3fcfdf32bb4a5f458e14e2461e59d2b7c"
 dependencies = [
  "async-trait",
  "futures-channel",

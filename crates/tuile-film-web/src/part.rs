@@ -59,10 +59,19 @@ pub async fn webgpu() -> Result<Gpu, String> {
     Gpu::of(&adapter).await.map_err(|e| e.to_string())
 }
 
-/// A browser's `GPUAdapterInfo` without `isFallbackAdapter` (Chromium
-/// before 136) is given one that says no: the WebGPU bindings read it as a
-/// boolean, and an absent one fails the adapter's every description. A
-/// browser that has it keeps its own.
+/// What a browser's `GPUAdapterInfo` may lack that the WebGPU bindings
+/// read as present, and what it is said to be then: an absent one fails the
+/// adapter's every description. Chromium before 136 has no
+/// `isFallbackAdapter`, before 134 no subgroup sizes; the sizes said are
+/// the widest WebGPU allows (4 to 128), which promise no subgroup size.
+const ADAPTER_INFO_DEFAULTS: [(&str, &str); 3] = [
+    ("isFallbackAdapter", "return false"),
+    ("subgroupMinSize", "return 4"),
+    ("subgroupMaxSize", "return 128"),
+];
+
+/// A browser's `GPUAdapterInfo` is given a getter for each member of
+/// [`ADAPTER_INFO_DEFAULTS`] it lacks; one it has, it keeps.
 fn adapter_info_says_fallback() {
     use wasm_bindgen::JsCast;
     let global = js_sys::global();
@@ -75,15 +84,15 @@ fn adapter_info_says_fallback() {
     let Some(prototype) = prototype.dyn_ref::<js_sys::Object>() else {
         return;
     };
-    if js_sys::Reflect::has(prototype, &"isFallbackAdapter".into()).unwrap_or(true) {
-        return;
+    for (member, body) in ADAPTER_INFO_DEFAULTS {
+        if js_sys::Reflect::has(prototype, &member.into()).unwrap_or(true) {
+            continue;
+        }
+        let property = js_sys::Object::new();
+        let getter = js_sys::Function::new_no_args(body);
+        let _ = js_sys::Reflect::set(&property, &"get".into(), &getter);
+        js_sys::Object::define_property(prototype, &member.into(), &property);
     }
-    let no = wasm_bindgen::closure::Closure::<dyn Fn() -> bool>::new(|| false);
-    let property = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(&property, &"get".into(), no.as_ref());
-    js_sys::Object::define_property(prototype, &"isFallbackAdapter".into(), &property);
-    // Held by the prototype for the page's life.
-    no.forget();
 }
 
 /// Renders `film` as `order` says on `gpu`, its pictures encoded as
