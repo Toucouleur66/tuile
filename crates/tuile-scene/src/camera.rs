@@ -1531,7 +1531,7 @@ impl Placed<'_> {
     /// Whether it is ever on the picture: a span that ends where it starts
     /// never is.
     pub fn lasts(&self) -> bool {
-        true
+        self.end_s.is_none_or(|end_s| end_s > self.start_s)
     }
 }
 
@@ -1646,13 +1646,15 @@ impl Camera {
         if i == 0 {
             return None;
         }
-        self.blend_s.filter(|blend_s| *blend_s > 0.0)
+        let own = self.then.as_ref().and_then(|then| then.get(i)?.blend_s);
+        own.or(self.blend_s).filter(|blend_s| *blend_s > 0.0)
     }
 
     /// The span before span `i` that is on the picture: a span that lasts
     /// no time never is.
     pub fn shown_before(&self, i: usize) -> Option<usize> {
-        i.checked_sub(1)
+        let spans = self.spans();
+        (0..i.min(spans.len())).rev().find(|&j| spans[j].lasts())
     }
 
     /// The shown second the last span ends at, when it is stated: the
@@ -1693,6 +1695,7 @@ impl Camera {
                         pose,
                         follow,
                         until,
+                        blend_s: span.blend_s,
                     });
                 }
                 Some(read)
