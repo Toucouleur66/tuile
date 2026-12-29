@@ -54,7 +54,7 @@ use crate::crew::{Crew, Lost};
 use crate::film::{bake_host, baked, look_of, views_suns, Ground};
 use crate::kept::{KeptTiles, OpfsKept};
 use crate::opfs::Opfs;
-use crate::part::{render_part, webgpu, Encoding};
+use crate::part::{render_part_previewed, webgpu, Encoding, Preview};
 use crate::webcodecs::Video;
 
 /// How a page's film gets its workers.
@@ -107,6 +107,8 @@ pub(crate) struct Brief {
     pub atmosphere: bool,
     pub shadow: Option<f32>,
     pub night_ev: Option<f32>,
+    /// What each render worker shows of what it draws; `None`: nothing.
+    pub preview: Option<Preview>,
     pub context: serde_json::Value,
 }
 
@@ -157,6 +159,9 @@ enum FromWorker {
     Ready,
     /// A frame of its part drawn and encoded.
     Frame,
+    /// A picture of the film's frame it drew: transferred beside the
+    /// message, never written in it.
+    Preview(u32, #[serde(skip)] Option<web_sys::ImageBitmap>),
     /// Its step ended.
     Done(Answer),
     /// It died: its wasm is gone.
@@ -186,6 +191,9 @@ enum Role {
 /// One worker, as the page holds it.
 struct Hand {
     worker: web_sys::Worker,
+    /// Its place among the workers of its role, from 0: a worker gone
+    /// leaves it to the next one made.
+    slot: usize,
     inbox: mpsc::UnboundedReceiver<FromWorker>,
     _on_message: Closure<dyn FnMut(web_sys::MessageEvent)>,
     _on_error: Closure<dyn FnMut(web_sys::Event)>,
@@ -210,7 +218,15 @@ pub(crate) struct Pool {
     workers: RefCell<Vec<web_sys::Worker>>,
     stopped: Cell<bool>,
     frame: Rc<dyn Fn()>,
+    /// Which places of each role are taken.
+    slots: RefCell<[Vec<bool>; 2]>,
+    /// Told each render worker's preview: its place, the frame, the picture.
+    preview: Option<Previewed>,
 }
+
+/// Where a pool's previews go: the render worker's place, the film's
+/// frame, the picture.
+pub(crate) type Previewed = Rc<dyn Fn(usize, u32, web_sys::ImageBitmap)>;
 
 impl Pool {
     pub(crate) fn new(
@@ -218,6 +234,7 @@ impl Pool {
         brief: &Brief,
         crew: Crew,
         frame: Rc<dyn Fn()>,
+        preview: Option<Previewed>,
     ) -> Result<Self, String> {
         let brief = serde_json::to_string(&ToWorker::Brief(Box::new(brief.clone())))
             .map_err(|e| e.to_string())?;
@@ -232,6 +249,8 @@ impl Pool {
             workers: RefCell::new(Vec::new()),
             stopped: Cell::new(false),
             frame,
+            slots: RefCell::new([Vec::new(), Vec::new()]),
+            preview,
         })
     }
 
@@ -249,11 +268,6 @@ impl Pool {
 
     pub(crate) fn stopped(&self) -> bool {
         self.stopped.get()
-    }
-
-    /// The crew as it stands: what was lost, how many there are.
-    pub(crate) fn crew(&self) -> Crew {
-        self.crew.borrow().clone()
     }
 
     fn cap(&self, role: Role) -> usize {
@@ -283,7 +297,7 @@ impl Pool {
             let live = &self.live[role as usize];
             if live.get() < self.cap(role) {
                 live.set(live.get() + 1);
-                let spawned = self.spawn().await;
+                let spawned = self.spawn(role).await;
                 if spawned.is_err() {
                     live.set(live.get() - 1);
                     self.wake();
@@ -304,14 +318,34 @@ impl Pool {
             }
             _ => {
                 hand.worker.terminate();
+                self.free(role, hand.slot);
                 live.set(live.get().saturating_sub(1));
             }
         }
         self.wake();
     }
 
-    /// A new worker, ready and briefed.
-    async fn spawn(&self) -> Result<Hand, String> {
+    /// The first place of `role` no worker holds, now taken.
+    fn take_slot(&self, role: Role) -> usize {
+        let mut slots = self.slots.borrow_mut();
+        let slots = &mut slots[role as usize];
+        let slot = slots.iter().position(|taken| !taken).unwrap_or(slots.len());
+        if slot == slots.len() {
+            slots.push(true);
+        } else {
+            slots[slot] = true;
+        }
+        slot
+    }
+
+    fn free(&self, role: Role, slot: usize) {
+        if let Some(taken) = self.slots.borrow_mut()[role as usize].get_mut(slot) {
+            *taken = false;
+        }
+    }
+
+    /// A new worker of `role`, ready and briefed.
+    async fn spawn(&self, role: Role) -> Result<Hand, String> {
         let worker: web_sys::Worker = self
             .make
             .call0(&JsValue::NULL)
@@ -323,10 +357,7 @@ impl Pool {
         let on_message = {
             let outbox = outbox.clone();
             Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
-                let heard = e
-                    .data()
-                    .as_string()
-                    .and_then(|text| serde_json::from_str(&text).ok())
+                let heard = heard(&e.data())
                     .unwrap_or_else(|| FromWorker::Panicked("a message not understood".into()));
                 if let Some(outbox) = outbox.borrow().as_ref() {
                     let _ = outbox.unbounded_send(heard);
@@ -352,6 +383,7 @@ impl Pool {
         self.workers.borrow_mut().push(worker.clone());
         let mut hand = Hand {
             worker,
+            slot: self.take_slot(role),
             inbox,
             _on_message: on_message,
             _on_error: on_error,
@@ -360,16 +392,20 @@ impl Pool {
             Some(FromWorker::Ready) => {}
             Some(FromWorker::Panicked(why)) => {
                 hand.worker.terminate();
+                self.free(role, hand.slot);
                 return Err(format!("a worker died as it started: {why}"));
             }
             _ => {
                 hand.worker.terminate();
+                self.free(role, hand.slot);
                 return Err("stopped".into());
             }
         }
-        hand.worker
-            .post_message(&JsValue::from_str(&self.brief))
-            .map_err(|e| said(&e))?;
+        if let Err(e) = hand.worker.post_message(&JsValue::from_str(&self.brief)) {
+            hand.worker.terminate();
+            self.free(role, hand.slot);
+            return Err(said(&e));
+        }
         Ok(hand)
     }
 
@@ -384,6 +420,11 @@ impl Pool {
         let ended = loop {
             match hand.inbox.next().await {
                 Some(FromWorker::Frame) => (self.frame)(),
+                Some(FromWorker::Preview(frame, Some(picture))) => match &self.preview {
+                    Some(preview) => preview(hand.slot, frame, picture),
+                    None => picture.close(),
+                },
+                Some(FromWorker::Preview(_, None)) => {}
                 Some(FromWorker::Done(answer)) => break Ok(answer),
                 Some(FromWorker::Panicked(why)) => break Err(format!("a worker died: {why}")),
                 Some(FromWorker::Ready) => {}
@@ -403,6 +444,22 @@ impl Pool {
         self.give_back(role, hand, fate);
         ended
     }
+}
+
+/// What a worker's message says: a step's word, in JSON; or a preview, an
+/// object `{ preview: frame, picture }`.
+fn heard(data: &JsValue) -> Option<FromWorker> {
+    if let Some(text) = data.as_string() {
+        return serde_json::from_str(&text).ok();
+    }
+    let frame = js_sys::Reflect::get(data, &"preview".into())
+        .ok()?
+        .as_f64()?;
+    let picture = js_sys::Reflect::get(data, &"picture".into())
+        .ok()?
+        .dyn_into::<web_sys::ImageBitmap>()
+        .ok()?;
+    Some(FromWorker::Preview(frame as u32, Some(picture)))
 }
 
 fn said(e: &JsValue) -> String {
@@ -537,6 +594,15 @@ fn post(said: &FromWorker) {
     }
 }
 
+/// Hands the page `frame`'s picture, transferred: the worker keeps none.
+fn post_preview(frame: u32, picture: web_sys::ImageBitmap) {
+    let scope: web_sys::DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
+    let message = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&message, &"preview".into(), &frame.into());
+    let _ = js_sys::Reflect::set(&message, &"picture".into(), &picture);
+    let _ = scope.post_message_with_transfer(&message, &js_sys::Array::of1(&picture));
+}
+
 /// Serves a page's film in this worker: what a host's worker script calls
 /// once its module is loaded. `equip` makes, from the page's
 /// [`Workers::context`], what the worker could not be sent.
@@ -656,16 +722,14 @@ impl Prepared {
 
     /// `pack`'s frames baked into its pack, kept under its key: its size.
     async fn bake(&self, pack: Stretch, bound: u64) -> Result<usize, String> {
-        let (first, last) = (pack.first as usize, pack.last as usize);
-        let views = self
-            .views
-            .get(first.saturating_sub(1)..last)
-            .ok_or_else(|| format!("frames {pack} of a film of {}", self.views.len()))?;
+        if pack.first == 0 || pack.first > pack.last || pack.last as usize > self.views.len() {
+            return Err(format!("frames {pack} of a film of {}", self.views.len()));
+        }
+        // The bake is handed the film's every camera and sun, frame `n` the
+        // `n - 1`th, and told which of them are its pack's: a pack's own
+        // slice would put frame 451 past its 96 poses.
+        let views = self.views.as_slice();
         let suns = views_suns(&self.film, self.views.len() as u32);
-        let suns = suns
-            .get(first - 1..last)
-            .map(<[_]>::to_vec)
-            .unwrap_or_default();
         let kept_tiles = match &self.ground.store {
             Some(_) => None,
             None => Some(Arc::new(
@@ -783,7 +847,11 @@ impl Prepared {
             bits_per_second: self.brief.bits_per_second,
             key_every: self.brief.key_every,
         };
-        let rendered = render_part(
+        let preview = self
+            .brief
+            .preview
+            .map(|preview| (preview, Rc::new(post_preview) as crate::part::Previewed));
+        let rendered = render_part_previewed(
             gpu,
             &sources,
             &film,
@@ -791,6 +859,7 @@ impl Prepared {
             encoding,
             &mut overlays,
             &mut Told,
+            preview,
         )
         .await
         .map_err(|why| (why, gave_out(&lost)))?;

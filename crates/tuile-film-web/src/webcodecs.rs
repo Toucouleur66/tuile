@@ -363,3 +363,46 @@ fn record_of(meta: &JsValue) -> Option<Vec<u8>> {
     }
     Some(Uint8Array::new(&description).to_vec())
 }
+
+/// A picture `width` pixels wide of the I420 frame `i420`, `coded` its size:
+/// an `ImageBitmap` the browser scales, to be transferred to the page and
+/// drawn there. In a page or in a worker.
+pub async fn preview_of_i420(
+    i420: &[u8],
+    coded: [u32; 2],
+    width: u32,
+) -> Result<web_sys::ImageBitmap, String> {
+    let init = Object::new();
+    set(&init, "format", &"I420".into())?;
+    set(&init, "codedWidth", &coded[0].into())?;
+    set(&init, "codedHeight", &coded[1].into())?;
+    set(&init, "timestamp", &0.into())?;
+    let frame = JsFrame::new(&Uint8Array::from(i420), &init).map_err(|e| said(&e))?;
+    let width = width.clamp(1, coded[0].max(1));
+    let height =
+        (u64::from(coded[1]) * u64::from(width) / u64::from(coded[0].max(1))).max(1) as u32;
+    let options = Object::new();
+    set(&options, "resizeWidth", &width.into())?;
+    set(&options, "resizeHeight", &height.into())?;
+    set(&options, "resizeQuality", &"medium".into())?;
+    let made = (|| {
+        let global = js_sys::global();
+        let create: js_sys::Function = js_sys::Reflect::get(&global, &"createImageBitmap".into())
+            .map_err(|e| said(&e))?
+            .dyn_into()
+            .map_err(|_| "no createImageBitmap here".to_string())?;
+        create
+            .call2(&global, &frame, &options)
+            .map_err(|e| said(&e))?
+            .dyn_into::<Promise>()
+            .map_err(|_| "createImageBitmap gave no promise".to_string())
+    })();
+    let bitmap = match made {
+        Ok(promise) => JsFuture::from(promise).await.map_err(|e| said(&e)),
+        Err(why) => Err(why),
+    };
+    frame.close_frame();
+    bitmap?
+        .dyn_into::<web_sys::ImageBitmap>()
+        .map_err(|_| "createImageBitmap gave no picture".to_string())
+}
