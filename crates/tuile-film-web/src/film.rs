@@ -71,6 +71,9 @@ pub struct Job {
     /// How much of the sun the relief takes away, 0 to 1: a farm's
     /// `--shadow`. `None`: the look's, which casts none.
     pub shadow: Option<f32>,
+    /// How dark a dim light is shown under the physical air, in stops: the
+    /// camera's night depth. `None`: the tuning's.
+    pub night_ev: Option<f32>,
 }
 
 /// Where the film's ground comes from, as the host resolved the scene's
@@ -217,7 +220,7 @@ async fn make(
             ground.imagery.map(source_namespace).unwrap_or_default(),
         ),
     };
-    let look = look_of(&film, job.atmosphere, job.shadow)?;
+    let look = look_of(&film, job.atmosphere, job.shadow, job.night_ev)?;
     // The relief that casts into a frame is selected only for a film that
     // draws shadows.
     let suns = if look.shadow > 0.0 {
@@ -357,7 +360,12 @@ async fn make(
 
 /// The look the scene states over the defaults, its physical air when it
 /// asks for one: what a machine's film of it is lit by.
-fn look_of(film: &SceneFilm, atmosphere: bool, shadow: Option<f32>) -> Result<Look, String> {
+fn look_of(
+    film: &SceneFilm,
+    atmosphere: bool,
+    shadow: Option<f32>,
+    night_ev: Option<f32>,
+) -> Result<Look, String> {
     let mut air = tuile_atmosphere::AirTuning::default();
     film.tune(&mut air);
     let mut look = Look::default().tuned(&air);
@@ -370,6 +378,9 @@ fn look_of(film: &SceneFilm, atmosphere: bool, shadow: Option<f32>) -> Result<Lo
             );
         }
         look.atmosphere = Some(air.params);
+    }
+    if let Some(depth) = night_ev.filter(|d| d.is_finite() && *d > 0.0) {
+        look.camera.night_depth_ev = depth;
     }
     if let Some(strength) = shadow {
         look.shadow = strength.clamp(0.0, 1.0);
