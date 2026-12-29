@@ -68,6 +68,7 @@ async fn a_scene_a_film_cannot_show_is_refused_at_its_node() {
             make: js_sys::Function::new_no_args("throw new Error('no worker here')"),
             context: serde_json::Value::Null,
             machine: None,
+            count: None,
         },
         cut: Cut::default(),
     };

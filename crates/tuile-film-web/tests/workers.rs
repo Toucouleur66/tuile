@@ -3,7 +3,7 @@
 
 //! A page's film made on workers: `film::start` cuts a scene's film into
 //! packs and parts, bakes each pack on a bake worker and renders each part
-//! on a render worker — two at once — every worker running this very test
+//! on a render worker — two at once, as many as the host states — every worker running this very test
 //! module, equipped by it with a made-up relief; the page joins the parts
 //! into one MP4 of every frame.
 //!
@@ -27,7 +27,7 @@ use tuile_core::fetch::Fetched;
 use tuile_film::artifacts::{Artifacts, Keys};
 use tuile_film::parts::Stretch;
 use tuile_film::Hosted;
-use tuile_film_web::crew::Machine;
+use tuile_film_web::crew::{Count, Machine};
 use tuile_film_web::film::{start, Cut, Ground, Job, Progress};
 use tuile_film_web::opfs::Opfs;
 use tuile_film_web::part::Encoding;
@@ -160,12 +160,16 @@ async fn a_film_is_baked_and_rendered_on_workers_and_joined_in_the_page() {
         workers: Workers {
             make: worker_maker(),
             context: serde_json::json!({ "test": "workers" }),
-            // Three cores: one left to the page, two render workers, one
-            // bake worker beside them.
             machine: Some(Machine {
-                cores: 3,
+                cores: 1,
                 gpu_budget: 100 * GB,
                 memory: 4 * GB,
+            }),
+            // Two render workers and one bake worker, as the host states,
+            // though a machine of one core would be given one of each.
+            count: Some(Count {
+                renders: 2,
+                bakes: 1,
             }),
         },
         // Two packs of six frames, each rendered in two parts.
