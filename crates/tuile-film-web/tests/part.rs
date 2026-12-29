@@ -244,7 +244,7 @@ fn dated(at: &str) -> SceneFilm {
     let document = tuile_scene::from_yaml(&format!(
         "scene: 0\n\
          time: {{ at: \"{at}\", chapters: {{ end: 0.2 }} }}\n\
-         camera: {{ pose: {{ eye: {{ lon: 0.5, lat: 42.8, height_m: 600 }}, heading_deg: 0, pitch_deg: -60 }}, until: end }}\n"
+         camera: {{ pose: {{ eye: {{ lon: 0.5, lat: 42.8, height_m: 600 }}, heading_deg: 0, pitch_deg: -60 }} }}\n"
     ))
     .expect("a scene");
     SceneFilm::of(&document, 30.0).expect("a film")
