@@ -1656,6 +1656,9 @@ pub async fn render_on(
             };
             overlays.frame(diff.frame, &seen, &mut shapes);
             overlays.grounded(diff.frame, &mut grounded);
+            if let Some(why) = overlays.refused(diff.frame) {
+                return Err(format!("frame {}: {why}", diff.frame).into());
+            }
             if !grounded.is_empty() {
                 stand_on_the_ground(&mut grounded, &stitching, &diff.selection, diff.frame)?;
                 shapes.extend(grounded.meshes().cloned());

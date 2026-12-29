@@ -115,6 +115,7 @@ impl PicturePasses {
             0,
             wgpu::ShaderStages::FRAGMENT,
             own,
+            false,
         )?;
         if webgl {
             if let Some(i) = (0..passes.len()).find(|i| passes.reads_distance(*i)) {

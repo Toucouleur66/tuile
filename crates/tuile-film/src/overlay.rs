@@ -44,6 +44,27 @@ pub struct OverlayCamera {
     pub shadow_texel: Option<f32>,
 }
 
+/// The eye `camera` draws from, as an extension is told of it, at the
+/// picture's size: its sides as tangents, read from its projection.
+pub fn extension_view(camera: &FrameCamera, viewport: [u32; 2]) -> tuile_extension::View {
+    let p = camera.projection.as_dmat4();
+    let rows = camera.view.as_dmat4().transpose();
+    let axis = |v: glam::DVec4| v.truncate().normalize_or_zero();
+    let (sx, ox) = (p.x_axis.x, p.z_axis.x);
+    let (sy, oy) = (p.y_axis.y, p.z_axis.y);
+    tuile_extension::View {
+        eye: camera.eye,
+        axes: glam::DMat3::from_cols(axis(rows.x_axis), axis(rows.y_axis), axis(rows.z_axis)),
+        sides: [
+            (ox - 1.0) / sx,
+            (ox + 1.0) / sx,
+            (oy - 1.0) / sy,
+            (oy + 1.0) / sy,
+        ],
+        viewport,
+    }
+}
+
 impl OverlayCamera {
     /// The camera of a film of one eye, with no shadows.
     pub fn of(view: BakedView, aspect: f32) -> Self {
@@ -127,6 +148,15 @@ pub trait Overlays {
             frame,
             ..tuile_extension::Clock::default()
         }
+    }
+
+    /// Why `frame` cannot be drawn as its overlays were asked for, asked
+    /// once a frame after [`Self::grounded`]: a host's extension that was
+    /// not ready for it, say. `Some` fails the frame with it: a film is
+    /// exact. `None`, the default: nothing.
+    fn refused(&mut self, frame: u32) -> Option<String> {
+        let _ = frame;
+        None
     }
 }
 

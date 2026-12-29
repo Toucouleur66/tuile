@@ -91,34 +91,18 @@ fn tuile_picture_passes(coord: vec2u, scene: vec3f) -> vec3f {{
     )
 }
 
-/// The eye `camera` draws from, at the picture's size: its sides as
-/// tangents, read from its projection.
+/// The eye `camera` draws from, at the picture's size.
 pub(crate) fn view_of(camera: &FrameCamera, viewport: [u32; 2]) -> View {
-    let p = camera.projection.as_dmat4();
-    let rows = camera.view.as_dmat4().transpose();
-    let axis = |v: glam::DVec4| v.truncate().normalize_or_zero();
-    let (sx, ox) = (p.x_axis.x, p.z_axis.x);
-    let (sy, oy) = (p.y_axis.y, p.z_axis.y);
-    View {
-        eye: camera.eye,
-        axes: glam::DMat3::from_cols(axis(rows.x_axis), axis(rows.y_axis), axis(rows.z_axis)),
-        sides: [
-            (ox - 1.0) / sx,
-            (ox + 1.0) / sx,
-            (oy - 1.0) / sy,
-            (oy + 1.0) / sy,
-        ],
-        viewport,
-    }
+    tuile_film::extension_view(camera, viewport)
 }
 
 impl FilmGpu {
     /// A host's passes over the picture, the uses of `registry` in its
     /// order, each held to the shader profile; `present` is built again
     /// with them. An empty registry takes them away. What a use cannot be
-    /// given — a pass outside the profile, an instance refused, shapes,
-    /// which a film does not draw from an extension yet — is refused,
-    /// naming the extension.
+    /// given — a pass outside the profile, an instance refused — is
+    /// refused, naming the extension. Its shapes are the film's overlays'
+    /// (`tuile_film::SceneOverlays`), not these passes'.
     pub fn set_picture_passes(&mut self, registry: &Registry) -> Result<(), Refusal> {
         let passes = Passes::of(
             &self.device,
@@ -127,6 +111,7 @@ impl FilmGpu {
             GROUP,
             wgpu::ShaderStages::COMPUTE,
             own_entries(),
+            true,
         )?;
         self.picture_passes_bg = passes.bind_group(
             &self.device,
