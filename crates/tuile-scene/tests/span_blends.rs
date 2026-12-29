@@ -16,8 +16,9 @@ fn pose(lon: f64, until: f64, rest: &str) -> String {
     )
 }
 
+/// A document whose camera is `spans`, with what else it says.
 fn camera(spans: &[String], rest: &str) -> String {
-    format!("camera:\n  then:\n{}{rest}", spans.concat())
+    format!("scene: 0\ncamera:\n  then:\n{}{rest}", spans.concat())
 }
 
 fn scene(text: &str) -> ResolvedScene {
