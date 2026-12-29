@@ -33,7 +33,7 @@ pub struct Opfs {
     under: Vec<String>,
 }
 
-fn said(error: &JsValue) -> String {
+pub(crate) fn said(error: &JsValue) -> String {
     if let Some(error) = error.dyn_ref::<DomException>() {
         return format!("{}: {}", error.name(), error.message());
     }
@@ -52,7 +52,7 @@ fn absent(error: &JsValue) -> bool {
         .is_some_and(|e| matches!(e.name().as_str(), "NotFoundError" | "TypeMismatchError"))
 }
 
-async fn resolved<T: JsCast>(promise: Promise) -> Result<T, JsValue> {
+pub(crate) async fn resolved<T: JsCast>(promise: Promise) -> Result<T, JsValue> {
     JsFuture::from(promise).await?.dyn_into::<T>()
 }
 
@@ -98,6 +98,12 @@ impl Opfs {
         Ok(store)
     }
 
+    /// The names of the store's directory, joined: where it is, for a log
+    /// line.
+    pub fn under(&self) -> String {
+        self.under.join("/")
+    }
+
     /// The store's directory, found again from the top, made when it was
     /// taken away since.
     async fn root(&self, key: &str) -> Result<FileSystemDirectoryHandle, ArtifactError> {
@@ -136,7 +142,9 @@ impl Opfs {
         Ok(Some(at))
     }
 
-    async fn file(
+    /// The file under `key`, `None` when it is not there and is not to be
+    /// made.
+    pub(crate) async fn file(
         &self,
         key: &str,
         create: bool,
