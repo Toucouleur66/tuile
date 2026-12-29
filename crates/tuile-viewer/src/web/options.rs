@@ -1175,13 +1175,14 @@ mod tests {
 
     /// **A page opens on a scene**, YAML or JSON: its start view, its
     /// clock, its air and the scene played, each under what the page states
-    /// itself; a scene naming sources of its own is refused at its node.
+    /// itself; a scene naming sources of its own is refused at its node,
+    /// the page's sources being the page's to give.
     #[test]
     fn a_page_opens_on_a_scene() {
         let page = |extra: &str, scene: &str| {
             let scene = serde_json::to_string(scene).expect("a string");
             options(&format!(
-                r#"{{ "profile": "desktop", "sources": {{ "catalog": {{ "url": "https://c.test/" }} }}, "scene": {scene} {extra} }}"#
+                r#"{{ "profile": "desktop", "sources": {{ "catalog": {{ "url": "https://c.test/" }}, "terrain": {{ "asset": 1 }}, "imagery": [] }}, "scene": {scene} {extra} }}"#
             ))
             .expect("valid")
             .scene()
@@ -1210,7 +1211,7 @@ mod tests {
         let wrong = page("", "scene: 0\ncamera: 3\n").expect_err("refused");
         assert!(wrong.starts_with("scene: "), "{wrong}");
         assert_eq!(
-            options(r#"{ "profile": "desktop", "sources": { "catalog": { "url": "https://c.test/" } } }"#)
+            options(r#"{ "profile": "desktop", "sources": { "catalog": { "url": "https://c.test/" }, "terrain": { "asset": 1 }, "imagery": [] } }"#)
                 .expect("valid")
                 .scene(),
             Ok(None)
