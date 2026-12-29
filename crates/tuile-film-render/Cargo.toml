@@ -31,9 +31,6 @@ web-time = { workspace = true }
 tuile-atmosphere = { version = "0.21.0", path = "../tuile-atmosphere", features = ["wgpu"] }
 # The night's lights, planned as the bake plans them.
 tuile-bake = { version = "0.21.0", path = "../tuile-bake" }
-# A tileset over the film's globe (`tileset`): an asset of the ground's
-# service resolved over a transport with no cache, its source and its credits.
-tuile-cesium-ion = { version = "0.21.0", path = "../tuile-cesium-ion", features = ["reqwest"] }
 # `http`: a tileset given by its URL, fetched with no cache (`tileset`).
 tuile-core = { version = "0.21.0", path = "../tuile-core", features = ["http"] }
 tuile-film = { version = "0.21.0", path = "../tuile-film" }
@@ -52,6 +49,10 @@ wgpu = { workspace = true }
 # objects are kept on between two renders.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true }
+# A tileset over the film's globe (`tileset`): an asset of the ground's
+# service resolved over a transport with no cache, its source and its
+# credits. Its transport is a machine's: a page draws no tileset yet.
+tuile-cesium-ion = { version = "0.21.0", path = "../tuile-cesium-ion", features = ["reqwest"] }
 tuile-storage-foyer = { version = "0.21.0", path = "../tuile-storage-foyer" }
 # What the hosts' tests read a render's sources from: a tile store on a
 # disk, a bucket of runs on one (`source::on_disk`).

@@ -38,7 +38,10 @@ use tuile_core::{TilesetLoader, TilesetTree};
 use tuile_film::{NearMesh, TileKey};
 use tuile_film_gpu::{FilmGpu, Surface, TileMesh};
 use tuile_pack::BakedView;
-use tuile_planetary::{Credit, Held, Sources, TilesetSource};
+use tuile_planetary::{Credit, Held, TilesetSource};
+// What resolves an asset of the ground's service: a machine's alone.
+#[cfg(not(target_arch = "wasm32"))]
+use tuile_planetary::Sources;
 
 use crate::Error;
 
