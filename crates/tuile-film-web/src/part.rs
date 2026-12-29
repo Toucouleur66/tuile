@@ -95,6 +95,29 @@ fn adapter_info_says_fallback() {
     }
 }
 
+/// How often a render shows what it draws, and how large.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Preview {
+    /// At most one picture in this long, its first as soon as it is drawn.
+    pub every: std::time::Duration,
+    /// The picture's width in pixels, its height as the film's aspect says.
+    pub width: u32,
+}
+
+impl Default for Preview {
+    /// A picture a second, 480 pixels wide.
+    fn default() -> Self {
+        Self {
+            every: std::time::Duration::from_secs(1),
+            width: 480,
+        }
+    }
+}
+
+/// Where a render's previews go: the film's frame each shows, and the
+/// picture.
+pub type Previewed = std::rc::Rc<dyn Fn(u32, web_sys::ImageBitmap)>;
+
 /// Renders `film` as `order` says on `gpu`, its pictures encoded as
 /// `encoding` says: the part's MP4.
 pub async fn render_part(
@@ -106,7 +129,34 @@ pub async fn render_part(
     overlays: &mut dyn Overlays,
     observer: &mut dyn Observer,
 ) -> Result<Rendered, String> {
+    render_part_previewed(
+        gpu, sources, film, order, encoding, overlays, observer, None,
+    )
+    .await
+}
+
+/// [`render_part`], and with `preview` a picture of what it draws handed
+/// over as [`Preview`] says: scaled by the browser from the frame encoded,
+/// off the render's way. With none, nothing is made.
+#[allow(clippy::too_many_arguments)]
+pub async fn render_part_previewed(
+    gpu: Gpu,
+    sources: &Sources,
+    film: &Film,
+    order: &Order,
+    encoding: Encoding,
+    overlays: &mut dyn Overlays,
+    observer: &mut dyn Observer,
+    preview: Option<(Preview, Previewed)>,
+) -> Result<Rendered, String> {
     let mut sink = WebCodecs::new(encoding);
+    sink.preview = preview.map(|(preview, out)| Previewer {
+        preview,
+        out,
+        last: None,
+        size: [0, 0],
+        made: Vec::new(),
+    });
     let done = render_on(
         Device::Given(Box::new(gpu)),
         sources,
@@ -118,6 +168,12 @@ pub async fn render_part(
     )
     .await
     .map_err(|e| e.to_string())?;
+    // Every preview begun is handed over before the part is said done.
+    if let Some(previewer) = sink.preview.take() {
+        for made in previewer.made {
+            let _ = made.await;
+        }
+    }
     let encoder = sink
         .encoder
         .take()
@@ -135,6 +191,7 @@ pub async fn render_part(
 pub struct WebCodecs {
     encoding: Encoding,
     encoder: Option<Encoder>,
+    preview: Option<Previewer>,
     /// The luma plane's size.
     plane: usize,
     luma: Vec<f32>,
@@ -145,6 +202,7 @@ impl WebCodecs {
         Self {
             encoding,
             encoder: None,
+            preview: None,
             plane: 0,
             luma: Vec::new(),
         }
@@ -162,6 +220,9 @@ impl Sink for WebCodecs {
             key_every: self.encoding.key_every,
         };
         self.encoder = Some(Encoder::open(settings)?);
+        if let Some(previewer) = &mut self.preview {
+            previewer.size = [width, height];
+        }
         self.plane = width as usize * height as usize;
         Ok(())
     }
@@ -174,7 +235,10 @@ impl Sink for WebCodecs {
         false
     }
 
-    fn picture(&mut self, _: u32, _: u32, _: &[u8], i420: &[u8]) -> Result<(), Error> {
+    fn picture(&mut self, _: u32, frame: u32, _: &[u8], i420: &[u8]) -> Result<(), Error> {
+        if let Some(previewer) = &mut self.preview {
+            previewer.picture(frame, i420);
+        }
         let encoder = self
             .encoder
             .as_mut()
@@ -184,5 +248,43 @@ impl Sink for WebCodecs {
         let sum: u64 = luma.iter().map(|&y| u64::from(y)).sum();
         self.luma.push(sum as f32 / luma.len().max(1) as f32);
         Ok(())
+    }
+}
+
+/// Makes a render's previews, at most one per [`Preview::every`].
+struct Previewer {
+    preview: Preview,
+    out: Previewed,
+    last: Option<web_time::Instant>,
+    size: [u32; 2],
+    /// Each preview begun, said when handed over.
+    made: Vec<futures_channel::oneshot::Receiver<()>>,
+}
+
+impl Previewer {
+    /// `frame`'s picture, if one is due: scaled by the browser meanwhile,
+    /// then handed over.
+    fn picture(&mut self, frame: u32, i420: &[u8]) {
+        let now = web_time::Instant::now();
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last) < self.preview.every)
+        {
+            return;
+        }
+        self.last = Some(now);
+        let (i420, size, width) = (i420.to_vec(), self.size, self.preview.width);
+        let out = self.out.clone();
+        let (said, made) = futures_channel::oneshot::channel();
+        self.made.push(made);
+        wasm_bindgen_futures::spawn_local(async move {
+            match crate::webcodecs::preview_of_i420(&i420, size, width).await {
+                Ok(picture) => out(frame, picture),
+                // A preview is a look, never the film: one not made is
+                // only said.
+                Err(why) => web_sys::console::warn_1(&format!("a preview: {why}").into()),
+            }
+            let _ = said.send(());
+        });
     }
 }

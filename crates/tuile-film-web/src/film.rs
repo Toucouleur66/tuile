@@ -54,7 +54,7 @@ use tuile_repository::Objects;
 
 use crate::crew::{Crew, Machine, RenderNeed};
 use crate::opfs::Opfs;
-use crate::part::Encoding;
+use crate::part::{Encoding, Preview};
 use crate::work::{directory, keys, Brief, PageSteps, Pool, Workers};
 
 /// What a film is made of.
@@ -82,6 +82,10 @@ pub struct Job {
     /// How dark a dim light is shown under the physical air, in stops: the
     /// camera's night depth. `None`: the tuning's.
     pub night_ev: Option<f32>,
+    /// What each render worker shows of what it draws, as
+    /// [`Progress::Preview`]: a picture every [`Preview::every`]. `None`:
+    /// nothing is made.
+    pub preview: Option<Preview>,
     /// The workers it is made on.
     pub workers: Workers,
     /// How it is cut into packs and parts.
@@ -144,6 +148,15 @@ pub enum Progress {
     Baked { bytes: usize },
     /// `frame` frames of `of` drawn and encoded, whichever parts they are of.
     Rendered { frame: u32, of: u32 },
+    /// What render worker `worker` (from 0, a place a worker gone leaves
+    /// to the next) drew at the film's `frame`: a picture of
+    /// [`Preview::width`], for the host to draw and close. Only when the
+    /// job asks ([`Job::preview`]).
+    Preview {
+        worker: usize,
+        frame: u32,
+        picture: web_sys::ImageBitmap,
+    },
     /// The film, of so many bytes, kept under `key` in the private files.
     Done { key: String, bytes: usize },
 }
@@ -312,6 +325,7 @@ async fn make(
         atmosphere: job.atmosphere,
         shadow: job.shadow,
         night_ev: job.night_ev,
+        preview: job.preview,
         context: job.workers.context.clone(),
     };
     let order = Order::default();
@@ -352,7 +366,30 @@ async fn make(
             }
         }) as Rc<dyn Fn()>
     };
-    let pool = Rc::new(Pool::new(job.workers.make.clone(), &brief, crew, frame)?);
+    let preview = job.preview.map(|_| {
+        let (on, stop) = (on.clone(), stop.clone());
+        Rc::new(move |worker, frame, picture: web_sys::ImageBitmap| {
+            if stop.get() {
+                picture.close();
+            } else {
+                said(
+                    &on,
+                    Progress::Preview {
+                        worker,
+                        frame,
+                        picture,
+                    },
+                );
+            }
+        }) as crate::work::Previewed
+    });
+    let pool = Rc::new(Pool::new(
+        job.workers.make.clone(),
+        &brief,
+        crew,
+        frame,
+        preview,
+    )?);
     *slots.pool.borrow_mut() = Some(pool.clone());
     if stop.get() {
         pool.stop();
