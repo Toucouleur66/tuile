@@ -3588,10 +3588,12 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "duroxide"
 version = "0.2.1"
-source = "git+https://github.com/lapoule-dev/duroxide?rev=549d8fff99bac5b8dfa39af07c29421ea5724d84#549d8fff99bac5b8dfa39af07c29421ea5724d84"
+source = "git+https://github.com/lapoule-dev/duroxide?rev=a0e1689d2b1a302e2178e3434c7bf0883be81178#a0e1689d2b1a302e2178e3434c7bf0883be81178"
 dependencies = [
  "async-trait",
+ "futures-channel",
  "futures-util",
+ "gloo-timers",
  "libsqlite3-sys",
  "metrics",
  "semver",
@@ -3603,6 +3605,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]
@@ -4412,6 +4416,18 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
+name = "gloo-timers"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbb143cf96099802033e0d4f4963b19fd2e0b728bcf076cd9cf7f6634f092994"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "js-sys",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "glow"

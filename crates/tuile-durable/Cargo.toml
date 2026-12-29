@@ -1,6 +1,6 @@
 [package]
 name = "tuile-durable"
-description = "A film's steps driven by a durable workflow engine on the machine itself: resumable after the process ends, history in SQLite"
+description = "A film's steps driven by a durable workflow engine where the film is made: resumable after the process or the page ends, history in SQLite on a machine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,18 +17,27 @@ publish = false
 workspace = true
 
 [dependencies]
-# The engine: durable orchestrations replayed from their history, a SQLite
-# provider for that history. Pinned by commit: its replay rules are what the
-# workflow below is written against. A small fork of 0.2.1 (its FORK.md lists
-# each change, all meant upstream): sqlx without TLS, which the local file
-# never needs and which pulls OpenSSL on Linux and breaks the iOS build.
-duroxide = { git = "https://github.com/lapoule-dev/duroxide", rev = "549d8fff99bac5b8dfa39af07c29421ea5724d84", features = ["sqlite"] }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time"] }
-tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
 tuile-film = { version = "0.21.0", path = "../tuile-film" }
+
+# The engine: durable orchestrations replayed from their history. Pinned by
+# commit: its replay rules are what the workflow below is written against. A
+# small fork of 0.2.1 (its FORK.md lists each change, all meant upstream):
+# sqlx without TLS, which the local file never needs and which pulls OpenSSL
+# on Linux and breaks the iOS build; one seam for spawning, timers and the
+# clock, so the engine runs on a browser's event loop on wasm32. The history
+# is SQLite on a machine; in a page it is the provider the page gives.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+duroxide = { git = "https://github.com/lapoule-dev/duroxide", rev = "a0e1689d2b1a302e2178e3434c7bf0883be81178", features = ["sqlite"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+# A production dispatched unit by unit, by a machine's executor.
+tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+duroxide = { git = "https://github.com/lapoule-dev/duroxide", rev = "a0e1689d2b1a302e2178e3434c7bf0883be81178" }
+tokio = { version = "1", default-features = false, features = ["sync"] }
 
 # The app's container and its file protection, by the system's services.
 [target.'cfg(target_vendor = "apple")'.dependencies]
