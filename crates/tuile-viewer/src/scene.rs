@@ -292,6 +292,12 @@ fn clock(document: &Document, scene: &ResolvedScene) -> Result<Option<ClockSetti
         // Keyed: the scene's own instant is set on every frame played
         // ([`Played`]); the clock starts where the keys start, in real time.
         ResolvedPace::Clock(_) => 1.0,
+        ResolvedPace::Signal => {
+            return refuse(
+                "/time/pace/use",
+                "a clock a camera's module gives: this viewer runs no module yet",
+            )
+        }
     };
     Ok(Some(ClockSettings {
         start: match &scene.at {
@@ -330,6 +336,12 @@ fn view(scene: &ResolvedScene) -> Result<Option<Eye>, Refusal> {
             "a camera of several spans: this viewer takes one start view",
         );
     }
+    if camera.use_.is_some() {
+        return refuse(
+            "/camera/use",
+            "a camera that is a module: this viewer runs no module yet",
+        );
+    }
     if camera.field_deg.is_some() {
         return refuse(
             "/camera/field_deg",
@@ -364,6 +376,7 @@ fn view(scene: &ResolvedScene) -> Result<Option<Eye>, Refusal> {
         heading_deg,
         pitch_deg,
         field_deg: None,
+        exact: None,
     };
     let (low, high) = crate::start::bounds(crate::start::Bounded::Altitude);
     if !(low..=high).contains(&pose.eye.height_m) {

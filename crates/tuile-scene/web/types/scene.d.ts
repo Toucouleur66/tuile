@@ -167,6 +167,26 @@ export type Camera = {
    * than 180, on the shown clock; the host's own when left out.
    */
   field_deg?: ExprNumber;
+  /**
+   * The eye an author's module gives: the name in `define` of a module
+   * that implements `pose-signal` ([`crate::signal`]). In place of
+   * `pose`, `follow` and `then`.
+   */
+  use?: string;
+  /**
+   * The module's arguments, by the name of the parameter it declares.
+   */
+  with?: { [key: string]: unknown };
+  /**
+   * What the module reads of `define`, by the name it knows each by:
+   * a line, a timed line or a place, as written.
+   */
+  inputs?: { [key: string]: Ref };
+  /**
+   * The module's film ends here: a chapter of `time`, or a shown second.
+   * Its pictures are known before any code runs.
+   */
+  until?: Moment;
 };
 
 /**
@@ -293,6 +313,12 @@ export type Definition =
    * layers of kind `extension` ([`crate::extension`]).
    */
   | ExtensionDefinition
+  /**
+   * `{ module: { from, digest, implements, params } }`: an author's
+   * module, run by the host; a camera's `use` names one
+   * ([`crate::signal`]).
+   */
+  | ModuleDefinition
   /**
    * A place, with a name or none.
    */
@@ -896,6 +922,13 @@ export type Module = {
 };
 
 /**
+ * `{ module: … }` in `define`.
+ */
+export type ModuleDefinition = {
+  module: Module;
+};
+
+/**
  * Where a module's bytes come from.
  */
 export type ModuleSource = {
@@ -1027,13 +1060,19 @@ export type Pace =
    * eased clock never runs backwards either; after the last key the
    * world holds.
    */
-  | KeysWhen;
+  | KeysWhen
+  /**
+   * `{ use: name }`: the scene's instant at each picture is the one the
+   * camera's module gives ([`crate::signal::SignalFrame::at_unix`]);
+   * `name` is the camera's `use`.
+   */
+  | UsePace;
 
 /**
  * The type of a module's parameter: the language's value types (section
  * 4, "Values").
  */
-export type ParamType = "number" | "angle" | "point" | "pose" | "colour" | "text" | "bool";
+export type ParamType = "number" | "angle" | "point" | "pose" | "colour" | "text" | "bool" | "data";
 
 /**
  * How a photograph draped over the ground is shaded: its own picture under
@@ -1466,6 +1505,16 @@ export type TurnArgs = {
    * The seconds `turns` take, more than zero.
    */
   over_s?: number;
+};
+
+/**
+ * `{ use: name }` of `time.pace`.
+ */
+export type UsePace = {
+  /**
+   * The camera's module, by its name in `define`.
+   */
+  use: string;
 };
 
 /**

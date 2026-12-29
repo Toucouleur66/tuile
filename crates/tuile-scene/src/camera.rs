@@ -60,6 +60,8 @@
 //! looks level, 90 straight down, a negative pitch looks up into the sky.
 //! The field of view is the picture's vertical angle, in degrees.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::de::VariantAccess;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -70,6 +72,7 @@ use crate::define::{Definitions, Ref};
 use crate::document::{Chapters, Moment, When};
 use crate::error::{ErrorKind, Found};
 use crate::expr::{self, short_way, Degrees, Expr, ExprValue};
+use crate::extension::Argument;
 use crate::path::Path;
 
 /// A place: WGS 84 longitude and latitude in degrees, and a height in
@@ -1339,6 +1342,22 @@ pub struct Camera {
     /// than 180, on the shown clock; the host's own when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field_deg: Option<Expr<f64>>,
+    /// The eye an author's module gives: the name in `define` of a module
+    /// that implements `pose-signal` ([`crate::signal`]). In place of
+    /// `pose`, `follow` and `then`.
+    #[serde(rename = "use", skip_serializing_if = "Option::is_none")]
+    pub use_: Option<String>,
+    /// The module's arguments, by the name of the parameter it declares.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub with: BTreeMap<String, Argument>,
+    /// What the module reads of `define`, by the name it knows each by:
+    /// a line, a timed line or a place, as written.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, Ref>,
+    /// The module's film ends here: a chapter of `time`, or a shown second.
+    /// Its pictures are known before any code runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<Moment>,
 }
 
 pub(crate) const CAMERA_LATER: &[(&str, &str)] = &[
@@ -1469,8 +1488,14 @@ impl Camera {
     }
 
     /// The shown second the last span ends at, when it is stated: the
-    /// film's length.
+    /// film's length. A module's film ends at its `until`.
     pub fn length_s(&self) -> Option<f64> {
+        if self.use_.is_some() {
+            return match self.until {
+                Some(Moment::Shown(until)) => Some(until),
+                _ => None,
+            };
+        }
         self.spans().last().and_then(|last| last.end_s)
     }
 
@@ -1505,10 +1530,15 @@ impl Camera {
                 Some(read)
             }
         };
+        let until = match &self.until {
+            Some(until) => Some(Moment::Shown(until.shown_s(chapters, &path.key("until"))?)),
+            None => None,
+        };
         Ok(Camera {
             pose,
             follow,
             then,
+            until,
             ..self.clone()
         })
     }
@@ -1516,6 +1546,18 @@ impl Camera {
     /// The checks of a camera resolved by [`Camera::resolved`], each refusal
     /// at the node as written.
     pub(crate) fn check(&self, path: &Path, at_unix: Option<f64>) -> Result<()> {
+        if self.use_.is_some() {
+            return self.check_module_camera(path);
+        }
+        for (key, stated) in [
+            ("with", !self.with.is_empty()),
+            ("inputs", !self.inputs.is_empty()),
+            ("until", self.until.is_some()),
+        ] {
+            if stated {
+                return refuse(&path.key(key), ErrorKind::Missing { field: "use" });
+            }
+        }
         match &self.then {
             Some(spans) => {
                 if self.pose.is_some() || self.follow.is_some() {
@@ -1556,6 +1598,40 @@ impl Camera {
             }
         }
         Ok(())
+    }
+
+    /// A camera that is a module states its `until`, more than zero, and
+    /// nothing a module's pose would have to be reconciled with.
+    fn check_module_camera(&self, path: &Path) -> Result<()> {
+        for (key, stated) in [
+            ("pose", self.pose.is_some()),
+            ("follow", self.follow.is_some()),
+            ("then", self.then.is_some()),
+            ("blend_s", self.blend_s.is_some()),
+            ("clear", self.clear.is_some()),
+            ("field_deg", self.field_deg.is_some()),
+        ] {
+            if stated {
+                return refuse(
+                    &path.key(key),
+                    ErrorKind::Conflict {
+                        other: "use".to_owned(),
+                    },
+                );
+            }
+        }
+        match self.until {
+            Some(Moment::Shown(until)) => decode::within(
+                until,
+                &path.key("until"),
+                f64::MIN_POSITIVE,
+                f64::MAX,
+                "a film's length, shown seconds, more than zero",
+            ),
+            // Resolved to seconds before it is checked.
+            Some(Moment::Chapter(_)) => Ok(()),
+            None => refuse(path, ErrorKind::Missing { field: "until" }),
+        }
     }
 
     /// A blend joins two spans, and is over before the one it leads into.

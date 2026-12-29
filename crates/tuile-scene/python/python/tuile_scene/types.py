@@ -47,7 +47,7 @@ class ModuleSource(TypedDict, closed=True):
     """
 
 
-ParamType: TypeAlias = Literal['number', 'angle', 'point', 'pose', 'colour', 'text', 'bool']
+ParamType: TypeAlias = Literal['number', 'angle', 'point', 'pose', 'colour', 'text', 'bool', 'data']
 """
 The type of a module's parameter: the language's value types (section
 4, "Values").
@@ -738,41 +738,26 @@ class Clear(TypedDict, closed=True):
     """
 
 
-class Camera(TypedDict, closed=True):
-    """
-    `camera`: a planned span — a pose or a follow — or several in sequence,
-    the field of view, the blend between spans and the clearance.
-    """
-    pose: NotRequired[Pose]
-    """
-    The eye where the pose puts it, for the whole scene.
-    """
-    follow: NotRequired[Follow]
-    """
-    The eye behind a subject, for the whole scene.
-    """
-    then: NotRequired[list[CameraSpan]]
-    """
-    Spans one after another, the first from the first picture, each to
-    its `until`.
-    """
-    blend_s: NotRequired[float]
-    """
-    Shown seconds each span of `then` takes over from the one before,
-    from the instant it starts; a cut when left out. The span before
-    goes on moving as it was: the view leaves it at its own speed and
-    joins the next at the next one's. Never longer than a span it leads
-    into.
-    """
-    clear: NotRequired[Clear]
-    """
-    The eye's clearance over the ground, for every span.
-    """
-    field_deg: NotRequired[ExprNumber]
-    """
-    The picture's vertical field of view, degrees, more than 0 and less
-    than 180, on the shown clock; the host's own when left out.
-    """
+Camera = TypedDict(
+    'Camera',
+    {
+        'pose': NotRequired[Pose],
+        'follow': NotRequired[Follow],
+        'then': NotRequired[list[CameraSpan]],
+        'blend_s': NotRequired[float],
+        'clear': NotRequired[Clear],
+        'field_deg': NotRequired[ExprNumber],
+        'use': NotRequired[str],
+        'with': NotRequired[dict[str, object]],
+        'inputs': NotRequired[dict[str, Ref]],
+        'until': NotRequired[Moment],
+    },
+    closed=True,
+)
+"""
+`camera`: a planned span — a pose or a follow — or several in sequence,
+the field of view, the blend between spans and the clearance.
+"""
 
 
 Daylight: TypeAlias = Literal['daylight']
@@ -805,6 +790,13 @@ class ExtensionDefinition(TypedDict, closed=True):
     extension: ExtensionId
 
 
+class ModuleDefinition(TypedDict, closed=True):
+    """
+    `{ module: … }` in `define`.
+    """
+    module: Module
+
+
 class NamedPlace(TypedDict, closed=True):
     """
     A place of `define`: a place, and the name a layer may show there.
@@ -827,7 +819,7 @@ class NamedPlace(TypedDict, closed=True):
     """
 
 
-Definition: TypeAlias = Line | Timed | ExtensionDefinition | NamedPlace
+Definition: TypeAlias = Line | Timed | ExtensionDefinition | ModuleDefinition | NamedPlace
 """
 What a name of `define` holds.
 
@@ -836,6 +828,8 @@ What a name of `define` holds.
 - ``Timed``: `{ timed: … }`: a line given times.
 
 - ``ExtensionDefinition``: `{ extension: { id, version } }`: a host's extension, used by layers of kind `extension` ([`crate::extension`]).
+
+- ``ModuleDefinition``: `{ module: { from, digest, implements, params } }`: an author's module, run by the host; a camera's `use` names one ([`crate::signal`]).
 
 - ``NamedPlace``: A place, with a name or none.
 """
@@ -1246,13 +1240,25 @@ class KeysWhen(TypedDict, closed=True):
     """
 
 
-Pace: TypeAlias = float | KeysWhen
+class UsePace(TypedDict, closed=True):
+    """
+    `{ use: name }` of `time.pace`.
+    """
+    use: str
+    """
+    The camera's module, by its name in `define`.
+    """
+
+
+Pace: TypeAlias = float | KeysWhen | UsePace
 """
 `time.pace`: how the scene's clock follows the shown one.
 
 - ``float``: Scene seconds for each shown second, at least 0: 1 is real time, 60 an hour a minute, 0 the world held while the pictures go on.
 
 - ``KeysWhen``: `{ keys: [[shown_s, when], …] }`: the scene's clock itself, the instant of the scene at each shown second — seconds after `time.at`, or a date. It starts at `time.at` (0 at the first picture) and never goes back; a flat stretch holds the world while the pictures go on. Every ease keeps it between its keys, so an eased clock never runs backwards either; after the last key the world holds.
+
+- ``UsePace``: `{ use: name }`: the scene's instant at each picture is the one the camera's module gives ([`crate::signal::SignalFrame::at_unix`]); `name` is the camera's `use`.
 """
 
 

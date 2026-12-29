@@ -22,6 +22,7 @@ pub mod marks;
 pub mod path;
 pub mod read;
 pub mod schema;
+pub mod signal;
 pub mod sky;
 pub mod source;
 pub mod surface;
@@ -34,8 +35,8 @@ pub use atmosphere::{Air, Atmosphere, Preset};
 pub use camera::{Camera, CameraSpan, Clear, Follow, Gaze, Heading, Place, Pose, Track};
 pub use clearance::{GroundNotGiven, GroundUnknown, GroundWanted};
 pub use compile::{compile, ResolvedPace, ResolvedScene, Settle};
-pub use define::{Define, Definition, NamedPlace, Ref};
-pub use document::{At, Authoring, Document, Moment, Pace, Time, When, LANGUAGE_VERSION};
+pub use define::{Define, Definition, ModuleDefinition, NamedPlace, Ref};
+pub use document::{At, Authoring, Document, Moment, Pace, Time, UsePace, When, LANGUAGE_VERSION};
 pub use draw::{picture, Marks, Typeset};
 pub use error::{ErrorKind, Notation, SceneError};
 pub use expr::{Degrees, Ease, Expr, Key};
@@ -43,12 +44,16 @@ pub use extension::{Argument, ExtensionDefinition, ExtensionId, ExtensionLayer};
 pub use look::Look;
 pub use marks::{Text, Trail, Window};
 pub use path::Path;
+pub use signal::{
+    PoseSignal, PoseSignalFactory, SignalFrame, SignalInit, SignalInput, SignalPose, SignalRefused,
+    Signals,
+};
 pub use sky::{Sky, Switch};
 pub use source::{
     AssetService, Ground, Layer, LayerKind, Pictures, Provider, Scheme, Tiles, TilesetGround,
     Visible,
 };
-pub use view::View;
+pub use view::{Exact, NotGiven, View};
 pub use write::Digest;
 
 /// Read a document from its JSON notation.

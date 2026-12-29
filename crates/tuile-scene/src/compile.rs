@@ -28,6 +28,7 @@ use crate::extension::ExtensionLayer;
 use crate::look::{Exposure, GroundLight, WhiteBalance};
 use crate::marks::{Text, Trail};
 use crate::path::Path;
+use crate::signal::SignalCamera;
 use crate::sky::{Body, Direction, Ephemeris, Sun, Switch};
 use crate::source::{Ground, Layer, LayerKind};
 
@@ -81,6 +82,10 @@ pub struct ResolvedScene {
     /// How far the eye is raised over its ground, once it was given
     /// ([`ResolvedScene::over_ground`]).
     pub(crate) lift: Option<Lift>,
+    /// The camera, when it is an author's module ([`crate::signal`]):
+    /// it gives the views once a host made it ready
+    /// ([`ResolvedScene::with_signals`]).
+    pub signal: Option<SignalCamera>,
 }
 
 /// The pace, compiled.
@@ -91,6 +96,8 @@ pub enum ResolvedPace {
     /// Scene seconds after `time.at` at each shown second, the dates of the
     /// document counted from `time.at`.
     Clock(Expr<f64>),
+    /// The instants the camera's module gives, counted from `time.at`.
+    Signal,
 }
 
 /// The ending that comes to rest: from `from_s` on, the authored clock
@@ -168,6 +175,7 @@ impl ResolvedScene {
         match &self.pace {
             ResolvedPace::Rate(rate) => rate * authored_s,
             ResolvedPace::Clock(clock) => clock.at(authored_s),
+            ResolvedPace::Signal => self.signal_scene_s(authored_s),
         }
     }
 
@@ -189,6 +197,7 @@ impl ResolvedScene {
         }
         match &self.pace {
             ResolvedPace::Rate(rate) => (*rate > 0.0).then(|| scene_s / rate),
+            ResolvedPace::Signal => self.signal_reaching(scene_s),
             ResolvedPace::Clock(clock) => {
                 let times = clock.times();
                 let after = times
@@ -355,6 +364,7 @@ pub fn compile(document: &Document) -> ResolvedScene {
         },
         look: resolve_look(document),
         lift: None,
+        signal: signal_of(document, &definitions, camera.as_ref(), &chapters),
         trails: Vec::new(),
         texts: Vec::new(),
         extensions: extensions_of(document, &definitions),
@@ -379,6 +389,7 @@ fn resolve_pace(document: &Document) -> ResolvedPace {
     match &time.pace {
         None => ResolvedPace::Rate(REAL_TIME_PACE),
         Some(Pace::Rate(rate)) => ResolvedPace::Rate(*rate),
+        Some(Pace::Signal(_)) => ResolvedPace::Signal,
         Some(pace) => match pace.clock(&crate::path::Path::root(), time.at_unix()) {
             Ok(Some(clock)) => ResolvedPace::Clock(clock),
             // Refused by validation; a document built in code and not
@@ -386,6 +397,53 @@ fn resolve_pace(document: &Document) -> ResolvedPace {
             Ok(None) | Err(_) => ResolvedPace::Rate(REAL_TIME_PACE),
         },
     }
+}
+
+/// The camera's module, with what it is given: a valid document's `use`
+/// names one, and each of its inputs a line, a timed line or a place.
+fn signal_of(
+    document: &Document,
+    definitions: &crate::define::Definitions,
+    camera: Option<&Camera>,
+    chapters: &crate::document::Chapters,
+) -> Option<SignalCamera> {
+    let camera = camera?;
+    let name = camera.use_.as_deref()?;
+    let root = Path::root();
+    let module = crate::signal::camera_module(definitions, name, &root).ok()?;
+    let inputs = camera
+        .inputs
+        .iter()
+        .filter_map(|(input, reference)| {
+            let read = crate::signal::input(definitions, reference, &root).ok()?;
+            Some((input.clone(), read))
+        })
+        .collect();
+    let params = camera
+        .with
+        .iter()
+        .map(|(name, argument)| (name.clone(), argument.0.clone()))
+        .collect();
+    let length_s = camera.length_s().unwrap_or(0.0);
+    let sets_the_clock = matches!(
+        document.time.as_ref().and_then(|time| time.pace.as_ref()),
+        Some(Pace::Signal(_))
+    );
+    let init = crate::signal::SignalInit {
+        params,
+        inputs,
+        frame_rate: 0.0,
+        frame_count: 0,
+        length_s,
+        chapters: chapters.clone(),
+        at_unix: document.time.as_ref().and_then(|time| time.at_unix()),
+    };
+    Some(SignalCamera::new(
+        name.to_owned(),
+        module.clone(),
+        init,
+        sets_the_clock,
+    ))
 }
 
 /// The extension layers, each with its declaration. A valid document's

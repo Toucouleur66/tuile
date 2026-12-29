@@ -177,11 +177,28 @@ pub enum Pace {
     /// eased clock never runs backwards either; after the last key the
     /// world holds.
     Clock(Keys<When>),
+    /// `{ use: name }`: the scene's instant at each picture is the one the
+    /// camera's module gives ([`crate::signal::SignalFrame::at_unix`]);
+    /// `name` is the camera's `use`.
+    Signal(UsePace),
 }
 
-/// `time.pace`'s form: a number, or `keys`.
+/// `{ use: name }` of `time.pace`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct UsePace {
+    /// The camera's module, by its name in `define`.
+    #[serde(rename = "use")]
+    pub use_: String,
+}
+
+/// `time.pace`'s form: a number, `keys`, or `use`.
 pub(crate) fn check_pace(value: &Value, path: &Path) -> Result<()> {
-    expr::check_form(value, path)
+    match value {
+        Value::Object(entries) if entries.contains_key("use") => Ok(()),
+        _ => expr::check_form(value, path),
+    }
 }
 
 impl<'de> Shaped<'de> for Pace {
@@ -190,6 +207,7 @@ impl<'de> Shaped<'de> for Pace {
     fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
         match shape {
             Shape::Map | Shape::MapWithKey => node.newtype_variant().map(Pace::Clock),
+            Shape::MapWithOther => node.newtype_variant().map(Pace::Signal),
             _ => node.newtype_variant().map(Pace::Rate),
         }
     }
@@ -625,10 +643,30 @@ impl Document {
                 let camera =
                     camera.resolved(&definitions, &self.chapters(), &path.key("camera"))?;
                 camera.check(&path.key("camera"), self.at_unix())?;
+                if let Some(name) = &camera.use_ {
+                    let module = crate::signal::camera_module(
+                        &definitions,
+                        name,
+                        &path.key("camera").key("use"),
+                    )?;
+                    crate::signal::check_arguments(
+                        module,
+                        &camera.with,
+                        &path.key("camera").key("with"),
+                    )?;
+                    for (input, reference) in &camera.inputs {
+                        crate::signal::input(
+                            &definitions,
+                            reference,
+                            &path.key("camera").key("inputs").key(input),
+                        )?;
+                    }
+                }
                 camera.length_s()
             }
             None => None,
         };
+        self.check_module_clock(path)?;
         if let Some(time) = &self.time {
             time.check_settle(&path.key("time"), length_s)?;
         }
@@ -637,6 +675,46 @@ impl Document {
 
     fn at_unix(&self) -> Option<f64> {
         self.time.as_ref().and_then(Time::at_unix)
+    }
+
+    /// A clock the camera's module gives is that module's, from a date:
+    /// and the module eases its own ending, so `settle_s` is not stated
+    /// beside it.
+    fn check_module_clock(&self, path: &Path) -> Result<()> {
+        let at = path.key("time");
+        let used = self
+            .camera
+            .as_ref()
+            .and_then(|camera| camera.use_.as_deref());
+        if let (Some(_), Some(time)) = (used, &self.time) {
+            if time.settle_s.is_some() {
+                return refuse(
+                    &at.key("settle_s"),
+                    ErrorKind::Conflict {
+                        other: "camera.use".to_owned(),
+                    },
+                );
+            }
+        }
+        let Some(Pace::Signal(pace)) = self.time.as_ref().and_then(|time| time.pace.as_ref())
+        else {
+            return Ok(());
+        };
+        let at = at.key("pace").key("use");
+        if used != Some(pace.use_.as_str()) {
+            return refuse(
+                &at,
+                ErrorKind::WrongReference {
+                    name: pace.use_.clone(),
+                    expected: "the module of the camera's `use`",
+                    found: "another name",
+                },
+            );
+        }
+        if self.at_unix().is_none() {
+            return refuse(&at, ErrorKind::NeedsInstant);
+        }
+        Ok(())
     }
 
     /// `time.chapters`; none when left out.
@@ -686,6 +764,7 @@ impl Document {
             .flatten()
             .filter_map(|(_, definition)| match definition {
                 crate::define::Definition::Extension(declared) => Some(declared.extension.need()),
+                crate::define::Definition::Module(_) => Some("modules".to_owned()),
                 _ => None,
             })
             .collect();

@@ -683,6 +683,7 @@ fn version_0_documents_keep_their_meaning() {
                             heading_deg: n("/heading_deg"),
                             pitch_deg: n("/pitch_deg"),
                             field_deg: None,
+                            exact: None,
                         }))
                     );
                 }

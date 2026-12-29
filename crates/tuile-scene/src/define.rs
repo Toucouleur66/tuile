@@ -31,6 +31,7 @@ use serde::de::VariantAccess;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::brought::Module;
 use crate::camera::{Line, LineSource, Place, Timed, Track};
 use crate::decode::{self, refuse, Result, Shape, Shaped};
 use crate::error::ErrorKind;
@@ -86,15 +87,27 @@ pub enum Definition {
     /// `{ extension: { id, version } }`: a host's extension, used by
     /// layers of kind `extension` ([`crate::extension`]).
     Extension(ExtensionDefinition),
+    /// `{ module: { from, digest, implements, params } }`: an author's
+    /// module, run by the host; a camera's `use` names one
+    /// ([`crate::signal`]).
+    Module(ModuleDefinition),
     /// A place, with a name or none.
     Place(NamedPlace),
+}
+
+/// `{ module: … }` in `define`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct ModuleDefinition {
+    pub module: Module,
 }
 
 /// `define`: definitions by name, each name `[A-Za-z0-9._-]`.
 pub type Define = BTreeMap<String, Definition>;
 
 /// The forms a part may be defined by in the design and not here.
-const DEFINITION_LATER: &[&str] = &["source", "inline", "module", "keys", "ref"];
+const DEFINITION_LATER: &[&str] = &["source", "inline", "keys", "ref"];
 
 /// A definition by a form of the design this version does not read is
 /// refused by its name; anything else is read as the kind its keys say.
@@ -102,7 +115,7 @@ pub(crate) fn check_definition(value: &Value, path: &Path) -> Result<()> {
     let Value::Object(entries) = value else {
         return decode::wrong(
             path,
-            "a definition: a line, a timed line, a place or an extension",
+            "a definition: a line, a timed line, a place, an extension or a module",
             value,
         );
     };
@@ -127,6 +140,7 @@ impl<'de> Shaped<'de> for Definition {
             Shape::MapWithKey => node.newtype_variant().map(Definition::Line),
             Shape::MapWithOther => node.newtype_variant().map(Definition::Timed),
             Shape::MapWithThird => node.newtype_variant().map(Definition::Extension),
+            Shape::MapWithFourth => node.newtype_variant().map(Definition::Module),
             _ => node.newtype_variant().map(Definition::Place),
         }
     }
@@ -140,12 +154,13 @@ impl<'de> Deserialize<'de> for Definition {
 
 impl Definition {
     /// What it is, as a refusal calls it.
-    fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Definition::Line(_) => "a line",
             Definition::Timed(_) => "a timed line",
             Definition::Place(_) => "a place",
             Definition::Extension(_) => "an extension",
+            Definition::Module(_) => "a module",
         }
     }
 }
@@ -173,11 +188,25 @@ impl Definitions {
                     declared.extension.check(&at.key("extension"))?;
                     Definition::Extension(declared.clone())
                 }
+                Definition::Module(declared) => {
+                    crate::signal::check_module(&declared.module, &at.key("module"))?;
+                    Definition::Module(declared.clone())
+                }
                 other => other.clone(),
             };
             read.insert(name.clone(), definition);
         }
         Ok(Definitions(read))
+    }
+
+    /// What `name` holds, when it is defined.
+    pub(crate) fn get(&self, name: &str) -> Option<&Definition> {
+        self.0.get(name)
+    }
+
+    /// The names defined, in order.
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
     }
 
     fn find(&self, reference: &Ref, path: &Path) -> Result<&Definition> {

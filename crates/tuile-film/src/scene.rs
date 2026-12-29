@@ -33,8 +33,8 @@ use tuile_extension::{Clock, Offered, Registry, Span};
 use tuile_overlay::name::Letters;
 use tuile_overlay::Picture;
 use tuile_pack::BakedView;
-use tuile_scene::clearance::GroundNotGiven;
 use tuile_scene::host::{self, refuse, Refusal};
+use tuile_scene::NotGiven;
 use tuile_scene::{
     AssetService, Document, GroundUnknown, GroundWanted, Layer, LayerKind, Marks, Provider,
     ResolvedScene, Scheme,
@@ -223,7 +223,7 @@ impl SceneFilm {
 
     /// Every frame's camera: what the bake reads. Refused while the ground
     /// the camera is held over was not given.
-    pub fn views(&self, viewport_px: [f64; 2]) -> Result<Vec<BakedView>, GroundNotGiven> {
+    pub fn views(&self, viewport_px: [f64; 2]) -> Result<Vec<BakedView>, NotGiven> {
         let views = (1..=self.frames()).map(|frame| self.scene.view_at(self.shown_s(frame)));
         views
             .filter_map(Result::transpose)

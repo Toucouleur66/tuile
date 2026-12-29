@@ -342,6 +342,14 @@ fn argument(decl: &ParamDecl, value: &Value, at: &Path) -> Result<Typed> {
                 },
             )
         }
+        ParamShape::One(ParamType::Data) => {
+            return refuse(
+                at,
+                ErrorKind::NotInThisVersion {
+                    what: "an extension's argument that is data".to_owned(),
+                },
+            )
+        }
         ParamShape::Numbers(_) => match value {
             Value::Array(items) => Typed::Numbers(
                 items

@@ -341,6 +341,7 @@ fn the_first_scene_reads_in_both_notations_and_compiles() {
                 heading_deg: 290.0,
                 pitch_deg: 8.0,
                 field_deg: None,
+                exact: None,
             }))
         );
     }
