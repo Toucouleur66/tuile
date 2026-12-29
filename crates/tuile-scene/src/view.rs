@@ -386,7 +386,7 @@ const SMOOTHING_SAMPLES: u32 = 48;
 /// first picture and after the last, the subject is where its track says
 /// there: a timed line holds its ends.
 fn subject_at(scene: &ResolvedScene, follow: &Follow, clocks: &Clocks) -> Place {
-    let Some(width) = follow.smooth_s.filter(|w| *w > f64::MAX) else {
+    let Some(width) = follow.smooth_s.filter(|w| *w > 0.0) else {
         return follow.subject.place_at(clocks);
     };
     let mut sum = DVec3::ZERO;
