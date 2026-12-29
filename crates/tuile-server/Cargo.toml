@@ -21,8 +21,8 @@ bytes = { workspace = true }
 # conditional write.
 object_store = { version = "0.14.2", default-features = false }
 tokio = { workspace = true, features = ["fs", "sync"] }
-tuile-catalogue = { version = "0.21.0", path = "../tuile-catalogue" }
-tuile-datasets = { version = "0.21.0", path = "../tuile-datasets" }
+tuile-catalogue = { version = "0.22.0", path = "../tuile-catalogue" }
+tuile-datasets = { version = "0.22.0", path = "../tuile-datasets" }
 
 [dev-dependencies]
 serde_json = { workspace = true }

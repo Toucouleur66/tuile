@@ -19,7 +19,7 @@ glam.workspace = true
 # Only so the uniform can cross to a GPU buffer without a backend restating
 # its layout — the drift the shared module exists to prevent.
 bytemuck.workspace = true
-tuile-core = { version = "0.21.0", path = "../tuile-core" }
+tuile-core = { version = "0.22.0", path = "../tuile-core" }
 # The derivation's compute passes on a device, shared by every wgpu
 # renderer (`gpu`): behind a feature, so the field and the shader stay
 # renderer-agnostic for a consumer that has its own backend.

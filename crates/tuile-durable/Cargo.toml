@@ -20,7 +20,7 @@ workspace = true
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tuile-film = { version = "0.21.0", path = "../tuile-film" }
+tuile-film = { version = "0.22.0", path = "../tuile-film" }
 # The clock the history's claims are read against, on a machine and in a page.
 web-time = { workspace = true }
 
@@ -35,7 +35,7 @@ web-time = { workspace = true }
 duroxide = { git = "https://github.com/lapoule-dev/duroxide", rev = "ccde93c3fcfdf32bb4a5f458e14e2461e59d2b7c", features = ["sqlite"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 # A production dispatched unit by unit, by a machine's executor.
-tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
+tuile-farm = { version = "0.22.0", path = "../tuile-farm" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 duroxide = { git = "https://github.com/lapoule-dev/duroxide", rev = "ccde93c3fcfdf32bb4a5f458e14e2461e59d2b7c" }

@@ -15,9 +15,9 @@ workspace = true
 # writes a tape. `tuile-tape` takes the ground it is handed and knows no
 # network; the ground is read here.
 [dependencies]
-tuile-tape = { version = "0.21.0", path = "../tuile-tape" }
-tuile-core = { version = "0.21.0", path = "../tuile-core", features = ["http"] }
-tuile-terrain = { version = "0.21.0", path = "../tuile-terrain" }
+tuile-tape = { version = "0.22.0", path = "../tuile-tape" }
+tuile-core = { version = "0.22.0", path = "../tuile-core", features = ["http"] }
+tuile-terrain = { version = "0.22.0", path = "../tuile-terrain" }
 glam = { workspace = true }
 serde = { workspace = true }
 # The flight as composed is JSON in the tape (`flight`): every `f64` read back
@@ -35,7 +35,7 @@ futures-util = { workspace = true }
 # patched fork, as the tile server uses it.
 pmtiles = { version = "0.24", default-features = false, features = ["iter-async", "write"] }
 # The corridor's format and the bake that writes it.
-tuile-raster-bake = { version = "0.21.0", path = "../tuile-raster-bake" }
+tuile-raster-bake = { version = "0.22.0", path = "../tuile-raster-bake" }
 tokio = { workspace = true, features = ["net", "time", "sync", "signal"] }
 url = { workspace = true }
 tracing = { workspace = true }
@@ -46,8 +46,8 @@ tempfile = { workspace = true }
 # The JPEG tiles the tests encode and decode.
 image = { workspace = true }
 # The GeoTIFFs the tests write themselves, by hand.
-tuile-raster = { version = "0.21.0", path = "../tuile-raster", features = ["test-support"] }
+tuile-raster = { version = "0.22.0", path = "../tuile-raster", features = ["test-support"] }
 # The computed geoid an EGM96 bake with no grid is checked against.
-tuile-geoid = { version = "0.21.0", path = "../tuile-geoid" }
+tuile-geoid = { version = "0.22.0", path = "../tuile-geoid" }
 # The paused clock the link's scheduler is tested under.
 tokio = { workspace = true, features = ["net", "time", "sync", "signal", "test-util", "io-util"] }

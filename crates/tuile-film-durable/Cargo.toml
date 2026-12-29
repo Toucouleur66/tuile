@@ -18,10 +18,10 @@ workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
-tuile-durable = { version = "0.21.0", path = "../tuile-durable" }
-tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
-tuile-film-native = { version = "0.21.0", path = "../tuile-film-native" }
+tuile-durable = { version = "0.22.0", path = "../tuile-durable" }
+tuile-farm = { version = "0.22.0", path = "../tuile-farm" }
+tuile-film-native = { version = "0.22.0", path = "../tuile-film-native" }
 
 # The Mac's own encoder.
 [target.'cfg(target_os = "macos")'.dependencies]
-tuile-film-native = { version = "0.21.0", path = "../tuile-film-native", features = ["videotoolbox"] }
+tuile-film-native = { version = "0.22.0", path = "../tuile-film-native", features = ["videotoolbox"] }
