@@ -11236,6 +11236,7 @@ dependencies = [
  "glam 0.33.2",
  "image",
  "js-sys",
+ "tuile-atmosphere",
  "tuile-bake",
  "tuile-core",
  "tuile-film",

@@ -33,6 +33,9 @@ tuile-film-render = { version = "0.21.0", path = "../tuile-film-render" }
 # A film from a scene document (`film`): the bake every host makes a
 # pack with, the scene, its sources, its cameras, the relief under them.
 tuile-bake = { version = "0.21.0", path = "../tuile-bake" }
+# The scene's air and the sun of each frame's instant.
+glam = { workspace = true }
+tuile-atmosphere = { version = "0.21.0", path = "../tuile-atmosphere" }
 tuile-pack = { version = "0.21.0", path = "../tuile-pack" }
 tuile-planetary = { version = "0.21.0", path = "../tuile-planetary" }
 tuile-scene = { version = "0.21.0", path = "../tuile-scene" }

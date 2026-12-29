@@ -278,6 +278,9 @@ pub struct ArchivedTiles {
     /// Zones read from the archives they were pinned to rather than their
     /// manifest ([`Self::read_zone_pinned`]).
     pinned: Mutex<HashMap<String, Arc<Vec<String>>>>,
+    /// Layers held elsewhere than in archives, answered by what holds them
+    /// ([`Self::with_kept`]): the tiles a page's bake downloaded and kept.
+    kept: Option<Arc<dyn TileRepository>>,
 }
 
 /// Leaf directories by archive and offset: see `ArchivedTiles::leaves`.
@@ -442,6 +445,7 @@ impl ArchivedTiles {
             opening: Arc::default(),
             extracts: Mutex::new(HashMap::new()),
             pinned: Mutex::new(HashMap::new()),
+            kept: None,
         })
     }
 
@@ -464,7 +468,24 @@ impl ArchivedTiles {
             opening: self.opening.clone(),
             extracts: Mutex::new(HashMap::new()),
             pinned: Mutex::new(HashMap::new()),
+            kept: self.kept.clone(),
         }
+    }
+
+    /// The same store, the layers `kept` names answered by `kept` and not
+    /// by archives: no zone, manifest or archive is read for them. What a
+    /// page's render reads the tiles its bake downloaded through, where no
+    /// store was ever written. A layer of both is `kept`'s.
+    pub fn with_kept(mut self, kept: Arc<dyn TileRepository>) -> Self {
+        self.kept = Some(kept);
+        self
+    }
+
+    /// What answers `layer`, when it is kept rather than archived.
+    fn kept_for(&self, layer: &str) -> Option<&Arc<dyn TileRepository>> {
+        self.kept
+            .as_ref()
+            .filter(|kept| kept.layers().iter().any(|l| l.name == layer))
     }
 
     /// The key prefix of the zone tile `level/x/y` of `layer` lies in.
@@ -708,6 +729,9 @@ impl ArchivedTiles {
         layer: &str,
         tiles: impl IntoIterator<Item = (u8, u32, u32)>,
     ) -> Result<usize, RepoError> {
+        if self.kept_for(layer).is_some() {
+            return Ok(0);
+        }
         let Some(l) = self.layers.iter().find(|l| l.name == layer) else {
             return Err(RepoError::NotFound(format!("layer {layer}")));
         };
@@ -904,14 +928,17 @@ fn parse_directory(key: &str, header: &Header, bytes: Vec<u8>) -> Result<Directo
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl TileRepository for ArchivedTiles {
     fn layers(&self) -> Vec<LayerInfo> {
+        let kept = self.kept.as_ref().map(|k| k.layers()).unwrap_or_default();
         self.layers
             .iter()
+            .filter(|l| !kept.iter().any(|k| k.name == l.name))
             .map(|l| LayerInfo {
                 name: l.name.clone(),
                 grid: l.grid.name().to_string(),
                 max_level: l.grid.max_level(),
                 content_type: l.content_type.clone(),
             })
+            .chain(kept)
             .collect()
     }
 
@@ -922,6 +949,9 @@ impl TileRepository for ArchivedTiles {
         x: u32,
         y: u32,
     ) -> Result<Option<Tile>, RepoError> {
+        if let Some(kept) = self.kept_for(layer) {
+            return kept.tile(layer, level, x, y).await;
+        }
         let Some(l) = self.layers.iter().find(|l| l.name == layer) else {
             return Err(RepoError::NotFound(format!("layer {layer}")));
         };
