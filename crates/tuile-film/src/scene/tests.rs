@@ -286,3 +286,114 @@ fn a_films_extension_layers_are_made_of_its_hosts() {
         .picture_passes()
         .is_none());
 }
+
+mod module_camera {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use tuile_scene::camera::place;
+    use tuile_scene::{
+        PoseSignal, PoseSignalFactory, SignalFrame, SignalInit, SignalPose, Signals,
+    };
+
+    use super::*;
+
+    const DIGEST: &str = "sha256:2b7e9c41d05a8f36e1c4b9a7d3f05e82c6a1b4d9e7f3a05c8b2d6e1f4a9c7b30";
+
+    /// A film of 4 s whose camera is the module `rig`, over a route.
+    fn document() -> Document {
+        tuile_scene::from_yaml(&format!(
+            "scene: 0\n\
+             time: {{ at: \"2026-06-21T06:00:00Z\", chapters: {{ end: 4 }} }}\n\
+             define:\n  \
+               route: {{ line: [[6.20, 45.80, 500], [6.21, 45.80, 600]] }}\n  \
+               rig:\n    \
+                 module: {{ from: {{ url: \"https://example.org/rig.wasm\" }}, digest: \"{DIGEST}\", implements: pose-signal, params: {{ back_m: number }} }}\n\
+             camera:\n  \
+               use: rig\n  \
+               with: {{ back_m: 400 }}\n  \
+               inputs: {{ subject: {{ ref: route }} }}\n  \
+               until: end\n"
+        ))
+        .expect("a scene")
+    }
+
+    /// East along the 45.8th parallel, 1000 m up, looking down ahead.
+    fn pose_at(shown_s: f64) -> SignalPose {
+        let at = |lon: f64, height_m: f64| {
+            ecef(tuile_scene::Place {
+                lon,
+                lat: 45.8,
+                height_m,
+            })
+        };
+        let eye = at(6.2 + shown_s * 1e-4, 1000.0);
+        let forward = (at(6.21 + shown_s * 1e-4, 500.0) - eye).normalize();
+        let radial = eye.normalize();
+        let up = (radial - forward * radial.dot(forward)).normalize();
+        SignalPose {
+            eye_ecef: eye.to_array(),
+            forward: forward.to_array(),
+            up: up.to_array(),
+            fovy_deg: 50.0,
+        }
+    }
+
+    struct Rig;
+
+    impl PoseSignal for Rig {
+        fn at(&self, shown_s: f64) -> Result<SignalFrame, String> {
+            let mark = place(DVec3::from_array(pose_at(shown_s).eye_ecef));
+            Ok(SignalFrame {
+                pose: pose_at(shown_s),
+                places: BTreeMap::from([("mark".to_owned(), [mark.lon, mark.lat, 0.0])]),
+                at_unix: None,
+            })
+        }
+    }
+
+    struct RigFactory;
+
+    impl PoseSignalFactory for RigFactory {
+        fn init(&self, _: &SignalInit) -> Result<Box<dyn PoseSignal>, String> {
+            Ok(Box::new(Rig))
+        }
+    }
+
+    fn hosted() -> Hosted {
+        Hosted {
+            signals: Signals::default().with(DIGEST, Arc::new(RigFactory)),
+            ..Hosted::default()
+        }
+    }
+
+    /// **A film's camera may be the host's module**: every frame's camera
+    /// is the pose the implementation registered under the module's digest
+    /// gives at that frame's second.
+    #[test]
+    fn a_films_cameras_are_the_poses_of_the_hosts_module() {
+        let film = SceneFilm::of_hosted(&document(), 25.0, &hosted()).expect("a film");
+        let views = film.views(PICTURE).expect("the module's cameras");
+        assert_eq!((film.frames(), views.len()), (100, 100));
+        for (frame, seen) in (1..).zip(&views) {
+            let pose = pose_at(film.shown_s(frame));
+            let eye = DVec3::from_array(pose.eye_ecef);
+            assert!(
+                eye.distance(DVec3::from_array(seen.position)) < 1e-6,
+                "frame {frame}"
+            );
+            let forward = DVec3::from_array(pose.forward);
+            assert!(forward.distance(DVec3::from_array(seen.direction)) < 1e-9);
+            assert!((seen.fovy_rad - 50f64.to_radians()).abs() < 1e-12);
+        }
+    }
+
+    /// A module the host has not is refused when the film is made, naming
+    /// the camera's node and the digest: never at the first frame baked.
+    #[test]
+    fn a_module_the_host_has_not_is_refused_before_anything_is_baked() {
+        let refused = SceneFilm::of(&document(), 25.0).expect_err("no module offered");
+        assert_eq!(refused.path, "/camera");
+        assert!(refused.why.contains(DIGEST), "{}", refused.why);
+    }
+}
