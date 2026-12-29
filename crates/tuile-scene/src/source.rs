@@ -915,8 +915,17 @@ impl Layer {
     /// A ground that fades or is laid at less than all of itself would show
     /// the empty globe through it.
     fn check_ground(&self, path: &Path) -> Result<()> {
-        let _ = path;
-        Ok(())
+        let field = match (&self.opacity, &self.visible) {
+            (Some(_), _) => "opacity",
+            (_, Some(Visible::From(_))) => "visible",
+            _ => return Ok(()),
+        };
+        refuse(
+            &path.key(field),
+            ErrorKind::NotForTheGround {
+                field: field.to_owned(),
+            },
+        )
     }
 
     /// The opacity of an imagery layer at `shown_s` seconds of picture:

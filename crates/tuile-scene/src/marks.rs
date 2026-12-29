@@ -35,8 +35,12 @@ impl Window {
         if !(self.from_s..self.to_s).contains(&shown_s) {
             return 0.0;
         }
-        let _ = fade_s;
-        1.0
+        if fade_s <= 0.0 {
+            return 1.0;
+        }
+        let rising = (shown_s - self.from_s) / fade_s;
+        let falling = (self.to_s - shown_s) / fade_s;
+        rising.min(falling).clamp(0.0, 1.0)
     }
 }
 
