@@ -145,7 +145,7 @@ fn document() -> tuile_scene::Document {
     tuile_scene::from_yaml(&format!(
         "scene: 0\n\
          time: {{ at: \"2026-06-21T12:00:00Z\", chapters: {{ end: 0.4 }} }}\n\
-         camera: {{ pose: {{ eye: {{ lon: {LON}, lat: {LAT}, height_m: 900 }}, heading_deg: 0, pitch_deg: -45 }}, until: end }}\n"
+         camera: {{ pose: {{ eye: {{ lon: {LON}, lat: {LAT}, height_m: 900 }}, heading_deg: 0, pitch_deg: -45 }} }}\n"
     ))
     .expect("a scene")
 }
