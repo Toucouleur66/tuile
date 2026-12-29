@@ -765,3 +765,15 @@ fn linear_to_the_bit(s: &ResolvedScene, (at, pairs): &(String, Vec<(f64, f64)>),
         }
     }
 }
+
+/// **A host reads where a stop is along its line in metres**, whichever
+/// way the document writes it: a share of the line's length, or metres
+/// from its start.
+#[test]
+fn a_stop_is_read_in_metres_along_its_line() {
+    use tuile_scene::camera::{Along, AlongMetres};
+    assert_eq!(Along::Share(0.25).metres(400.0), 100.0);
+    assert_eq!(Along::Share(1.0).metres(400.0), 400.0);
+    let written = Along::Metres(AlongMetres { along_m: 30.0 });
+    assert_eq!(written.metres(400.0), 30.0);
+}

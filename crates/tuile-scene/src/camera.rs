@@ -547,7 +547,9 @@ impl<'de> Deserialize<'de> for Along {
 }
 
 impl Along {
-    pub(crate) fn metres(&self, length: f64) -> f64 {
+    /// Metres from the start of a line `length` metres long: what a host
+    /// that walks the line itself — a module, a mark — reads a stop by.
+    pub fn metres(&self, length: f64) -> f64 {
         match self {
             Along::Share(share) => share * length,
             Along::Metres(AlongMetres { along_m }) => *along_m,
