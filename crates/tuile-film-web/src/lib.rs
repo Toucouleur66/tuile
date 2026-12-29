@@ -23,8 +23,10 @@
 //! baked and rendered there, every tile downloaded by the browser, the
 //! render reading them in a tile store served over HTTP (`ranged::Ranged`).
 //!
-//! How many workers it runs on, and how that falls when a worker's GPU
-//! gives out, is `crew`: arithmetic, built and tested on every target.
+//! Its packs are baked and its parts rendered on workers running the host's
+//! own wasm (`work`): how many, how much memory each bake holds, and how
+//! that falls when a worker's GPU gives out, is `crew` — arithmetic, built
+//! and tested on every target.
 //!
 //! Everything else here exists only in a browser: built for a machine, the
 //! crate is that arithmetic alone.
@@ -49,3 +51,5 @@ pub mod part;
 pub mod ranged;
 #[cfg(target_arch = "wasm32")]
 pub mod webcodecs;
+#[cfg(target_arch = "wasm32")]
+pub mod work;

@@ -17,6 +17,8 @@ workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+# What a worker says of its GPU (`crew::Lost`), sent to its page.
+serde = { workspace = true }
 tuile-film = { version = "0.21.0", path = "../tuile-film" }
 # A part encoded in the page written as a farm's is.
 tuile-mp4 = { version = "0.21.0", path = "../tuile-mp4" }
@@ -26,6 +28,9 @@ tuile-mp4 = { version = "0.21.0", path = "../tuile-mp4" }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bytes = { workspace = true }
 futures-channel = { workspace = true }
+# The film's steps driven together (`tuile_film::make`), its workers' words.
+futures-util = { workspace = true }
+serde_json = { workspace = true }
 # What a page keeps by key: the contract the render and the bake keep with.
 tuile-core = { version = "0.21.0", path = "../tuile-core" }
 # The renderer every host makes a film with, on the page's device.
@@ -54,6 +59,7 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "Blob",
+    "DedicatedWorkerGlobalScope",
     "DomException",
     "File",
     "FileSystemDirectoryHandle",
@@ -63,13 +69,16 @@ web-sys = { version = "0.3", features = [
     "FileSystemHandle",
     "FileSystemRemoveOptions",
     "FileSystemWritableFileStream",
+    "Event",
     "Headers",
+    "MessageEvent",
     "Navigator",
     "Request",
     "RequestInit",
     "Response",
     "StorageManager",
     "Window",
+    "Worker",
     "WorkerGlobalScope",
     "WorkerNavigator",
     "WritableStream",
@@ -77,6 +86,8 @@ web-sys = { version = "0.3", features = [
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 glam = { workspace = true }
+# The made-up relief a film is made of on workers (`tests/workers.rs`).
+libm = { workspace = true }
 # The test film's one texture, a PNG as a bake writes it.
 image = { workspace = true }
 # The test camera module, written as text.

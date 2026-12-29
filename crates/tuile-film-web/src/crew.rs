@@ -10,7 +10,8 @@
 //! workers as both allow: one core is left to the page, and the GPU's
 //! budget — stated by the host, or the page's own guess — is divided by
 //! what one render needs. Bakes need no GPU: they run on the cores the
-//! renders leave.
+//! renders leave, as many as the memory the page gives them holds, each
+//! bounded to its share of it ([`Crew::bake_bound`]).
 //!
 //! The budget is a guess where nobody states it: a browser says nothing of
 //! its GPU's memory. When a worker's device runs out of memory, or is lost,
@@ -29,6 +30,8 @@ pub struct Machine {
     pub cores: usize,
     /// The GPU's memory the film may take, in bytes.
     pub gpu_budget: u64,
+    /// The memory the bakes may take together, in bytes.
+    pub memory: u64,
 }
 
 impl Machine {
@@ -37,12 +40,43 @@ impl Machine {
     /// in gigabytes, which browsers round down and cap at 8), and 2 GB
     /// where it says nothing.
     pub fn guessed_budget(device_memory_gb: Option<f64>) -> u64 {
-        let gb = device_memory_gb
-            .filter(|gb| gb.is_finite() && *gb > 0.0)
-            .unwrap_or(4.0);
-        (gb * f64::from(1u32 << 30) / 2.0) as u64
+        (said_bytes(device_memory_gb) / 2.0) as u64
+    }
+
+    /// The memory the bakes take together when the host states none: a
+    /// quarter of what the browser says the machine has, 1 GB where it says
+    /// nothing. The GPU's half and the page's own are left alone.
+    pub fn guessed_memory(device_memory_gb: Option<f64>) -> u64 {
+        (said_bytes(device_memory_gb) / 4.0) as u64
+    }
+
+    /// The machine as the browser says it is: `navigator.hardwareConcurrency`
+    /// and `navigator.deviceMemory`, the budgets guessed from it.
+    pub fn said(cores: usize, device_memory_gb: Option<f64>) -> Self {
+        Self {
+            cores,
+            gpu_budget: Self::guessed_budget(device_memory_gb),
+            memory: Self::guessed_memory(device_memory_gb),
+        }
     }
 }
+
+/// The bytes the browser says the machine has; 4 GB where it says nothing.
+fn said_bytes(device_memory_gb: Option<f64>) -> f64 {
+    let gb = device_memory_gb
+        .filter(|gb| gb.is_finite() && *gb > 0.0)
+        .unwrap_or(4.0);
+    gb * f64::from(1u32 << 30)
+}
+
+/// What one bake holds at most, in bytes, when its share of the memory
+/// allows it: past it, the tiles it has passed are let go
+/// (`tuile_bake::hosted::Film::release_beyond`).
+pub const BAKE_BYTES: u64 = 256 << 20;
+
+/// What one bake is given at least, however many share the memory: below
+/// it, a bake lets go of tiles it is about to read again.
+pub const BAKE_FLOOR: u64 = 64 << 20;
 
 /// What one render worker holds on its GPU, in bytes: an estimate, which a
 /// host may state instead.
@@ -76,19 +110,26 @@ pub struct Plan {
 }
 
 /// `min(cores − 1, GPU budget / need)` render workers, at least one; the
-/// bakes on the cores they leave, at least one.
+/// bakes on the cores they leave, as many as the memory holds
+/// [`BAKE_BYTES`] for, at least one.
 pub fn plan(machine: Machine, need: u64) -> Plan {
     let cores = machine.cores.saturating_sub(1).max(1);
     let fits = usize::try_from(machine.gpu_budget / need.max(1)).unwrap_or(usize::MAX);
     let renders = cores.min(fits).max(1);
     Plan {
         renders,
-        bakes: cores.saturating_sub(renders).max(1),
+        bakes: bakes_beside(machine, renders),
     }
 }
 
+fn bakes_beside(machine: Machine, renders: usize) -> usize {
+    let cores = machine.cores.saturating_sub(1).max(1);
+    let held = usize::try_from(machine.memory / BAKE_BYTES).unwrap_or(usize::MAX);
+    cores.saturating_sub(renders).min(held).max(1)
+}
+
 /// Why a worker's GPU gave out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Lost {
     /// An allocation was refused (`GPUOutOfMemoryError`).
     OutOfMemory,
@@ -122,12 +163,13 @@ impl Crew {
 
     /// The bakes to run beside them.
     pub fn bakes(&self) -> usize {
-        self.machine
-            .cores
-            .saturating_sub(1)
-            .max(1)
-            .saturating_sub(self.renders)
-            .max(1)
+        bakes_beside(self.machine, self.renders)
+    }
+
+    /// What each bake may hold, in bytes: its share of the memory, at most
+    /// [`BAKE_BYTES`], at least [`BAKE_FLOOR`].
+    pub fn bake_bound(&self) -> u64 {
+        (self.machine.memory / self.bakes() as u64).clamp(BAKE_FLOOR, BAKE_BYTES)
     }
 
     /// The GPU's memory the crew now believes it may take.
@@ -163,7 +205,16 @@ mod tests {
     #[test]
     fn the_renders_are_the_fewer_of_the_cores_and_the_budget() {
         let need = GB;
-        let plan_of = |cores, gpu_budget| plan(Machine { cores, gpu_budget }, need);
+        let plan_of = |cores, gpu_budget| {
+            plan(
+                Machine {
+                    cores,
+                    gpu_budget,
+                    memory: 100 * GB,
+                },
+                need,
+            )
+        };
         // Cores bound: eight cores, one left to the page.
         assert_eq!(plan_of(8, 100 * GB).renders, 7);
         // The budget bounds: three needs in it.
@@ -188,7 +239,8 @@ mod tests {
             plan(
                 Machine {
                     cores: 4,
-                    gpu_budget: GB
+                    gpu_budget: GB,
+                    memory: GB,
                 },
                 0
             )
@@ -222,11 +274,61 @@ mod tests {
     }
 
     #[test]
+    fn the_bakes_memory_is_a_quarter_of_what_is_said() {
+        assert_eq!(Machine::guessed_memory(Some(8.0)), 2 * GB);
+        assert_eq!(Machine::guessed_memory(None), GB);
+        assert_eq!(
+            Machine::said(6, Some(8.0)),
+            Machine {
+                cores: 6,
+                gpu_budget: 4 * GB,
+                memory: 2 * GB,
+            }
+        );
+    }
+
+    #[test]
+    fn the_bakes_are_as_many_as_their_memory_holds() {
+        let machine = |memory| Machine {
+            cores: 16,
+            gpu_budget: 2 * GB,
+            memory,
+        };
+        // Two renders; thirteen cores left, the memory bounds.
+        assert_eq!(plan(machine(100 * GB), GB).bakes, 13);
+        assert_eq!(plan(machine(BAKE_BYTES * 3 + 1), GB).bakes, 3);
+        assert_eq!(plan(machine(0), GB).bakes, 1, "one at least");
+    }
+
+    #[test]
+    fn each_bake_is_bounded_to_its_share_of_the_memory() {
+        let crew = |memory| {
+            Crew::new(
+                Machine {
+                    cores: 8,
+                    gpu_budget: GB,
+                    memory,
+                },
+                GB,
+            )
+        };
+        // One render, six bakes.
+        assert_eq!(crew(100 * GB).bakes(), 6);
+        assert_eq!(crew(100 * GB).bake_bound(), BAKE_BYTES, "at most a bake's");
+        // Less than a bake's: one bake, held to what there is.
+        let short = crew(100 << 20);
+        assert_eq!(short.bakes(), 1);
+        assert_eq!(short.bake_bound(), 100 << 20);
+        assert_eq!(crew(BAKE_FLOOR / 2).bake_bound(), BAKE_FLOOR, "a floor");
+    }
+
+    #[test]
     fn a_lost_worker_is_not_started_again() {
         let mut crew = Crew::new(
             Machine {
                 cores: 8,
                 gpu_budget: 6 * GB,
+                memory: 4 * GB,
             },
             GB,
         );
@@ -240,7 +342,8 @@ mod tests {
             plan(
                 Machine {
                     cores: 8,
-                    gpu_budget: crew.gpu_budget()
+                    gpu_budget: crew.gpu_budget(),
+                    memory: 4 * GB,
                 },
                 GB
             )
@@ -258,6 +361,7 @@ mod tests {
             Machine {
                 cores: 2,
                 gpu_budget: GB,
+                memory: GB,
             },
             GB,
         );
