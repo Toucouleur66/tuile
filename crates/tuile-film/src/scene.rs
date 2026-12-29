@@ -165,6 +165,10 @@ impl SceneFilm {
             return refuse("", format!("{fps} pictures a second is no film"));
         }
         let scene = document.compile();
+        let scene = match scene.with_signals(&hosted.signals, fps) {
+            Ok(scene) => scene,
+            Err(why) => return refuse("/camera", why.to_string()),
+        };
         if scene.camera.is_none() {
             return refuse(
                 "/camera",

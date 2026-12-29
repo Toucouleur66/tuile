@@ -646,6 +646,7 @@ impl Cameras {
         args: &Args,
         store: &dyn RunStore,
         scratch: &std::path::Path,
+        hosted: &tuile_film::Hosted,
     ) -> Result<Self, Error> {
         let extension = std::path::Path::new(&args.tape)
             .extension()
@@ -654,7 +655,7 @@ impl Cameras {
         if let Some(extension) = extension {
             let name = format!("scene.{extension}");
             let file = here_or_fetched(store, &args.tape, scratch, &name).await?;
-            let film = crate::scene::read(&file, f64::from(args.fps.max(1)))?;
+            let film = crate::scene::read_hosted(&file, f64::from(args.fps.max(1)), hosted)?;
             return Ok(Self::Scene(Box::new(film)));
         }
         let tape = here_or_fetched(store, &args.tape, scratch, "tape.mcap").await?;
@@ -702,8 +703,13 @@ async fn here_or_fetched(
     })
 }
 
-/// The production `args` ask for, its dispatched units driven by `drive`.
-pub async fn run(args: Args, drive: &dyn Drive) -> Result<Ended, Error> {
+/// The production `args` ask for, its dispatched units driven by `drive`,
+/// its scene read with what the host offers (`hosted`).
+pub async fn run(
+    args: Args,
+    drive: &dyn Drive,
+    hosted: &tuile_film::Hosted,
+) -> Result<Ended, Error> {
     if args.history.is_some() && args.dispatch.is_none() {
         eprintln!(
             "tuile-film-produce: --history drives a dispatched production: give --dispatch too"
@@ -718,7 +724,7 @@ pub async fn run(args: Args, drive: &dyn Drive) -> Result<Ended, Error> {
     // The frame rate the film is joined at, below: the one a recording is
     // resampled to, and a scene is cut at.
     let fps = args.fps.max(1);
-    let cameras = Cameras::of(&args, store.as_ref(), scratch.path()).await?;
+    let cameras = Cameras::of(&args, store.as_ref(), scratch.path(), hosted).await?;
     let whole = Stretch {
         first: 1,
         last: cameras.frames(),
@@ -908,7 +914,16 @@ pub async fn run(args: Args, drive: &dyn Drive) -> Result<Ended, Error> {
 }
 
 /// The command: its arguments parsed, its production run, its exit code.
+/// A scene that uses an extension or names a module as its camera is
+/// refused: see [`main_hosted`].
 pub fn main_with(drive: &dyn Drive) -> ExitCode {
+    main_hosted(drive, &tuile_film::Hosted::default())
+}
+
+/// The command of a host built with extensions and camera modules
+/// (`hosted`): its scene is read with them, by the production and by every
+/// unit it dispatches, which run this same program.
+pub fn main_hosted(drive: &dyn Drive, hosted: &tuile_film::Hosted) -> ExitCode {
     dotenvy::dotenv().ok();
     tuile_farm::log_to_stderr();
     let args = Args::parse();
@@ -922,7 +937,7 @@ pub fn main_with(drive: &dyn Drive) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ended = runtime.block_on(run(args, drive));
+    let ended = runtime.block_on(run(args, drive, hosted));
     // A step that did not return holds its thread for ever: the runtime is
     // not waited for.
     runtime.shutdown_background();
@@ -1069,17 +1084,17 @@ mod tests {
         let asked = |file: &std::path::Path| {
             parsed(&format!("tuile-film-produce {} --fps 25", file.display())).expect("parse")
         };
-        let read = Cameras::of(&asked(&file), &store, dir.path())
+        let read = Cameras::of(&asked(&file), &store, dir.path(), &Default::default())
             .await
             .expect("read");
         assert!(matches!(read, Cameras::Scene(_)));
         assert_eq!(read.frames(), 600);
         store.put(&file, "scenes/walk.json").await.expect("put");
         let kept = std::path::Path::new("store:scenes/walk.json");
-        let read = Cameras::of(&asked(kept), &store, dir.path()).await;
+        let read = Cameras::of(&asked(kept), &store, dir.path(), &Default::default()).await;
         assert_eq!(read.expect("fetched").frames(), 600);
         std::fs::write(&file, "{\"scene\":0}").expect("write");
-        let e = Cameras::of(&asked(&file), &store, dir.path()).await;
+        let e = Cameras::of(&asked(&file), &store, dir.path(), &Default::default()).await;
         let said = e.err().expect("no camera").to_string();
         assert!(
             said.contains("walk.json") && said.contains("/camera"),

@@ -20,7 +20,7 @@ use tuile_bake::open::Ground;
 use tuile_bake::tape::TapeBake;
 use tuile_catalogue::entry::Reader;
 use tuile_catalogue::{Catalogue, Kind, Source};
-use tuile_film::{BakedView, SceneFilm, SceneSource};
+use tuile_film::{BakedView, Hosted, SceneFilm, SceneSource};
 use tuile_scene::Notation;
 
 use crate::engine::asset_of;
@@ -29,6 +29,12 @@ use crate::Error;
 /// The scene file at `path`, as a film at `fps` pictures a second. Refused
 /// at the node a film cannot show.
 pub fn read(path: &Path, fps: f64) -> Result<SceneFilm, Error> {
+    read_hosted(path, fps, &Hosted::default())
+}
+
+/// The scene file at `path`, as a film at `fps` pictures a second made by a
+/// host with `hosted` ([`SceneFilm::of_hosted`]).
+pub fn read_hosted(path: &Path, fps: f64, hosted: &Hosted) -> Result<SceneFilm, Error> {
     let named = path.display();
     let notation = Notation::of_file(path)
         .ok_or_else(|| format!("{named}: a scene is a .yaml, .yml or .json file"))?;
@@ -38,7 +44,7 @@ pub fn read(path: &Path, fps: f64) -> Result<SceneFilm, Error> {
         Notation::Yaml => tuile_scene::from_yaml(&text),
     }
     .map_err(|e| format!("{named}: {e}"))?;
-    SceneFilm::of(&document, fps).map_err(|e| format!("{named}: {e}").into())
+    SceneFilm::of_hosted(&document, fps, hosted).map_err(|e| format!("{named}: {e}").into())
 }
 
 /// The catalogue document at `path`; an entry it refuses is said, and the
