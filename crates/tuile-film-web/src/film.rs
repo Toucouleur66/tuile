@@ -64,6 +64,16 @@ pub struct Job {
     /// Where the host keeps authors' camera modules, looked in first, by
     /// digest; then the page's private files, then the scene's address.
     pub modules: Vec<Arc<dyn tuile_module::ModuleStore>>,
+    /// The physical air even where the scene states none: a farm's
+    /// `--atmosphere`. A film under it is lit by its frames' instants: a
+    /// scene with no date is refused.
+    pub atmosphere: bool,
+    /// How much of the sun the relief takes away, 0 to 1: a farm's
+    /// `--shadow`. `None`: the look's, which casts none.
+    pub shadow: Option<f32>,
+    /// How dark a dim light is shown under the physical air, in stops: the
+    /// camera's night depth. `None`: the tuning's.
+    pub night_ev: Option<f32>,
 }
 
 /// Where the film's ground comes from, as the host resolved the scene's
@@ -210,7 +220,14 @@ async fn make(
             ground.imagery.map(source_namespace).unwrap_or_default(),
         ),
     };
-    let suns = views_suns(&film, frames);
+    let look = look_of(&film, job.atmosphere, job.shadow, job.night_ev)?;
+    // The relief that casts into a frame is selected only for a film that
+    // draws shadows.
+    let suns = if look.shadow > 0.0 {
+        views_suns(&film, frames)
+    } else {
+        Vec::new()
+    };
     let packed = bake_over(
         baked(
             &film,
@@ -296,7 +313,7 @@ async fn make(
         fps: job.fps.round().max(1.0) as u32,
         // No grade is kept beside a page's packs.
         tone: Tone::Off,
-        look: look_of(&film),
+        look,
         // A dated scene: each frame lit by its own instant, which its
         // overlays place ([`tuile_film::Overlays::light`]).
         clock: film.instant(1).map(|start_utc| tuile_tape::Clock {
@@ -342,15 +359,35 @@ async fn make(
 }
 
 /// The look the scene states over the defaults, its physical air when it
-/// asks for one: what a machine's film of it is lit by.
-fn look_of(film: &SceneFilm) -> Look {
+/// or its host (`atmosphere`) asks for one, the relief's `shadow` and the
+/// night's depth (`night_ev`) as the host asks: what a machine's film of it
+/// is lit by. Under the physical air, a scene with no date is refused.
+pub fn look_of(
+    film: &SceneFilm,
+    atmosphere: bool,
+    shadow: Option<f32>,
+    night_ev: Option<f32>,
+) -> Result<Look, String> {
     let mut air = tuile_atmosphere::AirTuning::default();
     film.tune(&mut air);
     let mut look = Look::default().tuned(&air);
-    if film.lit() {
+    if film.lit() || atmosphere {
+        if film.instant(1).is_none() {
+            return Err(
+                "a film under the physical air is lit by its frames' instants: \
+                        the scene states no date"
+                    .into(),
+            );
+        }
         look.atmosphere = Some(air.params);
     }
-    look
+    if let Some(depth) = night_ev.filter(|d| d.is_finite() && *d > 0.0) {
+        look.camera.night_depth_ev = depth;
+    }
+    if let Some(strength) = shadow {
+        look.shadow = strength.clamp(0.0, 1.0);
+    }
+    Ok(look)
 }
 
 /// The sun of each frame's instant, for the bake to select the relief that
