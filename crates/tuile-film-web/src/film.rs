@@ -359,8 +359,10 @@ async fn make(
 }
 
 /// The look the scene states over the defaults, its physical air when it
-/// asks for one: what a machine's film of it is lit by.
-fn look_of(
+/// or its host (`atmosphere`) asks for one, the relief's `shadow` and the
+/// night's depth (`night_ev`) as the host asks: what a machine's film of it
+/// is lit by. Under the physical air, a scene with no date is refused.
+pub fn look_of(
     film: &SceneFilm,
     atmosphere: bool,
     shadow: Option<f32>,
