@@ -11243,6 +11243,7 @@ dependencies = [
  "tuile-atmosphere",
  "tuile-bake",
  "tuile-core",
+ "tuile-durable",
  "tuile-film",
  "tuile-film-render",
  "tuile-module",

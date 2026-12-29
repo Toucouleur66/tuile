@@ -52,6 +52,9 @@ tuile-module = { version = "0.21.0", path = "../tuile-module" }
 tuile-web = { version = "0.21.0", path = "../tuile-web" }
 web-time = { workspace = true }
 wgpu = { workspace = true }
+# The film's steps driven by the durable engine, its history in the page's
+# IndexedDB: a production started again after a reload resumes.
+tuile-durable = { version = "0.21.0", path = "../tuile-durable" }
 # The render's chunk cache: its contract, kept in the private file system.
 tuile-repository = { version = "0.21.0", path = "../tuile-repository" }
 js-sys = "0.3"
