@@ -371,12 +371,8 @@ impl Options {
         let Some(text) = &self.scene else {
             return Ok(None);
         };
-        let notation = if text.trim_start().starts_with('{') {
-            crate::scene::Notation::Json
-        } else {
-            crate::scene::Notation::Yaml
-        };
-        let opened = crate::scene::open(text, notation).map_err(|r| format!("scene: {r}"))?;
+        let opened = crate::scene::open_with(text, notation_of(text), &prepared())
+            .map_err(|r| format!("scene: {r}"))?;
         let sources = [
             (opened.ground.is_some(), "/ground"),
             (opened.imagery.is_some(), "/layers"),
@@ -873,6 +869,35 @@ fn template_asset(index: usize) -> i64 {
     -1 - i64::try_from(index).unwrap_or(i64::MAX - 1)
 }
 
+/// The notation a page's scene is in: JSON when it opens on a brace, else
+/// YAML.
+pub(crate) fn notation_of(text: &str) -> crate::scene::Notation {
+    if text.trim_start().starts_with('{') {
+        crate::scene::Notation::Json
+    } else {
+        crate::scene::Notation::Yaml
+    }
+}
+
+thread_local! {
+    /// The camera modules made ready for the page's scene before its viewer
+    /// starts (`prepareScene`, which `createViewer` awaits): a module runs
+    /// in its sandbox, found by its digest, its bytes fetched by the
+    /// browser.
+    static PREPARED: std::cell::RefCell<tuile_scene::Signals> =
+        std::cell::RefCell::default();
+}
+
+/// The camera modules made ready for the page's scene.
+pub(crate) fn prepared() -> tuile_scene::Signals {
+    PREPARED.with(|held| held.borrow().clone())
+}
+
+/// Keeps `signals` as the camera modules made ready for the page's scene.
+pub(crate) fn keep_prepared(signals: tuile_scene::Signals) {
+    PREPARED.with(|held| *held.borrow_mut() = signals);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1216,6 +1241,62 @@ mod tests {
                 .scene(),
             Ok(None)
         );
+    }
+
+    /// **A page's scene whose camera is an author's module** is refused at
+    /// the camera's `use` until the module is made ready, and opens once it
+    /// is, as `createViewer` makes it ready before the viewer starts.
+    #[test]
+    fn a_page_s_scene_opens_on_the_camera_module_made_ready_before_it() {
+        use std::sync::Arc;
+        use tuile_module::{store::InMemory, ModuleStore, Modules};
+
+        let bytes = wat::parse_str(
+            r#"(module
+  (memory (export "memory") 1)
+  (func (export "tuile_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "tuile_init") (param i32 i32) (result i64) (i64.const 0))
+  (func (export "tuile_at") (param f64) (result i32)
+    (f64.store (i32.const 0) (f64.const 6))
+    (f64.store (i32.const 24) (f64.const -1))
+    (f64.store (i32.const 64) (f64.const 1))
+    (f64.store (i32.const 72) (f64.const 40))
+    (f64.store (i32.const 80) (f64.const nan))
+    (i32.const 0)))"#,
+        )
+        .expect("a module");
+        let named = tuile_module::digest(&bytes);
+        let text = format!(
+            "scene: 0\n\
+             time: {{ at: \"2026-06-21T06:00:00Z\", chapters: {{ end: 4 }} }}\n\
+             define:\n  \
+               rig: {{ module: {{ from: {{ url: \"https://example.invalid/rig.wasm\" }}, digest: \"{named}\", implements: pose-signal }} }}\n\
+             camera: {{ use: rig, until: end }}\n"
+        );
+        let page = || {
+            let scene = serde_json::to_string(&text).expect("a string");
+            options(&format!(
+                r#"{{ "profile": "desktop", "sources": {{ "catalog": {{ "url": "https://c.test/" }}, "terrain": {{ "asset": 1 }}, "imagery": [] }}, "scene": {scene} }}"#
+            ))
+            .expect("valid")
+            .scene()
+        };
+        keep_prepared(tuile_scene::Signals::default());
+        let refused = page().expect_err("no module made ready");
+        assert!(refused.contains("/camera/use"), "{refused}");
+
+        let store = Arc::new(InMemory::default());
+        futures_executor::block_on(store.put(&named, bytes.into())).expect("kept");
+        let document = tuile_scene::from_yaml(&text).expect("a scene");
+        let signals = futures_executor::block_on(
+            Modules::default()
+                .with_store(store as Arc<dyn ModuleStore>)
+                .signals(&document.compile(), tuile_scene::Signals::default()),
+        )
+        .expect("made ready");
+        keep_prepared(signals);
+        assert!(page().expect("opens").is_some(), "a scene");
+        keep_prepared(tuile_scene::Signals::default());
     }
 
     /// Each compression the package documents reads as the flag's; anything

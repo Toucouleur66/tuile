@@ -185,15 +185,25 @@ impl Default for TilesetFit {
 /// Reads `text` in `notation` and says what it asks of the viewer, or the
 /// first thing it says that the viewer refuses.
 pub fn open(text: &str, notation: Notation) -> Result<Opened, Refusal> {
-    let document = match notation {
+    open_with(text, notation, &Signals::default())
+}
+
+/// [`open`], its camera's module, when it is one, made ready by what the
+/// host offers (`signals`): see [`opened_with`].
+pub fn open_with(text: &str, notation: Notation, signals: &Signals) -> Result<Opened, Refusal> {
+    opened_with(&read(text, notation)?, signals)
+}
+
+/// The document `text` is in `notation`, or where it is not one.
+pub fn read(text: &str, notation: Notation) -> Result<Document, Refusal> {
+    match notation {
         Notation::Json => tuile_scene::from_json(text),
         Notation::Yaml => tuile_scene::from_yaml(text),
     }
     .map_err(|e| Refusal {
         path: e.path.pointer(),
         why: e.kind.to_string(),
-    })?;
-    opened(&document)
+    })
 }
 
 /// The layers this viewer does not draw yet: a host's extension.
