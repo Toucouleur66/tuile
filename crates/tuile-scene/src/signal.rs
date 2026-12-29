@@ -426,11 +426,22 @@ impl ResolvedScene {
     }
 }
 
+/// `v` as a unit vector: as given when it is one already, so that a
+/// module's unit line of sight is taken to the bit (normalising it again
+/// can move its last bit), normalised otherwise.
+fn unit(v: DVec3) -> DVec3 {
+    if (v.length_squared() - 1.0).abs() <= 4.0 * f64::EPSILON {
+        v
+    } else {
+        v.normalize_or_zero()
+    }
+}
+
 /// A module's pose as a view: the eye's place, the heading and pitch of
 /// its line of sight in the eye's level, and the frame as given.
 pub(crate) fn view_of(pose: &SignalPose) -> crate::View {
     let eye = DVec3::from_array(pose.eye_ecef);
-    let forward = DVec3::from_array(pose.forward).normalize_or_zero();
+    let forward = unit(DVec3::from_array(pose.forward));
     let up = DVec3::from_array(pose.up);
     // Square to the line of sight, as a camera's up is.
     let up = (up - forward * up.dot(forward)).normalize_or_zero();
