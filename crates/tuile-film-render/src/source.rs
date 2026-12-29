@@ -67,7 +67,8 @@ impl Counting {
     }
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Objects for Counting {
     fn label(&self) -> String {
         self.inner.label()
@@ -163,7 +164,8 @@ impl Held {
     }
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Objects for Held {
     fn label(&self) -> String {
         self.behind.label()
