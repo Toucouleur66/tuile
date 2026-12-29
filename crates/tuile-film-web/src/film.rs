@@ -61,6 +61,9 @@ pub struct Job {
     pub encoding: Encoding,
     /// The production's name: its directory in the private file system.
     pub name: String,
+    /// Where the host keeps authors' camera modules, looked in first, by
+    /// digest; then the page's private files, then the scene's address.
+    pub modules: Vec<Arc<dyn tuile_module::ModuleStore>>,
 }
 
 /// Where the film's ground comes from, as the host resolved the scene's
@@ -160,6 +163,7 @@ async fn make(
     stop: Rc<Cell<bool>>,
     cancel: Cancel,
 ) -> Result<Vec<u8>, String> {
+    let hosted = crate::modules::hosted_with_modules(&job.document, hosted, &job.modules).await?;
     let film = SceneFilm::of_hosted(&job.document, job.fps, &hosted).map_err(|e| e.to_string())?;
     let film = match film.ground_wanted() {
         Some(wanted) => {

@@ -58,6 +58,7 @@ async fn a_scene_a_film_cannot_show_is_refused_at_its_node() {
             key_every: 60,
         },
         name: format!("refused-{}", js_sys::Date::now()),
+        modules: Vec::new(),
     };
     let ground = Ground {
         sources: Arc::new(Nothing),

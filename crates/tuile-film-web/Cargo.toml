@@ -41,6 +41,10 @@ tuile-planetary = { version = "0.21.0", path = "../tuile-planetary" }
 tuile-scene = { version = "0.21.0", path = "../tuile-scene" }
 tuile-tape = { version = "0.21.0", path = "../tuile-tape" }
 tuile-terrain = { version = "0.21.0", path = "../tuile-terrain" }
+# A scene's camera module, found by its digest and run in the sandbox
+# (`modules`), fetched by the browser's own requests.
+tuile-module = { version = "0.21.0", path = "../tuile-module" }
+tuile-web = { version = "0.21.0", path = "../tuile-web" }
 web-time = { workspace = true }
 wgpu = { workspace = true }
 # The render's chunk cache: its contract, kept in the private file system.
@@ -75,4 +79,6 @@ web-sys = { version = "0.3", features = [
 glam = { workspace = true }
 # The test film's one texture, a PNG as a bake writes it.
 image = { workspace = true }
+# The test camera module, written as text.
+wat = "1"
 wasm-bindgen-test = { workspace = true }
