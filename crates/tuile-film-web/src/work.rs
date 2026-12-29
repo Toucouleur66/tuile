@@ -251,11 +251,6 @@ impl Pool {
         self.stopped.get()
     }
 
-    /// The crew as it stands: what was lost, how many there are.
-    pub(crate) fn crew(&self) -> Crew {
-        self.crew.borrow().clone()
-    }
-
     fn cap(&self, role: Role) -> usize {
         let crew = self.crew.borrow();
         match role {
