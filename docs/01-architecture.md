@@ -29,6 +29,7 @@ tuile/
 │   ├── tuile-scene/           # the scene document: model, refusals, canonical form, digest, schema; no I/O
 │   │   ├── web/               # tuile-scene-web: the model for browsers and Node (wasm-bindgen), and the npm package for JS and TS
 │   │   └── python/            # tuile-scene-python: the model for Python (PyO3), and the Python package
+│   ├── tuile-module/          # runs a scene's author module: WebAssembly, sandboxed, metered, deterministic
 │   │   — sources and transports
 │   ├── tuile-catalogue/       # map sources as data: the schema, its validation, a revalidating loader (no I/O)
 │   ├── tuile-geoid/           # heights above a geoid or a national datum made ellipsoidal: EGM96, offset grids fetched through the host
@@ -117,6 +118,7 @@ tuile-planetary  → tuile-core, tuile-terrain       (generic over TerrainSource
 tuile-camera, tuile-ui, tuile-atmosphere, tuile-sea → tuile-core (renderer-agnostic)
 tuile-cesium-ion, tuile-bing → tuile-core (+ terrain, planetary); the core does not know they exist
 tuile-scene      → tuile-atmosphere (its defaults, ranges and parameters), tuile-camera and tuile-overlay (a view's camera, a route's and a name's shapes on its picture), tuile-extension (the value types and the digest they share); serde, schemars, yaml-rust2, sha2; specta behind the `types` feature
+tuile-module     → tuile-scene (the interface a module implements), wasmi (the interpreter: pure Rust, builds for wasm32), sha2, serde_json, thiserror
 tuile-scene-web, tuile-scene-python → tuile-scene — the package's whole surface, its code and declarations written by the binding macros
 tuile-wgpu       → tuile-core, tuile-atmosphere, tuile-sea, tuile-overlay, wgpu, texcomp ("gpu"), bytemuck
 tuile-viewer     → tuile-wgpu, tuile-planetary, tuile-camera, tuile-ui, winit; native fetchers and

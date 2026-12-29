@@ -1,0 +1,32 @@
+[package]
+name = "tuile-module"
+description = "Runs an author's module of a scene document — WebAssembly, sandboxed, metered, deterministic — the same in a window, a page and a film"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# What a module implements (`pose-signal`) and what it is given.
+tuile-scene = { version = "0.21.0", path = "../tuile-scene" }
+serde_json = { workspace = true }
+# The digest a module is named by: SHA-256 of its bytes.
+sha2 = "0.11"
+thiserror = { workspace = true }
+# The WebAssembly interpreter: pure Rust, MIT/Apache-2.0, builds for
+# wasm32 so the page runs the same code as a window and a film. Fuel meters
+# every call; the deterministic profile makes NaNs canonical, so a module's
+# numbers are the same on every target. No `wat` here (tests only), no SIMD.
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "deterministic"] }
+
+[dev-dependencies]
+# The test modules, written as text.
+wat = "1"
