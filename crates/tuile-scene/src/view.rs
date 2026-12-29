@@ -59,7 +59,7 @@ pub struct Exact {
 }
 
 /// A view asked of a scene before it was given what its camera needs.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum NotGiven {
     /// The ground its clearance holds the eye over.
     #[error(transparent)]
@@ -67,6 +67,13 @@ pub enum NotGiven {
     /// The camera is an author's module, which was not made ready.
     #[error("/camera/use: the camera is the module {digest}, and it was not made ready: call `with_signals` with the host's implementation")]
     Module { digest: String },
+    /// The camera's module failed to give the picture.
+    #[error("/camera/use: the camera's module {digest} gave no picture at {shown_s} s: {why}")]
+    ModuleFailed {
+        digest: String,
+        shown_s: f64,
+        why: String,
+    },
 }
 
 impl View {
@@ -143,12 +150,9 @@ impl ResolvedScene {
         if let Some(signal) = &self.signal {
             // A module's film holds past its end, as a planned one does.
             let held = shown_s.clamp(0.0, signal.init.length_s);
-            return match signal.frame(held) {
-                Some(frame) => Ok(Some(crate::signal::view_of(&frame.pose))),
-                None => Err(NotGiven::Module {
-                    digest: signal.module.digest.clone(),
-                }),
-            };
+            return signal
+                .frame(held)
+                .map(|frame| Some(crate::signal::view_of(&frame.pose)));
         }
         let clear = self.camera.as_ref().and_then(|camera| camera.clear);
         if clear.is_some() && self.lift.is_none() {

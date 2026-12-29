@@ -73,13 +73,16 @@ struct Rig {
 }
 
 impl PoseSignal for Rig {
-    fn at(&self, shown_s: f64) -> SignalFrame {
+    fn at(&self, shown_s: f64) -> Result<SignalFrame, String> {
         let mark = place(DVec3::from_array(pose_at(shown_s).eye_ecef));
-        SignalFrame {
+        if shown_s.is_nan() {
+            return Err("no picture at NaN".to_owned());
+        }
+        Ok(SignalFrame {
             pose: pose_at(shown_s),
             places: BTreeMap::from([("mark".to_owned(), [mark.lon, mark.lat, 0.0])]),
             at_unix: self.at_unix.map(|at| at + 10.0 * shown_s),
-        }
+        })
     }
 }
 

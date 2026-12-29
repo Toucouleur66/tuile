@@ -51,6 +51,7 @@ use crate::define::{Definition, Definitions, Ref};
 use crate::error::ErrorKind;
 use crate::extension::Argument;
 use crate::path::Path;
+use crate::view::NotGiven;
 
 /// What a module is given once, before it is asked for any picture.
 #[derive(Debug, Clone, PartialEq)]
@@ -114,8 +115,9 @@ pub struct SignalFrame {
 /// A module made ready: the picture at any shown second.
 pub trait PoseSignal: Send + Sync {
     /// The picture at `shown_s`. At `i / frame_rate` it is picture `i`
-    /// exactly; between pictures, the module's choice.
-    fn at(&self, shown_s: f64) -> SignalFrame;
+    /// exactly; between pictures, the module's choice. A picture it fails
+    /// to give is refused, with why: never drawn from a guess.
+    fn at(&self, shown_s: f64) -> std::result::Result<SignalFrame, String>;
 }
 
 /// A module's implementation, as a host registers it under its digest.
@@ -213,9 +215,11 @@ impl SignalCamera {
     }
 
     /// The module's picture at `shown_s`, once it was made ready.
-    pub fn frame(&self, shown_s: f64) -> Option<SignalFrame> {
+    pub fn frame(&self, shown_s: f64) -> std::result::Result<SignalFrame, NotGiven> {
         let _ = shown_s;
-        None
+        Err(NotGiven::Module {
+            digest: self.module.digest.clone(),
+        })
     }
 
     /// Whether it was made ready.
@@ -410,7 +414,7 @@ impl ResolvedScene {
 
     /// A place the camera's module names at `shown_s`: a mark to draw.
     pub fn signal_place(&self, name: &str, shown_s: f64) -> Option<Place> {
-        let frame = self.signal.as_ref()?.frame(shown_s)?;
+        let frame = self.signal.as_ref()?.frame(shown_s).ok()?;
         let [lon, lat, height_m] = *frame.places.get(name)?;
         Some(Place { lon, lat, height_m })
     }
@@ -447,7 +451,7 @@ impl ResolvedScene {
         let frame = self
             .signal
             .as_ref()
-            .and_then(|signal| signal.frame(shown_s));
+            .and_then(|signal| signal.frame(shown_s).ok());
         match (frame.and_then(|frame| frame.at_unix), self.at_unix()) {
             (Some(instant), Some(at)) => instant - at,
             _ => shown_s,
