@@ -409,6 +409,18 @@ jobs:
         run: >-
           .github/headless/run.sh "$RUNNER_TEMP/headless"
           -p tuile-film-web --test webgpu
+      # A part of a film rendered in the headless browser by the renderer
+      # every host makes a film with, on its WebGPU device drawn in software,
+      # and encoded by WebCodecs: an MP4 of every frame, none of them black.
+      - name: a part of a film is rendered and encoded in the browser
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          CHROMIUM_FLAGS: >-
+            --enable-unsafe-webgpu --enable-unsafe-swiftshader --ignore-gpu-blocklist
+            --use-webgpu-adapter=opengles --use-angle=swiftshader
+        run: >-
+          .github/headless/run.sh "$RUNNER_TEMP/headless"
+          -p tuile-film-web --test part
       - run: packages/tuile-viewer/build.sh --dev
       - working-directory: examples/web-viewer-vite
         run: |
