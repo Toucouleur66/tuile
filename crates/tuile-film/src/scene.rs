@@ -274,24 +274,7 @@ impl SceneFilm {
     /// What the render asks for beside the ground, lit by `look` where the
     /// scene says nothing.
     pub fn overlays(&self, look: Look) -> SceneOverlays {
-        let mut refused = None;
-        let uses = self.passes.as_ref().map_or(&[][..], Registry::uses);
-        let shapers = uses
-            .iter()
-            .enumerate()
-            .filter(|(_, held)| held.manifest().geometry)
-            .filter_map(|(i, held)| match held.instance() {
-                Ok((instance, _)) => Some(Shaper {
-                    held: i,
-                    instance,
-                    sets: BTreeMap::new(),
-                }),
-                Err(why) => {
-                    refused.get_or_insert(why.0);
-                    None
-                }
-            })
-            .collect();
+        let (shapers, refused) = self.shapers();
         SceneOverlays {
             film: self.clone(),
             look,
@@ -324,8 +307,8 @@ impl SceneFilm {
     }
 }
 
-/// A scene's light and marks, frame by frame.
-#[derive(Debug, Clone)]
+/// A scene's light and marks, frame by frame. A copy asks instances of
+/// its own of the extensions that contribute shapes.
 pub struct SceneOverlays {
     film: SceneFilm,
     look: Look,
@@ -336,6 +319,57 @@ pub struct SceneOverlays {
     shapers: Vec<Shaper>,
     /// Why the frame last asked for cannot be drawn.
     refused: Option<String>,
+}
+
+impl Clone for SceneOverlays {
+    fn clone(&self) -> Self {
+        let (shapers, refused) = self.film.shapers();
+        Self {
+            film: self.film.clone(),
+            look: self.look,
+            routes: self.routes.clone(),
+            shapers,
+            refused: self.refused.clone().or(refused),
+        }
+    }
+}
+
+impl std::fmt::Debug for SceneOverlays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SceneOverlays")
+            .field("film", &self.film)
+            .field("look", &self.look)
+            .field("routes", &self.routes)
+            .field("shapers", &self.shapers.len())
+            .field("refused", &self.refused)
+            .finish()
+    }
+}
+
+impl SceneFilm {
+    /// An instance of each use that contributes shapes, and why one could
+    /// not be made.
+    fn shapers(&self) -> (Vec<Shaper>, Option<String>) {
+        let mut refused = None;
+        let uses = self.passes.as_ref().map_or(&[][..], Registry::uses);
+        let shapers = uses
+            .iter()
+            .enumerate()
+            .filter(|(_, held)| held.manifest().geometry)
+            .filter_map(|(i, held)| match held.instance() {
+                Ok((instance, _)) => Some(Shaper {
+                    held: i,
+                    instance,
+                    sets: BTreeMap::new(),
+                }),
+                Err(why) => {
+                    refused.get_or_insert(why.0);
+                    None
+                }
+            })
+            .collect();
+        (shapers, refused)
+    }
 }
 
 /// One use of an extension that contributes shapes, and the sets it has
