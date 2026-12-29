@@ -216,9 +216,15 @@ impl SignalCamera {
 
     /// The module's picture at `shown_s`, once it was made ready.
     pub fn frame(&self, shown_s: f64) -> std::result::Result<SignalFrame, NotGiven> {
-        let _ = shown_s;
-        Err(NotGiven::Module {
-            digest: self.module.digest.clone(),
+        let digest = || self.module.digest.clone();
+        let running = self
+            .running
+            .as_ref()
+            .ok_or_else(|| NotGiven::Module { digest: digest() })?;
+        running.at(shown_s).map_err(|why| NotGiven::ModuleFailed {
+            digest: digest(),
+            shown_s,
+            why,
         })
     }
 
