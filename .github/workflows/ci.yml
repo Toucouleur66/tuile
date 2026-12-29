@@ -465,6 +465,75 @@ jobs:
       - if: always()
         uses: ./.github/actions/sccache-stats
 
+  # The film's engine (`tuile-durable`, `tuile-film`) type-checked for the
+  # iPhone (aarch64-apple-ios), from Linux: every line of Rust, the engine's
+  # and its dependencies'. What it does not cover: the C some dependencies
+  # build (SQLite, ring's primitives, aws-lc) needs Apple's SDK, which Linux has
+  # not. A stand-in compiler writes an empty object for each C file, so that the
+  # Rust around it is checked; nothing is linked. The C itself is built by
+  # Apple's toolchain in the app's own build.
+  ios-film-check:
+    runs-on: tuile-linux
+    env:
+      LANG: C.UTF-8
+      IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    steps:
+      - uses: actions/checkout@v4
+      # The image's toolchain cannot add a target: one of the job's own.
+      - name: a toolchain with the iPhone target
+        run: |
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup" CARGO_HOME="$RUNNER_TEMP/cargo"
+          curl -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable --target aarch64-apple-ios
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      - name: a stand-in C compiler for the target
+        run: |
+          cc_stub="$RUNNER_TEMP/ios-cc"
+          cat > "$cc_stub" <<'EOF'
+          #!/bin/sh
+          # Writes an empty object where one is asked for; says nothing else.
+          echo "$*" >> "${0}.log"
+          out=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              # The build scripts ask the compiler what it is by what it
+              # preprocesses: it says it is clang, as Apple's is.
+              -E) echo '#pragma message "clang"'; exit 0 ;;
+              # Nor does it take the other family's flags.
+              -\?) exit 1 ;;
+              -o) out="$2"; shift ;;
+              -o*) out="${1#-o}" ;;
+            esac
+            shift
+          done
+          if [ -n "$out" ]; then mkdir -p "$(dirname "$out")"; : > "$out"; fi
+          exit 0
+          EOF
+          chmod +x "$cc_stub"
+          # And an `xcrun` that names an empty SDK: the build scripts that ask
+          # it where the SDK is get an answer, and the stand-in compiler
+          # reads nothing there.
+          mkdir -p "$RUNNER_TEMP/ios-bin" "$RUNNER_TEMP/ios-sdk"
+          cat > "$RUNNER_TEMP/ios-bin/xcrun" <<EOF
+          #!/bin/sh
+          case "\$*" in
+            *--show-sdk-version*) echo 17.0 ;;
+            *) echo "$RUNNER_TEMP/ios-sdk" ;;
+          esac
+          EOF
+          chmod +x "$RUNNER_TEMP/ios-bin/xcrun"
+          echo "$RUNNER_TEMP/ios-bin" >> "$GITHUB_PATH"
+          echo "CC_aarch64_apple_ios=$cc_stub" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_apple_ios=$cc_stub" >> "$GITHUB_ENV"
+          echo "AR_aarch64_apple_ios=ar" >> "$GITHUB_ENV"
+      - name: the durable engine, for the iPhone
+        run: cargo check --target aarch64-apple-ios -p tuile-durable -p tuile-film
+      - if: failure()
+        name: what the stand-in compiler was asked
+        run: sort -u "$RUNNER_TEMP/ios-cc.log" | cut -c1-400 | head -20
+
   # The scene package for Python, proven as a package: the wheel built by
   # maturin, its contents listed (the extension, `py.typed`, the document's
   # types, the `__init__.py` and the stub pyo3-stub-gen writes), its
