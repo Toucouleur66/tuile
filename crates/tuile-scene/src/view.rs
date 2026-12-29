@@ -209,18 +209,18 @@ impl ResolvedScene {
                 // blend starts and kept: two headings that come to face
                 // each other midway do not send the view the other way.
                 let way = short_way(
-                    shot(&before.span, &handed_over).heading(),
-                    shot(&span.span, &handed_over).heading(),
+                    shot(self, &before.span, &handed_over).heading(),
+                    shot(self, &span.span, &handed_over).heading(),
                 );
                 let share = (shown_s - span.start_s) / blend_s;
                 blend(
-                    shot(&before.span, &clocks),
-                    shot(&span.span, &clocks),
+                    shot(self, &before.span, &clocks),
+                    shot(self, &span.span, &clocks),
                     share * share * (3.0 - 2.0 * share),
                     way,
                 )
             }
-            _ => shot(&span.span, &clocks),
+            _ => shot(self, &span.span, &clocks),
         })
     }
 
@@ -236,7 +236,7 @@ impl ResolvedScene {
                 break;
             };
             let start_s = span.start_s;
-            let left = shot(&before.span, &self.clocks_authored(start_s))
+            let left = shot(self, &before.span, &self.clocks_authored(start_s))
                 .left(matches!(span.span, Span::Follow(_)));
             let heading = camera
                 .then
@@ -251,7 +251,7 @@ impl ResolvedScene {
     }
 }
 
-fn shot(span: &Span<'_>, clocks: &Clocks) -> Shot {
+fn shot(scene: &ResolvedScene, span: &Span<'_>, clocks: &Clocks) -> Shot {
     match span {
         Span::Pose(pose) => Shot::Free(View {
             eye: pose.eye.place_at(clocks),
@@ -260,7 +260,7 @@ fn shot(span: &Span<'_>, clocks: &Clocks) -> Shot {
             field_deg: None,
             exact: None,
         }),
-        Span::Follow(follow) => Shot::Behind(rig(follow, clocks)),
+        Span::Follow(follow) => Shot::Behind(rig(scene, follow, clocks)),
     }
 }
 
@@ -400,9 +400,9 @@ fn direction(level: (DVec3, DVec3, DVec3), heading: f64, pitch: f64) -> DVec3 {
     (north * cos(h) + east * sin(h)) * cos(p) - up * sin(p)
 }
 
-fn rig(follow: &Follow, clocks: &Clocks) -> Rig {
+fn rig(scene: &ResolvedScene, follow: &Follow, clocks: &Clocks) -> Rig {
     let t = clocks.shown_s;
-    let subject = follow.subject.place_at(clocks);
+    let subject = subject_at(scene, follow, clocks);
     let heading = follow.heading_deg.at(clocks);
     Rig {
         subject,
@@ -415,6 +415,33 @@ fn rig(follow: &Follow, clocks: &Clocks) -> Rig {
             Some(Gaze::Offset(offset)) => offset_point(&offset.offset, subject, heading, clocks),
         },
     }
+}
+
+/// How many places a subject smoothed over `smooth_s` is averaged from:
+/// enough that the window's weights, a raised cosine, are smooth at any
+/// rate a film is drawn at.
+const SMOOTHING_SAMPLES: u32 = 48;
+
+/// The place the camera follows at an instant: the subject's own, or with
+/// `smooth_s` its places over a window of so many authored seconds centred
+/// on the instant, averaged under a raised cosine (Hann) — a continuous
+/// function of the instant, as the subject's own place is. Before the
+/// first picture and after the last, the subject is where its track says
+/// there: a timed line holds its ends.
+fn subject_at(scene: &ResolvedScene, follow: &Follow, clocks: &Clocks) -> Place {
+    let Some(width) = follow.smooth_s.filter(|w| *w > 0.0) else {
+        return follow.subject.place_at(clocks);
+    };
+    let mut sum = DVec3::ZERO;
+    let mut weights = 0.0;
+    for i in 1..SMOOTHING_SAMPLES {
+        let u = f64::from(i) / f64::from(SMOOTHING_SAMPLES);
+        let weight = 0.5 - 0.5 * cos(2.0 * std::f64::consts::PI * u);
+        let at = scene.clocks_authored(clocks.shown_s + (u - 0.5) * width);
+        sum += camera::ecef(follow.subject.place_at(&at)) * weight;
+        weights += weight;
+    }
+    camera::place(sum / weights)
 }
 
 impl Rig {

@@ -348,6 +348,7 @@ fn camera() -> impl Strategy<Value = Camera> {
                     },
                 })
             }),
+            smooth_s: None,
         });
     (
         prop_oneof![

@@ -558,6 +558,15 @@ export type Follow = {
    * sight changes.
    */
   look_at?: Gaze;
+  /**
+   * The authored seconds over which the subject's places are averaged
+   * before the camera follows them, under a raised cosine centred on
+   * each instant: a camera calmer than the subject it follows. More
+   * than zero; the subject's own places when left out. Only the
+   * camera's subject is smoothed: a trail of the same line is drawn as
+   * it is.
+   */
+  smooth_s?: number;
 };
 
 /**

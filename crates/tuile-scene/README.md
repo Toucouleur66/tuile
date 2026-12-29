@@ -68,6 +68,7 @@ camera:                               # the host's own view when left out
   #   pitch_deg: 26                   # looked down at the subject
   #   distance_m: 1030
   #   look_at: { offset: { of: subject, up_m: 210 } }   # or a place over time
+  #   smooth_s: 3                     # the subject averaged over 3 s first: a calmer camera
   field_deg: 50                       # vertical field of view; the host's when left out
 ground:                               # the host's own relief when left out
   from: { url: "https://tiles.example/terrain/layer.json" }   # or { catalogue: <id> }
@@ -150,6 +151,11 @@ stands back along them). A span of `then` ends at its `until`: a chapter of
 instant it starts, a cut when left out; `clear: { clearance_m,
 level, smooth_s }` raises the eye to its clearance over the ground, never
 lowers it, and smooths the raise when `smooth_s` says over what time.
+A follow's `smooth_s` averages the subject's places over a window of so many
+authored seconds centred on each instant, under a raised cosine, before the
+eye stands back from them: a straight path at an even speed is kept as it is,
+a corner is cut. Only the camera's subject is smoothed; a trail of the same
+line is drawn as it is.
 Four operators are read only where they mean something:
 
 - `turn`, in a heading: `{ turn: { from_deg, start_s, rate_deg_s } }`, or
