@@ -1,8 +1,8 @@
 # tuile-module
 
 Runs an author's module of a scene document: WebAssembly, in a sandbox,
-metered by fuel, and deterministic. The same code runs in a window, a page
-and a film.
+metered by fuel, and deterministic. The native viewer and the film run it; the
+page does not yet.
 
 A camera whose `use` names a `pose-signal` module gives its picture through
 `WasmSignal`. It is registered under the module's digest, like a native
