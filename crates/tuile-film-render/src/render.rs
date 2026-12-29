@@ -59,7 +59,7 @@ pub enum Tone {
 /// Its ground is always stitched: an order has no way to draw it otherwise.
 ///
 /// ```compile_fail
-/// let mut order = tuile_film_native::Order::default();
+/// let mut order = tuile_film_render::Order::default();
 /// order.stitch = false;
 /// ```
 #[derive(Debug, Clone)]
