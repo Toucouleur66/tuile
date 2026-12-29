@@ -40,7 +40,6 @@ mod globe;
 pub mod local_store;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod memory;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod open;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod packed;

@@ -11206,6 +11206,7 @@ dependencies = [
  "tuile-tile-server",
  "tuile-ui",
  "url",
+ "web-time",
  "wgpu",
 ]
 

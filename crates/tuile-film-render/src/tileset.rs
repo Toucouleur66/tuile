@@ -38,7 +38,10 @@ use tuile_core::{TilesetLoader, TilesetTree};
 use tuile_film::{NearMesh, TileKey};
 use tuile_film_gpu::{FilmGpu, Surface, TileMesh};
 use tuile_pack::BakedView;
-use tuile_planetary::{Credit, Held, Sources, TilesetSource};
+use tuile_planetary::{Credit, Held, TilesetSource};
+// What resolves an asset of the ground's service: a machine's alone.
+#[cfg(not(target_arch = "wasm32"))]
+use tuile_planetary::Sources;
 
 use crate::Error;
 
@@ -59,6 +62,7 @@ const COVERING_KEYS: u64 = 0xF << 60;
 pub const TILESET_FETCHES_AT_ONCE: usize = 32;
 
 /// The environment variable the ground's service's token is read from.
+#[cfg(not(target_arch = "wasm32"))]
 const TOKEN_VARIABLE: &str = "TUILE_ION_TOKEN";
 
 /// Where a tileset comes from.
@@ -134,6 +138,7 @@ impl TilesetOrder {
 
     /// Its source: the root, the fetcher, the credits. An asset of the
     /// ground's service is resolved with the environment's token.
+    #[cfg(not(target_arch = "wasm32"))]
     async fn source(&self) -> Result<TilesetSource, Error> {
         match &self.from {
             TilesetFrom::Url(url) => Ok(TilesetSource {
@@ -155,6 +160,17 @@ impl TilesetOrder {
                 Ok(sources.tileset(asset).await?)
             }
         }
+    }
+
+    /// In a page, no tileset over the globe yet: its fetcher is a
+    /// machine's.
+    #[cfg(target_arch = "wasm32")]
+    async fn source(&self) -> Result<TilesetSource, Error> {
+        Err(format!(
+            "a tileset over the globe ({:?}) is not drawn in a page yet",
+            self.from
+        )
+        .into())
     }
 }
 

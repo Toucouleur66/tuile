@@ -15,14 +15,18 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use tuile_core::raster::TilingScheme;
+use tuile_core::storage::ContentStore;
 use tuile_film::Pack;
 use tuile_radiometry::FilmGrade;
 use tuile_repository::tone::{film_grade, layer_is_graded};
+#[cfg(not(target_arch = "wasm32"))]
+use tuile_repository::DiskChunks;
 use tuile_repository::{
-    ArchivedTiles, Cached, DiskChunks, Entry, Listing, Objects, Read, RepoError, Revalidated,
+    ArchivedTiles, Cached, ChunkStore, Entry, Listing, Objects, Read, RepoError, Revalidated,
     Revalidations, TileRepository, CHUNK,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use tuile_storage_foyer::{FoyerStore, StoreConfig};
 
 use crate::Error;
@@ -63,7 +67,8 @@ impl Counting {
     }
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Objects for Counting {
     fn label(&self) -> String {
         self.inner.label()
@@ -159,7 +164,8 @@ impl Held {
     }
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Objects for Held {
     fn label(&self) -> String {
         self.behind.label()
@@ -211,9 +217,16 @@ pub struct Cache {
 
 impl Cache {
     /// `origin`, behind a cache of chunks kept under `dir`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn over(origin: Arc<dyn Objects>, dir: impl Into<std::path::PathBuf>) -> Self {
+        Self::with(origin, DiskChunks::new(dir))
+    }
+
+    /// `origin`, behind a cache of chunks kept in `chunks`: a page's
+    /// private files, or nothing that lasts.
+    pub fn with(origin: Arc<dyn Objects>, chunks: impl ChunkStore + 'static) -> Self {
         let fetched = Counting::new(origin);
-        let cached: Arc<dyn Objects> = Arc::new(Cached::new(fetched.clone(), DiskChunks::new(dir)));
+        let cached: Arc<dyn Objects> = Arc::new(Cached::new(fetched.clone(), chunks));
         let asked = Counting::new(Arc::new(Held {
             behind: cached,
             chunks: std::sync::Mutex::default(),
@@ -417,12 +430,42 @@ pub struct Sources {
     /// The same, as the render was answered: kept between two renders with
     /// the bucket's validators, and asked for again only conditionally.
     revalidated: Arc<Revalidated>,
-    keeper: FoyerStore,
+    keeper: Keeper,
+}
+
+/// Where the store's small objects are kept between two renders.
+#[derive(Clone)]
+enum Keeper {
+    /// On a machine's disk, flushed when the sources are closed.
+    #[cfg(not(target_arch = "wasm32"))]
+    Foyer(FoyerStore),
+    /// Where the host keeps them.
+    Given(Arc<dyn ContentStore>),
+}
+
+impl Keeper {
+    fn store(&self) -> Arc<dyn ContentStore> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Keeper::Foyer(foyer) => Arc::new(foyer.clone()),
+            Keeper::Given(store) => store.clone(),
+        }
+    }
+
+    async fn close(&self) -> Result<(), Error> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Keeper::Foyer(foyer) => Ok(foyer.close().await?),
+            Keeper::Given(_) => Ok(()),
+        }
+    }
 }
 
 /// What is kept of the store's small objects between two renders: they are
 /// kilobytes each, a few hundred of them a film.
+#[cfg(not(target_arch = "wasm32"))]
 const KEPT_IN_MEMORY: usize = 32 << 20;
+#[cfg(not(target_arch = "wasm32"))]
 const KEPT_ON_DISK: usize = 256 << 20;
 
 impl Sources {
@@ -430,6 +473,7 @@ impl Sources {
     /// kept under `cache`, and so are the store's catalog, manifests and
     /// tables — those with their validators, since they change: each is
     /// asked for again, and comes again only if it was written again.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn open(
         runs: Arc<dyn Objects>,
         tiles: Arc<dyn Objects>,
@@ -437,7 +481,6 @@ impl Sources {
     ) -> Result<Self, Error> {
         let packs = Cache::over(runs.clone(), cache.join("packs"));
         let archives = Cache::over(tiles.clone(), cache.join("tiles"));
-        let live = Counting::new(tiles);
         let keeper = FoyerStore::with_config(StoreConfig {
             dir: cache.join("live"),
             memory_bytes: KEPT_IN_MEMORY,
@@ -447,7 +490,32 @@ impl Sources {
             write_buffer_bytes: StoreConfig::WRITE_BUFFER,
         })
         .await?;
-        let revalidated = Arc::new(Revalidated::new(live.clone(), Arc::new(keeper.clone())));
+        Self::with(runs, tiles, packs, archives, Keeper::Foyer(keeper)).await
+    }
+
+    /// `runs` holds the packs, `tiles` the tile store, each read through
+    /// the cache of chunks the host gives (`packs`, `archives`: made with
+    /// [`Cache::with`] over `runs` and `tiles`), the store's small objects
+    /// kept in `kept`: what a page opens over its private files.
+    pub async fn over(
+        runs: Arc<dyn Objects>,
+        tiles: Arc<dyn Objects>,
+        packs: Cache,
+        archives: Cache,
+        kept: Arc<dyn ContentStore>,
+    ) -> Result<Self, Error> {
+        Self::with(runs, tiles, packs, archives, Keeper::Given(kept)).await
+    }
+
+    async fn with(
+        runs: Arc<dyn Objects>,
+        tiles: Arc<dyn Objects>,
+        packs: Cache,
+        archives: Cache,
+        keeper: Keeper,
+    ) -> Result<Self, Error> {
+        let live = Counting::new(tiles);
+        let revalidated = Arc::new(Revalidated::new(live.clone(), keeper.store()));
         Ok(Self {
             store: Store::read_through(revalidated.clone(), &archives).await?,
             runs,
@@ -470,10 +538,7 @@ impl Sources {
     /// running beside it, it is told the store as it is now. Opening it
     /// reads the catalog again, conditionally.
     pub async fn anew(&self) -> Result<Self, Error> {
-        let revalidated = Arc::new(Revalidated::new(
-            self.live.clone(),
-            Arc::new(self.keeper.clone()),
-        ));
+        let revalidated = Arc::new(Revalidated::new(self.live.clone(), self.keeper.store()));
         Ok(Self {
             runs: self.runs.clone(),
             packs: self.packs.clone(),
@@ -522,14 +587,14 @@ impl Sources {
     /// Flushes what was kept to disk. Without it the next render finds
     /// nothing: call it on the way out.
     pub async fn close(&self) -> Result<(), Error> {
-        Ok(self.keeper.close().await?)
+        self.keeper.close().await
     }
 }
 
 /// A tile store on a disk, written as a bake writes it, and what a reader
 /// of it answers: for the tests of what reads it, here and in the hosts'
 /// (`test-support`).
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 pub mod on_disk {
     use std::path::Path;
     use std::sync::Arc;

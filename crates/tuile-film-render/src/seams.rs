@@ -331,7 +331,7 @@ impl Observer for SeamLog {
     }
 
     fn frame(&mut self, frame: &FrameOut<'_>) {
-        let began = std::time::Instant::now();
+        let began = web_time::Instant::now();
         // What the frame no longer draws is let go, as the renderer lets go.
         let drawn: std::collections::HashSet<TileKey> = frame.selection.iter().copied().collect();
         self.held.retain(|key, _| drawn.contains(key));

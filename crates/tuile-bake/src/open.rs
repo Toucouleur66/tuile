@@ -23,12 +23,18 @@
 
 use std::sync::Arc;
 
+// The fetchers, the tile store's layers and the bake's own sources are a
+// machine's: a page reads the night lights' plan and texels alone.
+#[cfg(not(target_arch = "wasm32"))]
 use bytes::Bytes;
+#[cfg(not(target_arch = "wasm32"))]
 use tuile_core::fetch::{Fetched, TileFetcher};
 use tuile_core::geo::WGS84_A;
 #[cfg(test)]
 use tuile_core::geo::{geodetic_to_ecef, Geodetic};
-use tuile_core::raster::{ImageryCoord, ImageryProvider, RasterError, TilingScheme};
+use tuile_core::raster::{ImageryCoord, TilingScheme};
+#[cfg(not(target_arch = "wasm32"))]
+use tuile_core::raster::{ImageryProvider, RasterError};
 // The ellipsoid and the empty ground are terrain made of no data, the
 // terrain crate's own; a bake names them by asset number here.
 pub use tuile_terrain::ellipsoid::{Ellipsoid, Nothing};
@@ -36,9 +42,12 @@ pub use tuile_terrain::ellipsoid::{Ellipsoid, Nothing};
 use tuile_terrain::ellipsoid::{ELLIPSOID_LEVELS, ELLIPSOID_STEPS};
 #[cfg(test)]
 use tuile_terrain::TileCoord;
+#[cfg(not(target_arch = "wasm32"))]
 use tuile_terrain::{LayerJson, TerrainSource};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::globe::Sources;
+#[cfg(not(target_arch = "wasm32"))]
 use image::ImageEncoder as _;
 
 /// Where a bake's ground comes from.
@@ -78,8 +87,10 @@ impl Ground {
 // uses: a tile cache and a tile store name every source's tiles by them.
 // They are this module's; a bake chooses a [`Ground`].
 /// The terrain that is the ellipsoid.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const ELLIPSOID: i64 = 1_000_000_001;
 /// The terrain of no tile at all.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const NOTHING: i64 = 1_000_000_002;
 /// NASA Blue Marble: Next Generation, its August 2004 composite, through
 /// GIBS.
@@ -89,6 +100,7 @@ pub const BLUE_MARBLE: i64 = 1_000_000_101;
 pub const BLACK_MARBLE: i64 = 1_000_000_201;
 
 /// A layer of NASA's Global Imagery Browse Services, in Web Mercator.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Gibs<F> {
     fetcher: Arc<F>,
     layer: &'static str,
@@ -99,6 +111,7 @@ pub struct Gibs<F> {
     maximum_level: u32,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<F: TileFetcher> Gibs<F> {
     /// Blue Marble: Next Generation.
     pub fn blue_marble(fetcher: Arc<F>) -> Self {
@@ -121,6 +134,7 @@ impl<F: TileFetcher> Gibs<F> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[async_trait::async_trait]
 impl<F: TileFetcher + 'static> ImageryProvider for Gibs<F> {
     fn tiling_scheme(&self) -> TilingScheme {
@@ -156,6 +170,7 @@ pub const NIGHT_FINEST: u32 = 7;
 /// resampled.
 pub const NIGHT_SIDE: u32 = 320;
 /// The side of a GIBS tile, in texels.
+#[cfg(not(target_arch = "wasm32"))]
 const GIBS_SIDE: u32 = 512;
 /// The side of a 2D texture every device can make: WebGPU's default
 /// `max_texture_dimension_2d`, which no adapter goes below. Structural: the
@@ -632,7 +647,7 @@ impl NightLights {
 
     /// The tile `(x, y)` of [`NIGHT_LEVEL`], cut out of the coarse picture:
     /// a grey PNG, as the store keeps it.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     fn tile_png(&self, x: u32, y: u32) -> Result<Vec<u8>, String> {
         let mut cut = Vec::with_capacity((NIGHT_SIDE * NIGHT_SIDE) as usize);
         for row in 0..NIGHT_SIDE {
@@ -713,6 +728,7 @@ impl Mosaic {
 }
 
 /// `texels`, a tile's, as a grey PNG.
+#[cfg(not(target_arch = "wasm32"))]
 fn grey_png(texels: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     image::codecs::png::PngEncoder::new(&mut out)
@@ -748,10 +764,12 @@ impl std::fmt::Debug for NightLightsSource {
 /// GIBS tiles under it. The bake asks it through the tile store, as any
 /// source, so that its tiles are written there by the same writer
 /// ([`publish_night_layer`]).
+#[cfg(not(target_arch = "wasm32"))]
 pub struct BlackMarble {
     from: NightFrom,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum NightFrom {
     Gibs {
         cache_dir: Option<std::path::PathBuf>,
@@ -760,6 +778,7 @@ enum NightFrom {
     Given(GivenNight),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl BlackMarble {
     /// Fetched from GIBS, through the cache under `cache_dir`, a GIBS tile
     /// when a store tile over it is first asked for.
@@ -788,6 +807,7 @@ impl BlackMarble {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[async_trait::async_trait]
 impl ImageryProvider for BlackMarble {
     fn tiling_scheme(&self) -> TilingScheme {
@@ -882,6 +902,7 @@ pub fn night_footprint(poses: &[tuile_tape::Frame]) -> std::collections::BTreeSe
 /// Writes the night tiles of `plan` into the tile store `store` through
 /// `source`, as the store keeps any source's tiles: a tile it holds already
 /// is read, not made again. Returns how many there are.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn publish_night_layer(
     store: Arc<dyn tuile_core::storage::ContentStore>,
     source: BlackMarble,
@@ -907,6 +928,7 @@ pub async fn publish_night_layer(
 }
 
 /// The night lights' layer in the tile store.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn black_marble_layer() -> tuile_tile_server::LayerDef {
     tuile_tile_server::LayerDef {
         name: crate::source_namespace(BLACK_MARBLE),
@@ -927,6 +949,7 @@ pub fn black_marble_layer() -> tuile_tile_server::LayerDef {
 
 /// The address of GIBS's tile `(row, col)` of its `level`: the layer, its
 /// 2016 composite and its `500m` tile matrix set pinned.
+#[cfg(not(target_arch = "wasm32"))]
 fn gibs_url(level: u32, row: u32, col: u32) -> String {
     format!(
         "https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/VIIRS_Black_Marble/default/2016-01-01/500m/{level}/{row}/{col}.png"
@@ -935,6 +958,7 @@ fn gibs_url(level: u32, row: u32, col: u32) -> String {
 
 /// The client the night lights are fetched with, through the cache under
 /// `cache_dir`.
+#[cfg(not(target_arch = "wasm32"))]
 async fn night_http(
     cache_dir: Option<std::path::PathBuf>,
 ) -> Result<tuile_native_fetchers::NativeHttp, String> {
@@ -955,6 +979,7 @@ async fn night_http(
 /// The GIBS tiles, `(row, col)`, a store tile `(x, y)` of the same level
 /// lies over: the texels of both grids are the same, GIBS's tiles 512 and
 /// the store's 320 of them.
+#[cfg(not(target_arch = "wasm32"))]
 fn gibs_tiles_under(x: u32, y: u32) -> impl Iterator<Item = (u32, u32)> {
     let span =
         |t: u32| (t * NIGHT_SIDE / GIBS_SIDE)..=((t * NIGHT_SIDE + NIGHT_SIDE - 1) / GIBS_SIDE);
@@ -963,6 +988,7 @@ fn gibs_tiles_under(x: u32, y: u32) -> impl Iterator<Item = (u32, u32)> {
 
 /// The store tile `(x, y)` of `level`, cut out of the GIBS tiles it lies
 /// over, fetched through `http`'s cache.
+#[cfg(not(target_arch = "wasm32"))]
 async fn gibs_cut(
     http: &tuile_native_fetchers::NativeHttp,
     level: u32,
@@ -1001,6 +1027,7 @@ async fn gibs_cut(
 /// Copies into `cut`, a store tile whose north-west texel is `at`, the
 /// texels it shares with `gibs`, a GIBS tile whose north-west texel is
 /// `from` — both in the level's whole grid of texels.
+#[cfg(not(target_arch = "wasm32"))]
 fn copy_overlap(cut: &mut [u8], at: (u32, u32), gibs: &[u8], from: (u32, u32)) {
     let columns = at.0.max(from.0)..(at.0 + NIGHT_SIDE).min(from.0 + GIBS_SIDE);
     for t in at.1.max(from.1)..(at.1 + NIGHT_SIDE).min(from.1 + GIBS_SIDE) {
@@ -1024,6 +1051,7 @@ pub fn is_open_imagery(asset: i64) -> bool {
 }
 
 /// Blue Marble's layer in the tile store.
+#[cfg(not(target_arch = "wasm32"))]
 fn blue_marble_layer() -> tuile_tile_server::LayerDef {
     tuile_tile_server::LayerDef {
         name: crate::source_namespace(BLUE_MARBLE),
@@ -1043,6 +1071,7 @@ fn blue_marble_layer() -> tuile_tile_server::LayerDef {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn store_layers(ground: Ground, ion: (i64, Option<i64>)) -> Vec<tuile_tile_server::LayerDef> {
     use tuile_tile_server::{Grid, LayerDef};
     let terrain = |asset: i64| LayerDef {
@@ -1096,16 +1125,19 @@ pub fn store_layers(ground: Ground, ion: (i64, Option<i64>)) -> Vec<tuile_tile_s
 }
 
 /// The open sources, answering by asset number.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct OpenSources {
     cache_dir: Option<std::path::PathBuf>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl OpenSources {
     pub fn new(cache_dir: Option<std::path::PathBuf>) -> Self {
         Self { cache_dir }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[async_trait::async_trait]
 impl Sources for OpenSources {
     async fn terrain(&self, asset: i64) -> Result<(LayerJson, Arc<dyn TerrainSource>), String> {
@@ -1139,12 +1171,12 @@ impl Sources for OpenSources {
 }
 
 /// Where a point of an ellipsoid tile is, for tests.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn on_ellipsoid(p: glam::DVec3) -> f64 {
     tuile_core::geo::ecef_to_geodetic(p).height
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

@@ -7,7 +7,9 @@
 //!
 //! One renderer for every host that makes a film. `tuile-film-native`
 //! gives it a machine's encoders, caches and command lines, and re-exports
-//! it under its own paths.
+//! it under its own paths; a page opens its own device ([`render_on`],
+//! [`Device::Given`]) and its own caches ([`Sources::over`]), and builds it
+//! for wasm32.
 
 pub mod ahead;
 pub mod card;
@@ -22,7 +24,9 @@ pub mod tileset;
 pub use ahead::ReadAhead;
 pub use card::{Card, CardLimits};
 pub use observe::{Ahead, FrameOut, ImageryIn, Observer, Origin, SkyOut, TileIn, Timings};
-pub use render::{render, AbsentTiles, Order, RenewedTile, Tone};
+pub use render::{
+    adapter_from_env, render, render_on, AbsentTiles, Device, Gpu, Order, RenewedTile, Tone,
+};
 pub use seams::SeamLog;
 pub use sink::{Nothing, Sink};
 pub use source::{Counting, Film, Reads, Sources};

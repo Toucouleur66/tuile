@@ -15,7 +15,7 @@
 //! same scene.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Instant;
+use web_time::Instant;
 
 use glam::DVec3;
 use tracing::Instrument;
@@ -626,6 +626,77 @@ pub async fn render(
     sink: &mut dyn Sink,
     observer: &mut dyn Observer,
 ) -> Result<Done, Error> {
+    render_on(
+        Device::FromEnv,
+        sources,
+        film,
+        order,
+        overlays,
+        sink,
+        observer,
+    )
+    .await
+}
+
+/// Where a render draws.
+pub enum Device {
+    /// The adapter the environment says, or the default one, asked for a
+    /// device of all its limits and its timestamps: a machine's.
+    FromEnv,
+    /// A device the host opened: a page's, or a worker's. Boxed: a device
+    /// and its limits are large, and the other variant is nothing.
+    Given(Box<Gpu>),
+}
+
+/// A device to draw on, and what its adapter says of itself.
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub info: wgpu::AdapterInfo,
+    /// The limits the device was asked for.
+    pub limits: wgpu::Limits,
+}
+
+impl Gpu {
+    /// A device of all `adapter`'s limits, with its timestamps where it
+    /// writes them.
+    pub async fn of(adapter: &wgpu::Adapter) -> Result<Self, Error> {
+        let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                required_features: timestamps,
+                required_limits: adapter.limits(),
+                ..Default::default()
+            })
+            .await?;
+        Ok(Self {
+            device,
+            queue,
+            info: adapter.get_info(),
+            limits: adapter.limits(),
+        })
+    }
+}
+
+/// The adapter the environment says: `WGPU_BACKEND=vulkan` on a card that
+/// offers several, `WGPU_ADAPTER_NAME` on a machine with several cards; the
+/// default one otherwise.
+pub async fn adapter_from_env() -> Result<wgpu::Adapter, Error> {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    Ok(wgpu::util::initialize_adapter_from_env_or_default(&instance, None).await?)
+}
+
+/// [`render`] on `device`: what a host that opens its own device calls.
+pub async fn render_on(
+    device: Device,
+    sources: &Sources,
+    film: &Film,
+    order: &Order,
+    overlays: &mut dyn Overlays,
+    sink: &mut dyn Sink,
+    observer: &mut dyn Observer,
+) -> Result<Done, Error> {
     let began = Instant::now();
     let (film_first, film_last) = film.frames();
     let (first, last) = order.frames.unwrap_or((film_first, film_last));
@@ -672,23 +743,32 @@ pub async fn render(
         look.saturation *= grade.saturation.powf(strength);
     }
 
-    // The environment may say which: `WGPU_BACKEND=vulkan` on a card that
-    // offers several, `WGPU_ADAPTER_NAME` on a machine with several cards.
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, None).await?;
-    let info = adapter.get_info();
     let settings = Settings {
         width,
         height,
         supersample: order.supersample.max(1),
         look,
     };
-    settings.fits(&adapter.limits())?;
-    let card = crate::Card::of(&info, &adapter.limits(), settings.supersample);
+    let Gpu {
+        device,
+        queue,
+        info,
+        limits,
+    } = match device {
+        Device::FromEnv => {
+            let adapter = adapter_from_env().await?;
+            settings.fits(&adapter.limits())?;
+            Gpu::of(&adapter).await?
+        }
+        Device::Given(gpu) => {
+            settings.fits(&gpu.limits)?;
+            *gpu
+        }
+    };
+    let card = crate::Card::of(&info, &limits, settings.supersample);
     // Timestamps where the adapter writes them: every pass is then timed by
     // the card's own clock ([`FilmGpu::pass_times`]).
-    let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+    let timestamps = device.features() & wgpu::Features::TIMESTAMP_QUERY;
     tracing::info!(
         adapter = %info.name,
         backend = ?info.backend,
@@ -701,13 +781,6 @@ pub async fn render(
         info.driver_info,
         if timestamps.is_empty() { "none" } else { "on" }
     );
-    let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            required_features: timestamps,
-            required_limits: adapter.limits(),
-            ..Default::default()
-        })
-        .await?;
     let mut gpu = FilmGpu::new(device, queue, settings);
     // The host's passes over the picture, before any frame: one it cannot
     // run fails the render here, naming it.
