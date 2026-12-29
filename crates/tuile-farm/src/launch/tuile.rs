@@ -722,7 +722,9 @@ mod tests {
 /// (`docs/22-film-jobs.md`).
 #[derive(clap::Args, Debug, Clone)]
 pub struct FilmArgs {
-    /// The tape of cameras — its frames' instants in it when it states them.
+    /// The tape of cameras — its frames' instants in it when it states them
+    /// — or a scene (`.yaml`, `.yml`, `.json`), whose camera module, when it
+    /// is one, is put in the run beside it.
     #[arg(long)]
     pub tape: PathBuf,
     /// A film for a headset (MV-HEVC): on the spatial job, whose card
@@ -819,7 +821,7 @@ pub async fn film(farm: &Farm, args: &FilmArgs, common: &CommonArgs, videos: &Pa
         |_| std::env::var("TUILE_RUN").unwrap_or_else(|_| run_id(&git)),
     );
     let prefix = format!("{RUN_PREFIX}/{run}");
-    let tape_key = format!("{prefix}/traj.mcap");
+    let tape_key = crate::modules::cameras_key(&prefix, &args.tape);
     let substitute_key = args
         .substitute
         .as_ref()
@@ -834,6 +836,22 @@ pub async fn film(farm: &Farm, args: &FilmArgs, common: &CommonArgs, videos: &Pa
             // The substitute first: a refused file leaves nothing in the run.
             if let (Some(file), Some(key)) = (&args.substitute, &substitute_key) {
                 stage_substitute(farm.store.as_ref(), file, key).await?;
+            }
+            // The camera's module next: one found nowhere, or refused, leaves
+            // nothing launched.
+            let modules = tuile_module::Modules::default()
+                .with_store(std::sync::Arc::new(crate::modules::RunModules::new(
+                    farm.store.clone(),
+                    "",
+                )))
+                .fetching_by(std::sync::Arc::new(
+                    tuile_core::fetch::HttpFetcher::default(),
+                ));
+            let staged = crate::modules::stage_module(&farm.store, &args.tape, &prefix, &modules)
+                .await
+                .map_err(LaunchError::Refused)?;
+            if let Some(digest) = staged {
+                println!("module:  {digest}");
             }
             farm.store.put(&args.tape, &tape_key).await?;
             let produce = film_args(
