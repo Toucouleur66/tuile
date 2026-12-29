@@ -527,7 +527,12 @@ export type Field =
   /**
    * The place's name.
    */
-  | "name";
+  | "name"
+  /**
+   * The place's height above the sea (the EGM96 geoid), to the metre,
+   * with its unit: `3100 m`.
+   */
+  | "altitude_m";
 
 /**
  * The eye behind a subject, at a distance, looking down at a pitch; the
@@ -829,6 +834,15 @@ export type Layer = {
    */
   size_ln?: number;
   /**
+   * A text: a second line under the first, as `text` writes it, at
+   * three quarters of its size.
+   */
+  under?: TextOf;
+  /**
+   * A text: a line from its place up to its words.
+   */
+  stalk?: Stalk;
+  /**
    * A trail or a text: its colour.
    */
   colour?: Colour;
@@ -1098,6 +1112,19 @@ export type Pace =
 export type ParamType = "number" | "angle" | "point" | "pose" | "colour" | "text" | "bool" | "data";
 
 /**
+ * One part of a `text` written in parts.
+ */
+export type Part =
+  /**
+   * These words.
+   */
+  | string
+  /**
+   * A field of the place.
+   */
+  | Get;
+
+/**
  * How a photograph draped over the ground is shaded: its own picture under
  * a reference light, darkened where the light there is less, in place of
  * being lit a second time as a reflectance. `{}` shades it by the values
@@ -1325,6 +1352,22 @@ export type Sky = {
 };
 
 /**
+ * `stalk`: a line from a name's place up to its words, drawn in the
+ * picture, in the text's colour.
+ */
+export type Stalk = {
+  /**
+   * How tall, in lines (thousandths of the picture's height), more
+   * than 0: the words stand that far above the place.
+   */
+  length_ln: number;
+  /**
+   * How wide, in lines, more than 0; 2 when left out.
+   */
+  width_ln?: number;
+};
+
+/**
  * A stop: `[where, when]`.
  */
 export type Stop = [Along, When];
@@ -1359,9 +1402,16 @@ export type TextOf =
    */
   | string
   /**
-   * `{ get: name }`: the name of the place, when it has one.
+   * `{ get: name }` or `{ get: altitude_m }`: a field of the place,
+   * when it has one.
    */
-  | Get;
+  | Get
+  /**
+   * Words and fields, written one after the other on one line:
+   * `[{ get: name }, " ", { get: altitude_m }]`. Nothing is written
+   * when a field is missing.
+   */
+  | Part[];
 
 /**
  * Imagery from a URL template.

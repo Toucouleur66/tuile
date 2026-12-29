@@ -972,11 +972,29 @@ ground sends back to the air (`atmosphere`'s `ground_albedo`).
 """
 
 
-Field: TypeAlias = Literal['name']
+class Stalk(TypedDict, closed=True):
+    """
+    `stalk`: a line from a name's place up to its words, drawn in the
+    picture, in the text's colour.
+    """
+    length_ln: float
+    """
+    How tall, in lines (thousandths of the picture's height), more
+    than 0: the words stand that far above the place.
+    """
+    width_ln: NotRequired[float]
+    """
+    How wide, in lines, more than 0; 2 when left out.
+    """
+
+
+Field: TypeAlias = Literal['name', 'altitude_m']
 """
 The fields a layer may read of a place.
 
 - ``Literal['name']``: The place's name.
+
+- ``Literal['altitude_m']``: The place's height above the sea (the EGM96 geoid), to the metre, with its unit: `3100 m`.
 """
 
 
@@ -987,13 +1005,25 @@ class Get(TypedDict, closed=True):
     get: Field
 
 
-TextOf: TypeAlias = str | Get
+Part: TypeAlias = str | Get
+"""
+One part of a `text` written in parts.
+
+- ``str``: These words.
+
+- ``Get``: A field of the place.
+"""
+
+
+TextOf: TypeAlias = str | Get | list[Part]
 """
 `text`: what a `text` layer writes.
 
 - ``str``: These words.
 
-- ``Get``: `{ get: name }`: the name of the place, when it has one.
+- ``Get``: `{ get: name }` or `{ get: altitude_m }`: a field of the place, when it has one.
+
+- ``list[Part]``: Words and fields, written one after the other on one line: `[{ get: name }, " ", { get: altitude_m }]`. Nothing is written when a field is missing.
 """
 
 
@@ -1074,6 +1104,8 @@ Layer = TypedDict(
         'width_ln': NotRequired[float],
         'text': NotRequired[TextOf],
         'size_ln': NotRequired[float],
+        'under': NotRequired[TextOf],
+        'stalk': NotRequired[Stalk],
         'colour': NotRequired[Colour],
         'use': NotRequired[str],
         'with': NotRequired[dict[str, object]],

@@ -2,8 +2,9 @@
 // Copyright (c) lapoule.dev
 
 //! A name at a place: its letters in the plane of the picture, centred over
-//! the place with its foot on it. Never hidden: a name is there to be read,
-//! whatever relief stands before its place.
+//! the place with its foot on it, or raised on a stalk that stands on it
+//! ([`on_stalk`]). Never hidden: a name is there to be read, whatever relief
+//! stands before its place.
 //!
 //! The letters come from the host as coverage ([`Letters`]): this crate has
 //! no font.
@@ -21,6 +22,41 @@ pub struct Letters {
     pub coverage: Vec<u8>,
 }
 
+impl Letters {
+    /// These letters over `under`, each line centred on the wider: a name
+    /// and the line written under it, as one block.
+    pub fn over(&self, under: &Letters) -> Letters {
+        let width = self.width.max(under.width);
+        let mut coverage = vec![0u8; (width * (self.height + under.height)) as usize];
+        let mut top = 0;
+        for lines in [self, under] {
+            let left = (width - lines.width) / 2;
+            let rows = lines
+                .coverage
+                .chunks_exact(lines.width.max(1) as usize)
+                .take(lines.height as usize);
+            for (row, pixels) in (top..).zip(rows) {
+                let start = (row * width + left) as usize;
+                coverage[start..start + pixels.len()].copy_from_slice(pixels);
+            }
+            top += lines.height;
+        }
+        Letters {
+            width,
+            height: self.height + under.height,
+            coverage,
+        }
+    }
+}
+
+/// A stalk under a name, in pixels of the picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stalk {
+    /// How far above its place the name's foot stands.
+    pub length_px: f64,
+    pub width_px: f64,
+}
+
 /// The mesh of `letters` at `at`, one of their pixels to one of the
 /// picture's; `None` where the picture does not show the place, or when
 /// there is nothing to draw. `colour` is linear, premultiplied.
@@ -32,6 +68,47 @@ pub fn facing(
     letters: &Letters,
     colour: [f32; 4],
     picture: &Picture,
+) -> Option<OverlayMesh> {
+    lifted(at, letters, colour, picture, 0.0)
+}
+
+/// The mesh of `letters` raised on `stalk` above `at`: the stalk a
+/// rectangle standing on the place, the letters centred over its top, both
+/// in the plane of the picture and in `colour`. `None` as for [`facing`].
+pub fn on_stalk(
+    at: DVec3,
+    letters: &Letters,
+    colour: [f32; 4],
+    picture: &Picture,
+    stalk: Stalk,
+) -> Option<OverlayMesh> {
+    let mut mesh = lifted(at, letters, colour, picture, stalk.length_px)?;
+    let pixel = picture.depth(at) * picture.pixel();
+    let (right, up) = (picture.right() * pixel, picture.up * pixel);
+    let half = stalk.width_px / 2.0;
+    let first = mesh.positions.len() as u32;
+    for (x, y) in [
+        (-half, 0.0),
+        (half, 0.0),
+        (half, stalk.length_px),
+        (-half, stalk.length_px),
+    ] {
+        mesh.positions
+            .push((right * x + up * y).as_vec3().to_array());
+        mesh.colors.push(colour);
+    }
+    mesh.indices
+        .extend([0, 1, 2, 0, 2, 3].map(|corner| first + corner));
+    Some(mesh)
+}
+
+/// [`facing`], its letters' foot `lift_px` pixels above the place.
+fn lifted(
+    at: DVec3,
+    letters: &Letters,
+    colour: [f32; 4],
+    picture: &Picture,
+    lift_px: f64,
 ) -> Option<OverlayMesh> {
     if !picture.shows(at) {
         return None;
@@ -59,7 +136,7 @@ pub fn facing(
             (run.to, top),
             (run.from, top),
         ] {
-            let offset = right * (f64::from(x) - middle) + up * y;
+            let offset = right * (f64::from(x) - middle) + up * (y + lift_px);
             mesh.positions.push(offset.as_vec3().to_array());
             mesh.colors.push(colour.map(|c| c * cover));
         }

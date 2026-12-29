@@ -517,9 +517,59 @@ impl<'de> Deserialize<'de> for Visible {
 pub enum TextOf {
     /// These words.
     Words(String),
-    /// `{ get: name }`: the name of the place, when it has one.
+    /// `{ get: name }` or `{ get: altitude_m }`: a field of the place,
+    /// when it has one.
+    Get(Get),
+    /// Words and fields, written one after the other on one line:
+    /// `[{ get: name }, " ", { get: altitude_m }]`. Nothing is written
+    /// when a field is missing.
+    Parts(Vec<Part>),
+}
+
+/// One part of a `text` written in parts.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(untagged)]
+pub enum Part {
+    /// These words.
+    Words(String),
+    /// A field of the place.
     Get(Get),
 }
+
+impl<'de> Shaped<'de> for Part {
+    const NAME: &'static str = "Part";
+
+    fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
+        match shape {
+            Shape::Map => node.newtype_variant().map(Part::Get),
+            _ => node.newtype_variant().map(Part::Words),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Part {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        decode::shaped(deserializer)
+    }
+}
+
+/// `stalk`: a line from a name's place up to its words, drawn in the
+/// picture, in the text's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "types", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct Stalk {
+    /// How tall, in lines (thousandths of the picture's height), more
+    /// than 0: the words stand that far above the place.
+    pub length_ln: f64,
+    /// How wide, in lines, more than 0; 2 when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width_ln: Option<f64>,
+}
+
+/// A stalk's width when it states none, in lines.
+pub const STALK_WIDTH_LN: f64 = 2.0;
 
 /// `{ get: … }`: a field of what the layer reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -536,6 +586,10 @@ pub struct Get {
 pub enum Field {
     /// The place's name.
     Name,
+    /// The place's height above the sea (the EGM96 geoid), to the metre,
+    /// with its unit: `3100 m`.
+    #[serde(rename = "altitude_m")]
+    AltitudeM,
 }
 
 impl<'de> Shaped<'de> for TextOf {
@@ -544,6 +598,7 @@ impl<'de> Shaped<'de> for TextOf {
     fn read<A: VariantAccess<'de>>(shape: Shape, node: A) -> std::result::Result<Self, A::Error> {
         match shape {
             Shape::Map => node.newtype_variant().map(TextOf::Get),
+            Shape::List => node.newtype_variant().map(TextOf::Parts),
             _ => node.newtype_variant().map(TextOf::Words),
         }
     }
@@ -672,6 +727,13 @@ pub struct Layer {
     /// picture's height, more than 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_ln: Option<f64>,
+    /// A text: a second line under the first, as `text` writes it, at
+    /// three quarters of its size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub under: Option<TextOf>,
+    /// A text: a line from its place up to its words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stalk: Option<Stalk>,
     /// A trail or a text: its colour.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub colour: Option<Colour>,
@@ -727,6 +789,23 @@ impl Layer {
         }
         if let Some(opacity) = &self.opacity {
             opacity.within(&path.key("opacity"), 0.0, 1.0, "an opacity, 0 to 1")?;
+        }
+        if let Some(stalk) = &self.stalk {
+            let path = path.key("stalk");
+            for (key, lines) in [
+                ("length_ln", Some(stalk.length_ln)),
+                ("width_ln", stalk.width_ln),
+            ] {
+                if let Some(lines) = lines {
+                    decode::within(
+                        lines,
+                        &path.key(key),
+                        f64::MIN_POSITIVE,
+                        f64::MAX,
+                        "lines of the picture, more than 0",
+                    )?;
+                }
+            }
         }
         if let Some(credential) = &self.credential {
             check_credential(credential, &path.key("credential"))?;
@@ -867,7 +946,7 @@ impl Layer {
     fn check_keys(&self, path: &Path) -> Result<()> {
         use LayerKind::{Extension, Imagery, Text, Tileset, Trail};
         let sourced: &[LayerKind] = &[Imagery, Tileset];
-        let written: [(&'static str, bool, &[LayerKind]); 13] = [
+        let written: [(&'static str, bool, &[LayerKind]); 15] = [
             (
                 "from",
                 self.from.is_some(),
@@ -882,6 +961,8 @@ impl Layer {
             ("width_ln", self.width_ln.is_some(), &[Trail]),
             ("text", self.text.is_some(), &[Text]),
             ("size_ln", self.size_ln.is_some(), &[Text]),
+            ("under", self.under.is_some(), &[Text]),
+            ("stalk", self.stalk.is_some(), &[Text]),
             ("colour", self.colour.is_some(), &[Trail, Text]),
             ("use", self.use_.is_some(), &[Extension]),
             ("with", self.with.is_some(), &[Extension]),
