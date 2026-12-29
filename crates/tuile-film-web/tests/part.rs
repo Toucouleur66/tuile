@@ -286,6 +286,8 @@ async fn the_air_the_shadows_and_the_night_a_host_asks_change_the_picture() {
     assert!(plain.atmosphere.is_none(), "the scene asks for no air");
     let air = look_of(&afternoon, true, None, None).expect("a look");
     assert!(air.atmosphere.is_some());
+    // The tuning's night depth, before `air` names a luma.
+    let tuned_night = air.camera.night_depth_ev;
     let shadowed = look_of(&afternoon, true, Some(2.0), None).expect("a look");
     assert_eq!(shadowed.shadow, 1.0, "held to all of the sun");
 
@@ -310,7 +312,7 @@ async fn the_air_the_shadows_and_the_night_a_host_asks_change_the_picture() {
     );
     let nothing = look_of(&dusk, true, None, Some(-1.0)).expect("a look");
     assert_eq!(
-        nothing.camera.night_depth_ev, air.camera.night_depth_ev,
+        nothing.camera.night_depth_ev, tuned_night,
         "no depth of none: the tuning's"
     );
     let (shallow, deep) = (
