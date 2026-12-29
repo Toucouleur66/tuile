@@ -196,3 +196,23 @@ fn a_module_that_never_ends_is_refused() {
     let running = at_picture.init(&init()).unwrap();
     assert!(running.at(1.0).is_err());
 }
+
+/// **What a module runs for takes no native stack**: its fuel is the only
+/// thing a long run spends, so it is stopped on a small thread as on a
+/// large one.
+#[test]
+fn a_long_run_takes_no_native_stack() {
+    let fuel = Fuel {
+        init: 20_000_000,
+        per_picture: 1_000_000,
+    };
+    let forever = module("(loop $again (br $again))", "", "");
+    let signal = WasmSignal::new(&forever, fuel).unwrap();
+    let given = init();
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || assert!(signal.init(&given).is_err()))
+        .unwrap()
+        .join()
+        .unwrap();
+}
