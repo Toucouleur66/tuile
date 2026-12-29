@@ -422,6 +422,10 @@ pub(crate) struct PageSteps {
     pub(crate) bound: u64,
     /// Told each pack baked, of so many bytes.
     pub(crate) baked: Rc<dyn Fn(usize)>,
+    /// Where the parts are kept, and the film joined.
+    pub(crate) files: Opfs,
+    /// Every part, in the film's order.
+    pub(crate) parts: Vec<Stretch>,
 }
 
 impl PageSteps {
@@ -481,6 +485,36 @@ impl Steps for PageSteps {
             Ok(other) => Err(self.ended(format!("the part {part}: {other:?}"))),
             Err(why) => Err(self.ended(format!("the part {part}: {why}"))),
         }
+    }
+}
+
+/// The parts, kept, joined into the film, which is kept beside them: its
+/// size. Parts gone since they were made are said, to be made again.
+#[async_trait::async_trait(?Send)]
+impl tuile_durable::Film for PageSteps {
+    type Made = usize;
+
+    async fn join(&self) -> Result<usize, tuile_durable::Unjoined> {
+        let mut segments = Vec::with_capacity(self.parts.len());
+        let mut missing = Vec::new();
+        for part in &self.parts {
+            match self.files.get(&keys().segment(*part)).await {
+                Ok(Some(bytes)) => segments.push(bytes),
+                Ok(None) => missing.push(*part),
+                Err(e) => return Err(e.to_string().into()),
+            }
+        }
+        if !missing.is_empty() {
+            return Err(tuile_durable::Unjoined::Missing(missing));
+        }
+        let segments: Vec<&[u8]> = segments.iter().map(Vec::as_slice).collect();
+        let (mp4, _) = tuile_mp4::film::join_bytes(&segments).map_err(|e| e.to_string())?;
+        let bytes = mp4.len();
+        self.files
+            .put(&keys().film(), mp4)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(bytes)
     }
 }
 

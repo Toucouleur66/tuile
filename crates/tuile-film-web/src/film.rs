@@ -18,6 +18,12 @@
 //! as its own pack is there. The page reads the scene, the ground under the
 //! camera and the camera module once, and joins the parts.
 //!
+//! The steps are driven by the durable engine (`tuile_durable`), every step
+//! that ends written to the film's history in the page's IndexedDB
+//! ([`history_name`]): started again under the same name after a reload —
+//! or after [`Running::leave`] — the film resumes, and what ended is not
+//! done again.
+//!
 //! The pack refers to its tiles ([`tuile_pack::Content::References`]). With
 //! no tile store ([`Ground::store`] `None`), every tile the bake downloads is
 //! kept in the private file system as it comes, frame by frame — a reload
@@ -34,13 +40,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use tuile_bake::hosted::{Film as Baked, Host};
 use tuile_bake::{source_namespace, Cancel, PackContent, SceneName, Tuning};
 use tuile_core::budget::Micros;
 use tuile_core::traversal::Config;
+use tuile_durable::{indexed_db, produce_in, Error as Unmade, Many, Session};
 use tuile_film::artifacts::Artifacts;
-use tuile_film::make::{make as make_parts, Made, Many};
 use tuile_film::parts::{lanes, Stretch, PART_FRAMES};
 use tuile_film::{BakedView, Hosted, Look, SceneFilm};
 use tuile_film_render::Order;
@@ -147,6 +152,7 @@ pub enum Progress {
 pub struct Running {
     stop: Rc<Cell<bool>>,
     pool: Rc<RefCell<Option<Rc<Pool>>>>,
+    history: Rc<RefCell<Option<Arc<indexed_db::IndexedDbHistory>>>>,
     done: futures_channel::oneshot::Receiver<Result<Vec<u8>, String>>,
 }
 
@@ -155,6 +161,19 @@ impl Running {
     /// [`Self::done`] fails.
     pub fn stop(&self) {
         self.stop.set(true);
+        if let Some(pool) = self.pool.borrow().as_ref() {
+            pool.stop();
+        }
+    }
+
+    /// Leaves the film as a page that goes away leaves it: its history
+    /// closed first, so that nothing more is written to it, then its workers
+    /// ended. Started again under its name, it resumes from where its
+    /// history stops: what ended is not done again.
+    pub fn leave(&self) {
+        if let Some(history) = self.history.borrow().as_ref() {
+            history.close();
+        }
         if let Some(pool) = self.pool.borrow().as_ref() {
             pool.stop();
         }
@@ -180,11 +199,16 @@ pub fn start(
     let (sender, done) = futures_channel::oneshot::channel();
     let stop = Rc::new(Cell::new(false));
     let pool = Rc::new(RefCell::new(None));
+    let history = Rc::new(RefCell::new(None));
     let on: Rc<RefCell<dyn FnMut(Progress)>> = Rc::new(RefCell::new(on));
     {
-        let (stop, pool) = (stop.clone(), pool.clone());
+        let (stop, pool, history) = (stop.clone(), pool.clone(), history.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let made = make(job, hosted, ground, on, stop, pool.clone()).await;
+            let slots = Slots {
+                pool: pool.clone(),
+                history,
+            };
+            let made = make(job, hosted, ground, on, stop, slots).await;
             // A film made or failed ends its workers.
             if let Some(pool) = pool.borrow_mut().take() {
                 pool.stop();
@@ -192,7 +216,19 @@ pub fn start(
             let _ = sender.send(made);
         });
     }
-    Running { stop, pool, done }
+    Running {
+        stop,
+        pool,
+        history,
+        done,
+    }
+}
+
+/// What a running film holds that its host may end: its workers, its
+/// history.
+struct Slots {
+    pool: Rc<RefCell<Option<Rc<Pool>>>>,
+    history: Rc<RefCell<Option<Arc<indexed_db::IndexedDbHistory>>>>,
 }
 
 fn said(progress: &Rc<RefCell<dyn FnMut(Progress)>>, what: Progress) {
@@ -207,7 +243,7 @@ async fn make(
     ground: Ground,
     on: Rc<RefCell<dyn FnMut(Progress)>>,
     stop: Rc<Cell<bool>>,
-    pool_slot: Rc<RefCell<Option<Rc<Pool>>>>,
+    slots: Slots,
 ) -> Result<Vec<u8>, String> {
     let hosted = crate::modules::hosted_with_modules(&job.document, hosted, &job.modules).await?;
     let film = SceneFilm::of_hosted(&job.document, job.fps, &hosted).map_err(|e| e.to_string())?;
@@ -317,7 +353,7 @@ async fn make(
         }) as Rc<dyn Fn()>
     };
     let pool = Rc::new(Pool::new(job.workers.make.clone(), &brief, crew, frame)?);
-    *pool_slot.borrow_mut() = Some(pool.clone());
+    *slots.pool.borrow_mut() = Some(pool.clone());
     if stop.get() {
         pool.stop();
         return Err("stopped".into());
@@ -329,6 +365,7 @@ async fn make(
             renders: many.renders,
         },
     );
+    let parts: Vec<Stretch> = lanes.iter().flat_map(|lane| lane.parts.clone()).collect();
     let steps = PageSteps {
         pool,
         bound,
@@ -336,33 +373,42 @@ async fn make(
             let on = on.clone();
             Rc::new(move |bytes| said(&on, Progress::Baked { bytes }))
         },
+        files: files.clone(),
+        parts,
     };
-    let mut parts = Vec::new();
-    {
-        let mut made = std::pin::pin!(make_parts(lanes, many, &steps));
-        while let Some(made) = made.next().await {
-            match made {
-                Ok(Made {
-                    frames,
-                    part: Ok(_),
-                }) => parts.push(frames),
-                Ok(Made {
-                    frames,
-                    part: Err(failed),
-                }) => return Err(format!("frames {frames}: {}", failed.why)),
-                Err(stopped) => return Err(stopped),
-            }
-        }
-    }
+    // The film's history, in the page's IndexedDB under its name: started
+    // again under it after a reload, it resumes.
+    let history = Arc::new(indexed_db::open(&history_name(&job.name)).await?);
+    *slots.history.borrow_mut() = Some(history.clone());
+    let session = Session {
+        instance: &job.name,
+        poll: POLL,
+        claim: CLAIM,
+    };
+    // The page's steps hold the page's handles: neither `Send` nor `Sync`,
+    // as the engine allows in a page.
+    #[allow(clippy::arc_with_non_send_sync)]
+    let steps = Arc::new(steps);
+    let made = produce_in(history, steps, lanes, whole, many, &session).await;
     if stop.get() {
         return Err("stopped".into());
     }
-    let mp4 = joined(&files, &parts).await?;
+    let bytes = made.map_err(|unmade| match unmade {
+        Unmade::Stopped(why) => format!("stopped: {why}"),
+        other => other.to_string(),
+    })?;
     let key = keys().film();
-    files
-        .put(&key, mp4.clone())
+    let mp4 = files
+        .get(&key)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("the film: not kept under {key}"))?;
+    if mp4.len() != bytes {
+        return Err(format!(
+            "the film: {} bytes kept under {key}, {bytes} joined",
+            mp4.len()
+        ));
+    }
     said(
         &on,
         Progress::Done {
@@ -371,6 +417,17 @@ async fn make(
         },
     );
     Ok(mp4)
+}
+
+/// How often the engine reads its history again.
+const POLL: std::time::Duration = std::time::Duration::from_millis(50);
+/// How long a step's claim holds once its page is gone, before the step is
+/// done again by the page that resumes: renewed while the step runs.
+const CLAIM: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The IndexedDB database production `name`'s history is kept in.
+pub fn history_name(name: &str) -> String {
+    format!("tuile-film-{name}")
 }
 
 /// The machine as the page's browser says it is.
@@ -384,24 +441,6 @@ fn browser_machine() -> Machine {
         .and_then(|n| js_sys::Reflect::get(&n, &"deviceMemory".into()).ok())
         .and_then(|m| m.as_f64());
     Machine::said(cores, memory)
-}
-
-/// The parts, in the film's order, joined into the film.
-async fn joined(files: &Opfs, parts: &[Stretch]) -> Result<Vec<u8>, String> {
-    let mut segments = Vec::with_capacity(parts.len());
-    for part in parts {
-        let key = keys().segment(*part);
-        segments.push(
-            files
-                .get(&key)
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("the part {part}: not kept under {key}"))?,
-        );
-    }
-    let segments: Vec<&[u8]> = segments.iter().map(Vec::as_slice).collect();
-    let (mp4, _) = tuile_mp4::film::join_bytes(&segments).map_err(|e| e.to_string())?;
-    Ok(mp4)
 }
 
 /// The look the scene states over the defaults, its physical air when it
