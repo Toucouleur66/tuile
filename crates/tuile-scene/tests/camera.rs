@@ -258,8 +258,10 @@ fn a_timed_line_is_refused_at_its_node() {
             format!("{at}/stops/0/1"),
             |k| matches!(k, ErrorKind::BadInstant { .. }),
         ),
-        (timed("[]", ""), format!("{at}/stops"), |k| {
-            matches!(k, ErrorKind::EmptyKeys)
+        // An empty list is no stop: the line is timed by nothing, as one
+        // that states neither `stops` nor `along`.
+        (timed("[]", ""), at.to_owned(), |k| {
+            matches!(k, ErrorKind::Missing { field: "stops" })
         }),
         (
             timed("[[0, 0], [1, 60]]", "").replace("[6.21, 45.80, 600]", "[6.21, 45.80]"),
