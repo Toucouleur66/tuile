@@ -213,3 +213,76 @@ fn a_film_reads_its_sources_by_address_and_by_catalogue() {
         Some(SceneSource::Catalogue("example.aerial".to_owned()))
     );
 }
+
+/// A host's extension, as far as a film sees it: its manifest.
+struct Spans(tuile_extension::Manifest);
+
+impl tuile_extension::Extension for Spans {
+    fn manifest(&self) -> &tuile_extension::Manifest {
+        &self.0
+    }
+
+    fn instance(
+        &self,
+        _: &mut tuile_extension::Setup<'_>,
+    ) -> Result<Box<dyn tuile_extension::Instance>, tuile_extension::Refusal> {
+        Err(tuile_extension::Refusal("not drawn here".to_owned()))
+    }
+}
+
+const WIDTH: &[tuile_extension::ParamDecl] = &[tuile_extension::ParamDecl::number("width")
+    .above(0.0)
+    .default(&[2.0])
+    .over_time()];
+
+fn spans() -> Offered {
+    let spans = Spans(tuile_extension::Manifest {
+        id: "example.spans".into(),
+        version: tuile_extension::Version(1, 0, 0),
+        prefix: "spans".into(),
+        params: WIDTH.into(),
+        geometry: true,
+        pass: None,
+        scales: false,
+    });
+    Offered(vec![
+        std::sync::Arc::new(spans) as std::sync::Arc<dyn tuile_extension::Extension>
+    ])
+}
+
+/// A scene's extension layer is made of what the film's host has: a use
+/// of it in the passes, its argument taken; refused, at its node, by a
+/// host that has it not, and where its argument changes over time.
+#[test]
+fn a_films_extension_layers_are_made_of_its_hosts() {
+    let then = r##""camera":{"then":[{"pose":{"eye":{"lon":0,"lat":0,"height_m":900},"heading_deg":0,"pitch_deg":5},"until":4}]}"##;
+    let scene = |width: &str| {
+        tuile_scene::from_json(&format!(
+            r##"{{"scene":0,{then},"define":{{"spans":{{"extension":{{"id":"example.spans","version":"1"}}}}}},"layers":[{{"name":"lines","kind":"extension","use":"spans","with":{{"width":{width}}}}}]}}"##
+        ))
+        .expect("a scene")
+    };
+    let e = SceneFilm::of(&scene("3"), 25.0).expect_err("a host with none");
+    assert_eq!(e.path, "/define/spans/extension", "{e}");
+    assert!(e.why.contains("none"), "{e}");
+    let film = SceneFilm::of_with(&scene("3"), 25.0, &spans()).expect("a film");
+    let mut overlays = film.overlays(Look::default());
+    let registry = overlays.picture_passes().expect("its uses");
+    let [held] = registry.uses() else {
+        panic!("one use")
+    };
+    assert_eq!(held.manifest().id, "example.spans");
+    assert_eq!(held.used().with.number("width"), 3.0);
+    assert_eq!(overlays.pass_clock(26).shown_s, 1.0);
+    let e = SceneFilm::of_with(&scene(r#"{"keys":[[0,1],[4,2]]}"#), 25.0, &spans())
+        .expect_err("a width that changes");
+    assert_eq!(e.path, "/layers/0/with", "{e}");
+    let e = SceneFilm::of_with(&scene("-1"), 25.0, &spans()).expect_err("out of range");
+    assert_eq!(e.path, "/layers/0/with", "{e}");
+    // A scene with none needs no host's.
+    assert!(read(FILM)
+        .expect("a film")
+        .overlays(Look::default())
+        .picture_passes()
+        .is_none());
+}

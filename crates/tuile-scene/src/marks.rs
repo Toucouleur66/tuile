@@ -128,7 +128,7 @@ struct Reading<'a> {
 
 fn reference(layer: &Layer) -> Option<Ref> {
     match &layer.from {
-        Provider::Ref(name) => Some(Ref { name: name.clone() }),
+        Some(Provider::Ref(name)) => Some(Ref { name: name.clone() }),
         _ => None,
     }
 }

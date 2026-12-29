@@ -114,6 +114,16 @@
       ],
       "description": "An argument given to a module's parameter: a literal of its type."
     },
+    "Argument": {
+      "description": "A value of the language for a parameter the host's extension declares: a number or keys, a place or keys, a colour, a text, a boolean, a list of numbers, a list of records.",
+      "type": [
+        "boolean",
+        "number",
+        "string",
+        "array",
+        "object"
+      ]
+    },
     "AssetService": {
       "additionalProperties": false,
       "description": "An asset of an asset service: the service by the name the host gave it\n(its address, account and credential are the host's configuration,\nnever the document's), and the asset's number in it.",
@@ -452,6 +462,14 @@
         {
           "allOf": [
             {
+              "$ref": "#/definitions/ExtensionDefinition"
+            }
+          ],
+          "description": "`{ extension: { id, version } }`: a host's extension, used by\nlayers of kind `extension` ([`crate::extension`])."
+        },
+        {
+          "allOf": [
+            {
               "$ref": "#/definitions/NamedPlace"
             }
           ],
@@ -636,6 +654,38 @@
         }
       ],
       "description": "A property's value: a constant, or a function of the part's clock."
+    },
+    "ExtensionDefinition": {
+      "additionalProperties": false,
+      "description": "`{ extension: { id, version } }` in `define`: a host's extension, by\nits identifier and the version the scene was written for.",
+      "properties": {
+        "extension": {
+          "$ref": "#/definitions/ExtensionId"
+        }
+      },
+      "required": [
+        "extension"
+      ],
+      "type": "object"
+    },
+    "ExtensionId": {
+      "additionalProperties": false,
+      "description": "An extension, as a scene names it.",
+      "properties": {
+        "id": {
+          "description": "`owner.name`, lowercase.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The major version the scene was written for, `\"1\"`, or a major and\nthe least minor it takes, `\"1.2\"`. A string, so that `1.10` is not\nread as `1.1`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "type": "object"
     },
     "Field": {
       "description": "The fields a layer may read of a place.",
@@ -1096,7 +1146,12 @@
           "type": "number"
         },
         "from": {
-          "$ref": "#/definitions/Provider"
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Provider"
+            }
+          ],
+          "description": "Where its content comes from; every kind but `extension` has one."
         },
         "ground": {
           "anyOf": [
@@ -1134,6 +1189,10 @@
           ],
           "description": "A text: what it writes. A place with no name to `get` is written\nnothing."
         },
+        "use": {
+          "description": "An extension layer: the name of its extension in `define`.",
+          "type": "string"
+        },
         "visible": {
           "anyOf": [
             {
@@ -1146,12 +1205,18 @@
           "description": "A trail: its width in lines, thousandths of the picture's\nheight, more than 0: the same drawing on a phone and in a 4K film.",
           "format": "double",
           "type": "number"
+        },
+        "with": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Argument"
+          },
+          "description": "An extension layer: its arguments, by the name of the parameter the\nhost's extension declares.",
+          "type": "object"
         }
       },
       "required": [
         "name",
-        "kind",
-        "from"
+        "kind"
       ],
       "type": "object"
     },
@@ -1176,6 +1241,11 @@
         {
           "const": "text",
           "description": "A text at a place of `define`: its name.",
+          "type": "string"
+        },
+        {
+          "const": "extension",
+          "description": "A use of a host's extension, declared in `define` and named by\n`use`, with its arguments in `with` ([`crate::extension`]).",
           "type": "string"
         }
       ]
@@ -2166,7 +2236,7 @@
       "$ref": "#/definitions/Ground"
     },
     "layers": {
-      "description": "Everything drawn, in order: this version reads `imagery`, `tileset`,\n`trail` and `text` layers.",
+      "description": "Everything drawn, in order: this version reads `imagery`, `tileset`,\n`trail`, `text` and `extension` layers.",
       "items": {
         "$ref": "#/definitions/Layer"
       },

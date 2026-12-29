@@ -14,6 +14,11 @@ fn held_equal(relative: &str, generated: String) {
         return;
     }
     let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    if committed != generated {
+        // The whole of it, between markers, so that it can be taken from a
+        // log as well as written by the variable above.
+        println!("----- BEGIN GENERATED {relative} -----\n{generated}----- END GENERATED {relative} -----");
+    }
     assert!(
         committed == generated,
         "{relative} is not what the model derives: regenerate it (see this test's header)"

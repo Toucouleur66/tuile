@@ -266,6 +266,9 @@ fn marks(document: &Document) -> Result<(), Refusal> {
         let what = match layer.kind {
             tuile_scene::LayerKind::Trail => "a route: this viewer draws none yet",
             tuile_scene::LayerKind::Text => "a name: this viewer draws none yet",
+            tuile_scene::LayerKind::Extension => {
+                "a host's extension: this viewer does not play a scene's extension layers yet"
+            }
             _ => continue,
         };
         return refuse(format!("/layers/{i}"), what);
@@ -465,7 +468,11 @@ fn imagery(document: &Document) -> Result<Option<Imagery>, Refusal> {
     }
     no_credential(&layer.credential, &at)?;
     let from = format!("{at}/from");
-    let from = match &layer.from {
+    // A valid document's imagery layer has a source.
+    let Some(source) = &layer.from else {
+        return refuse(at, "an imagery layer with no source");
+    };
+    let from = match source {
         Provider::Tiles(tiles) => {
             let (first, max_level) = match tiles.levels {
                 Some([first, last]) => (first, Some(last)),
@@ -521,7 +528,11 @@ fn tilesets(document: &Document) -> Result<Vec<Tileset>, Refusal> {
                 );
             }
             let from = format!("{at}/from");
-            let from = match &layer.from {
+            // A valid document's tileset layer has a source.
+            let Some(source) = &layer.from else {
+                return refuse(at, "a tileset layer with no source");
+            };
+            let from = match source {
                 Provider::AssetService(service) => asset(service, format!("{from}/asset-service")),
                 Provider::Url(_) => {
                     return refuse(

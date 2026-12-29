@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use tuile_atmosphere::AirTuning;
+use tuile_extension::{Clock, Offered, Registry, Span};
 use tuile_overlay::name::Letters;
 use tuile_overlay::Picture;
 use tuile_pack::BakedView;
@@ -51,6 +52,9 @@ pub struct SceneFilm {
     digest: String,
     fps: f64,
     length_s: f64,
+    /// The passes of the scene's extension layers, made of what its host
+    /// has ([`SceneFilm::of_with`]); `None` for a scene with none.
+    passes: Option<Registry>,
 }
 
 /// By what it is the film of: the document's digest and the cadence. A film
@@ -120,8 +124,20 @@ pub struct SceneTileset {
 impl SceneFilm {
     /// The film of `document` at `fps` pictures a second, as long as its
     /// camera's last span says. What a film cannot show as the document
-    /// says is refused at its node.
+    /// says is refused at its node. A host with no extensions of its own:
+    /// a scene that uses one is refused, naming it.
     pub fn of(document: &Document, fps: f64) -> Result<Self, Refusal> {
+        Self::of_with(document, fps, &Offered::default())
+    }
+
+    /// The film of `document`, its extension layers made of what the host
+    /// `offered`: each a pass over every picture
+    /// ([`crate::Overlays::picture_passes`]). One the host has not, at a
+    /// version the scene does not take, or with arguments its declaration
+    /// does not take, is refused before anything is baked, naming its node.
+    /// A film hands each extension one value of each argument: one that
+    /// changes over time is refused.
+    pub fn of_with(document: &Document, fps: f64, offered: &Offered) -> Result<Self, Refusal> {
         if !(fps.is_finite() && fps > 0.0) {
             return refuse("", format!("{fps} pictures a second is no film"));
         }
@@ -139,6 +155,7 @@ impl SceneFilm {
             );
         };
         host::sky(&scene)?;
+        let passes = passes(&scene, offered, fps, length_s)?;
         Ok(Self {
             air: drawn_air(document, &scene)?,
             sources: SceneSources::of(document)?,
@@ -146,6 +163,7 @@ impl SceneFilm {
             scene: Arc::new(scene),
             fps,
             length_s,
+            passes,
         })
     }
 
@@ -288,6 +306,71 @@ impl Overlays for SceneOverlays {
             &self.look,
         ))
     }
+
+    fn picture_passes(&mut self) -> Option<Registry> {
+        self.film.passes.clone()
+    }
+
+    fn pass_clock(&mut self, frame: u32) -> Clock {
+        self.film.clock(frame)
+    }
+}
+
+impl SceneFilm {
+    /// What the passes are told of time at `frame`: the scene's instant,
+    /// the one it began at, and the picture's.
+    pub fn clock(&self, frame: u32) -> Clock {
+        let start = self.scene.at_unix().unwrap_or(0.0);
+        Clock {
+            scene_s: self.instant(frame).unwrap_or(start),
+            scene_start_s: start,
+            shown_s: self.shown_s(frame),
+            frame,
+        }
+    }
+}
+
+/// The passes of the scene's extension layers, made of what `offered` has
+/// and held to the contract over the film's pictures.
+fn passes(
+    scene: &ResolvedScene,
+    offered: &Offered,
+    fps: f64,
+    length_s: f64,
+) -> Result<Option<Registry>, Refusal> {
+    if scene.extensions.iter().all(|layer| !layer.drawn) {
+        return Ok(None);
+    }
+    let named = |e: tuile_scene::SceneError| Refusal {
+        path: e.path.pointer(),
+        why: e.kind.to_string(),
+    };
+    let uses = scene.uses(offered, 0.0).map_err(named)?;
+    let drawn = scene.extensions.iter().filter(|layer| layer.drawn);
+    for (layer, used) in drawn.zip(&uses) {
+        if layer
+            .changes_over_time(&used.extension.manifest().params)
+            .map_err(named)?
+        {
+            return refuse(
+                format!("{}/with", layer.node()),
+                "an argument that changes over time: a film hands an extension one value of each",
+            );
+        }
+    }
+    let last = Clock {
+        shown_s: length_s,
+        frame: (length_s * fps).round().max(1.0) as u32,
+        ..Clock::default()
+    };
+    let span = Span {
+        first: Clock::default(),
+        last: Some(last),
+    };
+    Registry::of(uses, &span).map(Some).map_err(|why| Refusal {
+        path: "/layers".to_owned(),
+        why: why.0,
+    })
 }
 
 /// The engine's air and look ([`host::air`]), less what a film does not
@@ -335,7 +418,7 @@ impl SceneSources {
                 if self.imagery.is_some() {
                     return refuse(at, "a second imagery layer: a film draws one");
                 }
-                self.imagery = Some(imagery(&layer.from, at)?);
+                self.imagery = Some(imagery(sourced(layer, at)?, at)?);
             }
             LayerKind::Tileset if layer.drawn() => {
                 spoken_for(&layer.credential, &layer.attribution, at)?;
@@ -349,13 +432,21 @@ impl SceneSources {
                     );
                 }
                 self.tileset = Some(SceneTileset {
-                    from: asset(&layer.from, at, "a tileset")?,
+                    from: asset(sourced(layer, at)?, at, "a tileset")?,
                     detail: layer.detail.unwrap_or(1.0),
                 });
             }
-            LayerKind::Tileset | LayerKind::Trail | LayerKind::Text => {}
+            LayerKind::Tileset | LayerKind::Trail | LayerKind::Text | LayerKind::Extension => {}
         }
         Ok(())
+    }
+}
+
+/// A layer's source: a valid document's imagery and tileset have one.
+fn sourced<'a>(layer: &'a Layer, at: &str) -> Result<&'a Provider, Refusal> {
+    match &layer.from {
+        Some(from) => Ok(from),
+        None => refuse(format!("{at}/from"), "a layer with no source"),
     }
 }
 

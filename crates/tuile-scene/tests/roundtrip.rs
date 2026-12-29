@@ -415,7 +415,7 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
         .prop_map(|(from, credential, attribution, pictures)| Layer {
             name: String::new(),
             kind: LayerKind::Imagery,
-            from,
+            from: Some(from),
             credential,
             attribution,
             pictures,
@@ -426,6 +426,8 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
             text: None,
             size_ln: None,
             colour: None,
+            use_: None,
+            with: None,
         });
     let tileset = (
         prop_oneof![
@@ -446,7 +448,7 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
         .prop_map(|(from, visible, detail, attribution, ground)| Layer {
             name: String::new(),
             kind: LayerKind::Tileset,
-            from,
+            from: Some(from),
             credential: None,
             attribution,
             pictures: None,
@@ -457,6 +459,8 @@ fn layers() -> impl Strategy<Value = Vec<Layer>> {
             text: None,
             size_ln: None,
             colour: None,
+            use_: None,
+            with: None,
         });
     prop::collection::vec(prop_oneof![imagery, tileset], 0..5).prop_map(|items| {
         items

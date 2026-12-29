@@ -366,11 +366,11 @@ fn the_first_scene_reads_in_both_notations_and_compiles() {
     assert_eq!(scene.imagery[0].name, "aerial");
     assert_eq!(
         scene.imagery[0].from,
-        Provider::Tiles(Tiles {
+        Some(Provider::Tiles(Tiles {
             template: "https://tiles.example/aerial/{z}/{x}/{y}.webp?v=2".to_owned(),
             scheme: Some(Scheme::Webmercator),
             levels: Some([0, 19]),
-        })
+        }))
     );
 }
 
@@ -425,15 +425,17 @@ fn tilesets_come_from_three_places_and_keep_their_order() {
     assert_eq!(names, ["city", "survey", "campus"]);
     assert_eq!(
         scene.tilesets[0].from,
-        Provider::Url("https://tiles.example/city/tileset.json".to_owned())
+        Some(Provider::Url(
+            "https://tiles.example/city/tileset.json".to_owned()
+        ))
     );
     assert_eq!(scene.tilesets[1].detail, Some(2.0));
     assert_eq!(
         scene.tilesets[2].from,
-        Provider::AssetService(AssetService {
+        Some(Provider::AssetService(AssetService {
             service: "main".to_owned(),
             asset: 96188,
-        })
+        }))
     );
     assert_eq!(scene.tilesets[2].visible, Some(false.into()));
     assert!(!scene.tilesets[2].drawn() && scene.tilesets[0].drawn());

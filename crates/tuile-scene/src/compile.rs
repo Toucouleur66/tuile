@@ -24,6 +24,7 @@ use crate::camera::Camera;
 use crate::clearance::Lift;
 use crate::document::{At, Document, Pace};
 use crate::expr::Expr;
+use crate::extension::ExtensionLayer;
 use crate::look::{Exposure, GroundLight, WhiteBalance};
 use crate::marks::{Text, Trail};
 use crate::path::Path;
@@ -71,6 +72,9 @@ pub struct ResolvedScene {
     /// The names drawn at places, in order: those there is something to
     /// write for.
     pub texts: Vec<Text>,
+    /// The uses of a host's extensions, in order
+    /// ([`ResolvedScene::uses`]).
+    pub extensions: Vec<ExtensionLayer>,
     pub sky: ResolvedSky,
     pub atmosphere: ResolvedAtmosphere,
     pub look: ResolvedLook,
@@ -353,6 +357,7 @@ pub fn compile(document: &Document) -> ResolvedScene {
         lift: None,
         trails: Vec::new(),
         texts: Vec::new(),
+        extensions: extensions_of(document, &definitions),
     };
     scene.camera = camera.map(|camera| scene.with_turns_begun(&camera));
     scene.settle = document
@@ -381,6 +386,34 @@ fn resolve_pace(document: &Document) -> ResolvedPace {
             Ok(None) | Err(_) => ResolvedPace::Rate(REAL_TIME_PACE),
         },
     }
+}
+
+/// The extension layers, each with its declaration. A valid document's
+/// `use` all name one; one that does not is left out.
+fn extensions_of(
+    document: &Document,
+    definitions: &crate::define::Definitions,
+) -> Vec<ExtensionLayer> {
+    let root = Path::root();
+    document
+        .layers
+        .iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, layer)| layer.kind == LayerKind::Extension)
+        .filter_map(|(i, layer)| {
+            let name = layer.use_.as_deref()?;
+            let declared = definitions.extension(name, &root).ok()?;
+            Some(ExtensionLayer {
+                name: layer.name.clone(),
+                extension: declared.extension.clone(),
+                with: layer.with.clone().unwrap_or_default(),
+                drawn: layer.drawn(),
+                at: root.key("layers").index(i),
+                declared_at: root.key("define").key(name).key("extension"),
+            })
+        })
+        .collect()
 }
 
 /// The document's layers of `kind`, in their order.

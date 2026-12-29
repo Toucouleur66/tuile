@@ -202,6 +202,8 @@ pub(crate) enum Shape {
     MapWithKey,
     /// A map holding the second such key, for a type that has two.
     MapWithOther,
+    /// A map holding the third such key, for a type that has three.
+    MapWithThird,
 }
 
 impl Shape {
@@ -215,6 +217,7 @@ impl Shape {
             Shape::Map => "map",
             Shape::MapWithKey => "map-with-key",
             Shape::MapWithOther => "map-with-other",
+            Shape::MapWithThird => "map-with-third",
         }
     }
 }
@@ -272,6 +275,7 @@ fn later(name: &str) -> &'static [(&'static str, &'static str)] {
         "Provider" => crate::source::FROM_LATER,
         "Ground" => crate::source::GROUND_LATER,
         "Layer" => crate::source::LAYER_LATER,
+        "ExtensionId" => crate::extension::EXTENSION_LATER,
         _ => &[],
     }
 }
@@ -304,7 +308,10 @@ fn form(name: &str) -> Form {
             check: None,
             keys: &["ref"],
         },
-        "Definition" => told(crate::define::check_definition, &["line", "timed"]),
+        "Definition" => told(
+            crate::define::check_definition,
+            &["line", "timed", "extension"],
+        ),
         "Visible" => Form {
             check: None,
             keys: &["near"],
@@ -361,7 +368,8 @@ impl<'v> Node<'v> {
             Value::Object(entries) => {
                 match keys.iter().position(|key| entries.contains_key(*key)) {
                     Some(0) => Shape::MapWithKey,
-                    Some(_) => Shape::MapWithOther,
+                    Some(1) => Shape::MapWithOther,
+                    Some(_) => Shape::MapWithThird,
                     None => Shape::Map,
                 }
             }
