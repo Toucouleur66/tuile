@@ -63,6 +63,7 @@ async fn a_scene_a_film_cannot_show_is_refused_at_its_node() {
         atmosphere: true,
         shadow: Some(0.7),
         night_ev: Some(4.0),
+        preview: None,
         // Refused before any worker is asked for.
         workers: Workers {
             make: js_sys::Function::new_no_args("throw new Error('no worker here')"),

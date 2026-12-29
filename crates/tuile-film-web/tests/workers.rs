@@ -5,7 +5,9 @@
 //! packs and parts, bakes each pack on a bake worker and renders each part
 //! on a render worker — two at once, as many as the host states — every worker running this very test
 //! module, equipped by it with a made-up relief; the page joins the parts
-//! into one MP4 of every frame.
+//! into one MP4 of every frame. Asked for previews, each render worker
+//! hands the page a picture of what it draws, at most one per interval;
+//! not asked, none is made.
 //!
 //! A film left as a page that goes away leaves it (`Running::leave`) and
 //! started again under its name resumes from its history in IndexedDB: it
@@ -34,7 +36,7 @@ use tuile_film::Hosted;
 use tuile_film_web::crew::{Count, Machine};
 use tuile_film_web::film::{start, Cut, Ground, Job, Progress};
 use tuile_film_web::opfs::Opfs;
-use tuile_film_web::part::Encoding;
+use tuile_film_web::part::{Encoding, Preview};
 use tuile_film_web::webcodecs::Video;
 use tuile_film_web::work::{serve, Equipment, Workers};
 use tuile_mp4::film::read_track;
@@ -48,6 +50,11 @@ const FRAMES: u32 = 12;
 /// The finest terrain the made-up source has.
 const DEEPEST: u32 = 14;
 const GB: u64 = 1 << 30;
+/// Two render workers and one bake worker.
+const TWO: Count = Count {
+    renders: 2,
+    bakes: 1,
+};
 
 struct Relief;
 
@@ -144,8 +151,9 @@ fn document() -> tuile_scene::Document {
 }
 
 /// A film of twelve frames named `name`: two packs of six frames, each
-/// rendered in two parts, on as many workers as `count` says.
-fn job(name: &str, count: Count) -> Job {
+/// rendered in two parts, on as many workers as `count` says, its previews
+/// as `preview` says.
+fn job(name: &str, count: Count, preview: Option<Preview>) -> Job {
     Job {
         document: document(),
         fps: 30.0,
@@ -161,6 +169,7 @@ fn job(name: &str, count: Count) -> Job {
         atmosphere: false,
         shadow: None,
         night_ev: None,
+        preview,
         workers: Workers {
             make: worker_maker(),
             context: serde_json::json!({ "test": "workers" }),
@@ -179,18 +188,8 @@ fn job(name: &str, count: Count) -> Job {
     }
 }
 
-#[wasm_bindgen_test]
-async fn a_film_is_baked_and_rendered_on_workers_and_joined_in_the_page() {
-    let name = format!("workers-{}", js_sys::Date::now());
-    // Two render workers and one bake worker, as the host states, though a
-    // machine of one core would be given one of each.
-    let job = job(
-        &name,
-        Count {
-            renders: 2,
-            bakes: 1,
-        },
-    );
+/// `job`'s film, made, and every word heard of it.
+async fn made(job: Job) -> (Vec<u8>, Vec<Progress>) {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let running = {
         let heard = heard.clone();
@@ -199,8 +198,17 @@ async fn a_film_is_baked_and_rendered_on_workers_and_joined_in_the_page() {
         })
     };
     let mp4 = running.done().await.expect("a film");
-    let heard = heard.borrow();
+    let heard = heard.take();
     console_log!("{} bytes, heard {:?}", mp4.len(), heard);
+    (mp4, heard)
+}
+
+#[wasm_bindgen_test]
+async fn a_film_is_baked_and_rendered_on_workers_and_joined_in_the_page() {
+    let name = format!("workers-{}", js_sys::Date::now());
+    // Two render workers and one bake worker, as the host states, though a
+    // machine of one core would be given one of each.
+    let (mp4, heard) = made(job(&name, TWO, None)).await;
 
     let track = read_track(&mut std::io::Cursor::new(&mp4))
         .expect("read")
@@ -229,6 +237,10 @@ async fn a_film_is_baked_and_rendered_on_workers_and_joined_in_the_page() {
         "{heard:?}"
     );
     assert!(matches!(heard.last(), Some(Progress::Done { .. })));
+    assert!(
+        !heard.iter().any(|p| matches!(p, Progress::Preview { .. })),
+        "no preview made unasked: {heard:?}"
+    );
 
     // Every part kept under a farm's key, read back by the page.
     let files = Opfs::open(&format!("tuile-film/{name}"))
@@ -279,9 +291,12 @@ async fn a_film_left_resumes_from_its_history_doing_only_what_is_left() {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let running = {
         let heard = heard.clone();
-        start(job(&name, one), Hosted::default(), ground(), move |p| {
-            heard.borrow_mut().push(p)
-        })
+        start(
+            job(&name, one, None),
+            Hosted::default(),
+            ground(),
+            move |p| heard.borrow_mut().push(p),
+        )
     };
     // The first part rendered, and written to the history.
     while frames_rendered(&heard.borrow()) < 3 {
@@ -299,9 +314,12 @@ async fn a_film_left_resumes_from_its_history_doing_only_what_is_left() {
     let again = Rc::new(RefCell::new(Vec::new()));
     let resumed = {
         let again = again.clone();
-        start(job(&name, one), Hosted::default(), ground(), move |p| {
-            again.borrow_mut().push(p)
-        })
+        start(
+            job(&name, one, None),
+            Hosted::default(),
+            ground(),
+            move |p| again.borrow_mut().push(p),
+        )
     };
     let mp4 = resumed.done().await.expect("the film resumed");
     let again = again.borrow();
@@ -315,4 +333,48 @@ async fn a_film_left_resumes_from_its_history_doing_only_what_is_left() {
         (1..=FRAMES - 3).contains(&after),
         "{after} frames rendered again: the first part was not done again"
     );
+}
+
+#[wasm_bindgen_test]
+async fn each_render_worker_shows_what_it_draws_at_most_once_an_interval() {
+    let name = format!("previews-{}", js_sys::Date::now());
+    // An interval longer than the film: each part shows its first frame,
+    // and nothing more.
+    let preview = Preview {
+        every: std::time::Duration::from_secs(3600),
+        width: 32,
+    };
+    let (mp4, heard) = made(job(&name, TWO, Some(preview))).await;
+    assert!(!mp4.is_empty());
+
+    let mut shown: Vec<(usize, u32, u32, u32)> = heard
+        .iter()
+        .filter_map(|p| match p {
+            Progress::Preview {
+                worker,
+                frame,
+                picture,
+            } => Some((*worker, *frame, picture.width(), picture.height())),
+            _ => None,
+        })
+        .collect();
+    shown.sort_by_key(|&(_, frame, ..)| frame);
+    let frames: Vec<u32> = shown.iter().map(|&(_, frame, ..)| frame).collect();
+    assert_eq!(frames, [1, 4, 7, 10], "each part's first frame, once");
+    for &(worker, _, width, height) in &shown {
+        assert!(worker < 2, "one of the two render workers, not {worker}");
+        assert_eq!(
+            (width, height),
+            (32, 24),
+            "as wide as asked, the film's aspect"
+        );
+    }
+    // Every preview is heard before the film is.
+    let last_preview = heard
+        .iter()
+        .rposition(|p| matches!(p, Progress::Preview { .. }));
+    let done = heard
+        .iter()
+        .position(|p| matches!(p, Progress::Done { .. }));
+    assert!(last_preview < done, "{heard:?}");
 }
