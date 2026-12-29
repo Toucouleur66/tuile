@@ -152,9 +152,9 @@ run has exited green in ninety seconds having executed no step at all.
   (`gh pr create --draft`, or `gh stack` for a stack), and mark it ready for
   review only when every check is green. Nobody is handed a red pull request to
   read.
-- The test seen failing (below) is seen failing in the same place: push the
-  test before the behaviour, read its failure at its own assertion in the `test`
-  job, cancel the rest of that run, then push the behaviour.
+- A change of behaviour is two commits of one pull request: the test first, then
+  the behaviour. Push them together: never a test alone, and no waiting for a
+  red run in between.
 - A pull request's checks do not run the slow tests, the GPU tests or the
   graphics budget's simulation: the last two are jobs of `ci.yml` on every
   push to `main` (`gpu-tests`, `budget-sim`), after the merge. A green pull
@@ -190,6 +190,6 @@ cargo test --workspace > /tmp/tests.log 2>&1
 grep -E "(test result|FAILED|panicked)" /tmp/tests.log
 ```
 
-**A green suite is not proof.** Write the test in the same change as the behaviour,
-then revert the behaviour and confirm the test fails. Say plainly what a test does
-not cover rather than letting a passing run imply coverage it does not have.
+**A green suite is not proof.** Write the test in the same change as the behaviour.
+Say plainly what a test does not cover rather than letting a passing run imply
+coverage it does not have.
