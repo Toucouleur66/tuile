@@ -651,16 +651,14 @@ impl Prepared {
 
     /// `pack`'s frames baked into its pack, kept under its key: its size.
     async fn bake(&self, pack: Stretch, bound: u64) -> Result<usize, String> {
-        let (first, last) = (pack.first as usize, pack.last as usize);
-        let views = self
-            .views
-            .get(first.saturating_sub(1)..last)
-            .ok_or_else(|| format!("frames {pack} of a film of {}", self.views.len()))?;
+        if pack.first == 0 || pack.first > pack.last || pack.last as usize > self.views.len() {
+            return Err(format!("frames {pack} of a film of {}", self.views.len()));
+        }
+        // The bake is handed the film's every camera and sun, frame `n` the
+        // `n - 1`th, and told which of them are its pack's: a pack's own
+        // slice would put frame 451 past its 96 poses.
+        let views = self.views.as_slice();
         let suns = views_suns(&self.film, self.views.len() as u32);
-        let suns = suns
-            .get(first - 1..last)
-            .map(<[_]>::to_vec)
-            .unwrap_or_default();
         let kept_tiles = match &self.ground.store {
             Some(_) => None,
             None => Some(Arc::new(
