@@ -43,6 +43,7 @@ pub struct Rendered {
 /// The page's WebGPU device, of all its adapter's limits: what a part is
 /// drawn on. Refused where the browser has no WebGPU.
 pub async fn webgpu() -> Result<Gpu, String> {
+    adapter_info_says_fallback();
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
     let instance = wgpu::Instance::new(descriptor);
@@ -56,6 +57,33 @@ pub async fn webgpu() -> Result<Gpu, String> {
         .await
         .map_err(|e| format!("no WebGPU adapter: {e}"))?;
     Gpu::of(&adapter).await.map_err(|e| e.to_string())
+}
+
+/// A browser's `GPUAdapterInfo` without `isFallbackAdapter` (Chromium
+/// before 136) is given one that says no: the WebGPU bindings read it as a
+/// boolean, and an absent one fails the adapter's every description. A
+/// browser that has it keeps its own.
+fn adapter_info_says_fallback() {
+    use wasm_bindgen::JsCast;
+    let global = js_sys::global();
+    let Ok(class) = js_sys::Reflect::get(&global, &"GPUAdapterInfo".into()) else {
+        return;
+    };
+    let Ok(prototype) = js_sys::Reflect::get(&class, &"prototype".into()) else {
+        return;
+    };
+    let Some(prototype) = prototype.dyn_ref::<js_sys::Object>() else {
+        return;
+    };
+    if js_sys::Reflect::has(prototype, &"isFallbackAdapter".into()).unwrap_or(true) {
+        return;
+    }
+    let no = wasm_bindgen::closure::Closure::<dyn Fn() -> bool>::new(|| false);
+    let property = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&property, &"get".into(), no.as_ref());
+    js_sys::Object::define_property(prototype, &"isFallbackAdapter".into(), &property);
+    // Held by the prototype for the page's life.
+    no.forget();
 }
 
 /// Renders `film` as `order` says on `gpu`, its pictures encoded as
