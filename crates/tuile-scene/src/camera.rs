@@ -736,6 +736,9 @@ impl TimedArgs {
     /// line timed by `along` or `along_m`, on the scene's for `stops`.
     pub fn metres_at(&self, clocks: &Clocks) -> f64 {
         let length = self.of.length_m();
+        if let Some((along, unit)) = self.shown_along() {
+            return (along.at(clocks.shown_s) * unit).clamp(0.0, length);
+        }
         let (scene_s, at_unix) = (clocks.scene_s, clocks.at_unix);
         let stops: Vec<(f64, f64)> = self
             .stops
