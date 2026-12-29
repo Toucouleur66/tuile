@@ -59,9 +59,10 @@ model is also built for JavaScript (`crates/tuile-scene/web`) and Python
 - `tuile-film-produce walk.yaml` makes the film a scene describes.
 - A camera can be an author's module: WebAssembly with no imports, sandboxed,
   metered and deterministic, run the same in a window, a page and a film
-  (`tuile-module`). A film's production is handed the extensions and camera
-  modules its host offers; a module the host does not offer is refused by its
-  digest.
+  (`tuile-module`). A film's scene is read with the extensions and camera
+  modules its host offers (`tuile_film::SceneFilm::of_hosted`); a module the
+  host does not offer is refused by its digest. `tuile-film-produce` does not
+  hand a host's offers to the film yet.
 
 The language and its reasons are in
 [`scene-language-design.md`](docs/explorations/scene-language-design.md).
