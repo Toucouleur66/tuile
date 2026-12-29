@@ -186,6 +186,7 @@ fn viewer(store: &std::path::Path, passes: bool) -> Option<OffscreenViewer> {
         imagery_encode_level: 0,
         air: Default::default(),
         compensation_ev: None,
+        played: None,
         controls: false,
         tilesets: Vec::new(),
         tilesets_on: Vec::new(),

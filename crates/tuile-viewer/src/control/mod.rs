@@ -268,6 +268,8 @@ pub struct Start {
     /// The look's compensation where a scene changes it as the film goes
     /// ([`crate::scene::Air::compensation_ev`]).
     pub compensation_ev: Option<tuile_scene::Expr<f64>>,
+    /// The scene played, when it moves ([`crate::scene::Opened::played`]).
+    pub played: Option<crate::scene::Played>,
     /// Where the eye's pictures go. `None`: read back synchronously — the
     /// step waits for its frame and its scan, and [`State::eyes`] and
     /// [`Headless::picture`] are that frame's, as a script wants. `Some`:
@@ -323,6 +325,7 @@ impl Start {
             pace: 0.0,
             air: tuile_atmosphere::AirTuning::default(),
             compensation_ev: None,
+            played: None,
             capture: None,
         }
     }
@@ -367,6 +370,7 @@ impl Start {
         if let Some(opened) = &taken.opened {
             opened.air.tune(&mut self.air);
             self.compensation_ev = opened.air.compensation_ev.clone();
+            self.played = opened.played.clone();
         }
         if let Some(on) = &taken.on {
             self.tilesets = on.clone();
@@ -632,6 +636,7 @@ impl Headless {
                 imagery_encode_level: tuile_wgpu::DEFAULT_ENCODE_LEVEL,
                 air: start.air,
                 compensation_ev: start.compensation_ev.clone(),
+                played: start.played.clone(),
                 controls: true,
                 tilesets: start.tilesets_offered.clone(),
                 tilesets_on: start.tilesets.clone(),

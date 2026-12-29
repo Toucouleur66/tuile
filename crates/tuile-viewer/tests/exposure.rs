@@ -132,6 +132,7 @@ fn viewer(store: &std::path::Path, compensation_ev: Option<Expr<f64>>) -> Option
         imagery_encode_level: 0,
         air: Default::default(),
         compensation_ev,
+        played: None,
         controls: false,
         tilesets: Vec::new(),
         tilesets_on: Vec::new(),
