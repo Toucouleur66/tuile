@@ -32,13 +32,13 @@ web-time = { workspace = true }
 # clock, so the engine runs on a browser's event loop on wasm32. The history
 # is SQLite on a machine; in a page it is the provider the page gives.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-duroxide = { git = "https://github.com/lapoule-dev/duroxide", rev = "a0e1689d2b1a302e2178e3434c7bf0883be81178", features = ["sqlite"] }
+duroxide = { git = "https://github.com/lapoule-dev/duroxide", rev = "ccde93c3fcfdf32bb4a5f458e14e2461e59d2b7c", features = ["sqlite"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 # A production dispatched unit by unit, by a machine's executor.
 tuile-farm = { version = "0.21.0", path = "../tuile-farm" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-duroxide = { git = "https://github.com/lapoule-dev/duroxide", rev = "a0e1689d2b1a302e2178e3434c7bf0883be81178" }
+duroxide = { git = "https://github.com/lapoule-dev/duroxide", rev = "ccde93c3fcfdf32bb4a5f458e14e2461e59d2b7c" }
 tokio = { version = "1", default-features = false, features = ["sync"] }
 # The history in the browser's IndexedDB.
 futures-channel = { workspace = true }
