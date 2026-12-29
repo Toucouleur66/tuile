@@ -166,6 +166,28 @@ pub(crate) struct Options {
     /// [`TelemetryOptions`]. Nothing is sent without it.
     #[serde(default)]
     pub telemetry: Option<TelemetryOptions>,
+    #[serde(default)]
+    pub scene: Option<String>,
+}
+
+/// What a page's `scene` option opens on, under the page's own options:
+/// a `view`, a `time`, a `timeOffset`, a `timeRate` or a `lighting` the
+/// page states wins over the scene's, as a flag does on a desktop.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PageScene {
+    /// The scene's start view, when the page names none.
+    pub view: Option<StartView>,
+    /// The scene's clock, when the page states no time.
+    pub clock: Option<tuile_atmosphere::ClockSettings>,
+    /// The air and the look the scene states, over the engine's.
+    pub air: tuile_atmosphere::AirTuning,
+    /// The compensation where the scene changes it as it plays.
+    pub compensation_ev: Option<tuile_scene::Expr<f64>>,
+    /// The scene played, when it moves or draws marks.
+    pub played: Option<crate::scene::Played>,
+    /// Whether the scene asks for the ground lit, when the page says
+    /// nothing of lighting.
+    pub lit: bool,
 }
 
 /// `telemetry: { endpoint, headers, attributes, intervalSeconds,
@@ -341,6 +363,52 @@ impl Options {
 
     /// The scene's clock these options state, or the sentence that says
     /// which of them is wrong.
+    /// The scene the page opens on (`scene`: a document in YAML or JSON),
+    /// or the sentence that says why not, naming the node. A page names its
+    /// sources in `sources` and `tilesets`: a scene that names its own is
+    /// refused there rather than drawn over sources it did not ask for.
+    pub(crate) fn scene(&self) -> Result<Option<PageScene>, String> {
+        let Some(text) = &self.scene else {
+            return Ok(None);
+        };
+        let notation = if text.trim_start().starts_with('{') {
+            crate::scene::Notation::Json
+        } else {
+            crate::scene::Notation::Yaml
+        };
+        let opened = crate::scene::open(text, notation).map_err(|r| format!("scene: {r}"))?;
+        let sources = [
+            (opened.ground.is_some(), "/ground"),
+            (opened.imagery.is_some(), "/layers"),
+            (!opened.tilesets.is_empty(), "/layers"),
+        ];
+        if let Some((_, at)) = sources.iter().find(|(named, _)| *named) {
+            return Err(format!(
+                "scene: {at}: a page draws the sources of its `sources` and `tilesets` options"
+            ));
+        }
+        let mut air = tuile_atmosphere::AirTuning::default();
+        opened.air.tune(&mut air);
+        let timed = self.time.is_some() || self.time_offset.is_some() || self.time_rate.is_some();
+        Ok(Some(PageScene {
+            view: opened
+                .view
+                .filter(|_| self.view.is_none())
+                .map(|eye| StartView {
+                    lon: eye.lon,
+                    lat: eye.lat,
+                    altitude: eye.altitude,
+                    heading: eye.heading,
+                    pitch: eye.pitch,
+                }),
+            clock: opened.clock.filter(|_| !timed),
+            air,
+            compensation_ev: opened.air.compensation_ev.clone(),
+            played: opened.played,
+            lit: opened.air.lit && self.lighting.is_none(),
+        }))
+    }
+
     pub(crate) fn clock(&self) -> Result<tuile_atmosphere::ClockSettings, String> {
         let rate = self.time_rate.map(|r| r.to_string());
         tuile_atmosphere::ClockSettings::parse(
@@ -1102,6 +1170,51 @@ mod tests {
         assert_ne!(
             BackendChoice::Webgpu.backends(),
             BackendChoice::Webgl2.backends()
+        );
+    }
+
+    /// **A page opens on a scene**, YAML or JSON: its start view, its
+    /// clock, its air and the scene played, each under what the page states
+    /// itself; a scene naming sources of its own is refused at its node,
+    /// the page's sources being the page's to give.
+    #[test]
+    fn a_page_opens_on_a_scene() {
+        let page = |extra: &str, scene: &str| {
+            let scene = serde_json::to_string(scene).expect("a string");
+            options(&format!(
+                r#"{{ "profile": "desktop", "sources": {{ "catalog": {{ "url": "https://c.test/" }}, "terrain": {{ "asset": 1 }}, "imagery": [] }}, "scene": {scene} {extra} }}"#
+            ))
+            .expect("valid")
+            .scene()
+        };
+        let moving = "scene: 0\ntime:\n  at: \"2026-06-21T12:00:00Z\"\ncamera:\n  then:\n    - { pose: { eye: { lon: 6, lat: 45, height_m: 3000 }, heading_deg: 90, pitch_deg: 20 }, until: 5 }\n    - { pose: { eye: { lon: 6.1, lat: 45, height_m: 3000 }, heading_deg: 90, pitch_deg: 20 }, until: 10 }\n";
+        let opened = page("", moving).expect("opens").expect("a scene");
+        let view = opened.view.expect("the scene's start");
+        assert_eq!((view.lon, view.lat, view.altitude), (6.0, 45.0, 3000.0));
+        assert!(opened.clock.is_some());
+        assert!(opened.played.expect("it moves").drives_the_eye);
+
+        let json = r#"{ "scene": 0, "camera": { "pose": { "eye": { "lon": 1, "lat": 2, "height_m": 900 }, "heading_deg": 0, "pitch_deg": 30 } } }"#;
+        let opened = page("", json).expect("opens").expect("a scene");
+        assert_eq!(opened.view.expect("a view").altitude, 900.0);
+
+        // The page's own view and time win.
+        let theirs = r#", "view": { "lon": 0, "lat": 0, "altitude": 1000 }, "time": "now""#;
+        let opened = page(theirs, moving).expect("opens").expect("a scene");
+        assert_eq!(opened.view, None);
+        assert_eq!(opened.clock, None);
+        assert!(opened.played.is_some(), "still played");
+
+        let sourced = "scene: 0\nground:\n  from: { url: \"https://t.test/layer.json\" }\n";
+        let refused = page("", sourced).expect_err("refused");
+        assert!(refused.contains("/ground"), "{refused}");
+        let wrong = page("", "scene: 0\ncamera: 3\n").expect_err("refused");
+        assert!(wrong.starts_with("scene: "), "{wrong}");
+        assert_eq!(
+            options(r#"{ "profile": "desktop", "sources": { "catalog": { "url": "https://c.test/" }, "terrain": { "asset": 1 }, "imagery": [] } }"#)
+                .expect("valid")
+                .scene(),
+            Ok(None)
         );
     }
 

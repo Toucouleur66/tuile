@@ -616,10 +616,12 @@ impl App {
     }
 
     /// Puts the eye and the instant of the scene being played, at the
-    /// second of picture this frame shows: after the gestures, the glide and
-    /// a tape, as a tape overrides them.
+    /// second of picture this frame shows, and draws its trails and names
+    /// on that picture: after the gestures, the glide and a tape, as a tape
+    /// overrides them.
     fn play_the_scene(&mut self) {
         let wall = self.frame_wall();
+        let (width, height) = self.viewport();
         let Some(play) = self.scene_play.as_mut() else {
             return;
         };
@@ -631,6 +633,13 @@ impl App {
         if let Some(instant) = shown.instant {
             self.atmosphere.clock.set(instant, wall);
         }
+        // On the eye this frame is drawn from, wherever it was put.
+        play.draw_marks(
+            shown.shown_s,
+            &self.controller.camera,
+            [width, height],
+            &mut self.overlays,
+        );
     }
 
     /// Exposes the frame as the scene's keys say, before the host speaks: a

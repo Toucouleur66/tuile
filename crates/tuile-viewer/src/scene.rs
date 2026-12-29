@@ -49,7 +49,8 @@ pub struct Opened {
     pub imagery: Option<Imagery>,
     /// The 3D Tiles over the globe, in the document's order.
     pub tilesets: Vec<Tileset>,
-    /// The scene played, when its camera moves or its clock is keyed:
+    /// The scene played, when its camera moves, its clock is keyed or it
+    /// draws a trail or a name:
     /// what each frame shows, on the shown clock ([`Played`]). `None`: a
     /// start view, and the viewer's clock.
     pub played: Option<Played>,
@@ -69,6 +70,10 @@ pub struct Played {
     /// played. A still camera with a keyed clock leaves the eye to the
     /// person after the start.
     pub drives_the_eye: bool,
+    /// Whether the document states its time: the instant is then the
+    /// scene's on every frame played. One that states none leaves the
+    /// viewer's clock as the person has it.
+    pub sets_the_instant: bool,
 }
 
 /// The eye, in the units the viewer's start view takes: degrees and metres
@@ -191,21 +196,38 @@ pub fn open(text: &str, notation: Notation) -> Result<Opened, Refusal> {
     opened(&document)
 }
 
+/// The layers this viewer does not draw yet: a host's extension.
+fn extensions(document: &Document) -> Result<(), Refusal> {
+    for (i, layer) in document.layers.iter().flatten().enumerate() {
+        if layer.kind == tuile_scene::LayerKind::Extension {
+            return refuse(
+                format!("/layers/{i}"),
+                "a host's extension: this viewer does not play a scene's extension layers yet",
+            );
+        }
+    }
+    Ok(())
+}
+
 /// What `document` asks of the viewer: see [`open`].
 pub fn opened(document: &Document) -> Result<Opened, Refusal> {
     let scene = document.compile();
     host::sky(&scene)?;
-    marks(document)?;
     let moving = moves(&scene)?;
     let keyed = matches!(scene.pace, ResolvedPace::Clock(_));
+    extensions(document)?;
+    // A trail and a name change with the shown second: played, on a still
+    // camera too.
+    let marked = !scene.trails.is_empty() || !scene.texts.is_empty();
     let view = if moving {
         start_of(&scene)?
     } else {
         view(&scene)?
     };
-    let played = (moving || keyed).then(|| Played {
+    let played = (moving || keyed || marked).then(|| Played {
         length_s: scene.length_s(),
         drives_the_eye: moving,
+        sets_the_instant: document.time.is_some(),
         scene: std::sync::Arc::new(scene.clone()),
     });
     Ok(Opened {
@@ -258,22 +280,6 @@ fn start_of(scene: &ResolvedScene) -> Result<Option<Eye>, Refusal> {
         heading: view.heading_deg,
         pitch: view.pitch_deg.clamp(low, high),
     }))
-}
-
-/// The layers this viewer does not draw yet.
-fn marks(document: &Document) -> Result<(), Refusal> {
-    for (i, layer) in document.layers.iter().flatten().enumerate() {
-        let what = match layer.kind {
-            tuile_scene::LayerKind::Trail => "a route: this viewer draws none yet",
-            tuile_scene::LayerKind::Text => "a name: this viewer draws none yet",
-            tuile_scene::LayerKind::Extension => {
-                "a host's extension: this viewer does not play a scene's extension layers yet"
-            }
-            _ => continue,
-        };
-        return refuse(format!("/layers/{i}"), what);
-    }
-    Ok(())
 }
 
 /// The scene's clock, at the one rate this viewer's clock runs.
@@ -809,6 +815,29 @@ mod tests {
         assert_eq!(yaml(still).expect("opens").played, None);
     }
 
+    /// **A scene's trail and text are played**, on a still camera too: what
+    /// they draw changes with the shown second. A scene that states no time
+    /// leaves the viewer's clock alone while it plays.
+    #[test]
+    fn a_scene_with_marks_is_played() {
+        let marks = "scene: 0\ndefine:\n  peak: { lon: 0, lat: 0, height_m: 9 }\n  walk: { timed: { of: { line: [[0, 0, 0], [1, 0, 0]] }, stops: [[0, 0], [1, 9]] } }\nlayers:\n  - { name: peak, kind: text, from: { ref: peak }, text: Peak, size_ln: 30, colour: \"#ffffff\", visible: { from: 2, for_s: 3 } }\n  - { name: walk, kind: trail, from: { ref: walk }, width_ln: 4, colour: \"#ffffff\" }\n";
+        let opened = yaml(marks).expect("drawn");
+        let played = opened.played.expect("marks are played");
+        assert!(!played.drives_the_eye);
+        assert!(!played.sets_the_instant, "no time: the viewer's clock");
+        assert_eq!(played.scene.texts.len(), 1);
+        assert_eq!(played.scene.trails.len(), 1);
+
+        let timed = format!("{marks}time:\n  at: \"2026-06-21T12:00:00Z\"\n");
+        assert!(
+            yaml(&timed)
+                .expect("drawn")
+                .played
+                .expect("played")
+                .sets_the_instant
+        );
+    }
+
     /// A document's own refusal reaches the viewer with its node.
     #[test]
     fn a_documents_refusal_keeps_its_node() {
@@ -854,14 +883,6 @@ mod tests {
             (
                 "camera:\n  pose:\n    eye: { lon: 0, lat: 0, height_m: 0.5 }\n    heading_deg: 0\n    pitch_deg: 10\n",
                 "/camera/pose/eye/height_m",
-            ),
-            (
-                "define:\n  peak: { lon: 0, lat: 0, height_m: 9 }\nlayers:\n  - { name: a, kind: text, from: { ref: peak }, text: Peak, size_ln: 30, colour: \"#ffffff\" }\n",
-                "/layers/0",
-            ),
-            (
-                "define:\n  walk: { timed: { of: { line: [[0, 0, 0], [1, 0, 0]] }, stops: [[0, 0], [1, 9]] } }\nlayers:\n  - { name: a, kind: trail, from: { ref: walk }, width_ln: 4, colour: \"#ffffff\" }\n",
-                "/layers/0",
             ),
             (
                 "camera:\n  then: [{ pose: { eye: { lon: 0, lat: 0, height_m: 1000 }, heading_deg: 0, pitch_deg: 10 }, until: 5 }]\n  clear: { clearance_m: 60, level: 12 }\n",
