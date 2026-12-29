@@ -18,10 +18,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tuile_core::storage::ContentStore;
 use tuile_film::Hosted;
-use tuile_film_web::film::{start, Ground, Job, Progress};
+use tuile_film_web::film::{start, Cut, Ground, Job, Progress};
 use tuile_film_web::kept::{KeptTiles, OpfsKept};
 use tuile_film_web::part::Encoding;
 use tuile_film_web::webcodecs::Video;
+use tuile_film_web::work::Workers;
 use tuile_repository::TileRepository;
 use tuile_terrain::{LayerJson, TerrainSource};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
@@ -62,6 +63,13 @@ async fn a_scene_a_film_cannot_show_is_refused_at_its_node() {
         atmosphere: true,
         shadow: Some(0.7),
         night_ev: Some(4.0),
+        // Refused before any worker is asked for.
+        workers: Workers {
+            make: js_sys::Function::new_no_args("throw new Error('no worker here')"),
+            context: serde_json::Value::Null,
+            machine: None,
+        },
+        cut: Cut::default(),
     };
     let ground = Ground {
         sources: Arc::new(Nothing),

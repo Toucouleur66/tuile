@@ -433,6 +433,18 @@ jobs:
         run: >-
           .github/headless/run.sh "$RUNNER_TEMP/headless"
           -p tuile-film-web --test modules
+      # A film made on workers in the headless browser: its packs baked and
+      # its parts rendered, two at once, each worker running the test's own
+      # module on its WebGPU device drawn in software; the parts joined.
+      - name: a page's film is made on workers
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          CHROMIUM_FLAGS: >-
+            --enable-unsafe-webgpu --enable-unsafe-swiftshader --ignore-gpu-blocklist
+            --use-webgpu-adapter=opengles --use-angle=swiftshader
+        run: >-
+          .github/headless/run.sh "$RUNNER_TEMP/headless"
+          -p tuile-film-web --test workers
       - run: packages/tuile-viewer/build.sh --dev
       - working-directory: examples/web-viewer-vite
         run: |
