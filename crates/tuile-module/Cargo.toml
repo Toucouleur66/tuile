@@ -25,7 +25,11 @@ thiserror = { workspace = true }
 # wasm32 so the page runs the same code as a window and a film. Fuel meters
 # every call; the deterministic profile makes NaNs canonical, so a module's
 # numbers are the same on every target. No `wat` here (tests only), no SIMD.
-wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "deterministic"] }
+# `auto-dispatch` is required: the interpreter dispatches by tail calls, which
+# only an optimised build without debug assertions makes; in any other (and in
+# wasm without tail calls) each instruction would keep a native frame until
+# the stack overflows. With it, those builds dispatch in a loop.
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "deterministic", "auto-dispatch"] }
 
 # Where a module's bytes are found (`store`): the content store and the
 # fetcher are the core's traits, so the page, a window and a film look alike.
