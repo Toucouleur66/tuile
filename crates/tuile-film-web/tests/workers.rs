@@ -7,6 +7,10 @@
 //! module, equipped by it with a made-up relief; the page joins the parts
 //! into one MP4 of every frame.
 //!
+//! A film left as a page that goes away leaves it (`Running::leave`) and
+//! started again under its name resumes from its history in IndexedDB: it
+//! renders only what was left, and its film is every frame.
+//!
 //! What it does not say: anything of imagery (the relief has none here), of
 //! what the pictures look like (`part.rs` reads their luma), of a worker
 //! whose GPU gives out (the crew's arithmetic is `crew`'s tests), or of a
@@ -139,10 +143,10 @@ fn document() -> tuile_scene::Document {
     .expect("a scene")
 }
 
-#[wasm_bindgen_test]
-async fn a_film_is_baked_and_rendered_on_workers_and_joined_in_the_page() {
-    let name = format!("workers-{}", js_sys::Date::now());
-    let job = Job {
+/// A film of twelve frames named `name`: two packs of six frames, each
+/// rendered in two parts, on as many workers as `count` says.
+fn job(name: &str, count: Count) -> Job {
+    Job {
         document: document(),
         fps: 30.0,
         size: [64, 48],
@@ -152,7 +156,7 @@ async fn a_film_is_baked_and_rendered_on_workers_and_joined_in_the_page() {
             bits_per_second: 500_000.0,
             key_every: 60,
         },
-        name: name.clone(),
+        name: name.to_string(),
         modules: Vec::new(),
         atmosphere: false,
         shadow: None,
@@ -165,19 +169,28 @@ async fn a_film_is_baked_and_rendered_on_workers_and_joined_in_the_page() {
                 gpu_budget: 100 * GB,
                 memory: 4 * GB,
             }),
-            // Two render workers and one bake worker, as the host states,
-            // though a machine of one core would be given one of each.
-            count: Some(Count {
-                renders: 2,
-                bakes: 1,
-            }),
+            count: Some(count),
         },
         // Two packs of six frames, each rendered in two parts.
         cut: Cut {
             pack_frames: 6,
             part_frames: 3,
         },
-    };
+    }
+}
+
+#[wasm_bindgen_test]
+async fn a_film_is_baked_and_rendered_on_workers_and_joined_in_the_page() {
+    let name = format!("workers-{}", js_sys::Date::now());
+    // Two render workers and one bake worker, as the host states, though a
+    // machine of one core would be given one of each.
+    let job = job(
+        &name,
+        Count {
+            renders: 2,
+            bakes: 1,
+        },
+    );
     let heard = Rc::new(RefCell::new(Vec::new()));
     let running = {
         let heard = heard.clone();
@@ -229,5 +242,77 @@ async fn a_film_is_baked_and_rendered_on_workers_and_joined_in_the_page() {
     assert_eq!(
         files.get(&keys.film()).await.expect("read").as_deref(),
         Some(mp4.as_slice())
+    );
+}
+
+async fn sleep(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        web_sys::window()
+            .expect("a window")
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
+            .expect("a timer");
+    });
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .expect("slept");
+}
+
+fn frames_rendered(heard: &[Progress]) -> u32 {
+    heard
+        .iter()
+        .filter_map(|p| match p {
+            Progress::Rendered { frame, .. } => Some(*frame),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+#[wasm_bindgen_test]
+async fn a_film_left_resumes_from_its_history_doing_only_what_is_left() {
+    let name = format!("resumed-{}", js_sys::Date::now());
+    // One render worker: the parts one after the other.
+    let one = Count {
+        renders: 1,
+        bakes: 1,
+    };
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let running = {
+        let heard = heard.clone();
+        start(job(&name, one), Hosted::default(), ground(), move |p| {
+            heard.borrow_mut().push(p)
+        })
+    };
+    // The first part rendered, and written to the history.
+    while frames_rendered(&heard.borrow()) < 3 {
+        sleep(20).await;
+    }
+    sleep(500).await;
+    running.leave();
+    let before = frames_rendered(&heard.borrow());
+    console_log!("left after {before} frames: {:?}", heard.borrow());
+    assert!(
+        before < FRAMES,
+        "the whole film rendered before it was left"
+    );
+
+    let again = Rc::new(RefCell::new(Vec::new()));
+    let resumed = {
+        let again = again.clone();
+        start(job(&name, one), Hosted::default(), ground(), move |p| {
+            again.borrow_mut().push(p)
+        })
+    };
+    let mp4 = resumed.done().await.expect("the film resumed");
+    let again = again.borrow();
+    console_log!("resumed: {again:?}");
+    let track = read_track(&mut std::io::Cursor::new(&mp4))
+        .expect("read")
+        .expect("a video track");
+    assert_eq!(track.samples.len(), FRAMES as usize, "every frame, once");
+    let after = frames_rendered(&again);
+    assert!(
+        (1..=FRAMES - 3).contains(&after),
+        "{after} frames rendered again: the first part was not done again"
     );
 }
