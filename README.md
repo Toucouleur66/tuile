@@ -58,10 +58,10 @@ model is also built for JavaScript (`crates/tuile-scene/web`) and Python
   it cannot draw yet is refused, never dropped in silence.
 - `tuile-film-produce walk.yaml` makes the film a scene describes.
 - A camera can be an author's module: WebAssembly with no imports, sandboxed,
-  metered and deterministic (`tuile-module`). The native viewer and
-  `tuile-film-produce` find its bytes by their digest, in the host's stores or
-  at the address the scene gives, and run it; a module found nowhere is
-  refused. The page does not run one yet. A host built with its own extensions
+  metered and deterministic (`tuile-module`). The native viewer, the web
+  viewer's `scene` option, a page's film and `tuile-film-produce` find its
+  bytes by their digest, in the host's stores or at the address the scene
+  gives, and run it; a module found nowhere is refused. A host built with its own extensions
   and camera implementations hands them to the film command with
   `tuile_film_native::produce_command::main_hosted`; the stock command has no
   extension.

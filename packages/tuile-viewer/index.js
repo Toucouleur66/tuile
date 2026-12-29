@@ -9,7 +9,7 @@
 // module starts. This file only normalises the options, places the canvas and
 // the attribution, and turns the wasm module's events into a typed API.
 
-import init, { startViewer } from "./wasm/tuile_viewer.js";
+import init, { prepareScene, startViewer } from "./wasm/tuile_viewer.js";
 
 /** No graphics backend this viewer can draw with: neither WebGPU nor WebGL2. */
 export class UnsupportedError extends Error {
@@ -171,6 +171,9 @@ export async function createViewer(container, options) {
 
   let handle;
   try {
+    // A scene whose camera is an author's module: the module fetched and
+    // made ready before the viewer starts, as a desktop viewer does.
+    if (normalized.scene != null) await prepareScene(normalized.scene);
     handle = startViewer(canvas, normalized, makeWorker, onEvent);
   } catch (e) {
     if (ownCanvas) canvas.remove();
