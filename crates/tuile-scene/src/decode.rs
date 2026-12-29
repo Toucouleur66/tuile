@@ -204,6 +204,8 @@ pub(crate) enum Shape {
     MapWithOther,
     /// A map holding the third such key, for a type that has three.
     MapWithThird,
+    /// A map holding the fourth such key, for a type that has four.
+    MapWithFourth,
 }
 
 impl Shape {
@@ -218,6 +220,7 @@ impl Shape {
             Shape::MapWithKey => "map-with-key",
             Shape::MapWithOther => "map-with-other",
             Shape::MapWithThird => "map-with-third",
+            Shape::MapWithFourth => "map-with-fourth",
         }
     }
 }
@@ -310,7 +313,7 @@ fn form(name: &str) -> Form {
         },
         "Definition" => told(
             crate::define::check_definition,
-            &["line", "timed", "extension"],
+            &["line", "timed", "extension", "module"],
         ),
         "Visible" => Form {
             check: None,
@@ -320,7 +323,7 @@ fn form(name: &str) -> Form {
         "Time" => check(crate::document::check_time),
         "Line" => check(crate::camera::check_line),
         "When" => check(crate::document::check_when),
-        "Pace" => check(crate::document::check_pace),
+        "Pace" => told(crate::document::check_pace, &["keys", "use"]),
         "At" => check(crate::document::check_at),
         "Preset" => check(crate::atmosphere::check_preset),
         "Colour" => check(crate::brought::check_colour),
@@ -369,7 +372,8 @@ impl<'v> Node<'v> {
                 match keys.iter().position(|key| entries.contains_key(*key)) {
                     Some(0) => Shape::MapWithKey,
                     Some(1) => Shape::MapWithOther,
-                    Some(_) => Shape::MapWithThird,
+                    Some(2) => Shape::MapWithThird,
+                    Some(_) => Shape::MapWithFourth,
                     None => Shape::Map,
                 }
             }

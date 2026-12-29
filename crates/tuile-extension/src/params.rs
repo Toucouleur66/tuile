@@ -27,6 +27,10 @@ pub enum ParamType {
     Colour,
     Text,
     Bool,
+    // A tree of numbers, texts, booleans, lists and records, with no null:
+    // what a module reads as it likes, passed to it whole. For a module's
+    // parameter; an extension declares typed ones.
+    Data,
 }
 
 /// When a parameter may change.

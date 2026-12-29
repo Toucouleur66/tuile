@@ -263,6 +263,13 @@
           ],
           "description": "The eye behind a subject, for the whole scene."
         },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Ref"
+          },
+          "description": "What the module reads of `define`, by the name it knows each by:\na line, a timed line or a place, as written.",
+          "type": "object"
+        },
         "pose": {
           "anyOf": [
             {
@@ -278,6 +285,25 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Moment"
+            }
+          ],
+          "description": "The module's film ends here: a chapter of `time`, or a shown second.\nIts pictures are known before any code runs."
+        },
+        "use": {
+          "description": "The eye an author's module gives: the name in `define` of a module\nthat implements `pose-signal` ([`crate::signal`]). In place of\n`pose`, `follow` and `then`.",
+          "type": "string"
+        },
+        "with": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Argument"
+          },
+          "description": "The module's arguments, by the name of the parameter it declares.",
+          "type": "object"
         }
       },
       "type": "object"
@@ -466,6 +492,14 @@
             }
           ],
           "description": "`{ extension: { id, version } }`: a host's extension, used by\nlayers of kind `extension` ([`crate::extension`])."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ModuleDefinition"
+            }
+          ],
+          "description": "`{ module: { from, digest, implements, params } }`: an author's\nmodule, run by the host; a camera's `use` names one\n([`crate::signal`])."
         },
         {
           "allOf": [
@@ -1377,6 +1411,19 @@
       ],
       "type": "object"
     },
+    "ModuleDefinition": {
+      "additionalProperties": false,
+      "description": "`{ module: … }` in `define`.",
+      "properties": {
+        "module": {
+          "$ref": "#/definitions/Module"
+        }
+      },
+      "required": [
+        "module"
+      ],
+      "type": "object"
+    },
     "ModuleSource": {
       "additionalProperties": false,
       "description": "Where a module's bytes come from.",
@@ -1554,6 +1601,14 @@
             }
           ],
           "description": "`{ keys: [[shown_s, when], …] }`: the scene's clock itself, the\ninstant of the scene at each shown second — seconds after\n`time.at`, or a date. It starts at `time.at` (0 at the first\npicture) and never goes back; a flat stretch holds the world while\nthe pictures go on. Every ease keeps it between its keys, so an\neased clock never runs backwards either; after the last key the\nworld holds."
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/UsePace"
+            }
+          ],
+          "description": "`{ use: name }`: the scene's instant at each picture is the one the\ncamera's module gives ([`crate::signal::SignalFrame::at_unix`]);\n`name` is the camera's `use`."
         }
       ],
       "description": "`time.pace`: how the scene's clock follows the shown one."
@@ -1567,7 +1622,8 @@
         "pose",
         "colour",
         "text",
-        "bool"
+        "bool",
+        "data"
       ],
       "type": "string"
     },
@@ -2140,6 +2196,20 @@
           "type": "number"
         }
       },
+      "type": "object"
+    },
+    "UsePace": {
+      "additionalProperties": false,
+      "description": "`{ use: name }` of `time.pace`.",
+      "properties": {
+        "use": {
+          "description": "The camera's module, by its name in `define`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "use"
+      ],
       "type": "object"
     },
     "Visible": {

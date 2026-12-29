@@ -203,6 +203,14 @@ pub(crate) fn check_declaration(
                     },
                 )
             }
+            (ParamType::Data, _) => {
+                return refuse(
+                    &at,
+                    ErrorKind::NotInThisVersion {
+                        what: "an argument that is data, outside a camera's module".to_owned(),
+                    },
+                )
+            }
         }
     }
     Ok(())

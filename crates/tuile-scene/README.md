@@ -196,6 +196,19 @@ value } }`. The model checks the digest's form, that the interface is the one
 the place takes (`body`, `backdrop`, `medium`, `air`), and that every
 argument names a declared parameter of its type.
 
+**A camera may be an author's module** (`pose-signal`, the `signal`
+module): `define: { rig: { module: { …, implements: pose-signal, params: {
+passages: data, back_m: number } } } }`, and `camera: { use: rig, with: { … },
+inputs: { subject: { ref: walk } }, until: 24 }`. A `data` parameter takes any
+tree without null, passed whole. The laws of such a camera are the author's;
+this crate names none. The host registers the module's implementation under
+its digest (`Signals`, then `ResolvedScene::with_signals`): it is given the
+arguments, the inputs as written, and the film's pictures once, then asked for
+the pose at any shown second, which is the view to the bit. `time.pace: { use:
+rig }` makes the module's instants the scene's clock. A module camera states
+no `pose`, `follow`, `then`, `blend_s`, `clear` or `field_deg`, and no
+`time.settle_s`: the module gives all of them.
+
 **Sources** are written where they are used (section 6). A provider is
 one of `url` (the ground: a quantized-mesh terrain's `layer.json`; a
 tileset: its `tileset.json`), `tiles` (an imagery layer: a URL template),

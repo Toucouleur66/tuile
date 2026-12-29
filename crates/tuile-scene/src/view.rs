@@ -43,12 +43,39 @@ pub struct View {
     /// The picture's vertical field of view in degrees; `None` is the
     /// host's own.
     pub field_deg: Option<f64>,
+    /// The frame itself, when the view was given as one (an author's
+    /// module, [`crate::signal`]): what the picture is taken with, the
+    /// heading and pitch above only read from it.
+    pub exact: Option<Exact>,
+}
+
+/// A view's frame as given: Earth-centred, metres, the line of sight and
+/// the up unit vectors square to each other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Exact {
+    pub eye_ecef: DVec3,
+    pub forward: DVec3,
+    pub up: DVec3,
+}
+
+/// A view asked of a scene before it was given what its camera needs.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotGiven {
+    /// The ground its clearance holds the eye over.
+    #[error(transparent)]
+    Ground(#[from] GroundNotGiven),
+    /// The camera is an author's module, which was not made ready.
+    #[error("/camera/use: the camera is the module {digest}, and it was not made ready: call `with_signals` with the host's implementation")]
+    Module { digest: String },
 }
 
 impl View {
     /// The unit vector of the line of sight in the Earth-centred frame.
     pub fn forward(&self) -> DVec3 {
-        direction(camera::level(self.eye), self.heading_deg, self.pitch_deg)
+        match &self.exact {
+            Some(exact) => exact.forward,
+            None => direction(camera::level(self.eye), self.heading_deg, self.pitch_deg),
+        }
     }
 }
 
@@ -111,11 +138,21 @@ impl ResolvedScene {
     /// A camera that states a clearance has no view until the scene was
     /// given its ground ([`ResolvedScene::ground_wanted`], then
     /// [`ResolvedScene::over_ground`]): refused, never given without it.
-    pub fn view_at(&self, shown_s: f64) -> Result<Option<View>, GroundNotGiven> {
+    pub fn view_at(&self, shown_s: f64) -> Result<Option<View>, NotGiven> {
         let shown_s = self.authored_s(shown_s);
+        if let Some(signal) = &self.signal {
+            // A module's film holds past its end, as a planned one does.
+            let held = shown_s.clamp(0.0, signal.init.length_s);
+            return match signal.frame(held) {
+                Some(frame) => Ok(Some(crate::signal::view_of(&frame.pose))),
+                None => Err(NotGiven::Module {
+                    digest: signal.module.digest.clone(),
+                }),
+            };
+        }
         let clear = self.camera.as_ref().and_then(|camera| camera.clear);
         if clear.is_some() && self.lift.is_none() {
-            return Err(GroundNotGiven);
+            return Err(GroundNotGiven.into());
         }
         Ok(self.sight(shown_s).map(|sight| match &self.lift {
             None => sight.view,
@@ -217,6 +254,7 @@ fn shot(span: &Span<'_>, clocks: &Clocks) -> Shot {
             heading_deg: pose.heading_deg.at(clocks),
             pitch_deg: pose.pitch_deg.at(clocks.shown_s),
             field_deg: None,
+            exact: None,
         }),
         Span::Follow(follow) => Shot::Behind(rig(follow, clocks)),
     }
@@ -259,6 +297,7 @@ fn blend(a: Shot, b: Shot, s: f64, way: f64) -> Shot {
                 heading_deg: heading,
                 pitch_deg: between(a.pitch_deg, b.pitch_deg),
                 field_deg: None,
+                exact: None,
             })
         }
     }
@@ -389,6 +428,7 @@ impl Rig {
             heading_deg: heading + short_way(heading, sight_heading),
             pitch_deg: sight_pitch,
             field_deg,
+            exact: None,
         }
     }
 }

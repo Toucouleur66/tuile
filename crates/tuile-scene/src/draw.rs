@@ -25,6 +25,14 @@ impl View {
     /// The camera this view is, with the engine's own field where the scene
     /// states none: the same in a window and in a film.
     pub fn camera(&self) -> GlobeCamera {
+        if let Some(exact) = &self.exact {
+            return GlobeCamera {
+                position: exact.eye_ecef,
+                direction: exact.forward,
+                up: exact.up,
+                fovy: self.field_deg.map_or(DEFAULT_GLOBE_FOVY, f64::to_radians),
+            };
+        }
         GlobeCamera::from_geodetic(
             self.eye.lat.to_radians(),
             self.eye.lon.to_radians(),
