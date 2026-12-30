@@ -40,3 +40,21 @@ tempfile = { workspace = true }
 pollster = { workspace = true }
 tuile-wgpu = { version = "0.22.0", path = "../tuile-wgpu" }
 wgpu = { workspace = true }
+
+# No unit tests in it: `test = false`, so no test harness of it is built
+# (one binary less in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-record"
+path = "src/bin/tuile-record.rs"
+test = false
+
+# No unit tests in it: no test harness of it is built (one binary less in
+# the CI's test archive). Its doc tests still run.
+[lib]
+test = false
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-record --test <name>` still builds this crate's own.
+[[test]]
+name = "flicker"
+test = false

@@ -5,6 +5,11 @@
 # tests in one pool, so one slow binary no longer holds all the others back
 # the way `cargo test` runs them, one binary after the other. Doc-tests are
 # not nextest's: CI runs them with `cargo test --doc`.
+#
+# Most integration tests are in ONE binary, `tuile-tests::integration`
+# (crates/tuile-tests/Cargo.toml), named `<crate>::<target>::<file>::<test>`:
+# a filter selects them by that prefix, e.g.
+# `binary_id(tuile-tests::integration) & test(/^tuile_wgpu::integration::sky::/)`.
 
 [profile.default]
 # The longest tests start first: a run cannot end before they do, so starting
@@ -13,14 +18,14 @@ slow-timeout = { period = "60s" }
 
 [[profile.default.overrides]]
 filter = '''
-    (binary_id(tuile-wgpu::integration) & test(/^sky_flicker::/))
-    | (binary_id(tuile-wgpu::integration) & test(/^fast_zoom_never_empties::/))
-    | (binary_id(tuile-planetary::integration) & test(/^selection_covers_the_ground::/))
-    | binary_id(tuile-budget::budget_properties)
-    | binary_id(tuile-budget::budget_sim)
-    | (binary_id(tuile-bake::integration) & test(/^ground_memory::/))
-    | (binary_id(tuile-film-gpu::integration) & test(/^atmosphere::/))
-    | (binary_id(tuile-film-gpu::integration) & test(/^headless::/))
+    (binary_id(tuile-tests::integration) & test(/^tuile_wgpu::integration::sky_flicker::/))
+    | (binary_id(tuile-tests::integration) & test(/^tuile_wgpu::integration::fast_zoom_never_empties::/))
+    | (binary_id(tuile-tests::integration) & test(/^tuile_planetary::integration::selection_covers_the_ground::/))
+    | (binary_id(tuile-tests::integration) & test(/^tuile_budget::budget_properties::/))
+    | (binary_id(tuile-tests::integration) & test(/^tuile_budget::budget_sim::/))
+    | (binary_id(tuile-tests::integration) & test(/^tuile_bake::integration::ground_memory::/))
+    | (binary_id(tuile-tests::integration) & test(/^tuile_film_gpu::integration::atmosphere::/))
+    | (binary_id(tuile-tests::integration) & test(/^tuile_film_gpu::integration::headless::/))
 '''
 priority = 100
 
@@ -33,14 +38,14 @@ priority = 100
 # it, and its measure is printed in every run, passed or failed. The default
 # profile's overrides apply to the other profiles too.
 [[profile.default.overrides]]
-filter = 'binary_id(tuile-wgpu::integration) & test(=readback_ring::recording_a_frame_costs_the_frame_little)'
+filter = 'binary_id(tuile-tests::integration) & test(=tuile_wgpu::integration::readback_ring::recording_a_frame_costs_the_frame_little)'
 threads-required = "num-test-threads"
 success-output = "final"
 
 # The census of the ground a glide does not have prints one line a frame:
 # its numbers are the result, read passed or failed.
 [[profile.default.overrides]]
-filter = 'binary_id(tuile-wgpu::integration) & test(/^seam_census::/)'
+filter = 'binary_id(tuile-tests::integration) & test(/^tuile_wgpu::integration::seam_census::/)'
 success-output = "final"
 
 # The terrain descent's rounds, before and after, one row a third of the
@@ -52,7 +57,7 @@ success-output = "final"
 # The ground's light, recorded: its numbers are what a change to the
 # ground's normals is decided on, read passed or failed.
 [[profile.default.overrides]]
-filter = 'binary_id(tuile-wgpu::integration) & test(/^ground_light_record::/)'
+filter = 'binary_id(tuile-tests::integration) & test(/^tuile_wgpu::integration::ground_light_record::/)'
 success-output = "final"
 
 [profile.ci]

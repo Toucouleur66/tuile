@@ -74,6 +74,9 @@ ratatui-image = { version = "11.1.0", default-features = false, features = ["cro
 name = "start_failure"
 harness = false
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-terminal --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false

@@ -74,6 +74,23 @@ class CheckTestModules(unittest.TestCase):
             crate(d, '[package]\nname = "c"\n', {"tests/anything.rs": ""})
             self.assertEqual(check.undeclared(d), [])
 
+    def test_a_target_turned_off_must_be_gathered(self):
+        with tempfile.TemporaryDirectory() as ws:
+            c = os.path.join(ws, "crates", "c")
+            crate(c, '[package]\nname = "c"\n\n[[test]]\nname = "a"\ntest = false\n', {"tests/a.rs": ""})
+            self.assertEqual(check.ungathered(c, check.gathered_roots(ws)), [os.path.join(c, "tests", "a.rs")])
+            os.makedirs(os.path.join(ws, check.GATHER))
+            with open(os.path.join(ws, check.GATHER, "c.rs"), "w") as f:
+                f.write('#[path = "../../c/tests/a.rs"]\nmod a;\n')
+            self.assertEqual(check.ungathered(c, check.gathered_roots(ws)), [])
+
+    def test_a_wasm_only_target_turned_off_passes(self):
+        with tempfile.TemporaryDirectory() as ws:
+            c = os.path.join(ws, "crates", "c")
+            crate(c, '[package]\nname = "c"\n\n[[test]]\nname = "w"\ntest = false\n',
+                  {"tests/w.rs": '//! x\n#![cfg(target_arch = "wasm32")]\n'})
+            self.assertEqual(check.ungathered(c, check.gathered_roots(ws)), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@
 //! Several instances of a server over one bucket, sharing what they have
 //! just fetched, the fetching of it, and the news of what they publish.
 
-use crate::common;
+use super::common;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

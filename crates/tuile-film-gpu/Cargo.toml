@@ -38,6 +38,7 @@ wgpu = { workspace = true }
 wgpu-profiler = "0.28"
 
 [dev-dependencies]
+tuile-terrain-fixtures = { path = "../tuile-terrain-fixtures" }
 # The made-up relief of tuile-terrain's test support: libm's sin/cos.
 libm = { workspace = true }
 image = { workspace = true }
@@ -51,6 +52,9 @@ tuile-tape = { version = "0.22.0", path = "../tuile-tape" }
 [lints]
 workspace = true
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-film-gpu --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false

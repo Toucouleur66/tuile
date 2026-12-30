@@ -271,6 +271,9 @@ offscreen = []
 # never a runtime switch: a binary either has it or does not.
 control = ["offscreen"]
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-viewer --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false

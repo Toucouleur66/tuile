@@ -31,3 +31,9 @@ draco-core = { workspace = true, features = ["encoder"] }
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 # The same tests, executed in WebAssembly (the `wasm` job of ci.yml).
 wasm-bindgen-test = { workspace = true }
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-pnts --test <name>` still builds this crate's own.
+[[test]]
+name = "compressed"
+test = false

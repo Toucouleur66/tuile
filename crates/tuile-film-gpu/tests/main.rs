@@ -12,9 +12,6 @@
 //! `scripts/check-test-modules.py` fails the `static` job on a file
 //! declared nowhere.
 
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
-
 mod air_tuning;
 mod apparent_sun;
 mod atmosphere;

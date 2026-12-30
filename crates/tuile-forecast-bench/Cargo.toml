@@ -25,3 +25,10 @@ mcap = { version = "0.25", default-features = false }
 parquet = { version = "58.4.0", default-features = false, features = ["arrow", "snap"] }
 arrow-array = "58.4.0"
 arrow-schema = "58.4.0"
+
+# No unit tests in it: `test = false`, so no test harness of it is built
+# (one binary less in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-forecast-bench"
+path = "src/main.rs"
+test = false

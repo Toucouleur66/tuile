@@ -28,6 +28,7 @@ foldhash = { workspace = true }
 smallvec = { workspace = true }
 
 [dev-dependencies]
+tuile-budget-fixtures = { path = "../tuile-budget-fixtures" }
 # The budget's properties (protection, total order, ledger, determinism,
 # cancellation) over random need and arrival sequences.
 proptest = { workspace = true }
@@ -43,22 +44,29 @@ tracing-subscriber = { workspace = true }
 name = "budget_decide"
 harness = false
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-budget --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false
 
 [[test]]
 name = "budget_sim"
 path = "tests/budget_sim/main.rs"
+test = false
 
 [[test]]
 name = "budget_properties"
 path = "tests/budget_properties.rs"
+test = false
 
 [[test]]
 name = "budget_core"
 path = "tests/budget_core.rs"
+test = false
 
 [[test]]
 name = "budget_signals"
 path = "tests/budget_signals.rs"
+test = false

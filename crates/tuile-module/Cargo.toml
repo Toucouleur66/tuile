@@ -48,6 +48,14 @@ tempfile = { workspace = true }
 # The test modules, written as text.
 wat = "1"
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-module --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false
+
+# No unit tests in it: no test harness of it is built (one binary less in
+# the CI's test archive). Its doc tests still run.
+[lib]
+test = false

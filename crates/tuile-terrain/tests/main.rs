@@ -12,9 +12,7 @@
 //! `scripts/check-test-modules.py` fails the `static` job on a file
 //! declared nowhere.
 
-#[path = "support/reliefs.rs"]
-mod reliefs;
-mod support;
+use tuile_terrain_fixtures::reliefs;
 
 mod horizon;
 mod no_ray_passes;

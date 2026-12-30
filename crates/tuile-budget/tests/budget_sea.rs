@@ -7,8 +7,6 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use crate::budget_common;
-
 use std::collections::BTreeSet;
 
 use tuile_budget::{LayerId, ResourceId, TileId};
@@ -328,11 +326,11 @@ mod sea {
 /// drape of its base layer it wears, once that drape is drawable; nothing
 /// else, and nothing while the device struggles.
 mod wants {
-    use super::budget_common::*;
     use tuile_budget::cost::{sea_cost, SEA_SIDE};
     use tuile_budget::{
         Class, Decisions, NeedSet, Pressure, ResourceId, Source, Thermal, TileId, Urgency, Water,
     };
+    use tuile_budget_fixtures::*;
 
     /// `tiles` drawn, wearing the base layer and the overlay 1 at imagery
     /// level 3, each with `water`.
@@ -622,10 +620,10 @@ mod wants {
 /// What the draw set says of the seas: a drape whose sea is drawable wears
 /// it, and a sea worn is drawn, so protected; shed, it is neither.
 mod worn {
-    use super::budget_common::*;
     use tuile_budget::{
         Decisions, LayerId, NeedSet, Protection, ResourceId, Thermal, TileId, Water,
     };
+    use tuile_budget_fixtures::*;
 
     fn watery(tiles: &[TileId]) -> NeedSet {
         let mut need = drawn_layered(tiles, 3, &[0, 1]);
@@ -719,7 +717,6 @@ mod worn {
 
 /// A sea goes with its drape, and a host can let every sea go at once.
 mod dependent {
-    use super::budget_common::*;
     use tuile_budget::config::Pool;
     use tuile_budget::cost::{sea_cost, SEA_SIDE};
     use tuile_budget::score::{Reason, Side};
@@ -727,6 +724,7 @@ mod dependent {
         check, Bytes, Class, Micros, NeedSet, Pressure, ResourceId, ResourceState, SeaYield,
         StepRecord, TileId, Violations, Water,
     };
+    use tuile_budget_fixtures::*;
 
     fn watery(tiles: &[TileId]) -> NeedSet {
         let mut need = drawn_draped(tiles, 3);

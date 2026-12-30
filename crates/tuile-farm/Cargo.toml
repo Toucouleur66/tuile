@@ -20,10 +20,12 @@ workspace = true
 [[bin]]
 name = "tuile-farm"
 path = "src/main.rs"
+test = false
 
 [[bin]]
 name = "tuile-launch-job"
 path = "src/bin/tuile-launch-job.rs"
+test = false
 
 [[bin]]
 name = "tuile-migrate-packs"

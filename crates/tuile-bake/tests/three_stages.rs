@@ -23,7 +23,7 @@
 //! the session holds — its residency, the heights its loads record — is
 //! what announcing frames ahead changes, and a view aimed on it would move.
 
-use crate::support;
+use tuile_terrain_fixtures as support;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

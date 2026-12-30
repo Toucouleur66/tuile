@@ -23,7 +23,7 @@
 //! drapes were withheld — only that the night film withholds more than the
 //! dark one, which selects the same tiles and so the same ground.
 
-use crate::flight;
+use super::flight;
 
 use std::sync::Arc;
 

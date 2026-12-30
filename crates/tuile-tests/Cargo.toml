@@ -1,0 +1,149 @@
+[package]
+name = "tuile-tests"
+description = "The workspace's integration tests, built as one test binary"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# The one target that matters is `integration` below.
+autotests = false
+
+[lints]
+workspace = true
+
+# THE WORKSPACE'S INTEGRATION TESTS, AS ONE BINARY.
+#
+# Every integration-test binary links the whole dependency graph of what it
+# tests again (wgpu, naga, the engine), and the CI ships each of them to every
+# job that runs tests (`cargo nextest archive`). The integration tests of the
+# crates below are therefore compiled HERE, once, as modules of one binary
+# (tests/main.rs): `<crate>::<target>::<file>::<test>`. Their files stay in
+# their crate; each crate keeps its targets with `test = false`, so a plain
+# `cargo test` (or nextest) builds them only here, and
+# `cargo test -p <crate> --test <target>` still builds the crate's own binary
+# when you work on one crate (the wasm job and the budget simulation's
+# archive name theirs that way).
+#
+# Not here, a binary of their own: a test with its own `#[global_allocator]`
+# (tuile-bake `bake_memory`, `bake_memory_sites`) or its own `main`
+# (tuile-terminal `start_failure`); tests that run the crate's executables
+# (`CARGO_BIN_EXE_*`: tuile-bench, tuile-farm); tuile-film-native's, whose
+# binaries need the platform's video API; `required-features` targets the CI
+# builds apart (tuile-scene `types`, tuile-scene-python `stubs`).
+#
+# The dependencies are the union of the crates' own dev-dependencies and of
+# the dependencies their test files name, with the same features. A test
+# build of the workspace unifies features over every member anyway, so this
+# crate turns on nothing a `--workspace` test build did not.
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+# `#![cfg(feature = "...")]` in a test file reads the features of the crate
+# that compiles it: here, these, on by default, as the tested crates' own
+# features are below.
+[features]
+default = ["wgpu", "reqwest"]
+# tuile-atmosphere's GPU tests.
+wgpu = []
+# tuile-cesium-ion's live test.
+reqwest = []
+
+[dev-dependencies]
+tuile-budget-fixtures = { path = "../tuile-budget-fixtures" }
+tuile-terrain-fixtures = { path = "../tuile-terrain-fixtures" }
+arrow-array = { version = "^58.4.0" }
+async-trait = { workspace = true }
+bevy = { version = "^0.20.0", default-features = false, features = ["bevy_asset", "bevy_camera", "bevy_core_pipeline", "bevy_log", "bevy_pbr", "bevy_render", "bevy_window", "bevy_winit", "multi_threaded", "png", "std", "x11"] }
+bytemuck = { workspace = true, features = ["derive"] }
+bytes = { workspace = true }
+criterion = { workspace = true, default-features = false, features = ["cargo_bench_support"] }
+dhat = { version = "^0.3" }
+draco-core = { workspace = true, default-features = false, features = ["decoder", "edgebreaker_valence_decode", "encoder", "legacy_bitstream_decode", "point_cloud_decode"] }
+flate2 = { workspace = true }
+futures-executor = { workspace = true }
+futures-util = { workspace = true, default-features = false, features = ["alloc", "async-await", "std"] }
+glam = { workspace = true, features = ["serde"] }
+half = { workspace = true }
+image = { workspace = true, default-features = false, features = ["jpeg", "png", "webp"] }
+kamadak-exif = { version = "^0.6.2" }
+libm = { workspace = true }
+libtest-mimic = { version = "^0.8" }
+mcap = { version = "^0.25", default-features = false }
+metrics = { version = "^0.24" }
+metrics-util = { version = "^0.20", default-features = false, features = ["debugging"] }
+naga = { version = "^30.0.1", features = ["glsl-out", "wgsl-in"] }
+object_store = { version = "^0.14.2", default-features = false, features = ["aws", "fs", "gcp"] }
+parquet = { workspace = true, default-features = false, features = ["arrow", "snap"] }
+pmtiles = { version = "^0.24", default-features = false, features = ["iter-async", "mmap-async-tokio", "object-store", "write"] }
+pollster = { workspace = true }
+portable-pty = { version = "^0.9.0" }
+proptest = { workspace = true, default-features = false, features = ["std"] }
+rand = { version = "^0.9" }
+ratatui = { version = "^0.30.2", default-features = false, features = ["crossterm", "unstable-backend-writer"] }
+ratatui-image = { version = "^11.1.0", default-features = false, features = ["crossterm"] }
+rayon = { version = "^1" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2 = { version = "^0.11" }
+tempfile = { workspace = true }
+texcomp = { workspace = true, default-features = false }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tower = { version = "^0.5", features = ["util"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
+tuile-atmosphere = { path = "../tuile-atmosphere", features = ["wgpu"] }
+tuile-bake = { path = "../tuile-bake" }
+tuile-bench = { path = "../tuile-bench" }
+tuile-bench-run = { path = "../tuile-bench-run" }
+tuile-bevy = { path = "../tuile-bevy" }
+tuile-budget = { path = "../tuile-budget" }
+tuile-budget-sim = { path = "../tuile-budget-sim" }
+tuile-camera = { path = "../tuile-camera" }
+tuile-catalogue = { path = "../tuile-catalogue" }
+tuile-cesium-ion = { path = "../tuile-cesium-ion", features = ["reqwest"] }
+tuile-core = { path = "../tuile-core", features = ["http", "rt-tokio"] }
+tuile-durable = { path = "../tuile-durable" }
+tuile-extension = { path = "../tuile-extension", features = ["check", "wgpu"] }
+tuile-farm = { path = "../tuile-farm" }
+tuile-film = { path = "../tuile-film" }
+tuile-film-gpu = { path = "../tuile-film-gpu" }
+tuile-film-native = { path = "../tuile-film-native" }
+tuile-geoid = { path = "../tuile-geoid" }
+tuile-ground = { path = "../tuile-ground" }
+tuile-module = { path = "../tuile-module" }
+tuile-mp4 = { path = "../tuile-mp4" }
+tuile-native-fetchers = { path = "../tuile-native-fetchers" }
+tuile-overlay = { path = "../tuile-overlay" }
+tuile-pack = { path = "../tuile-pack" }
+tuile-planetary = { path = "../tuile-planetary" }
+tuile-pnts = { path = "../tuile-pnts" }
+tuile-radiometry = { path = "../tuile-radiometry" }
+tuile-raster = { path = "../tuile-raster", features = ["test-support"] }
+tuile-raster-bake = { path = "../tuile-raster-bake", features = ["store"] }
+tuile-record = { path = "../tuile-record" }
+tuile-repository = { path = "../tuile-repository" }
+tuile-scene = { path = "../tuile-scene" }
+tuile-sea = { path = "../tuile-sea", features = ["wgpu"] }
+tuile-star-catalogue = { path = "../tuile-star-catalogue" }
+tuile-tape = { path = "../tuile-tape" }
+tuile-terminal = { path = "../tuile-terminal" }
+tuile-terrain = { path = "../tuile-terrain" }
+tuile-tile-server = { path = "../tuile-tile-server" }
+tuile-viewer = { path = "../tuile-viewer", features = ["control", "offscreen"] }
+tuile-wgpu = { path = "../tuile-wgpu", features = ["test-support"] }
+url = { workspace = true }
+vt100 = { version = "^0.18.1" }
+wat = { version = "^1" }
+web-time = { workspace = true }
+wgpu = { workspace = true, features = ["counters"] }

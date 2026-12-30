@@ -10,7 +10,7 @@
 //! TUILE_BENCH_MEASURE=1 cargo test --release -p tuile-bench-run --test integration -- measure:: --nocapture --test-threads 1
 //! ```
 
-use crate::common;
+use super::common;
 
 use std::time::{Duration, Instant};
 

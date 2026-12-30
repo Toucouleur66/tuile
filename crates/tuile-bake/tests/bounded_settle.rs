@@ -13,7 +13,7 @@
 //! ([`READING`]), whichever stage is slowest, and only the selections the
 //! caller keeps are held. What is read is what reading them in turn reads.
 
-use crate::support;
+use tuile_terrain_fixtures as support;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

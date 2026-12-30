@@ -18,7 +18,7 @@
 //! level-5 fans (the control), four level-4 fans or one level-3 fan, and
 //! the same level-4 and level-3 ground as the ellipsoid's own dense grid.
 
-use crate::support;
+use super::support;
 
 use glam::{DVec3, Vec3, Vec4Swizzles};
 

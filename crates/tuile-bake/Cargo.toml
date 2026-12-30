@@ -117,6 +117,7 @@ tikv-jemallocator = { version = "0.7", features = [
 jemalloc_pprof = { version = "0.9", features = ["flamegraph"], optional = true }
 
 [dev-dependencies]
+tuile-terrain-fixtures = { path = "../tuile-terrain-fixtures" }
 # The identity probes' pack digests, natively and in wasm.
 sha2 = "0.11"
 
@@ -135,13 +136,17 @@ dhat = "0.3"
 # runtime; a substitute's tile server in the tests is a local socket.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-bake --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false
 
 [[test]]
 name = "hosted_identity"
 path = "tests/hosted_identity.rs"
+test = false
 
 [[test]]
 name = "bake_memory"

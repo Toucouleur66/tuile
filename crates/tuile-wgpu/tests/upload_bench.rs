@@ -26,7 +26,7 @@
 //!
 //! `TUILE_BENCH_PLANS=off,bc7` picks the plans (all three by default).
 
-use crate::support;
+use super::support;
 
 use std::sync::Arc;
 use std::time::Instant;

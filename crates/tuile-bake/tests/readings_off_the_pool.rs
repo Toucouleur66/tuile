@@ -12,7 +12,7 @@
 //! work. Settling and reading again both read off the pool, and read what
 //! they read before.
 
-use crate::flight;
+use super::flight;
 
 use std::sync::Arc;
 

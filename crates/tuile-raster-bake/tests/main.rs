@@ -12,8 +12,7 @@
 //! `scripts/check-test-modules.py` fails the `static` job on a file
 //! declared nowhere.
 
-#[path = "../../tuile-terrain/tests/support/reliefs.rs"]
-mod reliefs;
+use tuile_terrain_fixtures::reliefs;
 
 mod pin_tile_server;
 mod store_layer;

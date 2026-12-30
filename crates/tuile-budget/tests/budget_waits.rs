@@ -6,7 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use crate::budget_common;
+use tuile_budget_fixtures as budget_common;
 
 use budget_common::*;
 use tuile_budget::{Bytes, Class, Decisions, Failure, Micros, NeedSet, ResourceId, TileId};

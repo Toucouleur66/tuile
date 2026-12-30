@@ -14,8 +14,6 @@
 //!
 //! The test binaries of their own, declared in Cargo.toml: `budget_sim`, `budget_properties`, `budget_core`, `budget_signals`.
 
-mod budget_common;
-
 mod budget_compress;
 mod budget_fade;
 mod budget_fallback;

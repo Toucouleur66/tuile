@@ -17,7 +17,10 @@ const COMMITTED: &str = include_str!("../schema/scene.schema.json");
 fn the_committed_schema_is_the_emitted_one() {
     let emitted = tuile_scene::schema::json_schema_text();
     if std::env::var_os("TUILE_SCENE_WRITE_SCHEMA").is_some() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/scene.schema.json");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tuile-scene/schema/scene.schema.json"
+        );
         std::fs::write(path, &emitted).unwrap();
         return;
     }

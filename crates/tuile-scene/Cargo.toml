@@ -79,6 +79,9 @@ required-features = ["types"]
 [dev-dependencies]
 proptest = { workspace = true }
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-scene --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false

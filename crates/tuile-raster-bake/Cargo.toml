@@ -46,6 +46,7 @@ object_store = { version = "0.14.2", default-features = false, optional = true }
 tokio = { workspace = true, features = ["sync", "rt"], optional = true }
 
 [dev-dependencies]
+tuile-terrain-fixtures = { path = "../tuile-terrain-fixtures" }
 # The made-up reliefs of tuile-terrain's test support: libm's sin/cos.
 libm = { workspace = true }
 # This crate with its `store` feature, for its own tests: a workspace test run
@@ -62,6 +63,9 @@ async-trait = { workspace = true }
 tuile-tile-server = { version = "0.22.0", path = "../tuile-tile-server" }
 tokio = { workspace = true }
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-raster-bake --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false

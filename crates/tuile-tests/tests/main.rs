@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) lapoule.dev
+
+//! The workspace's integration tests, built as ONE test binary (Cargo.toml
+//! says why). Each crate's test targets are a module file beside this one,
+//! `tuile_<crate>.rs`, which declares them with `#[path]` from the crate's
+//! own `tests/`: a test is named `<crate>::<target>::<file>::<test>`, and
+//! nextest still runs every test in its own process.
+//!
+//! A test target added to a gathered crate is declared in its
+//! `tuile_<crate>.rs` here and given `test = false` in the crate;
+//! `scripts/check-test-modules.py` fails the `static` job otherwise.
+
+mod tuile_atmosphere;
+mod tuile_bake;
+mod tuile_bench_run;
+mod tuile_bevy;
+mod tuile_budget;
+mod tuile_budget_sim;
+mod tuile_cesium_ion;
+mod tuile_core;
+mod tuile_durable;
+mod tuile_extension;
+mod tuile_film;
+mod tuile_film_gpu;
+mod tuile_ground;
+mod tuile_module;
+mod tuile_overlay;
+mod tuile_pack;
+mod tuile_planetary;
+mod tuile_pnts;
+mod tuile_radiometry;
+mod tuile_raster;
+mod tuile_raster_bake;
+mod tuile_record;
+mod tuile_repository;
+mod tuile_scene;
+mod tuile_star_catalogue;
+mod tuile_tape;
+mod tuile_terminal;
+mod tuile_terrain;
+mod tuile_tile_server;
+mod tuile_viewer;
+mod tuile_wgpu;

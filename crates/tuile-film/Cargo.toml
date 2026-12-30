@@ -38,9 +38,16 @@ tuile-sea = { version = "0.22.0", path = "../tuile-sea" }
 tuile-terrain = { version = "0.22.0", path = "../tuile-terrain" }
 
 [dev-dependencies]
+tuile-terrain-fixtures = { path = "../tuile-terrain-fixtures" }
 futures-executor = { workspace = true }
 image = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-film --test <name>` still builds this crate's own.
+[[test]]
+name = "store_seams"
+test = false

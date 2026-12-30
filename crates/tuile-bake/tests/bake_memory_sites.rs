@@ -15,8 +15,6 @@
 
 #[path = "bake_memory_support/mod.rs"]
 mod flight;
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
 
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;

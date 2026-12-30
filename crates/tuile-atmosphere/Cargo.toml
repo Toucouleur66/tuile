@@ -44,6 +44,9 @@ pollster.workspace = true
 # The Moon's pictures the tests write (`tests/moon_seen.rs`).
 image.workspace = true
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-atmosphere --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false

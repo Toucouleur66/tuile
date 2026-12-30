@@ -9,7 +9,7 @@
 //! same bytes twice, and a tile standing in for finer ones in an ancestor's
 //! drape wears that drape's sea through the same uv transform.
 
-use crate::support;
+use super::support;
 
 use glam::{DVec3, Mat4};
 use support::{gpu, painted, whole_drape};

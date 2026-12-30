@@ -11,8 +11,7 @@
 //! levels, no ray passes. A pack baked before is built by the same call,
 //! so it is closed as well, without being baked again.
 
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use tuile_terrain_fixtures as support;
 
 use glam::{DVec3, Mat4};
 use support::{along, encoded, measured, meeting, stitched, tile_at, LAT, LON};

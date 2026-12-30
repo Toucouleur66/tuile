@@ -58,3 +58,10 @@ tokio = { workspace = true, features = ["net", "time", "sync", "signal", "test-u
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+
+# No unit tests in it: `test = false`, so no test harness of it is built
+# (one binary less in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-bench"
+path = "src/bin/tuile-bench.rs"
+test = false

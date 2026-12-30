@@ -16,7 +16,7 @@
 //! the tiles added are the ones that cast (`tuile_core::traversal`'s own
 //! tests), and the picture the film draws of them.
 
-use crate::flight;
+use super::flight;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

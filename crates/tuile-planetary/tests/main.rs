@@ -12,8 +12,5 @@
 //! `scripts/check-test-modules.py` fails the `static` job on a file
 //! declared nowhere.
 
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
-
 mod seams_are_closed;
 mod selection_covers_the_ground;

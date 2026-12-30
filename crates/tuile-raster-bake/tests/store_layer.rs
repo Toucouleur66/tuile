@@ -22,7 +22,7 @@ use tuile_terrain::{
 };
 use tuile_tile_server::{catalog, document, Catalog, StoreConfig, StoreContent, TileStore};
 
-use crate::reliefs;
+use super::reliefs;
 
 /// The survey: 0.06° a side, and a margin around the bounds stated.
 const WEST: f64 = 6.80;

@@ -5,7 +5,7 @@
 //! holds it, as a reader of the zone gets it, and its neighbours in that
 //! archive come with it in the same request.
 
-use crate::common;
+use super::common;
 
 use std::time::Duration;
 

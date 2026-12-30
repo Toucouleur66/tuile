@@ -26,7 +26,7 @@
 //! a camera is kept over answers under the eye, at the height of the level-13
 //! surface: no hole, and nothing that jumps where the data stops.
 
-use crate::support;
+use tuile_terrain_fixtures as support;
 
 use std::sync::Arc;
 

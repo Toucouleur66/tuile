@@ -20,8 +20,8 @@
 //! `BAKE_IDENTITY_RECORD=1` prints the line without comparing it, to record
 //! it again when what a bake makes is meant to change.
 
-use crate::flight;
-use crate::support;
+use super::flight;
+use tuile_terrain_fixtures as support;
 
 use std::sync::Arc;
 

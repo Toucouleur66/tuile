@@ -13,7 +13,7 @@
 //! are the same bytes, and the second read nothing from the bucket: every
 //! tile it asked for was in its projections.
 
-use crate::support;
+use tuile_terrain_fixtures as support;
 
 use std::sync::Arc;
 

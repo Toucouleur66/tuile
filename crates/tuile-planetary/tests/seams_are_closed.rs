@@ -15,7 +15,7 @@
 //! mesh. It has nothing finer than the tiles it is given, so everything
 //! finer is cut by the loader from what it has.
 
-use crate::support;
+use tuile_terrain_fixtures as support;
 
 use std::collections::HashMap;
 use std::sync::Arc;

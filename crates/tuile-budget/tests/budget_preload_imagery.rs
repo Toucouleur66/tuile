@@ -13,7 +13,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use crate::budget_common;
+use tuile_budget_fixtures as budget_common;
 
 use std::collections::BTreeSet;
 

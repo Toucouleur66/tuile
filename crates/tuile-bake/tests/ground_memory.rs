@@ -21,7 +21,7 @@
 //!
 //! What the ground takes, frame by frame, is printed (`--nocapture`).
 
-use crate::support;
+use tuile_terrain_fixtures as support;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

@@ -877,7 +877,7 @@ fn decide_work_grows_with_changes_not_with_the_view_on_the_flight() {
 )]
 fn a_change_of_pressure_reads_again_only_the_wants_that_read_it() {
     use tuile_budget::Pressure;
-    let _log = crate::traced();
+    let _log = super::traced();
     let mut sim = Sim::new(Profile::desktop(), 7);
     settle(&mut sim, 10.0);
     let mut p64 = P64::new(&sim);

@@ -42,7 +42,7 @@
 //! A machine without a usable adapter skips, with a printed reason. Set
 //! `TUILE_REQUIRE_GPU=1` to turn that skip into a failure.
 
-use crate::support;
+use super::support;
 
 use glam::{DVec3, Mat4, Vec3};
 

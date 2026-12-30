@@ -4,7 +4,7 @@
 //! The store on one writer: reading through buffer, deltas and base; misses
 //! that stay misses; compaction that changes nothing a reader sees.
 
-use crate::common;
+use super::common;
 
 use std::time::Duration;
 

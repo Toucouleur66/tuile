@@ -21,3 +21,10 @@ tuile-native-fetchers = { version = "0.22.0", path = "../../crates/tuile-native-
 tuile-planetary = { version = "0.22.0", path = "../../crates/tuile-planetary" }
 tuile-storage-foyer = { version = "0.22.0", path = "../../crates/tuile-storage-foyer" }
 tuile-terrain = { version = "0.22.0", path = "../../crates/tuile-terrain" }
+
+# No unit tests in it: `test = false`, so no test harness of it is built
+# (one binary less in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-warm-cache"
+path = "src/main.rs"
+test = false

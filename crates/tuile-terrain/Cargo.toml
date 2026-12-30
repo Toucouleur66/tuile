@@ -42,6 +42,7 @@ flate2 = { workspace = true }
 tuile-core = { version = "0.22.0", path = "../tuile-core" }
 
 [dev-dependencies]
+tuile-terrain-fixtures = { path = "../tuile-terrain-fixtures" }
 # A gzip stream, to be refused (`decode`).
 flate2 = { workspace = true }
 futures-executor = { workspace = true }
@@ -51,6 +52,9 @@ glam = { workspace = true }
 tokio = { workspace = true, features = ["rt", "net", "io-util", "macros"] }
 tuile-core = { version = "0.22.0", path = "../tuile-core", features = ["http"] }
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-terrain --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false

@@ -36,6 +36,9 @@ tempfile = { workspace = true }
 # The integration tests write their GeoTIFFs with `tuile_raster::tiff_writer`.
 tuile-raster = { path = ".", features = ["test-support"] }
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-raster --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false

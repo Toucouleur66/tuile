@@ -64,6 +64,9 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 [lints]
 workspace = true
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-repository --test <name>` still builds this crate's own.
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+test = false

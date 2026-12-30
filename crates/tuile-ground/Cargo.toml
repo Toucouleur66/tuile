@@ -26,3 +26,9 @@ libm = { workspace = true }
 # Determinism, edit ordering and batch equivalence over random edits and
 # queries.
 proptest = { workspace = true }
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-ground --test <name>` still builds this crate's own.
+[[test]]
+name = "contract"
+test = false

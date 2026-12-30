@@ -29,8 +29,8 @@
 //! refused — the bake's patient transport retries that until the frame's
 //! deadline, which fails it the same way, and which a test would wait for.
 
-use crate::flight;
-use crate::template_server;
+use super::flight;
+use super::template_server;
 
 use std::sync::Arc;
 use std::time::Duration;
