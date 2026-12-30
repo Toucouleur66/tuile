@@ -143,3 +143,26 @@ workspace = true
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+
+# These binaries have no unit tests: `test = false`, so no empty test harness
+# of them is built (five fewer binaries in the CI's test archive).
+# tuile-film-render keeps its own, for the test in its module.
+[[bin]]
+name = "tuile-film-compress"
+test = false
+
+[[bin]]
+name = "tuile-film-produce"
+test = false
+
+[[bin]]
+name = "tuile-film-scene"
+test = false
+
+[[bin]]
+name = "tuile-film-serve"
+test = false
+
+[[bin]]
+name = "tuile-film-timelapse"
+test = false
