@@ -128,10 +128,17 @@ pub fn film_test_worker() {
 
 /// Makes a worker that loads this test module, as the runner serves it,
 /// and enters it.
+///
+/// The module is named: `init()` with nothing falls back on a path next to
+/// the script that imports it, and in a worker made from a blob there is no
+/// such path, so the harness's own module reaches `WebAssembly.instantiate`
+/// as nothing at all — `Argument 0 must be a buffer source or a
+/// WebAssembly.Module object`, and every worker died as it started.
 fn worker_maker() -> js_sys::Function {
     js_sys::Function::new_no_args(
-        "const script = `import init, { film_test_worker } from \"${location.origin}/wasm-bindgen-test.js\";\n\
-         await init();\n\
+        "const at = location.origin;\n\
+         const script = `import init, { film_test_worker } from \"${at}/wasm-bindgen-test.js\";\n\
+         await init({ module_or_path: \"${at}/wasm-bindgen-test_bg.wasm\" });\n\
          film_test_worker();`;\n\
          const url = URL.createObjectURL(new Blob([script], { type: \"text/javascript\" }));\n\
          return new Worker(url, { type: \"module\" });",
