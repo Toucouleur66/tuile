@@ -47,7 +47,7 @@ impl tuile_planetary::Sources for Nothing {
 
 #[wasm_bindgen_test]
 async fn a_scene_a_film_cannot_show_is_refused_at_its_node() {
-    let document = tuile_scene::from_json("{}").expect("a scene");
+    let document = tuile_scene::from_json(r#"{"scene": 0}"#).expect("a scene");
     let job = Job {
         document,
         fps: 30.0,
