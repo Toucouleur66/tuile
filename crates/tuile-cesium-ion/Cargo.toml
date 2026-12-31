@@ -51,3 +51,9 @@ default = []
 reqwest = ["dep:reqwest"]
 # The catalog proxy on axum: see `proxy`.
 proxy = ["reqwest", "dep:axum", "dep:tower-http"]
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-cesium-ion --test <name>` still builds this crate's own.
+[[test]]
+name = "live_external_tileset"
+test = false

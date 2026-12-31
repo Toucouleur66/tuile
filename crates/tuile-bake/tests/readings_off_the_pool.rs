@@ -12,10 +12,7 @@
 //! work. Settling and reading again both read off the pool, and read what
 //! they read before.
 
-#[path = "bake_memory_support/mod.rs"]
-mod flight;
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use super::flight;
 
 use std::sync::Arc;
 

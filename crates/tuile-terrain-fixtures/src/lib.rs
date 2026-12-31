@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
-
-//! Made-up terrain for the seam tests: one relief, measured by each tile on
-//! a grid of its own, so that two tiles state the line they share from
-//! different vertices — as a real source's tiles do.
-
 #![allow(dead_code)]
+
+//! Made-up terrain for the seam tests (was crates/tuile-terrain/tests/support/).
+//! A crate so it is compiled once, not `#[path]`-included — and so loaded once —
+//! in each test binary that draws it. `use tuile_terrain_fixtures as support;`.
+
+pub mod reliefs;
 
 use tuile_core::geo::{geodetic_to_ecef, Geodetic, WGS84_A};
 use tuile_core::seam::{Meeting, Side};

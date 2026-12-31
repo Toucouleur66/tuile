@@ -4,7 +4,7 @@
 //! Projections: a scene's slice of the store, fetched once into local
 //! archives, read before the bucket.
 
-mod common;
+use super::common;
 
 use common::*;
 use tuile_tile_server::projection::{bounds, DEFAULT_TILE_FACTOR};

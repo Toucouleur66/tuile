@@ -15,8 +15,7 @@
 //! What it does not say: anything of a browser's memory or of its workers —
 //! every job runs where it is handed over.
 
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use tuile_terrain_fixtures as support;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

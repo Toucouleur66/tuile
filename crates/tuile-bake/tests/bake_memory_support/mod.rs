@@ -10,7 +10,6 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::support::{measured, LAT, LON};
 use glam::DVec3;
 use tuile_bake::settle::{read_each, settle_each, Drawn};
 use tuile_bake::{pose_view, Finish, GlobeConfig, GroundDrawer, Session, SourcesHandle};
@@ -19,6 +18,7 @@ use tuile_core::raster::{ImageryCoord, ImageryProvider, RasterError, TilingSchem
 use tuile_film::ground::{Ground, Prepare};
 use tuile_film::smoothing::{Smooth, DEFAULT_BOUND_M};
 use tuile_terrain::{LayerJson, TerrainSource, TerrainSourceError, TileCoord};
+use tuile_terrain_fixtures::{measured, LAT, LON};
 
 pub fn knob<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)

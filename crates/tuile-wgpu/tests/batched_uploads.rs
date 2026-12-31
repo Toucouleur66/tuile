@@ -8,7 +8,7 @@
 //! Counted with the context's own counters (`GpuContext::upload_ops`), on a
 //! real device: a skip without one, a failure under `TUILE_REQUIRE_GPU=1`.
 
-mod support;
+use super::support;
 
 use support::{drape, exacts, gpu_with, mesh, painted, select, wearing, whole_drape, Scripted};
 use tuile_core::budget::{FrameDeadline, LayerId, ResourceId, UvTransform};

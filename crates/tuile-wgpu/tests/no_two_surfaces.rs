@@ -31,7 +31,7 @@
 //! A machine without a usable adapter skips, with a printed reason. Set
 //! `TUILE_REQUIRE_GPU=1` to turn that skip into a failure.
 
-mod support;
+use super::support;
 
 use std::sync::Arc;
 

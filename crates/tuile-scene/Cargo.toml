@@ -13,6 +13,9 @@ categories.workspace = true
 # The language bindings are sub-crates in their own directories, each with its
 # package files: none of it belongs in this crate's package.
 exclude = ["web/", "python/"]
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -75,3 +78,10 @@ required-features = ["types"]
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-scene --test <name>` still builds this crate's own.
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+test = false

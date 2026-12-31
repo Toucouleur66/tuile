@@ -76,3 +76,17 @@ tokio = { workspace = true, features = ["sync", "time", "rt-multi-thread", "macr
 wasm-bindgen-test = { workspace = true }
 wasm-bindgen-futures = "0.4"
 gloo-timers = { version = "0.3", features = ["futures"] }
+
+# Run on wasm32 only (`cargo test --target wasm32-unknown-unknown --test <name>`
+# in ci.yml): natively each would be an empty test binary in the CI's test
+# archive, so `test = false` leaves them out of a plain `cargo test`; naming
+# one with `--test` still builds it.
+[[test]]
+name = "browser"
+test = false
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-durable --test <name>` still builds this crate's own.
+[[test]]
+name = "film"
+test = false

@@ -10,6 +10,9 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -72,3 +75,10 @@ bytes = { workspace = true }
 url = { workspace = true }
 # Its own tests open the doors of `test-support`.
 tuile-wgpu = { path = ".", features = ["test-support"] }
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-wgpu --test <name>` still builds this crate's own.
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+test = false

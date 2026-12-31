@@ -10,8 +10,6 @@
 //! mapping agency delivers), and JPEG 2000 / ECW deliveries, which the reader
 //! refuses by name.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 
 use tuile_bench::corridor::{Corridor, Lookup, StageOptions};

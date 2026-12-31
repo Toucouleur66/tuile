@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) lapoule.dev
+[package]
+name = "tuile-terrain-fixtures"
+description = "Made-up terrain for the seam tests, shared by the crates whose tests draw it (so it is compiled once, not #[path]-included into each test binary)"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+# A fixture library, not a crate under test.
+test = false
+doctest = false
+
+[dependencies]
+libm = { workspace = true }
+tuile-core = { path = "../tuile-core" }
+tuile-terrain = { path = "../tuile-terrain" }

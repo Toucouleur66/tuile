@@ -16,7 +16,7 @@
 //! making, not latency. Skips without a usable GPU adapter;
 //! `TUILE_REQUIRE_GPU=1` turns the skip into a failure.
 
-mod support;
+use super::support;
 
 use std::sync::Arc;
 

@@ -10,6 +10,9 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 rust-version.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [dependencies]
 # For `geo::geodetic_to_ecef`. A tape places a camera on the Earth, and
@@ -57,3 +60,27 @@ tuile-terrain = { version = "0.22.0", path = "../tuile-terrain" }
 tuile-core = { version = "0.22.0", path = "../tuile-core", features = ["http"] }
 tokio = { workspace = true }
 url = { workspace = true }
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-tape --test <name>` still builds this crate's own.
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+test = false
+
+# No unit tests in these: `test = false`, so no test harness of them is
+# built (fewer binaries in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-scan-black"
+path = "src/bin/tuile-scan-black.rs"
+test = false
+
+[[bin]]
+name = "tuile-session-stats"
+path = "src/bin/tuile-session-stats.rs"
+test = false
+
+[[bin]]
+name = "tuile-trace-dump"
+path = "src/bin/tuile-trace-dump.rs"
+test = false

@@ -15,8 +15,7 @@
 //! mesh. It has nothing finer than the tiles it is given, so everything
 //! finer is cut by the loader from what it has.
 
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use tuile_terrain_fixtures as support;
 
 use std::collections::HashMap;
 use std::sync::Arc;

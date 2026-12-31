@@ -28,3 +28,10 @@ serde_json = { workspace = true }
 sha2 = "0.11"
 toml = "1.1"
 tuile-atmosphere = { version = "0.22.0", path = "../tuile-atmosphere" }
+
+# No unit tests in it: `test = false`, so no test harness of it is built
+# (one binary less in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-air-calibration"
+path = "src/main.rs"
+test = false

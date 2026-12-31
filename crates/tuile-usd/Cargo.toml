@@ -21,3 +21,10 @@ glam = { workspace = true }
 
 [lints]
 workspace = true
+
+# No unit tests in it: `test = false`, so no test harness of it is built
+# (one binary less in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-tape-to-usd-stage"
+path = "src/bin/tuile-tape-to-usd-stage.rs"
+test = false

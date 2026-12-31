@@ -47,8 +47,11 @@ fn the_committed_table_is_the_catalogue_binned() {
         .collect();
     let made = StarTable::of(&stars).to_bytes();
     let committed = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../tuile-atmosphere/src/stars.table"),
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tuile-star-catalogue"
+        ))
+        .join("../tuile-atmosphere/src/stars.table"),
     )
     .expect("stars.table");
     assert!(

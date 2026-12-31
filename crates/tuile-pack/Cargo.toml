@@ -35,3 +35,9 @@ tuile-core = { version = "0.22.0", path = "../tuile-core" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-pack --test <name>` still builds this crate's own.
+[[test]]
+name = "schema"
+test = false

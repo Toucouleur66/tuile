@@ -19,8 +19,7 @@ use tuile_terrain::{
     decode, level_geometric_error, AvailabilityRange, HeightfieldSource, ReliefTile, TileCoord,
 };
 
-#[path = "support/reliefs.rs"]
-mod reliefs;
+use super::reliefs;
 
 /// The deepest level at 39 vertices a side: about a metre between two, the
 /// survey's own detail. At 77 the level above holds the same.

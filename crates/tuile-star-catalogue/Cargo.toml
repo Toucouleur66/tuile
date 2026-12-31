@@ -25,3 +25,26 @@ glam = { workspace = true }
 flate2 = { workspace = true }
 sha2 = "0.11"
 tuile-atmosphere = { version = "0.22.0", path = "../tuile-atmosphere" }
+
+# No unit tests in these: `test = false`, so no test harness of them is
+# built (fewer binaries in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "convert"
+path = "src/bin/convert.rs"
+test = false
+
+[[bin]]
+name = "table"
+path = "src/bin/table.rs"
+test = false
+
+# No unit tests in it: no test harness of it is built (one binary less in
+# the CI's test archive). Its doc tests still run.
+[lib]
+test = false
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-star-catalogue --test <name>` still builds this crate's own.
+[[test]]
+name = "catalogue"
+test = false

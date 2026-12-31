@@ -655,7 +655,7 @@ fn backgrounding_and_foregrounding_refill_without_a_hole() {
     ignore = "release only: cargo test --release -p tuile-budget --test budget_sim"
 )]
 fn a_lossy_stalling_network_never_blocks_the_view() {
-    let _log = crate::traced();
+    let _log = super::traced();
     let mut p = Profile::desktop();
     for s in [&mut p.net.meshes, &mut p.net.imagery] {
         s.fail_permille = 50;

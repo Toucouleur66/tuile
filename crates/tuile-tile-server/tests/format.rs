@@ -4,7 +4,7 @@
 //! The archive format and the grids: what goes in comes out, byte for byte,
 //! and what others wrote reads as they wrote it.
 
-mod common;
+use super::common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use tuile_tile_server::archive;
 use tuile_tile_server::{Grid, OutOfGrid};
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../tuile-tile-server"))
         .join("tests/fixtures")
         .join(name)
 }

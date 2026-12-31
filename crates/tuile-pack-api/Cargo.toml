@@ -37,3 +37,10 @@ tuile-radiometry = { version = "0.22.0", path = "../tuile-radiometry" }
 
 [lints]
 workspace = true
+
+# No unit tests in it: `test = false`, so no test harness of it is built
+# (one binary less in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-pack-api"
+path = "src/main.rs"
+test = false

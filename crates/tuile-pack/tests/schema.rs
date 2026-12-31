@@ -18,7 +18,7 @@ use std::process::Command;
 
 #[test]
 fn the_generated_code_matches_the_schema() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../tuile-pack"));
     let committed = std::fs::read_to_string(root.join("src/tuile_pack_generated.rs"))
         .expect("the generated code is committed");
 

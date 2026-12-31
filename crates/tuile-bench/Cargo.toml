@@ -7,6 +7,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -51,3 +54,14 @@ tuile-raster = { version = "0.22.0", path = "../tuile-raster", features = ["test
 tuile-geoid = { version = "0.22.0", path = "../tuile-geoid" }
 # The paused clock the link's scheduler is tested under.
 tokio = { workspace = true, features = ["net", "time", "sync", "signal", "test-util", "io-util"] }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+# No unit tests in it: `test = false`, so no test harness of it is built
+# (one binary less in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-bench"
+path = "src/bin/tuile-bench.rs"
+test = false

@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish = false
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -28,7 +31,26 @@ path = "src/bin/tune.rs"
 [[bin]]
 name = "tuile-budget-viewer-scale"
 path = "src/bin/viewer_scale.rs"
+test = false
 
 [[bin]]
 name = "tuile-budget-trace"
 path = "src/bin/trace.rs"
+test = false
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-budget-sim --test <name>` still builds this crate's own.
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+test = false
+
+[[test]]
+name = "aggressive"
+path = "tests/aggressive.rs"
+test = false
+
+[[test]]
+name = "prediction"
+path = "tests/prediction.rs"
+test = false

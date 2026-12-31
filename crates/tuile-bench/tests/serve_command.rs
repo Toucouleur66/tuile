@@ -5,7 +5,7 @@
 //! hand the viewer, serves on the loopback until stopped, and writes the
 //! request log it was asked for.
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;

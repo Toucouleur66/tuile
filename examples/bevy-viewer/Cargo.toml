@@ -29,3 +29,10 @@ web-sys = { version = "0.3.76", features = ["Location", "Window"] }
 [features]
 webgpu = ["bevy/webgpu"]
 webgl2 = ["bevy/webgl2"]
+
+# No unit tests in it: `test = false`, so no test harness of it is built
+# (one binary less in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-bevy-viewer"
+path = "src/main.rs"
+test = false

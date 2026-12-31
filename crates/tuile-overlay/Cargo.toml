@@ -22,3 +22,9 @@ glam = { workspace = true }
 
 [lints]
 workspace = true
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-overlay --test <name>` still builds this crate's own.
+[[test]]
+name = "marks_on_a_picture"
+test = false

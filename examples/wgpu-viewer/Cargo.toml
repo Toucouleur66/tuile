@@ -68,3 +68,15 @@ tuile-tape = { version = "0.22.0", path = "../../crates/tuile-tape" }
 arrow-array = "58.4.0"
 arrow-schema = "58.4.0"
 parquet = { version = "58.4.0", default-features = false, features = ["arrow", "snap"] }
+
+# No unit tests in these: `test = false`, so no test harness of them is
+# built (fewer binaries in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile"
+path = "src/bin/tuile.rs"
+test = false
+
+[[bin]]
+name = "tuile-wgpu-viewer"
+path = "src/main.rs"
+test = false

@@ -12,7 +12,7 @@
 //! One test in this file, on purpose: the metrics are the process's, and two
 //! tests writing them at once would read each other's numbers.
 
-mod support;
+use super::support;
 
 use support::{exact, fallback, gpu, mesh, select, Scripted};
 use tuile_core::budget::FrameDeadline;

@@ -5,7 +5,7 @@
 //! finer, served, stored and kept up to date like any layer's tiles — with a
 //! fake source injected, synthetic pictures, and the store in memory.
 
-mod common;
+use super::common;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};

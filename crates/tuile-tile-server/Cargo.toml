@@ -12,6 +12,9 @@ keywords.workspace = true
 categories.workspace = true
 # Test data stays in the repository: the tests that read it run there.
 exclude = ["tests/fixtures/"]
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -63,3 +66,10 @@ metrics-util = { version = "0.20", default-features = false, features = ["debugg
 # The integration test talks to a real S3-compatible bucket (R2).
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
 tokio = { workspace = true, features = ["sync", "fs", "io-util", "time", "rt", "rt-multi-thread", "macros"] }
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-tile-server --test <name>` still builds this crate's own.
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+test = false

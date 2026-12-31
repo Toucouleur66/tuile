@@ -817,7 +817,7 @@ fn assert_sun_is_the_ephemeris_of(picture: &Picture, to_sun: DVec3) {
 /// What the physical atmosphere costs a frame, on this machine's GPU: the
 /// same scene at 1920×1080 (MSAA 4×) without it and with it, the mean of
 /// 60 frames each, waited for. A measurement, not an assertion: run it with
-/// `cargo test -p tuile-wgpu --test sky -- --ignored --nocapture frame_time`.
+/// `cargo test -p tuile-wgpu --test integration -- --ignored --nocapture sky::frame_time`.
 #[test]
 #[ignore]
 fn frame_time_with_and_without_the_atmosphere() {

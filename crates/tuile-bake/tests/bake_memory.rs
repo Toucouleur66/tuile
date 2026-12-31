@@ -38,8 +38,6 @@
 
 #[path = "bake_memory_support/mod.rs"]
 mod flight;
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};

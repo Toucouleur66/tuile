@@ -18,7 +18,7 @@
 //! a plain call that can neither await nor block on a queue (the two sinks
 //! push and return), and the sink test shows an undrained channel growing.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::Arc;

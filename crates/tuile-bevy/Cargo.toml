@@ -67,3 +67,9 @@ async-trait = { workspace = true }
 bytes = { workspace = true }
 image = { workspace = true }
 pollster = { workspace = true }
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-bevy --test <name>` still builds this crate's own.
+[[test]]
+name = "headless"
+test = false

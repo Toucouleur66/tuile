@@ -8,7 +8,7 @@
 //! table pasted into the pull request.
 //!
 //! ```text
-//! cargo test --release -p tuile-budget-sim --test score_measure -- --ignored --nocapture
+//! cargo test --release -p tuile-budget-sim --test integration -- score_measure:: --ignored --nocapture
 //! ```
 
 use tuile_budget::Specification;

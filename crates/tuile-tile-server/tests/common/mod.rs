@@ -79,6 +79,15 @@ pub fn terrain() -> Layer {
 /// 2026-09-15T00:00:00Z: mid-month, so a month later is another epoch.
 pub const START: u64 = 1_789_430_400;
 
+/// The real wall clock, in seconds: what the in-memory object store dates
+/// its objects by.
+pub fn wall_clock_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the wall clock is past the epoch")
+        .as_secs()
+}
+
 /// A clock the test moves by hand, from [`START`].
 #[derive(Clone)]
 pub struct TestClock(pub Arc<AtomicU64>);
@@ -86,6 +95,16 @@ pub struct TestClock(pub Arc<AtomicU64>);
 impl TestClock {
     pub fn new() -> Self {
         Self(Arc::new(AtomicU64::new(START)))
+    }
+    /// A clock starting at the real wall clock, for a test that has to
+    /// compare the store's clock with the dates the in-memory object store
+    /// writes: it dates an object by the wall clock, and nothing can move
+    /// those. Such a test cannot start at [`START`] — reaching the real
+    /// clock from there carries every archive past an expiring layer's
+    /// lifetime, and the epoch of a tile written at [`START`] outlives it
+    /// by a fixed date rather than by anything the test does.
+    pub fn at_wall_clock() -> Self {
+        Self(Arc::new(AtomicU64::new(wall_clock_secs())))
     }
     pub fn clock(&self) -> Clock {
         let t = self.0.clone();

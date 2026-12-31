@@ -10,10 +10,7 @@
 //! (`TUILE_GROUND_READING_MIB=1`), the readings lag, and never more than one
 //! ground is out; what is read is what reading each frame in turn reads.
 
-#[path = "bake_memory_support/mod.rs"]
-mod flight;
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use super::flight;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

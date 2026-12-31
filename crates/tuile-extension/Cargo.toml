@@ -47,6 +47,9 @@ check = ["dep:naga"]
 wgpu = ["dep:wgpu", "check"]
 types = ["dep:specta"]
 
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-extension --test <name>` still builds this crate's own.
 [[test]]
 name = "profile"
 required-features = ["check"]
+test = false

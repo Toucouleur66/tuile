@@ -24,3 +24,9 @@ petgraph = { workspace = true }
 
 [lints]
 workspace = true
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-radiometry --test <name>` still builds this crate's own.
+[[test]]
+name = "pyramid"
+test = false

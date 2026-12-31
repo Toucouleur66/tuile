@@ -10,6 +10,9 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -37,9 +40,17 @@ tuile-terrain = { version = "0.22.0", path = "../tuile-terrain" }
 url = { workspace = true }
 
 [dev-dependencies]
+tuile-terrain-fixtures = { path = "../tuile-terrain-fixtures" }
 # The made-up relief of tuile-terrain's test support: libm's sin/cos.
 image = { workspace = true }
 # KTX 2.0 tiles for the stored-imagery jobs' tests.
 texcomp = { workspace = true }
 futures-executor = { workspace = true }
 glam = { workspace = true }
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-planetary --test <name>` still builds this crate's own.
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+test = false

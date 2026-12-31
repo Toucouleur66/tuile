@@ -20,13 +20,13 @@
 //! Ignored: a bench, run on purpose, in release —
 //!
 //! ```sh
-//! TUILE_REQUIRE_GPU=1 cargo test --release -p tuile-wgpu --test upload_bench \
-//!     -- --ignored --nocapture
+//! TUILE_REQUIRE_GPU=1 cargo test --release -p tuile-wgpu --test integration \
+//!     -- upload_bench:: --ignored --nocapture
 //! ```
 //!
 //! `TUILE_BENCH_PLANS=off,bc7` picks the plans (all three by default).
 
-mod support;
+use super::support;
 
 use std::sync::Arc;
 use std::time::Instant;

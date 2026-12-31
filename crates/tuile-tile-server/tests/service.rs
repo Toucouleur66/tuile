@@ -4,7 +4,7 @@
 //! The service: a tile absent from the store is fetched once, however many
 //! ask at the same moment, then served from the store.
 
-mod common;
+use super::common;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

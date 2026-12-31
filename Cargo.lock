@@ -10717,6 +10717,7 @@ dependencies = [
  "tuile-planetary",
  "tuile-tape",
  "tuile-terrain",
+ "tuile-terrain-fixtures",
  "tuile-tile-server",
  "url",
  "wasm-bindgen-test",
@@ -10850,6 +10851,14 @@ dependencies = [
  "thiserror 2.0.18",
  "tracing",
  "tracing-subscriber",
+ "tuile-budget-fixtures",
+]
+
+[[package]]
+name = "tuile-budget-fixtures"
+version = "0.22.0"
+dependencies = [
+ "tuile-budget",
 ]
 
 [[package]]
@@ -11092,6 +11101,7 @@ dependencies = [
  "tuile-scene",
  "tuile-sea",
  "tuile-terrain",
+ "tuile-terrain-fixtures",
  "tuile-ui",
 ]
 
@@ -11124,6 +11134,7 @@ dependencies = [
  "tuile-sea",
  "tuile-tape",
  "tuile-terrain",
+ "tuile-terrain-fixtures",
  "wgpu",
  "wgpu-profiler",
 ]
@@ -11254,6 +11265,7 @@ dependencies = [
  "tuile-scene",
  "tuile-tape",
  "tuile-terrain",
+ "tuile-terrain-fixtures",
  "tuile-web",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -11514,6 +11526,7 @@ dependencies = [
  "tuile-catalogue",
  "tuile-core",
  "tuile-terrain",
+ "tuile-terrain-fixtures",
  "url",
  "web-time",
 ]
@@ -11571,6 +11584,7 @@ dependencies = [
  "tuile-raster",
  "tuile-raster-bake",
  "tuile-terrain",
+ "tuile-terrain-fixtures",
  "tuile-tile-server",
 ]
 
@@ -11805,7 +11819,110 @@ dependencies = [
  "tokio",
  "tracing",
  "tuile-core",
+ "tuile-terrain-fixtures",
  "url",
+]
+
+[[package]]
+name = "tuile-terrain-fixtures"
+version = "0.22.0"
+dependencies = [
+ "libm",
+ "tuile-core",
+ "tuile-terrain",
+]
+
+[[package]]
+name = "tuile-tests"
+version = "0.22.0"
+dependencies = [
+ "arrow-array",
+ "async-trait",
+ "bevy",
+ "bytemuck",
+ "bytes",
+ "criterion",
+ "dhat",
+ "draco-core",
+ "flate2",
+ "futures-executor",
+ "futures-util",
+ "glam 0.33.2",
+ "half",
+ "image",
+ "kamadak-exif",
+ "libm",
+ "libtest-mimic",
+ "mcap",
+ "metrics",
+ "metrics-util",
+ "naga",
+ "object_store",
+ "parquet",
+ "pmtiles",
+ "pollster",
+ "portable-pty",
+ "proptest",
+ "rand 0.9.4",
+ "ratatui",
+ "ratatui-image",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "texcomp",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "tuile-atmosphere",
+ "tuile-bake",
+ "tuile-bench",
+ "tuile-bench-run",
+ "tuile-bevy",
+ "tuile-budget",
+ "tuile-budget-fixtures",
+ "tuile-budget-sim",
+ "tuile-camera",
+ "tuile-catalogue",
+ "tuile-cesium-ion",
+ "tuile-core",
+ "tuile-durable",
+ "tuile-extension",
+ "tuile-farm",
+ "tuile-film",
+ "tuile-film-gpu",
+ "tuile-film-native",
+ "tuile-geoid",
+ "tuile-ground",
+ "tuile-module",
+ "tuile-mp4",
+ "tuile-native-fetchers",
+ "tuile-overlay",
+ "tuile-pack",
+ "tuile-planetary",
+ "tuile-pnts",
+ "tuile-radiometry",
+ "tuile-raster",
+ "tuile-raster-bake",
+ "tuile-record",
+ "tuile-repository",
+ "tuile-scene",
+ "tuile-sea",
+ "tuile-star-catalogue",
+ "tuile-tape",
+ "tuile-terminal",
+ "tuile-terrain",
+ "tuile-terrain-fixtures",
+ "tuile-tile-server",
+ "tuile-viewer",
+ "tuile-wgpu",
+ "url",
+ "vt100",
+ "wat",
+ "web-time",
+ "wgpu",
 ]
 
 [[package]]

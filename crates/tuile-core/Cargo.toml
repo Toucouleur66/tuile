@@ -12,6 +12,9 @@ keywords.workspace = true
 categories.workspace = true
 # Test data stays in the repository: the tests that read it run there.
 exclude = ["tests/fixtures/"]
+# The integration tests are one binary, tests/main.rs (its header says why):
+# no target per file.
+autotests = false
 
 [lints]
 workspace = true
@@ -78,3 +81,15 @@ http = ["dep:reqwest"]
 # Loads as tokio tasks on a host-provided runtime handle (`runtime::Spawn::Tokio`).
 # Native only: on wasm32 the feature compiles to nothing.
 rt-tokio = ["dep:tokio"]
+
+# Built in tuile-tests' one integration binary (its Cargo.toml says why);
+# `cargo test -p tuile-core --test <name>` still builds this crate's own.
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+test = false
+
+[[test]]
+name = "budget_imagery"
+path = "tests/budget_imagery.rs"
+test = false

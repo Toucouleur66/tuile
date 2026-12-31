@@ -98,3 +98,46 @@ image = { workspace = true }
 # The test camera module, written as text.
 wat = "1"
 wasm-bindgen-test = { workspace = true }
+
+# Run on wasm32 only (`cargo test --target wasm32-unknown-unknown --test <name>`
+# in ci.yml): natively each would be an empty test binary in the CI's test
+# archive, so `test = false` leaves them out of a plain `cargo test`; naming
+# one with `--test` still builds it.
+[[test]]
+name = "browser"
+test = false
+
+[[test]]
+name = "chunks"
+test = false
+
+[[test]]
+name = "encode"
+test = false
+
+[[test]]
+name = "modules"
+test = false
+
+[[test]]
+name = "objects"
+test = false
+
+[[test]]
+name = "part"
+test = false
+
+[[test]]
+name = "start"
+test = false
+
+[[test]]
+name = "webgpu"
+test = false
+
+[[test]]
+name = "workers"
+test = false
+
+[dev-dependencies]
+tuile-terrain-fixtures = { path = "../tuile-terrain-fixtures" }

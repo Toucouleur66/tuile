@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) lapoule.dev
+#![allow(dead_code)]
+
+//! The budget tests' shared builders (was crates/tuile-budget/tests/budget_common/).
+//! A crate so they are compiled once. `use tuile_budget_fixtures as budget_common;`.
 
 //! Shared fixtures of the budget's behaviour tests: a quadtree of terrain
 //! tiles, needs built from it, and a [`Rig`] that plays loader and consumer
 //! by hand, one step at a time, on a stepped clock.
-
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use tuile_budget::cost::{drape_cost, sea_cost, Cost, TextureFormat, SEA_SIDE};

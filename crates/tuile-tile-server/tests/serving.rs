@@ -5,7 +5,7 @@
 //! local disk, manifests refreshed behind the reader, and publications that
 //! never duplicate what the store already holds — the newest fetch winning.
 
-mod common;
+use super::common;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

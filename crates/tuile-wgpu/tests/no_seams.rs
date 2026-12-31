@@ -34,7 +34,7 @@
 //! `TUILE_REQUIRE_GPU=1` to turn that skip into a failure, which is what CI
 //! should do wherever a GPU is expected.
 
-mod support;
+use super::support;
 
 use glam::{DVec3, Vec3};
 

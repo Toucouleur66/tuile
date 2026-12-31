@@ -10,7 +10,7 @@
 //! is what it is for — idle threads spinning show there and nowhere else.
 //!
 //! ```text
-//! cargo test -p tuile-bake --release --test settle_cpu -- --ignored --nocapture
+//! cargo test -p tuile-bake --release --test integration -- settle_cpu:: --ignored --nocapture
 //! /usr/bin/time -l target/release/deps/settle_cpu-<hash> --ignored --nocapture
 //! ```
 //!
@@ -18,10 +18,8 @@
 //! `_HEIGHT` (1920 × 1080), `BAKE_MEMORY_SSE` (3), `BAKE_MEMORY_STEPS` (32),
 //! `SETTLE_CPU_GRID` (the audit's grid a side, 256).
 
-#[path = "bake_memory_support/mod.rs"]
-mod flight;
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use super::flight;
+use tuile_terrain_fixtures as support;
 
 use std::sync::Arc;
 use std::time::Instant;

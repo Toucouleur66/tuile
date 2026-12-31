@@ -12,3 +12,10 @@ publish = false
 image = { workspace = true }
 zune-png = "0.5.2"
 zune-core = "0.5.3"
+
+# No unit tests in it: `test = false`, so no test harness of it is built
+# (one binary less in the CI's test archive). Declared for that alone.
+[[bin]]
+name = "tuile-decode-bench"
+path = "src/main.rs"
+test = false

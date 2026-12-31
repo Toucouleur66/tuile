@@ -5,7 +5,7 @@
 //! several replicas of a server would be, writing, flushing and compacting the
 //! same zone at the same time. Nothing written may be lost or come back wrong.
 
-mod common;
+use super::common;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -307,7 +307,13 @@ async fn a_compaction_planned_on_an_older_manifest_does_not_undo_a_newer_one() {
 #[tokio::test]
 async fn a_crash_between_upload_and_publication_leaves_a_valid_zone_and_an_orphan_that_is_cleaned()
 {
-    let clock = TestClock::new();
+    // The one test whose clock starts at the real one, because the orphan it
+    // sweeps is dated by the in-memory store's own wall clock and nothing can
+    // move that date. From `START` it cannot be done: reaching the real clock
+    // from 2026-09 carries the published archive past the imagery layer's
+    // 90-day lifetime, measured from the end of its epoch, and the zone then
+    // reads as empty however the sweep went.
+    let clock = TestClock::at_wall_clock();
     let objects = memory();
     let s = store_on(objects.clone(), &clock, eager());
     s.put(IMAGERY, LEVEL, X0, Y0, body(LEVEL, X0, Y0, 1))
@@ -352,11 +358,8 @@ async fn a_crash_between_upload_and_publication_leaves_a_valid_zone_and_an_orpha
     assert_eq!(archives(objects.as_ref(), &prefix).await.len(), 2);
     // The in-memory store dates objects by the wall clock: move the store's
     // clock well past the real upload time plus the orphan grace.
-    let real = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs();
-    let past_grace = real + 2 * tuile_tile_server::store::DEFAULT_ORPHAN_GRACE.as_secs();
+    let past_grace =
+        wall_clock_secs() + 2 * tuile_tile_server::store::DEFAULT_ORPHAN_GRACE.as_secs();
     clock
         .0
         .store(past_grace, std::sync::atomic::Ordering::SeqCst);

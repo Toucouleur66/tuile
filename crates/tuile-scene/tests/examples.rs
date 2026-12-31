@@ -505,7 +505,7 @@ layers:
 /// of its tilesets replaces the ground under it.
 #[test]
 fn every_existing_tileset_still_replaces_the_ground() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../tuile-scene/tests");
     let mut tilesets = 0;
     for sub in ["examples", "shared"] {
         for entry in std::fs::read_dir(format!("{dir}/{sub}")).unwrap() {

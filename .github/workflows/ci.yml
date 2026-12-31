@@ -134,6 +134,11 @@ jobs:
       # reference's examples, and what it prints on a failure.
       - name: ci-store's tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      # A crate's integration tests are one binary (`tests/main.rs`,
+      # `autotests = false`): a test file declared in no test root is never
+      # compiled, and nothing else would say so.
+      - name: Every test file is in a test binary
+        run: python3 scripts/check-test-modules.py
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # After clippy: rustdoc reads the dependencies' metadata clippy has
       # just checked, so they are not checked twice.

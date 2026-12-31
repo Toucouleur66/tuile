@@ -21,8 +21,7 @@
 #![cfg(target_arch = "wasm32")]
 
 #[allow(dead_code)]
-#[path = "../../tuile-terrain/tests/support/mod.rs"]
-mod support;
+use tuile_terrain_fixtures as support;
 
 use std::cell::RefCell;
 use std::rc::Rc;

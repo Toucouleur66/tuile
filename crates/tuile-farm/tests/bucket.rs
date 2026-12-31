@@ -7,7 +7,7 @@
 //! `TUILE_STORE_*` variables set:
 //!
 //! ```text
-//! cargo test -p tuile-farm --test bucket -- --ignored
+//! cargo test -p tuile-farm --test integration -- bucket:: --ignored
 //! ```
 //!
 //! Parts are 5 MiB, the smallest a bucket accepts, so the multipart path runs

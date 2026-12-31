@@ -29,7 +29,7 @@
 //! turns the skip into a failure, so a machine that is supposed to have a GPU
 //! cannot quietly stop running this.
 
-mod support;
+use super::support;
 
 use std::sync::Arc;
 
