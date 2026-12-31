@@ -122,6 +122,41 @@ pub struct Engine<'a> {
     pub claim: Duration,
 }
 
+/// A part the production gave up, and the reason its step gave.
+///
+/// The reason is what a step last said. It used to stop at the chunk's edge,
+/// where a part that failed became a range of frames and nothing else, so a
+/// film that gave up every part read the same whether its workers died, its
+/// packs never baked, or it was never asked at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GivenUp {
+    /// The frames of the part.
+    pub frames: Stretch,
+    /// Why, as the step said it. Empty when no step spoke: a part the join
+    /// did not find has none to name.
+    pub why: String,
+}
+
+impl GivenUp {
+    /// A part given up for `why`.
+    fn of(frames: Stretch, why: impl Into<String>) -> Self {
+        Self {
+            frames,
+            why: why.into(),
+        }
+    }
+}
+
+impl fmt::Display for GivenUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "frames {}-{}", self.frames.first, self.frames.last)?;
+        if !self.why.is_empty() {
+            write!(f, ": {}", self.why)?;
+        }
+        Ok(())
+    }
+}
+
 /// Why a durable production made no film.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -129,8 +164,8 @@ pub enum Error {
     History(String),
     /// A step said to stop: nothing more is begun.
     Stopped(String),
-    /// Parts were given up: their frames.
-    Missing(Vec<Stretch>),
+    /// Parts were given up: their frames, and why each was.
+    Missing(Vec<GivenUp>),
     /// What every chunk needs, or the join, failed.
     Failed(String),
 }
@@ -140,7 +175,13 @@ impl fmt::Display for Error {
         match self {
             Error::History(why) => write!(f, "the history: {why}"),
             Error::Stopped(why) => write!(f, "stopped: {why}"),
-            Error::Missing(parts) => write!(f, "{} parts given up: {parts:?}", parts.len()),
+            Error::Missing(parts) => {
+                write!(f, "{} parts given up", parts.len())?;
+                for (n, part) in parts.iter().enumerate() {
+                    write!(f, "{} {part}", if n == 0 { ":" } else { ";" })?;
+                }
+                Ok(())
+            }
             Error::Failed(why) => write!(f, "{why}"),
         }
     }
@@ -225,7 +266,7 @@ impl Ending {
 /// What a chunk's workflow ends with.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ChunkEnd {
-    missing: Vec<Stretch>,
+    missing: Vec<GivenUp>,
     stopped: Option<String>,
 }
 
@@ -386,7 +427,7 @@ fn strip(said: &str) -> &str {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum FilmEnd {
     Stopped(String),
-    Missing(Vec<Stretch>),
+    Missing(Vec<GivenUp>),
     Failed(String),
 }
 
@@ -505,7 +546,13 @@ async fn film_workflow(ctx: OrchestrationContext, input: String) -> Result<Strin
                 remade += 1;
                 chunks_made(&ctx, &of_parts(&plan.chunks, &gone)).await?;
             }
-            Ok(Unjoined::Missing(gone)) => return Err(film_end(FilmEnd::Missing(gone))),
+            Ok(Unjoined::Missing(gone)) => {
+                let gone = gone
+                    .into_iter()
+                    .map(|part| GivenUp::of(part, "the join did not find it"))
+                    .collect();
+                return Err(film_end(FilmEnd::Missing(gone)));
+            }
             Ok(Unjoined::Failed(why)) => {
                 return Err(film_end(FilmEnd::Failed(format!("the join: {why}"))))
             }
@@ -530,7 +577,7 @@ async fn chunks_made(ctx: &OrchestrationContext, chunks: &[Chunk]) -> Result<(),
         missing.extend(end.missing);
     }
     if !missing.is_empty() {
-        missing.sort();
+        missing.sort_by_key(|part| part.frames);
         return Err(film_end(FilmEnd::Missing(missing)));
     }
     Ok(())
@@ -577,8 +624,10 @@ async fn chunk_workflow(ctx: OrchestrationContext, input: String) -> Result<Stri
                 end.stopped = Some(why);
                 return Ok(encode(&end));
             }
-            Err(Ended::Failed(_)) => {
-                end.missing.extend(pending);
+            Err(Ended::Failed(failed)) => {
+                let why = format!("its pack: {}", failed.why);
+                end.missing
+                    .extend(pending.iter().map(|&part| GivenUp::of(part, why.clone())));
                 return Ok(encode(&end));
             }
         };
@@ -614,7 +663,7 @@ async fn chunk_workflow(ctx: OrchestrationContext, input: String) -> Result<Stri
                     retry: Retry::Baked,
                     ..
                 })) if recovered < many.recoveries => stale.push(part),
-                Err(Ended::Failed(_)) => end.missing.push(part),
+                Err(Ended::Failed(failed)) => end.missing.push(GivenUp::of(part, failed.why)),
             }
         }
         if end.stopped.is_some() || stale.is_empty() {

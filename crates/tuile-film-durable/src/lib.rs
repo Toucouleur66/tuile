@@ -60,10 +60,18 @@ impl Drive for Durable {
 fn produce_error(e: Error) -> ProduceError {
     match e {
         Error::Stopped(why) => ProduceError::Stopped(why),
-        Error::Missing(missing) => ProduceError::Missing {
-            parts: missing.len(),
-            missing,
-        },
+        // The farm's word has no room for the reasons, and its exit code
+        // hangs on this variant: the parts' frames go in it, and what each
+        // said is written out beside it.
+        Error::Missing(missing) => {
+            for part in &missing {
+                tracing::error!("a part given up: {part}");
+            }
+            ProduceError::Missing {
+                parts: missing.len(),
+                missing: missing.iter().map(|part| part.frames).collect(),
+            }
+        }
         Error::History(why) => ProduceError::Film(format!("the history: {why}")),
         Error::Failed(why) => ProduceError::Film(why),
     }
@@ -84,7 +92,11 @@ mod tests {
             produce_error(Error::Stopped("STOP".into())),
             ProduceError::Stopped(_)
         ));
-        match produce_error(Error::Missing(vec![part])) {
+        let given_up = tuile_durable::GivenUp {
+            frames: part,
+            why: "the worker died as it started".into(),
+        };
+        match produce_error(Error::Missing(vec![given_up])) {
             ProduceError::Missing { missing, .. } => assert_eq!(missing, [part]),
             other => panic!("{other}"),
         }
