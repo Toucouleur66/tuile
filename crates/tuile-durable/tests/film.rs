@@ -44,6 +44,8 @@ struct Fake {
     renders: Gauge,
     /// How a render ends, by its part's first frame and its try.
     render: fn(Try) -> Result<(), Failed>,
+    /// How the pack's bake ends, by its try.
+    bake: fn(Try) -> Result<(), Failed>,
     /// A part whose render never ends: its process dies under it.
     hangs: Option<u32>,
     /// Parts the join does not find, at each of its first tries.
@@ -59,6 +61,7 @@ impl Fake {
             bakes: Gauge::default(),
             renders: Gauge::default(),
             render: |_| Ok(()),
+            bake: |_| Ok(()),
             hangs: None,
             gone: Vec::new(),
             lost: 0,
@@ -90,6 +93,7 @@ impl Steps for Fake {
         self.bakes.leave();
         let again = if asked.renewing { "bake-again" } else { "bake" };
         self.say(format!("{again} {}", asked.frames));
+        (self.bake)(asked)?;
         Ok(asked.frames)
     }
 
@@ -398,4 +402,52 @@ async fn a_film_is_made_on_a_history_held_in_memory() {
     let said = fake.said();
     assert_eq!(said.first().map(String::as_str), Some("shared"));
     assert_eq!(said.last().map(String::as_str), Some("join"));
+}
+
+/// A part given up says why. The reason is the step's own: a render that
+/// will not come good, or the pack every part of a chunk waits on. Without
+/// it the film ends naming frames and nothing else, and what went wrong is
+/// read nowhere — a worker that dies on every part reads exactly like a
+/// worker that was never asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_given_up_names_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (frames, lanes) = film((1, 20), 30, 10);
+
+    // A render that another try would only repeat.
+    let mut fake = Fake::new();
+    fake.render = |asked| match asked.frames.first {
+        11 => Err(Failed::for_good("the worker died: no device")),
+        _ => Ok(()),
+    };
+    let said = produce(
+        Arc::new(fake),
+        lanes.clone(),
+        frames,
+        many(1, 2, 2, 0),
+        &engine(&dir.path().join("why-render.db"), "film-why-render"),
+    )
+    .await
+    .expect_err("given up")
+    .to_string();
+    assert!(said.contains("frames 11-20"), "{said}");
+    assert!(said.contains("the worker died: no device"), "{said}");
+
+    // The pack a chunk needs: every part of it is given up, each saying what
+    // the bake said, not merely that it is gone.
+    let mut fake = Fake::new();
+    fake.bake = |_| Err(Failed::for_good("the bake worker never answered"));
+    let said = produce(
+        Arc::new(fake),
+        lanes,
+        frames,
+        many(1, 2, 2, 0),
+        &engine(&dir.path().join("why-bake.db"), "film-why-bake"),
+    )
+    .await
+    .expect_err("given up")
+    .to_string();
+    assert!(said.contains("frames 1-10"), "{said}");
+    assert!(said.contains("frames 11-20"), "{said}");
+    assert!(said.contains("the bake worker never answered"), "{said}");
 }
