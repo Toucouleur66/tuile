@@ -577,7 +577,7 @@ async fn chunks_made(ctx: &OrchestrationContext, chunks: &[Chunk]) -> Result<(),
         missing.extend(end.missing);
     }
     if !missing.is_empty() {
-        missing.sort_by(|a, b| a.frames.cmp(&b.frames));
+        missing.sort_by_key(|part| part.frames);
         return Err(film_end(FilmEnd::Missing(missing)));
     }
     Ok(())

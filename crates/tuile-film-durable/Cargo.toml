@@ -18,6 +18,8 @@ workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+# A part given up says why; the farm's word has no room for it.
+tracing = { workspace = true }
 tuile-durable = { version = "0.22.0", path = "../tuile-durable" }
 tuile-farm = { version = "0.22.0", path = "../tuile-farm" }
 tuile-film-native = { version = "0.22.0", path = "../tuile-film-native" }
