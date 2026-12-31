@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tuile_durable::{
-    produce, produce_in, Engine, Error, Film, Many, MemoryHistory, Session, Unjoined,
+    produce, produce_in, Engine, Error, Film, GivenUp, Many, MemoryHistory, Session, Unjoined,
 };
 use tuile_film::make::{Ended, Failed, Steps, Try};
 use tuile_film::parts::{lanes, Lane, Stretch};
@@ -259,9 +259,12 @@ async fn a_failed_render_is_tried_again_and_a_stale_pack_baked_anew() {
     .await;
     assert_eq!(
         ended,
-        Err(Error::Missing(vec![Stretch {
-            first: 11,
-            last: 20
+        Err(Error::Missing(vec![GivenUp {
+            frames: Stretch {
+                first: 11,
+                last: 20
+            },
+            why: "tiles changed".into()
         }]))
     );
 }
@@ -373,7 +376,14 @@ async fn parts_the_join_finds_gone_are_made_again_then_joined() {
         &engine(&dir.path().join("b.db"), "film-6"),
     )
     .await;
-    assert_eq!(ended, Err(Error::Missing(gone)));
+    let named: Vec<GivenUp> = gone
+        .into_iter()
+        .map(|frames| GivenUp {
+            frames,
+            why: "the join did not find it".into(),
+        })
+        .collect();
+    assert_eq!(ended, Err(Error::Missing(named)));
     assert_eq!(fake.said().iter().filter(|s| *s == "join").count(), 2);
 }
 
