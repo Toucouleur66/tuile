@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 //! Made-up terrain for the seam tests (was crates/tuile-terrain/tests/support/).
-//! A crate so it is compiled once, not #[path]-included — and so loaded once —
+//! A crate so it is compiled once, not `#[path]`-included — and so loaded once —
 //! in each test binary that draws it. `use tuile_terrain_fixtures as support;`.
 
 pub mod reliefs;
